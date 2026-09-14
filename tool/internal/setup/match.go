@@ -254,9 +254,13 @@ func (sp *setupPhase) runMatch(
 		return set, nil
 	}
 
-	// filter rules by version
-	filteredRules := make([]rule.InstRule, 0, len(relevantRules))
-	for _, r := range relevantRules {
+	filteredRules := sp.filterCandidateRules(dep, relevantRules)
+	return sp.matchFilteredRules(ctx, dep, filteredRules, set)
+}
+
+func (sp *setupPhase) filterCandidateRules(dep *Dependency, rules []rule.InstRule) []rule.InstRule {
+	filteredRules := make([]rule.InstRule, 0, len(rules))
+	for _, r := range rules {
 		if !matchVersion(dep, r) {
 			sp.reportDecision("", r, "version_mismatch")
 			if unresolvedVersionSkip(dep.Version, r.GetVersion()) {
@@ -273,12 +277,38 @@ func (sp *setupPhase) runMatch(
 		}
 		filteredRules = append(filteredRules, r)
 	}
+	return filteredRules
+}
 
+func (sp *setupPhase) matchFilteredRules(
+	ctx context.Context,
+	dep *Dependency,
+	filteredRules []rule.InstRule,
+	set *rule.InstRuleSet,
+) (*rule.InstRuleSet, error) {
 	// Separate file rules from rules that need precise matching
 	preciseRules := make([]rule.InstRule, 0, len(filteredRules))
+	var trees []*dst.File
+	parseTrees := func() ([]*dst.File, error) {
+		if trees == nil {
+			var err error
+			trees, err = parsePackageSources(ctx, dep)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return trees, nil
+	}
 	for _, r := range filteredRules {
-		// If the rule is a file rule, it is always applicable
 		if fr, ok := r.(*rule.InstFileRule); ok {
+			applies, matchErr := fileRuleApplies(dep, fr, parseTrees)
+			if matchErr != nil {
+				return nil, matchErr
+			}
+			if !applies {
+				sp.Debug("Skip file rule, where clause did not match", "rule", fr, "dep", dep)
+				continue
+			}
 			set.AddFileRule(fr)
 			sp.reportDecision("", r, "")
 			sp.Debug("Match file rule", "rule", fr, "dep", dep)
@@ -304,7 +334,7 @@ func (sp *setupPhase) runMatch(
 			return nil, err
 		}
 		if !set.IsEmpty() && len(dep.Sources) > 0 {
-			name, parseErr := ast.ParsePackageName(dep.Sources[0])
+			name, parseErr := packageNameForSet(dep, trees)
 			if parseErr != nil {
 				return nil, parseErr
 			}
@@ -314,7 +344,52 @@ func (sp *setupPhase) runMatch(
 		return set, nil
 	}
 
-	return sp.preciseMatchingWithFilters(ctx, dep, ruleFilters, set)
+	return sp.preciseMatchingWithFilters(ctx, dep, ruleFilters, set, trees)
+}
+
+// packageNameForSet reuses the parsed package clause when available.
+func packageNameForSet(dep *Dependency, trees []*dst.File) (string, error) {
+	if len(trees) > 0 {
+		return trees[0].Name.Name, nil
+	}
+	return ast.ParsePackageName(dep.Sources[0])
+}
+
+func parsePackageSources(ctx context.Context, dep *Dependency) ([]*dst.File, error) {
+	trees := make([]*dst.File, 0, len(dep.Sources))
+	for _, source := range dep.Sources {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		tree, err := ast.ParseFileFast(source)
+		if err != nil {
+			return nil, err
+		}
+		trees = append(trees, tree)
+	}
+	return trees, nil
+}
+
+// fileRuleApplies evaluates a file rule's where clause across the package.
+// parseTrees supplies the ASTs lazily so a pure is_test clause needs no parse.
+func fileRuleApplies(dep *Dependency, fr *rule.InstFileRule, parseTrees func() ([]*dst.File, error)) (bool, error) {
+	if fr.GetWhere() == nil {
+		return true, nil
+	}
+	f, err := build(fr.GetWhere())
+	if err != nil {
+		return false, ex.Wrapf(err, "build where filter for rule %q", fr.GetName())
+	}
+	if f == nil {
+		return true, nil
+	}
+	var trees []*dst.File
+	if needsPackage(f) {
+		if trees, err = parseTrees(); err != nil {
+			return false, err
+		}
+	}
+	return f.Match(&matchContext{IsTest: dep.IsTest || util.IsTestBuild(dep.Sources), Package: trees}), nil
 }
 
 // ruleFilter pairs a rule with its pre-compiled where filter (if any).
@@ -654,7 +729,7 @@ func (sp *setupPhase) preciseMatching(
 	if err != nil {
 		return nil, err
 	}
-	return sp.preciseMatchingWithFilters(ctx, dep, ruleFilters, set)
+	return sp.preciseMatchingWithFilters(ctx, dep, ruleFilters, set, nil)
 }
 
 func (sp *setupPhase) preciseMatchingWithFilters(
@@ -662,6 +737,7 @@ func (sp *setupPhase) preciseMatchingWithFilters(
 	dep *Dependency,
 	ruleFilters []ruleFilter,
 	set *rule.InstRuleSet,
+	trees []*dst.File,
 ) (*rule.InstRuleSet, error) {
 	if len(dep.Sources) == 0 {
 		for _, rf := range ruleFilters {
@@ -675,7 +751,7 @@ func (sp *setupPhase) preciseMatchingWithFilters(
 		ruleFilters: ruleFilters,
 		// IsTest is a property of the whole compile (every file in a test build
 		// shares it), so compute it once and reuse it across each file's context.
-		isTest:           util.IsTestBuild(dep.Sources),
+		isTest:           dep.IsTest || util.IsTestBuild(dep.Sources),
 		hasCallLitRules:  hasDirectImportRules(ruleFilters),
 		hasPkgNameFilter: hasPackageNameFilters(ruleFilters),
 		known:            knownDirectiveNames(ruleFilters),
@@ -686,11 +762,15 @@ func (sp *setupPhase) preciseMatchingWithFilters(
 		return sp.matchCallLitFast(ctx, env)
 	}
 
-	for _, source := range dep.Sources {
+	for i, source := range dep.Sources {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := sp.matchGeneralFile(env, source); err != nil {
+		var tree *dst.File
+		if trees != nil {
+			tree = trees[i]
+		}
+		if err := sp.matchGeneralFile(env, source, tree); err != nil {
 			return nil, err
 		}
 	}
@@ -820,12 +900,15 @@ func (sp *setupPhase) generalFileASTRequirement(
 	return req
 }
 
-func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string) error {
+func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string, tree *dst.File) error {
 	src, err := os.ReadFile(source)
 	if err != nil {
 		return ex.Wrapf(err, "failed to read file %s", source)
 	}
 
+	if tree != nil {
+		return sp.matchParsedGeneralFile(env, source, src, tree, true)
+	}
 	if bytes.Contains(src, []byte("//"+util.DirectivePrefix)) {
 		return sp.matchGeneralFileAST(env, source, src, true)
 	}
@@ -999,6 +1082,16 @@ func (sp *setupPhase) matchGeneralFileAST(
 	if err != nil {
 		return err
 	}
+	return sp.matchParsedGeneralFile(env, source, src, tree, withComments)
+}
+
+func (sp *setupPhase) matchParsedGeneralFile(
+	env *preciseMatchEnv,
+	source string,
+	src []byte,
+	tree *dst.File,
+	withComments bool,
+) error {
 	// All files in a Go package share the same declared package name, so
 	// this is idempotent across iterations; SetPackageName asserts non-empty.
 	env.set.SetPackageName(tree.Name.Name)
@@ -1042,7 +1135,7 @@ func (sp *setupPhase) matchGeneralFileAST(
 			deferredCallLit = append(deferredCallLit, rt)
 			continue
 		}
-		if err = sp.matchOneRule(tree, source, rf.rule, env.set, env.dep); err != nil {
+		if err := sp.matchOneRule(tree, source, rf.rule, env.set, env.dep); err != nil {
 			return err
 		}
 	}
