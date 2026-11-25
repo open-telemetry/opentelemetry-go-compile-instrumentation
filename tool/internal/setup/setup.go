@@ -113,6 +113,7 @@ func isSetup() bool {
 const (
 	subcmdBuild   = "build"
 	subcmdInstall = "install"
+	subcmdRun     = "run"
 	subcmdTest    = "test"
 
 	goModFileName = "go.mod"
@@ -138,6 +139,8 @@ const (
 	// coverage for; see nestedCoverFlags.
 	flagCover    = "-cover"
 	flagCoverpkg = "-coverpkg"
+	// flagExec names the program that go run and go test run the binary with.
+	flagExec = "-exec"
 )
 
 // isGoFileTarget reports whether a build target names a Go source file. The go
@@ -227,7 +230,7 @@ func loadBuildPackages(
 		switch {
 		case len(fileTargets) > 0:
 			pkgs, targetErr = pkgload.LoadPackages(ctx, mode, buildFlags, tests, fileTargets...)
-			if targetErr == nil && len(pkgs) > 1 {
+			if targetErr == nil && countNonTestPackages(pkgs) > 1 {
 				targetErr = ex.New("multiple packages found for file targets")
 			}
 		case len(pkgTargets) > 0:
@@ -241,15 +244,7 @@ func loadBuildPackages(
 		return nil, nil, loadErr
 	}
 
-	// A test load sets ForTest on every test package it adds. The synthesized
-	// test binaries ("p.test") have no marker of their own, but each one is the
-	// ForTest value of a test package plus a ".test" suffix.
-	testBinaries := make(map[string]bool, len(pkgs))
-	for _, pkg := range pkgs {
-		if pkg.ForTest != "" {
-			testBinaries[pkg.ForTest+".test"] = true
-		}
-	}
+	testBinaries := testBinaryIDs(pkgs)
 
 	buildPkgs := make([]*packages.Package, 0, len(pkgs))
 	allPkgs := make([]*packages.Package, 0, len(pkgs))
@@ -278,6 +273,35 @@ func loadBuildPackages(
 	}
 
 	return buildPkgs, allPkgs, nil
+}
+
+// testBinaryIDs returns the IDs of the synthesized test binaries in a load.
+// A test load sets ForTest on every test package it adds. The synthesized
+// test binaries ("p.test") have no marker of their own, but each one is the
+// ForTest value of a test package plus a ".test" suffix.
+func testBinaryIDs(pkgs []*packages.Package) map[string]bool {
+	testBinaries := make(map[string]bool, len(pkgs))
+	for _, pkg := range pkgs {
+		if pkg.ForTest != "" {
+			testBinaries[pkg.ForTest+".test"] = true
+		}
+	}
+	return testBinaries
+}
+
+// countNonTestPackages counts the packages of a load that are not test
+// variants. A test load of file targets returns the package itself, its test
+// variant ("p [p.test]") and the synthesized test binary ("p.test"), which are
+// all one package as far as the file targets are concerned.
+func countNonTestPackages(pkgs []*packages.Package) int {
+	testBinaries := testBinaryIDs(pkgs)
+	n := 0
+	for _, pkg := range pkgs {
+		if pkg.ForTest == "" && !testBinaries[pkg.ID] {
+			n++
+		}
+	}
+	return n
 }
 
 //nolint:revive // if we add named returns then nonamedreturns will complain
@@ -509,14 +533,34 @@ func (sp *setupPhase) validateAndStoreSelectedConfigurationMetadata(matched []*r
 	return nil
 }
 
+// buildDeps returns the dependencies of the build. Auto-pin, which also
+// generates or updates the otel.instrumentation.go file, returns them when it
+// runs. Otherwise they come from the build plan.
+func (sp *setupPhase) buildDeps(
+	ctx context.Context,
+	moduleDirs []string,
+	subcommand string,
+	args []string,
+) ([]*Dependency, error) {
+	if sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
+		pinResult, err := autoPin(ctx, moduleDirs, subcommand, args)
+		if err != nil {
+			return nil, err
+		}
+		if pinResult.AllDeps != nil {
+			return pinResult.AllDeps, nil
+		}
+	}
+	return findDeps(ctx, subcommand, args)
+}
+
 func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	// Since Setup can be invoked in different contexts (i.e, via `otelc setup` or as part of `otelc go build`),
 	// we need to handle the arguments accordingly. If the command is `go build` or `go install`, we should trim the first argument
 	args := cmd.Args().Slice()
 	subcommand := subcmdBuild
 	if cmd.Name == "go" {
-		subcommand = cmd.Args().First() // build / install / test
-		args = cmd.Args().Tail()        // trim the subcommand
+		subcommand, args = goSubcommand(cmd.Args().Slice())
 	} else if cleanErr := cleanupOwnedSession(); cleanErr != nil {
 		return ex.Wrapf(cleanErr, "cleaning the session directory")
 	} else if err := cleanupDebugArtifacts(); err != nil {
@@ -591,28 +635,19 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		ctx = contextWithStateManager(ctx, stateManager)
 	}
 
-	// Auto-pin generates/updates otel.instrumentation.go file
-	var deps []*Dependency
-	if sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
-		pinResult, pinErr := autoPin(ctx, moduleDirs, subcommand, args)
-		if pinErr != nil {
-			return pinErr
-		}
-		deps = pinResult.AllDeps
-	}
-
-	if deps == nil {
-		// Find all dependencies of the project being build
-		deps, err = findDeps(ctx, subcommand, args)
-		if err != nil {
-			return err
-		}
+	deps, err := sp.buildDeps(ctx, moduleDirs, subcommand, args)
+	if err != nil {
+		return err
 	}
 
 	// Match the hook code with these dependencies, including dependencies
 	// introduced by the generated runtime imports.
 	matched, err := sp.matchAllDeps(ctx, deps, moduleDirs, sp.buildFlags)
 	if err != nil {
+		return err
+	}
+
+	if err = sp.checkRuleImportCycles(ctx, matched, allPkgs); err != nil {
 		return err
 	}
 
@@ -1015,6 +1050,9 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 	// The build uses the go command's own GOCACHE. The otelc marker in every
 	// tool ID (see instrument.markedToolVersion) keeps instrumented artifacts
 	// apart from plain ones and from other otelc configurations in that cache.
+	if subcommand == subcmdRun {
+		return runProgram(ctx, env, newArgs)
+	}
 	return runBuildCmd(ctx, env, newArgs...)
 }
 
@@ -1022,14 +1060,14 @@ func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 	// Validate the invocation before taking the build lock: a bad command
 	// line must fail immediately, not wait behind a running build.
 	if !cmd.Args().Present() {
-		return ex.Newf("no command provided. Only 'go build', 'go install' and 'go test' are supported")
+		return ex.Newf("no command provided. Only 'go build', 'go install', 'go run' and 'go test' are supported")
 	}
 
 	switch cmd.Args().First() {
-	case subcmdBuild, subcmdInstall, subcmdTest:
+	case subcmdBuild, subcmdInstall, subcmdRun, subcmdTest:
 		// supported
 	default:
-		return ex.Newf("unsupported command: %s. Only 'go build', 'go install' and 'go test' are supported",
+		return ex.Newf("unsupported command: %s. Only 'go build', 'go install', 'go run' and 'go test' are supported",
 			cmd.Args().First())
 	}
 

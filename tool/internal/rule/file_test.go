@@ -52,6 +52,15 @@ alpha:
 		},
 		{name: "empty", wantVersion: LegacyVersion, wantLegacy: true},
 		{name: "invalid yaml", content: "rule: {", wantErr: "did not find expected node content"},
+		{name: "second document", content: "a: {}\n---\nb: {}\n", wantErr: "second YAML document starting at line 2"},
+		{name: "invalid second document", content: "a: {}\n---\nb: [x\n", wantErr: "did not find expected"},
+		{
+			name:        "explicit document markers",
+			content:     "---\na: {}\n...\n",
+			wantVersion: LegacyVersion,
+			wantLegacy:  true,
+			wantRules:   []string{"a"},
+		},
 		{name: "non mapping root", content: "- rule", wantErr: "root must be a mapping"},
 		{name: "numeric key", content: "1: {}", wantErr: "mapping keys must be strings"},
 		{name: "complex key", content: "? [rule]\n: {}", wantErr: "mapping keys must be strings"},
@@ -190,6 +199,11 @@ func TestFileRules(t *testing.T) {
 			wantErr: "no recognised selector",
 		},
 		{
+			name:    "inject_code without func",
+			content: "rule:\n  target: example.com/pkg\n  do:\n    - inject_code:\n        raw: _ = 0\n",
+			wantErr: "func cannot be empty",
+		},
+		{
 			name:    "empty target",
 			content: "rule:\n  target: '  '\n  func: Run\n  raw: _ = 0\n",
 			wantErr: "empty target",
@@ -284,6 +298,95 @@ func TestFileRules_InjectCodeKeepsSignatureFilters(t *testing.T) {
 	assert.Equal(t, "context.Context", raw.Param)
 	assert.Equal(t, "error", raw.Result)
 	assert.Equal(t, "error", raw.LastResult)
+}
+
+func TestFileRules_Order(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantOrder []int
+		wantErr   string
+	}{
+		{
+			name:      "inject_code",
+			content:   "rule:\n  target: main\n  where:\n    func: main\n  do:\n    - inject_code:\n        raw: _ = 0\n        order: 50\n",
+			wantOrder: []int{50},
+		},
+		{
+			name: "expand_directive",
+			content: "rule:\n  target: main\n  where:\n    directive: otelc:span\n" +
+				"  do:\n    - expand_directive:\n        template: _ = 0\n        order: -10\n",
+			wantOrder: []int{-10},
+		},
+		{
+			name:      "map form",
+			content:   "rule:\n  target: main\n  where:\n    func: main\n  do:\n    inject_code:\n      raw: _ = 0\n      order: 7\n",
+			wantOrder: []int{7},
+		},
+		{
+			name: "each do item keeps its own order",
+			content: "rule:\n  target: main\n  where:\n    func: main\n  do:\n" +
+				"    - inject_code:\n        raw: _ = 1\n        order: 2\n" +
+				"    - inject_code:\n        raw: _ = 2\n",
+			wantOrder: []int{2, 0},
+		},
+		{
+			name: "inject_hooks",
+			content: "rule:\n  target: main\n  where:\n    func: main\n" +
+				"  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n        order: 1\n",
+			wantErr: `do[0]: modifier "inject_hooks" does not accept order`,
+		},
+		{
+			name: "add_struct_fields",
+			content: "rule:\n  target: main\n  where:\n    struct: Server\n" +
+				"  do:\n    add_struct_fields:\n      new_field:\n        - name: X\n          type: int\n      order: 1\n",
+			wantErr: `modifier "add_struct_fields" does not accept order`,
+		},
+		{
+			name:    "top level",
+			content: "rule:\n  target: main\n  order: 1\n  where:\n    func: main\n  do:\n    - inject_code:\n        raw: _ = 0\n",
+			wantErr: "order must be set on a do modifier",
+		},
+		{
+			name:    "flat inject_hooks",
+			content: "rule:\n  target: main\n  func: main\n  before: Before\n  path: example.com/hooks\n  order: 1\n",
+			wantErr: "order must be set on a do modifier",
+		},
+		{
+			name:    "flat inject_code",
+			content: "rule:\n  target: main\n  func: main\n  raw: _ = 0\n  order: 1\n",
+			wantErr: "order must be set on a do modifier",
+		},
+		{
+			name:    "string",
+			content: "rule:\n  target: main\n  where:\n    func: main\n  do:\n    - inject_code:\n        raw: _ = 0\n        order: high\n",
+			wantErr: "order must be an integer, got high",
+		},
+		{
+			name:    "float",
+			content: "rule:\n  target: main\n  where:\n    func: main\n  do:\n    - inject_code:\n        raw: _ = 0\n        order: 1.5\n",
+			wantErr: "order must be an integer, got 1.5",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := ParseFile([]byte(test.content))
+			require.NoError(t, err)
+
+			rules, err := file.Rules()
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			got := make([]int, 0, len(rules))
+			for _, r := range rules {
+				got = append(got, r.GetOrder())
+			}
+			assert.Equal(t, test.wantOrder, got)
+		})
+	}
 }
 
 func TestFileRulesDecodeError(t *testing.T) {

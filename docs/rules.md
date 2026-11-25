@@ -10,6 +10,7 @@
   - [`where` semantics](#where-semantics)
   - [`where.file` semantics](#wherefile-semantics)
   - [`do` semantics](#do-semantics)
+    - [Application order](#application-order)
   - [Modifier names → rule types](#modifier-names--rule-types)
   - [Special `target` values](#special-target-values)
   - [Glob targets](#glob-targets)
@@ -74,8 +75,8 @@ treated as requiring `v1.0.0` and produce a warning.
 > Earlier releases parse every top-level key as a rule and reject a scalar
 > `version` entry, so they cannot read a file that declares it; those releases
 > use the instrumentation rules bundled with them instead. Published
-> instrumentation rule files — including the rules bundled with `otelc` under
-> `instrumentation/` — declare `version: "v1.2.0"`. A rule file that relies on
+> instrumentation rule files — including the rules published in
+> `opentelemetry-go-compile-contrib` — declare `version: "v1.2.0"`. A rule file that relies on
 > functionality added in a later `otelc` release should declare that release as
 > its minimum version.
 
@@ -105,6 +106,8 @@ Field notes:
     _: "unsafe"      # Blank import: import _ "unsafe"
   ```
 
+  The injected code uses the aliases as written. When the instrumented file already imports a path under another alias, otelc imports the path again under the rule's alias. If the file no longer uses its own import of that path after the rule is applied, otelc renames that import to the rule's alias instead. The build fails when a parameter, result, or local variable at the place where the code is injected has the same name as an alias that the code uses, or when a declaration in the file does. A dot import is the exception: the file must dot-import the path itself.
+
 #### Added-import cycles
 
 otelc resolves a rule-added import with a nested build. That build sees each package's original imports only, so Go cannot detect a cycle that the added imports form: when the rule for `p` adds an import of `q` and the rule for `q` adds an import of `p`, each nested build starts another one and the build never ends. otelc stops this and fails the build:
@@ -114,6 +117,14 @@ rules add an import cycle: p adds q; q adds p
 ```
 
 The added imports must not require each other in a cycle. This applies to the `imports` field and to function hook rules alike, whose imports are resolved the same way.
+
+An added import must also not depend on the package it is added to. Each compile only sees its own imports, so the compiles succeed and the link fails with an error such as `inittask ... is not schedulable`. otelc checks this before it compiles and fails the build:
+
+```
+rule "wrap_new" adds import "example.com/app/helper" to "example.com/app/a", but example.com/app/helper imports example.com/app/a
+```
+
+To fix it, exclude the package from the rule's target (see [Target lists](#target-lists)). A `wrap_call` rule is checked only for the packages where it wraps a call, and a `set_fields` rule only for the packages where it changes a literal. An import that the rule's code does not use is not checked. For a `method_call` rule, otelc type-checks a package only when the import that the rule adds to it could close a cycle.
 
 ### Quick demo
 
@@ -298,8 +309,58 @@ Rules:
 
 - The sequence form is canonical and used in all in-repo examples.
 - Each list item is a single-key map whose key names the modifier.
-- Duplicate modifier kinds are allowed; declaration order is preserved.
+- Duplicate modifier kinds are allowed. Items of the same kind are applied in declaration order. See [Application order](#application-order) for what this means for the generated code.
 - `do` must not be missing or empty.
+
+#### Application order
+
+otelc applies the rules that match a file one at a time. `add_file` rules come first. By default, the other rules are applied by modifier kind, in this order: `inject_hooks`, `add_struct_fields`, `inject_code`, `wrap_call`, `set_fields` and `wrap_literal`, `expand_directive`, `assign_value`. Rules of the same kind keep an order that does not change between builds, but that depends on where the rules come from.
+
+`expand_directive`, and `inject_code` without `pattern`, put their code above the code that is already at the start of the function, so the code of the rule applied last runs first. This is also true for two items of one `do` sequence: the code of the second item runs first. `inject_code` with `pattern` puts its code next to the matched statement. With `placement: before`, the code of the rule applied first runs first. With `placement: after`, the code of the rule applied last runs first.
+
+To set the order of this code, use `order` (integer, optional, default `0`) on an `inject_code` or `expand_directive` modifier. Rules with a lower `order` are applied first, so at the start of a function the code of a rule with a higher `order` runs first. Rules with the same `order` keep the default order. `order` changes the order of rules of all kinds. For example, an `inject_code` with a negative `order` is applied before the `inject_hooks` rules, so its code runs after their `before` hooks. The other modifiers do not accept `order`, and `order` is not accepted at the top level of a rule.
+
+In this example, the tracer must start before the span of an annotated `main` starts, and stop after the span ends:
+
+```yaml
+start_tracer:
+  target: main
+  where:
+    func: main
+  do:
+    - inject_code:
+        order: 50
+        raw: |-
+          tracer.Start()
+          defer tracer.Stop()
+  imports:
+    tracer: example.com/tracer
+
+span_directive:
+  target: main
+  where:
+    directive: "otelc:span"
+  do:
+    - expand_directive:
+        template: |-
+          span := tracer.StartSpan("{{ .FuncName }}")
+          defer span.End()
+  imports:
+    tracer: example.com/tracer
+```
+
+Without `order`, `start_tracer` is applied first and the span code runs before `tracer.Start()`. With `order: 50`, the result is:
+
+```go
+//otelc:span
+func main() {
+    tracer.Start()
+    defer tracer.Stop()
+    span := tracer.StartSpan("main")
+    defer span.End()
+    // original body
+}
+```
 
 ### Modifier names → rule types
 
