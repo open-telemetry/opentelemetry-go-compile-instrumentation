@@ -1320,21 +1320,22 @@ func TestInterceptToolVersionWriteError(t *testing.T) {
 }
 
 func TestToolVersionLine(t *testing.T) {
-	marker := "otelc@" + otelcIdentity()
+	const identity = "v1.2.1-0123abc-bin.0123456789abcdef0123456789abcdef"
+	marker := "otelc@" + identity
 
 	t.Run("release toolchain without rules hash", func(t *testing.T) {
-		got := toolVersionLine("compile version go1.26.5", "")
+		got := toolVersionLine("compile version go1.26.5", "", identity)
 		assert.Equal(t, "compile version go1.26.5 "+marker, got)
 	})
 
 	t.Run("release toolchain with rules hash", func(t *testing.T) {
-		got := toolVersionLine("compile version go1.26.5", "abcd1234")
+		got := toolVersionLine("compile version go1.26.5", "abcd1234", identity)
 		assert.Equal(t, "compile version go1.26.5 "+marker+"/abcd1234", got)
 	})
 
 	t.Run("devel toolchain changes the content ID used by Go", func(t *testing.T) {
 		line := "compile version devel go1.27-abc123 buildID=x/y/z"
-		got := toolVersionLine(line, "abcd1234")
+		got := toolVersionLine(line, "abcd1234", identity)
 		assert.Equal(t, "compile version devel go1.27-abc123 buildID=x/y/z+"+marker+"+abcd1234", got)
 		contentID := got[strings.LastIndex(got, "/")+1:]
 		assert.Equal(t, "z+"+marker+"+abcd1234", contentID)
@@ -1342,31 +1343,39 @@ func TestToolVersionLine(t *testing.T) {
 }
 
 func TestOtelcIdentity(t *testing.T) {
-	t.Run("adds the commit hash so builds of one version stay apart", func(t *testing.T) {
-		assert.Equal(t, "v1.2.1-a91e08d", otelcIdentityFor("v1.2.1", "a91e08d"))
-		assert.Equal(t, "v1.2.1-0123abc", otelcIdentityFor("v1.2.1", "0123abc"))
-		assert.Regexp(t, versionMarkerPattern, "otelc@"+otelcIdentityFor("v1.2.1", "0123abc")+"+0123456789abcdef")
-	})
+	path := filepath.Join(t.TempDir(), "otelc")
+	require.NoError(t, os.WriteFile(path, []byte("first"), 0o600))
+	first, err := executableIdentity(path, "v1.2.1", "0123abc")
+	require.NoError(t, err)
+	assert.Regexp(t, "^v1[.]2[.]1-0123abc-bin[.][0-9a-f]{32}$", first)
 
-	t.Run("falls back to the version when the commit is unknown", func(t *testing.T) {
-		for _, commit := range []string{"", "unknown"} {
-			assert.Equal(t, "v1.2.1", otelcIdentityFor("v1.2.1", commit))
-		}
-	})
+	copyPath := filepath.Join(t.TempDir(), "otelc-copy")
+	require.NoError(t, os.WriteFile(copyPath, []byte("first"), 0o600))
+	copied, err := executableIdentity(copyPath, "v1.2.1", "0123abc")
+	require.NoError(t, err)
+	assert.Equal(t, first, copied)
 
-	t.Run("uses the version and commit otelc was built with", func(t *testing.T) {
-		assert.Equal(t, otelcIdentityFor(util.Version, util.CommitHash), otelcIdentity())
-	})
+	require.NoError(t, os.WriteFile(path, []byte("other"), 0o600))
+	changed, err := executableIdentity(path, "v1.2.1", "0123abc")
+	require.NoError(t, err)
+	assert.NotEqual(t, first, changed)
+	unknown, err := executableIdentity(path, "v1.2.1", "unknown")
+	require.NoError(t, err)
+	assert.Regexp(t, "^v1[.]2[.]1-bin[.][0-9a-f]{32}$", unknown)
+	_, err = executableIdentity(filepath.Join(t.TempDir(), "missing"), "v1.2.1", "")
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestMarkedToolVersion(t *testing.T) {
 	const raw = "compile version go1.26.5\n"
+	identity, err := OtelcIdentity()
+	require.NoError(t, err)
 
 	t.Run("no rules hash when matched.json is absent", func(t *testing.T) {
 		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 
-		got := markedToolVersion(raw)
-		assert.Equal(t, "compile version go1.26.5 otelc@"+otelcIdentity(), got)
+		got := markedToolVersion(raw, identity)
+		assert.Equal(t, "compile version go1.26.5 otelc@"+identity, got)
 	})
 
 	t.Run("appends a 16-hex-digit rules hash when matched.json is present", func(t *testing.T) {
@@ -1375,7 +1384,7 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(workDir, util.BuildTempDir), 0o755))
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
-		got := markedToolVersion(raw)
+		got := markedToolVersion(raw, identity)
 		assert.Regexp(t, `^compile version go1\.26\.5 otelc@\S+/[0-9a-f]{16}$`, got)
 	})
 
@@ -1387,11 +1396,11 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags(nil))
-		untagged := markedToolVersion(raw)
+		untagged := markedToolVersion(raw, identity)
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags([]string{"-tags=enterprise"}))
-		tagged := markedToolVersion(raw)
+		tagged := markedToolVersion(raw, identity)
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags([]string{"-tags=beta"}))
-		otherTag := markedToolVersion(raw)
+		otherTag := markedToolVersion(raw, identity)
 
 		assert.NotEqual(t, untagged, tagged)
 		assert.NotEqual(t, tagged, otherTag)
@@ -1400,10 +1409,17 @@ func TestMarkedToolVersion(t *testing.T) {
 	t.Run("embedded GLS change invalidates the rules hash", func(t *testing.T) {
 		content := []byte(`[{"module_path":"main"}]`)
 
-		base := rulesDigest(content, nil, []byte("gls-v1"), nil)
-		diffGLS := rulesDigest(content, nil, []byte("gls-v2"), nil)
+		base := rulesDigest(content, nil, false, []byte("gls-v1"), nil)
+		diffGLS := rulesDigest(content, nil, false, []byte("gls-v2"), nil)
 
 		assert.NotEqual(t, base, diffGLS)
+	})
+
+	t.Run("cgo setting changes the rules hash", func(t *testing.T) {
+		content := []byte("[{}]")
+		assert.NotEqual(t,
+			rulesDigest(content, nil, false, []byte("gls"), nil),
+			rulesDigest(content, nil, true, []byte("gls"), nil))
 	})
 
 	t.Run("injected package hash changes the rules hash", func(t *testing.T) {
@@ -1412,16 +1428,16 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(workDir, util.BuildTempDir), 0o755))
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
-		without := markedToolVersion(raw)
+		without := markedToolVersion(raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), []byte("0011223344556677"), 0o644))
-		first := markedToolVersion(raw)
+		first := markedToolVersion(raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), []byte("8899aabbccddeeff"), 0o644))
-		second := markedToolVersion(raw)
+		second := markedToolVersion(raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), nil, 0o644))
 
 		assert.NotEqual(t, without, first)
 		assert.NotEqual(t, first, second)
-		assert.Equal(t, without, markedToolVersion(raw), "an empty hash file must not change the rules hash")
+		assert.Equal(t, without, markedToolVersion(raw, identity), "an empty hash file must not change the rules hash")
 	})
 }
 
@@ -1451,7 +1467,7 @@ func TestRulesDigestIgnoresInvocationPaths(t *testing.T) {
 			"file":          file,
 		})
 		require.NoError(t, err)
-		return rulesDigest(content, nil, []byte("gls"), []byte("injected"))
+		return rulesDigest(content, nil, false, []byte("gls"), []byte("injected"))
 	}
 	first := digestIn(t.TempDir(), "hook.go")
 	assert.Equal(t, first, digestIn(t.TempDir(), "hook.go"))
@@ -1616,8 +1632,10 @@ func parseToolexecFromGoflags(t *testing.T, goflags string) []string {
 var versionMarkerPattern = regexp.MustCompile(`otelc@[^\s/]+(/[0-9a-f]{16})?`)
 
 func TestToolVersionLineMatchesCachePattern(t *testing.T) {
-	assert.Regexp(t, versionMarkerPattern, toolVersionLine("compile version go1.26.5", ""))
-	assert.Regexp(t, versionMarkerPattern, toolVersionLine("compile version go1.26.5", "0123456789abcdef"))
+	const line = "compile version go1.26.5"
+	const identity = "v1.2.1-0123abc-bin.0123456789abcdef0123456789abcdef"
+	assert.Regexp(t, versionMarkerPattern, toolVersionLine(line, "", identity))
+	assert.Regexp(t, versionMarkerPattern, toolVersionLine(line, "0123456789abcdef", identity))
 }
 
 func TestUpdateImportConfigStopsAddedImportCycle(t *testing.T) {

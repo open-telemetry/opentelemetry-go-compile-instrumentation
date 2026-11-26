@@ -174,12 +174,13 @@ func (sp *setupPhase) storePGOProfile() error {
 
 // storeInjectedHash records a hash of the packages that rules add to the build.
 // go computes the action ID of a compile from the package as written, so a
-// package that only a rule's imports or add_file source bring in never reaches
-// it. markedToolVersion folds this hash into the tool ID, so a change in one of
-// those packages still invalidates the cached compiles. Setup fails when the
-// hash cannot be computed: an incomplete hash would let a warm build reuse a
-// compile made against an older injected package. A rule import that does not
-// load is not part of any compile, so it is left out (see injectedHash).
+// package that only a rule's imports, inject_hooks hook package, or add_file
+// source brings in never reaches it. markedToolVersion folds this hash into the
+// tool ID, so a change in one of those packages still invalidates the cached
+// compiles. Setup fails when the hash cannot be computed: an incomplete hash
+// would let a warm build reuse a compile made against an older injected
+// package. A rule import that does not load is not part of any compile, so it
+// is left out (see injectedHash).
 //
 // The hash reads the files on disk, so it misses two inputs of the compile: a
 // file replaced through -overlay, where only the overlay's backing file
@@ -199,7 +200,8 @@ func (sp *setupPhase) storeInjectedHash(ctx context.Context, matched []*rule.Ins
 }
 
 // injectedHash returns a hash of the imports the matched rules declare, the
-// source files of their add_file rules, and the dependencies of both.
+// hook packages of their inject_hooks rules, the source files of their add_file
+// rules, and the dependencies of all of them.
 func (sp *setupPhase) injectedHash(ctx context.Context, matched []*rule.InstRuleSet) (string, error) {
 	h := sha256.New()
 	var paths []string
@@ -211,6 +213,7 @@ func (sp *setupPhase) injectedHash(ctx context.Context, matched []*rule.InstRule
 		paths = appendRuleImports(paths, set.LitRules)
 		paths = appendRuleImports(paths, set.DirectiveRules)
 		paths = appendRuleImports(paths, set.DeclRules)
+		paths = appendFuncRulePaths(paths, set.AllFuncRules())
 		for _, r := range set.FileRules {
 			paths = slices.AppendSeq(paths, maps.Values(r.Imports))
 			srcImports, err := sp.fileRuleSourceImports(r)
@@ -345,6 +348,15 @@ func appendRuleImports[T interface{ Base() *rule.InstBaseRule }](
 	return paths
 }
 
+func appendFuncRulePaths(paths []string, rules []*rule.InstFuncRule) []string {
+	for _, r := range rules {
+		if r.Path != "" && r.Path != util.InternalPath {
+			paths = append(paths, r.Path)
+		}
+	}
+	return paths
+}
+
 // hashPackages writes pkgs and their dependencies to w in import path order.
 // A package from a versioned module in the module cache is written as its
 // module version, since the module cache never changes under a version. Any
@@ -386,7 +398,11 @@ func hashPackages(w io.Writer, goroot string, pkgs []*packages.Package) error {
 		// The go directive of the module sets the language version, which can
 		// change what the same files compile to (loop variable scope, for one).
 		_, _ = fmt.Fprintf(w, "%s go=%s\n", pkg.PkgPath, goVersion)
-		for _, file := range slices.Sorted(slices.Values(packageFiles(pkg))) {
+		// Include IgnoredFiles as well: hook lookup reads every .go file in a
+		// hook package regardless of build constraints.
+		files := slices.Concat(packageFiles(pkg), pkg.IgnoredFiles)
+		slices.Sort(files)
+		for _, file := range slices.Compact(files) {
 			if err := hashFileAs(w, file); err != nil {
 				return err
 			}
