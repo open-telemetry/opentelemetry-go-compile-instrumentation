@@ -1342,6 +1342,16 @@ func TestToolVersionLine(t *testing.T) {
 	})
 }
 
+func TestToolexecRejectsUnknownExecutable(t *testing.T) {
+	originalExe := executablePath
+	t.Cleanup(func() { executablePath = originalExe })
+	executablePath = func() (string, error) { return "", os.ErrNotExist }
+
+	err := Toolexec(t.Context(), []string{goCompileToolPath(t), "-V=full"}, false)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorContains(t, err, "finding the otelc executable")
+}
+
 func TestOtelcIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "otelc")
 	require.NoError(t, os.WriteFile(path, []byte("first"), 0o600))
@@ -1364,11 +1374,13 @@ func TestOtelcIdentity(t *testing.T) {
 	assert.Regexp(t, "^v1[.]2[.]1-bin[.][0-9a-f]{32}$", unknown)
 	_, err = executableIdentity(filepath.Join(t.TempDir(), "missing"), "v1.2.1", "")
 	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = executableIdentity(t.TempDir(), "v1.2.1", "")
+	require.ErrorContains(t, err, "hashing the otelc executable")
 }
 
 func TestMarkedToolVersion(t *testing.T) {
 	const raw = "compile version go1.26.5\n"
-	identity, err := OtelcIdentity()
+	identity, err := OtelcIdentity(executablePath)
 	require.NoError(t, err)
 
 	t.Run("no rules hash when matched.json is absent", func(t *testing.T) {

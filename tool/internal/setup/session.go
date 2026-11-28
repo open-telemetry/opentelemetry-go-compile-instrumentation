@@ -61,7 +61,7 @@ func writeResolutionScope(ctx context.Context, buildDir string, moduleDirs []str
 		sum := sha256.Sum256(content)
 		_, _ = h.Write([]byte(path + "=" + hex.EncodeToString(sum[:]) + "\x00"))
 	}
-	identity, identityErr := instrument.OtelcIdentity()
+	identity, identityErr := instrument.OtelcIdentity(executablePath)
 	if identityErr != nil {
 		return identityErr
 	}

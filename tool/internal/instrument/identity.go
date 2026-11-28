@@ -16,8 +16,8 @@ import (
 // OtelcIdentity identifies this executable in the Go build cache and the
 // export memo. Hash the file so local changes, replacements and custom build
 // IDs cannot cause different executables to share an identity.
-func OtelcIdentity() (string, error) {
-	path, err := os.Executable()
+func OtelcIdentity(resolveExecutable func() (string, error)) (string, error) {
+	path, err := resolveExecutable()
 	if err != nil {
 		return "", ex.Wrapf(err, "finding the otelc executable")
 	}

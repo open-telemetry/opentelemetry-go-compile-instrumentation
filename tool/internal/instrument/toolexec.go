@@ -1421,7 +1421,7 @@ func interceptToolVersion(ctx context.Context, args []string) error {
 		return ex.Wrapf(err, "running %v", args)
 	}
 
-	identity, err := OtelcIdentity()
+	identity, err := OtelcIdentity(executablePath)
 	if err != nil {
 		return err
 	}

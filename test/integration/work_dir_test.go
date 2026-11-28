@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -198,16 +199,18 @@ func TestFreshCheckoutReusesDefaultCache(t *testing.T) {
 
 	// Point the user cache directory, where the go command keeps its default
 	// GOCACHE, at a temporary directory on every platform, and keep the module
-	// cache where it is.
+	// cache where it is. Select the fixture's own rules to avoid auto-pinning a
+	// published otelc module.
 	userCache := t.TempDir()
 	env := append(preparedBuildBaseEnvironment(),
 		"GOWORK=off",
+		"OTELC_RULES="+filepath.Join(moduleDir, "hooks", "otelc.yaml"),
 		"OTELC_STATS=1",
 		"XDG_CACHE_HOME="+userCache,
 		"HOME="+userCache,
 		"LocalAppData="+userCache,
-		"GOPATH="+goOutput(t, moduleDir, "env", "GOPATH"),
-		"GOMODCACHE="+goOutput(t, moduleDir, "env", "GOMODCACHE"),
+		"GOPATH="+strings.TrimRight(goOutput(t, moduleDir, "env", "GOPATH"), "\r\n"),
+		"GOMODCACHE="+strings.TrimRight(goOutput(t, moduleDir, "env", "GOMODCACHE"), "\r\n"),
 	)
 	ext := ""
 	if runtime.GOOS == "windows" {
