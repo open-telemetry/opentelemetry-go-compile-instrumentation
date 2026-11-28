@@ -309,41 +309,77 @@ func TestReleaseJobConcurrency(t *testing.T) {
 }
 
 func TestReleaseCreationOnRerun(t *testing.T) {
+	bash, bashErr := exec.LookPath("bash")
+	if bashErr != nil {
+		t.Skip("Bash is required to run the GitHub Actions release step")
+	}
 	step := findStep(t, "release.yml", "release", "Create GitHub release")
 	run, ok := runOf(step)
 	if !ok {
 		t.Fatal("Create GitHub release is not a run step")
 	}
 	const ghStub = `
+VERSION=v1.2.3-rc.1
+PKG_VERSION=v0.1.0
+IS_PRERELEASE=true
+
 gh() {
   case "$1 $2" in
     'release view')
       [[ "$3" == "$VERSION" ]] || return 2
-      if [[ -n "$LOOKUP_ERROR" ]]; then
-        echo "$LOOKUP_ERROR" >&2
-        return 1
-      fi
+      case "$RELEASE_CASE" in
+        'published') echo 'published' ;;
+        'complete draft') printf 'draft\notelc-linux-amd64\nchecksums.txt\n' ;;
+        'partial draft') printf 'draft\notelc-linux-amd64\n' ;;
+        'missing') echo 'release not found' >&2; return 1 ;;
+        'lookup failure') echo 'HTTP 500' >&2; return 1 ;;
+        *) return 2 ;;
+      esac
       ;;
-    'release create') printf 'creating %s\n' "$3" ;;
+    'release create')
+      shift 2
+      printf '%s\n' "$*"
+      ;;
     *) return 2 ;;
   esac
 }
 `
+	const skipOutput = "Release v1.2.3-rc.1 already exists. Skipping creation.\n"
+	const createOutput = "v1.2.3-rc.1 dist/otelc-linux-amd64 dist/checksums.txt --draft " +
+		"--title v1.2.3-rc.1/v0.1.0 --notes-file .github/release-notes.md --prerelease\n"
+	dir := t.TempDir()
+	dist := filepath.Join(dir, "dist")
+	if err := os.Mkdir(dist, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, asset := range []string{"otelc-linux-amd64", "checksums.txt"} {
+		if err := os.WriteFile(filepath.Join(dist, asset), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	for _, tc := range []struct {
-		name, lookupError, wantOutput string
-		wantFailure                   bool
+		name, wantOutput string
+		wantFailure      bool
 	}{
-		{name: "existing", wantOutput: "Release v1.2.3 already exists. Skipping creation.\n"},
-		{name: "missing", lookupError: "release not found", wantOutput: "creating v1.2.3\n"},
-		{name: "lookup failure", lookupError: "HTTP 500", wantOutput: "HTTP 500\n", wantFailure: true},
+		{name: "published", wantOutput: skipOutput},
+		{name: "complete draft", wantOutput: skipOutput},
+		{
+			name:        "partial draft",
+			wantOutput:  "Draft release v1.2.3-rc.1 is missing checksums.txt. Complete the draft before retrying.\n",
+			wantFailure: true,
+		},
+		{name: "missing", wantOutput: createOutput},
+		{name: "lookup failure", wantOutput: "HTTP 500\n", wantFailure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), "bash", "-e", "-s")
-			cmd.Env = append(os.Environ(), "VERSION=v1.2.3", "PKG_VERSION=", "IS_PRERELEASE=false", "LOOKUP_ERROR="+tc.lookupError)
-			cmd.Stdin = strings.NewReader(ghStub + run.Run.Value)
+			cmd := exec.CommandContext(t.Context(), bash, "--noprofile", "--norc", "-eo", "pipefail", "-s")
+			cmd.Dir = dir
+			cmd.Stdin = strings.NewReader("RELEASE_CASE='" + tc.name + "'\n" + ghStub + run.Run.Value)
 			output, err := cmd.CombinedOutput()
 			if (err != nil) != tc.wantFailure || string(output) != tc.wantOutput {
-				t.Fatalf("release step output %q, error %v; want %q, failure %t", output, err, tc.wantOutput, tc.wantFailure)
+				t.Fatalf("release step output %q, error %v; want %q, failure %t",
+					output, err, tc.wantOutput, tc.wantFailure)
 			}
 		})
 	}
