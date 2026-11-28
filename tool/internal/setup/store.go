@@ -400,12 +400,14 @@ func hashPackages(w io.Writer, goroot string, pkgs []*packages.Package) error {
 		// The go directive of the module sets the language version, which can
 		// change what the same files compile to (loop variable scope, for one).
 		_, _ = fmt.Fprintf(w, "%s go=%s\n", pkg.PkgPath, goVersion)
-		// Hook lookup reads Go files excluded by build constraints too.
-		files := slices.Concat(packageFiles(pkg), pkg.IgnoredFiles)
-		slices.Sort(files)
-		for _, file := range slices.Compact(files) {
-			if err := hashFileAs(w, file); err != nil {
-				return err
+		// Hook lookup also reads excluded Go files. Keep the file groups
+		// separate so switching the files that Go compiles changes the hash.
+		for group, files := range [][]string{packageFiles(pkg), pkg.IgnoredFiles} {
+			_, _ = fmt.Fprintf(w, "file group %d\n", group)
+			for _, file := range slices.Sorted(slices.Values(files)) {
+				if err := hashFileAs(w, file); err != nil {
+					return err
+				}
 			}
 		}
 	}
