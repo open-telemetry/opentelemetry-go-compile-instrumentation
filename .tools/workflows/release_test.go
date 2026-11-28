@@ -5,6 +5,7 @@ package workflows_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -287,6 +288,64 @@ func TestReleaseCreatesDraftRelease(t *testing.T) {
 	}
 	if !strings.Contains(run.Run.Value, "--draft") {
 		t.Error("Create GitHub release must create a draft release")
+	}
+}
+
+func TestReleaseJobConcurrency(t *testing.T) {
+	workflow := loadWorkflow(t, "release.yml")
+	if workflow.Concurrency != nil {
+		t.Fatal("unrelated closed pull requests must not enter the release group")
+	}
+	job := workflow.Jobs["release"]
+	if job == nil || job.Concurrency == nil || job.Concurrency.Group == nil {
+		t.Fatal("release job must have a concurrency group")
+	}
+	if job.Concurrency.Group.Value != "otelc-release" {
+		t.Error("release jobs must share a fixed concurrency group")
+	}
+	if cancel := job.Concurrency.CancelInProgress; cancel == nil || cancel.Value {
+		t.Error("release jobs must not cancel a release already running")
+	}
+}
+
+func TestReleaseCreationOnRerun(t *testing.T) {
+	step := findStep(t, "release.yml", "release", "Create GitHub release")
+	run, ok := runOf(step)
+	if !ok {
+		t.Fatal("Create GitHub release is not a run step")
+	}
+	const ghStub = `
+gh() {
+  case "$1 $2" in
+    'release view')
+      [[ "$3" == "$VERSION" ]] || return 2
+      if [[ -n "$LOOKUP_ERROR" ]]; then
+        echo "$LOOKUP_ERROR" >&2
+        return 1
+      fi
+      ;;
+    'release create') printf 'creating %s\n' "$3" ;;
+    *) return 2 ;;
+  esac
+}
+`
+	for _, tc := range []struct {
+		name, lookupError, wantOutput string
+		wantFailure                   bool
+	}{
+		{name: "existing", wantOutput: "Release v1.2.3 already exists. Skipping creation.\n"},
+		{name: "missing", lookupError: "release not found", wantOutput: "creating v1.2.3\n"},
+		{name: "lookup failure", lookupError: "HTTP 500", wantOutput: "HTTP 500\n", wantFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "bash", "-e", "-s")
+			cmd.Env = append(os.Environ(), "VERSION=v1.2.3", "PKG_VERSION=", "IS_PRERELEASE=false", "LOOKUP_ERROR="+tc.lookupError)
+			cmd.Stdin = strings.NewReader(ghStub + run.Run.Value)
+			output, err := cmd.CombinedOutput()
+			if (err != nil) != tc.wantFailure || string(output) != tc.wantOutput {
+				t.Fatalf("release step output %q, error %v; want %q, failure %t", output, err, tc.wantOutput, tc.wantFailure)
+			}
+		})
 	}
 }
 

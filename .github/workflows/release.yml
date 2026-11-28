@@ -13,6 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     if: >
       github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'release/v')
+    concurrency:
+      group: otelc-release
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -165,6 +168,14 @@ jobs:
           PKG_VERSION: ${{ steps.pkg_version.outputs.pkg_version }}
           IS_PRERELEASE: ${{ steps.prerelease.outputs.prerelease }}
         run: |
+          if RELEASE_LOOKUP=$(gh release view "${VERSION}" --json tagName 2>&1); then
+            echo "Release ${VERSION} already exists. Skipping creation."
+            exit 0
+          elif [[ "${RELEASE_LOOKUP}" != "release not found" ]]; then
+            printf '%s\n' "${RELEASE_LOOKUP}" >&2
+            exit 1
+          fi
+
           RELEASE_FLAGS=()
           if [ "${IS_PRERELEASE}" = "true" ]; then
             RELEASE_FLAGS+=(--prerelease)
