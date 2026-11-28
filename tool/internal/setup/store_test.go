@@ -411,7 +411,7 @@ func TestSetupPhaseInjectedHashFuncRulePath(t *testing.T) {
 	assert.NotEqual(t, second, third, "editing a dependency of a func_rule hook package must change the injected hash")
 
 	writeFile("hooks/ignored.go", "//go:build otelc_hash_probe\n\npackage hooks\n\nfunc IgnoredBefore(_ any) {}\n")
-	assert.NotEqual(t, third, hash(), "editing a build-constrained file in a hook package must change the injected hash")
+	assert.NotEqual(t, third, hash(), "editing an excluded hook file must change the hash")
 
 	untagged := hash()
 	sp.buildFlags = []string{"-tags=otelc_hash_probe"}
