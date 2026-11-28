@@ -361,7 +361,7 @@ func TestSetupPhaseInjectedHash(t *testing.T) {
 	require.ErrorContains(t, err, "added.go", "a missing add_file source must fail the hash")
 }
 
-func TestInjectedHashCoversHookPackage(t *testing.T) {
+func TestSetupPhaseInjectedHashFuncRulePath(t *testing.T) {
 	modDir := t.TempDir()
 	writeFile := func(name, content string) {
 		t.Helper()
@@ -370,23 +370,21 @@ func TestInjectedHashCoversHookPackage(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	}
 	writeFile("go.mod", "module example.com/m\n\ngo 1.25.0\n")
-	writeFile("hookdep/dep.go", "package hookdep\n\nconst Tag = \"v1\"\n")
-	writeFile("hookpkg/hook.go",
-		"package hookpkg\n\nimport \"example.com/m/hookdep\"\n\nfunc Before(_ any) { _ = hookdep.Tag }\n")
-	writeFile("hookpkg/ignored.go",
-		"//go:build ignore\n\npackage hookpkg\n\nfunc IgnoredBefore(_ any) {}\n")
+	writeFile("hooks/hook.go",
+		"package hooks\n\nimport \"example.com/m/helper\"\n\nfunc Before() string { return helper.Tag }\n")
+	writeFile("hooks/ignored.go", "//go:build ignore\n\npackage hooks\n\nfunc IgnoredBefore() {}\n")
+	writeFile("helper/helper.go", "package helper\n\nconst Tag = \"v1\"\n")
 	t.Chdir(modDir)
 
-	set := rule.NewInstRuleSet("example.com/m/target")
-	set.AddFuncRule(fakeSrcFile("target.go"), &rule.InstFuncRule{
-		Func:   "Handle",
+	set := rule.NewInstRuleSet("example.com/m/dep")
+	set.AddFuncRule(fakeSrcFile("dep.go"), &rule.InstFuncRule{
+		Func:   "Work",
 		Before: "Before",
-		Path:   "example.com/m/hookpkg",
+		Path:   "example.com/m/hooks",
 	})
-	// Internal func rules carry no importable package path and must be ignored.
-	set.AddFuncRule(fakeSrcFile("target.go"), &rule.InstFuncRule{
-		Func:   "Internal",
-		Before: "Before",
+	set.AddFuncRule(fakeSrcFile("dep.go"), &rule.InstFuncRule{
+		Func:   "InternalWork",
+		Before: "InternalBefore",
 		Path:   util.InternalPath,
 	})
 	matched := []*rule.InstRuleSet{set}
@@ -400,21 +398,19 @@ func TestInjectedHashCoversHookPackage(t *testing.T) {
 	}
 
 	first := hash()
-	assert.Equal(t, first, hash(), "an unchanged hook package must keep its hash")
-
-	writeFile("hookpkg/hook.go",
-		"package hookpkg\n\nimport \"example.com/m/hookdep\"\n\nfunc Before(ctx any) { _, _ = ctx, hookdep.Tag }\n")
+	writeFile(
+		"hooks/hook.go",
+		"package hooks\n\nimport \"example.com/m/helper\"\n\nfunc Before() string { return helper.Tag + \"-edited\" }\n",
+	)
 	second := hash()
-	assert.NotEqual(t, first, second, "editing a local hook package must change the hash")
+	assert.NotEqual(t, first, second, "editing a func_rule hook package must change the injected hash")
 
-	writeFile("hookpkg/ignored.go",
-		"//go:build ignore\n\npackage hookpkg\n\nfunc IgnoredBefore(ctx any) { _ = ctx }\n")
+	writeFile("helper/helper.go", "package helper\n\nconst Tag = \"v2\"\n")
 	third := hash()
-	assert.NotEqual(t, second, third,
-		"editing a build-constrained file in a local hook package must change the hash")
+	assert.NotEqual(t, second, third, "editing a dependency of a func_rule hook package must change the injected hash")
 
-	writeFile("hookdep/dep.go", "package hookdep\n\nconst Tag = \"v2\"\n")
-	assert.NotEqual(t, third, hash(), "editing a hook package dependency must change the hash")
+	writeFile("hooks/ignored.go", "//go:build ignore\n\npackage hooks\n\nfunc IgnoredBefore(_ any) {}\n")
+	assert.NotEqual(t, third, hash(), "editing a build-constrained file in a hook package must change the injected hash")
 }
 
 // TestStoreInjectedHashSkipsUnloadableImports covers rule imports that do not

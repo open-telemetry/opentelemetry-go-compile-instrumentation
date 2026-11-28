@@ -56,6 +56,9 @@ type setupPhase struct {
 	ruleModuleRoots map[rule.InstRule]string
 	// graph caches the package graph loads setup shares between phases.
 	graph packageGraph
+	// imports holds the imports of every package setup loaded. A nil graph
+	// knows no package.
+	imports *importGraph
 }
 
 func (sp *setupPhase) getBuildContext() *gobuild.Context {
@@ -622,6 +625,8 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	sp.buildPackages = buildPkgs
 	sp.resolvedNames = pkgload.CollectPackageNames(allPkgs)
 	sp.testPackages = testPackages(buildPkgs, allPkgs)
+	sp.imports = &importGraph{}
+	sp.imports.add(allPkgs)
 
 	// Find the module directories for the build packages
 	moduleDirs, findModErr := pkgload.FindModuleDirs(ctx, buildPkgs)
@@ -662,8 +667,9 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	// Write the matched ruleset to matched.json for further instrument phase
-	if err = sp.store(matched); err != nil {
+	// Write the matched ruleset to matched.json for further instrument phase,
+	// with one rule set for each package compile.
+	if err = sp.store(mergeRuleSets(matched, deps)); err != nil {
 		return err
 	}
 	if err = sp.storeInjectedHash(ctx, matched); err != nil {
@@ -1106,6 +1112,17 @@ func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 }
 
 func runGoBuild(ctx context.Context, cmd *cli.Command, snapshot *setupSnapshot) (func(context.Context) error, error) {
+	var cleanErr error
+	compile, buildErr := runGoBuildLocked(ctx, cmd, snapshot, &cleanErr)
+	return compile, ex.Join(buildErr, cleanErr)
+}
+
+func runGoBuildLocked(
+	ctx context.Context,
+	cmd *cli.Command,
+	snapshot *setupSnapshot,
+	cleanErr *error,
+) (func(context.Context) error, error) {
 	if err := restoreInterruptedBuild(ctx); err != nil {
 		return nil, err
 	}
@@ -1130,8 +1147,8 @@ func runGoBuild(ctx context.Context, cmd *cli.Command, snapshot *setupSnapshot) 
 		// Restore backed-up go.mod/go.sum but keep .otelc-build/ for debugging.
 		// Users can run `otelc cleanup` to remove it explicitly. Deferred
 		// inside the locked body so the restore always runs under the lock.
-		if cleanErr := Cleanup(ctx, false); cleanErr != nil {
-			logger.DebugContext(ctx, "cleanup failed", "error", cleanErr)
+		if err := Cleanup(ctx, false); err != nil {
+			*cleanErr = err
 		}
 	}()
 
