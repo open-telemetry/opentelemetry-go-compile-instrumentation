@@ -2160,3 +2160,81 @@ func TestUpdateToolFile_TidyError(t *testing.T) {
 
 	require.Error(t, updateToolFile(t.Context(), toolFile, nil, PinOptions{Vendor: true}))
 }
+
+func TestPin_RefreshesStaleVendorAfterGoModBump(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+
+	root := t.TempDir()
+	depV1 := filepath.Join(root, "dep-v1")
+	depV2 := filepath.Join(root, "dep-v2")
+	otelcDir := filepath.Join(root, "otelc")
+	appDir := filepath.Join(root, "app")
+	for _, d := range []string{depV1, depV2, filepath.Join(otelcDir, "tool", "cmd", "otelc"), appDir} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+	}
+
+	for _, d := range []string{depV1, depV2} {
+		require.NoError(
+			t,
+			os.WriteFile(filepath.Join(d, "go.mod"), []byte("module example.com/dep\n\ngo 1.25.0\n"), 0o644),
+		)
+		require.NoError(t, os.WriteFile(filepath.Join(d, "dep.go"), []byte("package dep\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(d, "otelc.yml"), []byte("version: \"v1.0.0\"\n"), 0o644))
+	}
+	require.NoError(
+		t,
+		os.WriteFile(
+			filepath.Join(otelcDir, "go.mod"),
+			[]byte("module go.opentelemetry.io/otelc\n\ngo 1.25.0\n"),
+			0o644,
+		),
+	)
+	require.NoError(
+		t,
+		os.WriteFile(
+			filepath.Join(otelcDir, "tool", "cmd", "otelc", "main.go"),
+			[]byte("package main\n\nfunc main() {}\n"),
+			0o644,
+		),
+	)
+
+	writeGoMod := func(ver, replaceDir string) {
+		t.Helper()
+		content := "module example.com/app\n\ngo 1.25.0\n\ntool go.opentelemetry.io/otelc/tool/cmd/otelc\n\n" +
+			"require (\n\texample.com/dep " + ver + "\n\tgo.opentelemetry.io/otelc v0.0.0\n)\n\n" +
+			"replace (\n\texample.com/dep " + ver + " => " + replaceDir + "\n\tgo.opentelemetry.io/otelc => ../otelc\n)\n"
+		require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(content), 0o644))
+	}
+
+	writeGoMod("v1.0.0", "../dep-v1")
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(appDir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644),
+	)
+	require.NoError(
+		t,
+		os.WriteFile(
+			filepath.Join(appDir, toolFileCanonical),
+			[]byte("//go:build tools\n\npackage tools\n\nimport _ \"example.com/dep\"\n"),
+			0o644,
+		),
+	)
+
+	vendorCmd := exec.CommandContext(t.Context(), "go", "mod", "vendor")
+	vendorCmd.Dir = appDir
+	out, err := vendorCmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	// Bump require version in go.mod without re-vendoring (vendor/modules.txt is now stale).
+	writeGoMod("v1.1.0", "../dep-v2")
+
+	t.Setenv(util.EnvOtelcWorkDir, appDir)
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	_, err = Pin(t.Context(), PinOptions{Args: []string{"-C", appDir, "."}, Vendor: true})
+	require.NoError(t, err)
+
+	modulesTxt, err := os.ReadFile(filepath.Join(appDir, "vendor", "modules.txt"))
+	require.NoError(t, err)
+	assert.Contains(t, string(modulesTxt), "v1.1.0")
+}

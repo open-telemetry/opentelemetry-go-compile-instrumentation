@@ -654,12 +654,13 @@ func resolvePinModuleDirs(ctx context.Context, opts *PinOptions) (context.Contex
 	if subcommand == "" {
 		subcommand = subcmdBuild
 	}
-	// Force -mod=mod when a tool file is missing or has unvendored imports so
-	// pin can resolve and tidy dependencies before running go mod vendor. When
-	// tool-file imports are already vendored, keep -mod=vendor as-is.
+	// Force -mod=mod for standalone `otelc pin` whenever vendoring is active
+	// so it can load packages and refresh a stale vendor/ tree (e.g. after a
+	// go.mod version bump). For autoPin (Vendor == false), only force -mod=mod
+	// when a tool file is missing or has unvendored imports.
 	vs := getVendorState(ctx, buildDir(subcommand, opts.Args))
 	ctx = contextWithVendorState(ctx, vs)
-	if vs.needsModMod() {
+	if (opts.Vendor && vs.active()) || vs.needsModMod() {
 		args, err := forceModuleMode(ctx, subcommand, opts.Args)
 		if err != nil {
 			return ctx, nil, err
