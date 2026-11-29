@@ -693,40 +693,48 @@ func TestLoadCustomRulesFromOrdinaryVendorDirectory(t *testing.T) {
 func TestLoadCustomRulesFromUnlistedRealVendorDirectories(t *testing.T) {
 	for _, source := range []string{"rules flag", util.EnvOtelcRules} {
 		for _, input := range []string{"vendor rule file", "unlisted data directory", "vendor directory"} {
-			t.Run(source+"/"+input, func(t *testing.T) {
-				fixture := writeUnlistedVendorRuleFixture(t)
-				wantRoots := map[string]string{}
-				var ruleConfig string
-				switch input {
-				case "vendor rule file":
-					ruleConfig = fixture.vendorRuleFile
-					wantRoots["vendor_rule"] = filepath.Dir(ruleFileKey(fixture.vendorRuleFile))
-				case "unlisted data directory":
-					ruleConfig = fixture.dataDir
-					wantRoots["data_rule"] = filepath.Dir(ruleFileKey(fixture.dataRuleFile))
-				case "vendor directory":
-					ruleConfig = fixture.vendorDir
-					wantRoots["vendor_rule"] = filepath.Dir(ruleFileKey(fixture.vendorRuleFile))
-					wantRoots["data_rule"] = filepath.Dir(ruleFileKey(fixture.dataRuleFile))
+			for _, withApplicationConfiguration := range []bool{false, true} {
+				configState := "without application configuration"
+				if withApplicationConfiguration {
+					configState = "with application configuration"
 				}
+				t.Run(source+"/"+input+"/"+configState, func(t *testing.T) {
+					fixture := writeUnlistedVendorRuleFixture(t)
+					wantRoots := map[string]string{}
+					var ruleConfig string
+					switch input {
+					case "vendor rule file":
+						ruleConfig = fixture.vendorRuleFile
+						wantRoots["vendor_rule"] = filepath.Dir(ruleFileKey(fixture.vendorRuleFile))
+					case "unlisted data directory":
+						ruleConfig = fixture.dataDir
+						wantRoots["data_rule"] = filepath.Dir(ruleFileKey(fixture.dataRuleFile))
+					case "vendor directory":
+						ruleConfig = fixture.vendorDir
+						wantRoots["vendor_rule"] = filepath.Dir(ruleFileKey(fixture.vendorRuleFile))
+						wantRoots["data_rule"] = filepath.Dir(ruleFileKey(fixture.dataRuleFile))
+					}
 
-				t.Setenv(util.EnvOtelcRules, "")
-				sp := newTestSetupPhase()
-				sp.instrumentationConfigPath = filepath.Join(t.TempDir(), "application.yaml")
-				if source == util.EnvOtelcRules {
-					t.Setenv(util.EnvOtelcRules, ruleConfig)
-				} else {
-					sp.ruleConfig = ruleConfig
-				}
+					t.Setenv(util.EnvOtelcRules, "")
+					sp := newTestSetupPhase()
+					if withApplicationConfiguration {
+						sp.instrumentationConfigPath = filepath.Join(t.TempDir(), "application.yaml")
+					}
+					if source == util.EnvOtelcRules {
+						t.Setenv(util.EnvOtelcRules, ruleConfig)
+					} else {
+						sp.ruleConfig = ruleConfig
+					}
 
-				rules, err := sp.loadRules(t.Context(), nil)
+					rules, err := sp.loadRules(t.Context(), nil)
 
-				require.NoError(t, err)
-				require.Len(t, rules, len(wantRoots))
-				for _, instRule := range rules {
-					assert.Equal(t, wantRoots[instRule.GetName()], sp.ruleModuleRoots[instRule])
-				}
-			})
+					require.NoError(t, err)
+					require.Len(t, rules, len(wantRoots))
+					for _, instRule := range rules {
+						assert.Equal(t, wantRoots[instRule.GetName()], sp.ruleModuleRoots[instRule])
+					}
+				})
+			}
 		}
 	}
 }
