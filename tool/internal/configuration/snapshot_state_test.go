@@ -70,6 +70,29 @@ func TestVerifyApplicationSnapshotStateFailsClosed(t *testing.T) {
 			snapshot:  snapshot,
 			wantError: "unsupported application configuration snapshot state version",
 		},
+		{
+			name:      "present state without digest",
+			state:     []byte(`{"version":1,"present":true}`),
+			snapshot:  snapshot,
+			wantError: "inconsistent application configuration snapshot state",
+		},
+		{
+			name:      "absent state with digest",
+			state:     []byte(`{"version":1,"present":false,"sha256":"stale"}`),
+			wantError: "inconsistent application configuration snapshot state",
+		},
+		{
+			name:      "unsupported snapshot version",
+			state:     []byte(`{"version":1,"present":true,"sha256":"not-checked"}`),
+			snapshot:  []byte(`{"version":2,"values":{"go.sample.enabled":true}}`),
+			wantError: "unsupported application configuration snapshot version",
+		},
+		{
+			name:      "snapshot with no resolved values",
+			state:     []byte(`{"version":1,"present":true,"sha256":"not-checked"}`),
+			snapshot:  []byte(`{"version":1,"values":{}}`),
+			wantError: "application configuration snapshot contains no resolved values",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, verifyErr := VerifyApplicationSnapshotState(test.state, test.snapshot)

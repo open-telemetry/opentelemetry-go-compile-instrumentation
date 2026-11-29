@@ -1046,16 +1046,93 @@ func TestAppendConfigurationSnapshotLinkerFlag(t *testing.T) {
 	assert.Equal(t, []string{"/go/link", "-buildid", "id", "-X", wantSetting, "main.o"}, got)
 
 	got, err = appendConfigurationSnapshotLinkerFlag([]string{
-		"/go/link", "-X", util.ConfigurationSnapshotLinkerVariable + `={"old":true}`,
+		"/go/link", "-X", "example.com/other.version=keep", "-X",
+		util.ConfigurationSnapshotLinkerVariable + `={"old":true}`, "main.o",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"/go/link", "-X", wantSetting}, got)
+	assert.Equal(t, []string{
+		"/go/link", "-X", "example.com/other.version=keep", "-X", wantSetting, "main.o",
+	}, got)
 
 	got, err = appendConfigurationSnapshotLinkerFlag([]string{
-		"/go/link", "-X=" + util.ConfigurationSnapshotLinkerVariable + `={"old":true}`,
+		"/go/link", "-buildid", "id", "-X=example.com/other.version=keep",
+		"-X=" + util.ConfigurationSnapshotLinkerVariable + `={"old":true}`, "main.o",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"/go/link", "-X=" + wantSetting}, got)
+	assert.Equal(t, []string{
+		"/go/link", "-buildid", "id", "-X=example.com/other.version=keep",
+		"-X=" + wantSetting, "main.o",
+	}, got)
+}
+
+func TestAppendConfigurationSnapshotLinkerFlagArtifactStates(t *testing.T) {
+	snapshot := []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+	state, err := configuration.EncodeApplicationSnapshotState(snapshot)
+	require.NoError(t, err)
+	emptyState, err := configuration.EncodeApplicationSnapshotState(nil)
+	require.NoError(t, err)
+
+	args := []string{"/go/link", "-buildid", "id", "main.o"}
+	tests := []struct {
+		name         string
+		state        []byte
+		payload      []byte
+		stateIsDir   bool
+		payloadIsDir bool
+		wantError    string
+	}{
+		{name: "no artifacts"},
+		{name: "intentionally absent snapshot", state: emptyState},
+		{
+			name:      "required payload is missing",
+			state:     state,
+			wantError: "required application configuration snapshot is missing",
+		},
+		{
+			name:       "state path is not a file",
+			stateIsDir: true,
+			wantError:  "reading application configuration snapshot state",
+		},
+		{
+			name:         "payload path is not a file",
+			state:        state,
+			payloadIsDir: true,
+			wantError:    "reading application configuration snapshot",
+		},
+		{
+			name:      "payload digest does not match state",
+			state:     state,
+			payload:   []byte(`{"version":1,"values":{"go.sample.enabled":false}}`),
+			wantError: "application configuration snapshot digest mismatch",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+			statePath := util.GetApplicationConfigurationStateFile()
+			payloadPath := util.GetApplicationConfigurationFile()
+			if tt.stateIsDir {
+				require.NoError(t, os.Mkdir(statePath, 0o755))
+			} else if tt.state != nil {
+				require.NoError(t, os.WriteFile(statePath, tt.state, 0o600))
+			}
+			if tt.payloadIsDir {
+				require.NoError(t, os.Mkdir(payloadPath, 0o755))
+			} else if tt.payload != nil {
+				require.NoError(t, os.WriteFile(payloadPath, tt.payload, 0o600))
+			}
+
+			got, callErr := appendConfigurationSnapshotLinkerFlag(args)
+
+			if tt.wantError != "" {
+				require.ErrorContains(t, callErr, tt.wantError)
+				return
+			}
+			require.NoError(t, callErr)
+			assert.Equal(t, args, got)
+		})
+	}
 }
 
 func TestAppendConfigurationSnapshotLinkerFlagRejectsCorruptSnapshot(t *testing.T) {

@@ -80,6 +80,58 @@ func TestSetupPhaseStoreRejectsInvalidApplicationSnapshot(t *testing.T) {
 	require.ErrorContains(t, sp.store([]*rule.InstRuleSet{}), "decode application configuration snapshot")
 }
 
+func TestStoreApplicationConfigurationWriteErrors(t *testing.T) {
+	newStore := func(t *testing.T) *setupPhase {
+		t.Helper()
+		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+		return newTestSetupPhase()
+	}
+
+	t.Run("stale snapshot cannot be removed", func(t *testing.T) {
+		sp := newStore(t)
+		stalePath := util.GetApplicationConfigurationFile()
+		require.NoError(t, os.Mkdir(stalePath, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(stalePath, "keep"), nil, 0o600))
+
+		err := sp.storeApplicationConfiguration()
+
+		require.ErrorContains(t, err, "removing stale application configuration snapshot")
+		assert.FileExists(t, filepath.Join(stalePath, "keep"))
+		assert.NoFileExists(t, util.GetApplicationConfigurationStateFile())
+	})
+
+	t.Run("snapshot cannot be written", func(t *testing.T) {
+		sp := newStore(t)
+		sp.validatedApplicationConfig.Snapshot = []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+		snapshotPath := util.GetApplicationConfigurationFile()
+		require.NoError(t, os.Mkdir(snapshotPath, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(snapshotPath, "keep"), nil, 0o600))
+
+		err := sp.storeApplicationConfiguration()
+
+		require.ErrorContains(t, err, "writing application configuration snapshot")
+		assert.FileExists(t, filepath.Join(snapshotPath, "keep"))
+		assert.NoFileExists(t, util.GetApplicationConfigurationStateFile())
+	})
+
+	t.Run("state cannot be written after snapshot", func(t *testing.T) {
+		sp := newStore(t)
+		sp.validatedApplicationConfig.Snapshot = []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+		statePath := util.GetApplicationConfigurationStateFile()
+		require.NoError(t, os.Mkdir(statePath, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(statePath, "keep"), nil, 0o600))
+
+		err := sp.storeApplicationConfiguration()
+
+		require.ErrorContains(t, err, "writing application configuration snapshot state")
+		stored, readErr := os.ReadFile(util.GetApplicationConfigurationFile())
+		require.NoError(t, readErr)
+		assert.Equal(t, sp.validatedApplicationConfig.Snapshot, stored)
+		assert.FileExists(t, filepath.Join(statePath, "keep"))
+	})
+}
+
 func TestSetupPhaseStoreIndexErrorIsNonfatal(t *testing.T) {
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 	require.NoError(t, os.MkdirAll(util.GetBuildTemp("compile_index.json"), 0o755))
