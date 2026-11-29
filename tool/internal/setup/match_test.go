@@ -691,14 +691,17 @@ func TestLoadCustomRulesFromOrdinaryVendorDirectory(t *testing.T) {
 }
 
 func TestLoadCustomRulesFromUnlistedRealVendorDirectories(t *testing.T) {
+	configurations := []struct {
+		name string
+		path string
+	}{
+		{name: "without application configuration"},
+		{name: "with application configuration", path: filepath.Join(t.TempDir(), "application.yaml")},
+	}
 	for _, source := range []string{"rules flag", util.EnvOtelcRules} {
 		for _, input := range []string{"vendor rule file", "unlisted data directory", "vendor directory"} {
-			for _, withApplicationConfiguration := range []bool{false, true} {
-				configState := "without application configuration"
-				if withApplicationConfiguration {
-					configState = "with application configuration"
-				}
-				t.Run(source+"/"+input+"/"+configState, func(t *testing.T) {
+			for _, config := range configurations {
+				t.Run(source+"/"+input+"/"+config.name, func(t *testing.T) {
 					fixture := writeUnlistedVendorRuleFixture(t)
 					wantRoots := map[string]string{}
 					var ruleConfig string
@@ -717,9 +720,7 @@ func TestLoadCustomRulesFromUnlistedRealVendorDirectories(t *testing.T) {
 
 					t.Setenv(util.EnvOtelcRules, "")
 					sp := newTestSetupPhase()
-					if withApplicationConfiguration {
-						sp.instrumentationConfigPath = filepath.Join(t.TempDir(), "application.yaml")
-					}
+					sp.instrumentationConfigPath = config.path
 					if source == util.EnvOtelcRules {
 						t.Setenv(util.EnvOtelcRules, ruleConfig)
 					} else {
