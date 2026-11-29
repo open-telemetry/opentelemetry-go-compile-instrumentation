@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.opentelemetry.io/otelc/test/testutil"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 func TestApplicationConfigurationSnapshotIsEmbeddedAndCacheAware(t *testing.T) {
@@ -50,7 +51,11 @@ func TestApplicationConfigurationSnapshotIsEmbeddedAndCacheAware(t *testing.T) {
 		if withApplicationFile {
 			args = append(args, "--instrumentation-config", "application.yaml")
 		}
-		args = append(args, "go", "build", "-o", "app", ".")
+		output := "app"
+		if util.IsWindows() {
+			output += ".exe"
+		}
+		args = append(args, "go", "build", "-o", output, ".")
 		runOtelcCommand(t, appDir, env, otelcPath, args...)
 		log, readErr := os.ReadFile(debugLog)
 		require.NoError(t, readErr)

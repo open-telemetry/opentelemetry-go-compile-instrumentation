@@ -58,7 +58,9 @@ func TestSetupPhaseStoreApplicationSnapshotAndClearsStaleSnapshot(t *testing.T) 
 	assert.True(t, present)
 	info, err := os.Stat(util.GetApplicationConfigurationFile())
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	if !util.IsWindows() {
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
 
 	sp.validatedApplicationConfig.Snapshot = nil
 	require.NoError(t, sp.store([]*rule.InstRuleSet{}))
