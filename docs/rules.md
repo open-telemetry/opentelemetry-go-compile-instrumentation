@@ -616,7 +616,7 @@ Type names follow the form `[*][pkg.]Name`, for example `error`, `context.Contex
 
 > **Note on scalar filter semantics:** `result`, `last_result`, and `param` perform an exact type-name match. For example, `result: error` matches functions that literally return the `error` type, but not functions that return a concrete type (e.g. `*MyError`) that happens to implement `error`. Use `result_implements`, `last_result_implements`, and `param_implements` to also match such types; see [Matching by interface](#matching-by-interface).
 >
-> **Unsupported type expressions:** Complex type expressions — `chan`, `func`, `map`, slice (`[]T`), and non-empty interface literals — cannot be matched by type-name filters. If a parameter or return value uses one of these forms, the filter will never match it (it is skipped, not a fatal error). `signature_contains` applies to the list of parameter and result types, not to types nested inside composites: `args: [string]` matches a `string` argument, not `[]string` or `chan string`.
+> **Composite types:** A type name can be a slice, array, map, channel, variadic or function type, written as in Go: `[]byte`, `[4]byte`, `map[string]any`, `chan struct{}`, `<-chan error`, `...string`, `*[]byte`, or `func(context.Context) error`. Package-qualified names inside them use the import path, as in `[]*net/http.Request`. A composite name matches only that shape: `[]byte` does not match `[]string`, `[4]byte`, or `...byte`, and the element type alone does not match either, so `args: [string]` matches a `string` argument, not `[]string` or `chan string`. A `func` type is compared by its parameter and result types, without names. `struct{}` matches only the empty struct, and `interface{}` is the same as `any`. A named generic type such as `Seq[T]` and an interface with methods cannot be written, and a filter that is not valid fails the build with an error.
 
 **Example — match only functions with a specific signature:**
 
@@ -1195,6 +1195,10 @@ For example, suppose variable `w` has the static type `io.Writer` and holds a `*
 - The rule `bytes.*Buffer.Write` also does not match the call `w.Write(p)`. The type checker cannot see the concrete type behind an interface value.
 
 To instrument a method, write the rule against the concrete type, and call that method through a variable of the concrete type, not through an interface.
+
+**Packages that get the rule:**
+
+A package can only hold a value of a type when it depends on the package of that type, or is that package. otelc adds a `method_call` rule only to those packages, even when the target is `"**"`. A package reaches the type through any chain of imports, for example a function of another package that returns the type, a type alias, or a struct that embeds the type.
 
 **Examples:**
 
