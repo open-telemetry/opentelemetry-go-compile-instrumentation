@@ -5,6 +5,7 @@ package workflows_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -90,17 +91,16 @@ func findStepOptional(t *testing.T, workflowName, jobID, nameOrID string) *actio
 	return nil
 }
 
-// TestAppTokenFailureSurfacesWarning pins the failure signal on both
-// create-github-app-token steps. Without it, an App misconfiguration silently
-// falls back to github.token and changes the release identity.
+// TestAppTokenFailureSurfacesWarning pins the failure signal on the
+// create-github-app-token step in release-prepare.yml, and ensures release.yml
+// does not use an App token.
 func TestAppTokenFailureSurfacesWarning(t *testing.T) {
-	for name, jobID := range releaseWorkflows {
-		t.Run(name, func(t *testing.T) {
-			step := findStep(t, name, jobID, "Warn on App token failure")
-			if step.If == nil || step.If.Value != "steps.app-token.outcome == 'failure'" {
-				t.Fatalf("%s: warning step must gate on steps.app-token.outcome == 'failure'", name)
-			}
-		})
+	step := findStep(t, "release-prepare.yml", "prepare", "Warn on App token failure")
+	if step.If == nil || step.If.Value != "steps.app-token.outcome == 'failure'" {
+		t.Fatal("release-prepare.yml: warning step must gate on steps.app-token.outcome == 'failure'")
+	}
+	if findStepOptional(t, "release.yml", "release", "app-token") != nil {
+		t.Fatal("release.yml: must use github.token instead of app-token")
 	}
 }
 
@@ -207,22 +207,28 @@ func TestPreviousTagFiltersPreReleases(t *testing.T) {
 	}
 }
 
-// TestReleaseCheckoutDoesNotPersistCredentials pins the checkout step: the App
-// token must not linger in the runner git config for the whole job.
+// TestReleaseCheckoutDoesNotPersistCredentials pins the checkout steps in both
+// release workflows so credentials do not linger in the runner git config.
 func TestReleaseCheckoutDoesNotPersistCredentials(t *testing.T) {
-	step := findStep(t, "release.yml", "release", "Checkout merge commit")
-	uses, ok := usesOf(step)
-	if !ok {
-		t.Fatal("Checkout merge commit is not an action step")
-	}
-	if !strings.HasPrefix(uses.Uses.Value, "actions/checkout@") {
-		t.Fatalf("Checkout uses %q, want actions/checkout", uses.Uses.Value)
-	}
-	if got, ok := input(uses, "persist-credentials"); !ok || got != "false" {
-		t.Fatalf("Checkout persist-credentials input = %q (present=%v), want \"false\"", got, ok)
-	}
-	if got, ok := input(uses, "token"); !ok || got != "${{ steps.app-token.outputs.token || github.token }}" {
-		t.Fatalf("Checkout token input = %q (present=%v), want the App token with github.token fallback", got, ok)
+	for _, tc := range []struct {
+		workflow, job, step string
+	}{
+		{"release.yml", "release", "Checkout merge commit"},
+		{"release-prepare.yml", "prepare", "Checkout target branch"},
+	} {
+		t.Run(tc.workflow, func(t *testing.T) {
+			step := findStep(t, tc.workflow, tc.job, tc.step)
+			uses, ok := usesOf(step)
+			if !ok {
+				t.Fatalf("%s is not an action step", tc.step)
+			}
+			if !strings.HasPrefix(uses.Uses.Value, "actions/checkout@") {
+				t.Fatalf("Checkout uses %q, want actions/checkout", uses.Uses.Value)
+			}
+			if got, ok := input(uses, "persist-credentials"); !ok || got != "false" {
+				t.Fatalf("Checkout persist-credentials input = %q (present=%v), want \"false\"", got, ok)
+			}
+		})
 	}
 }
 
@@ -238,8 +244,8 @@ func TestReleaseTagPushUsesExplicitToken(t *testing.T) {
 	if !strings.Contains(run.Run.Value, "x-access-token:") {
 		t.Error("Create and push tags must push with an explicit x-access-token URL")
 	}
-	if !strings.Contains(run.Run.Value, "${APP_TOKEN:-${GITHUB_TOKEN}}") {
-		t.Error("Create and push tags must fall back from APP_TOKEN to GITHUB_TOKEN for the push")
+	if !strings.Contains(run.Run.Value, "${GITHUB_TOKEN}") {
+		t.Error("Create and push tags must authenticate with ${GITHUB_TOKEN}")
 	}
 	if !strings.Contains(run.Run.Value, "${GITHUB_SERVER_URL#https://}") {
 		t.Error("Create and push tags must derive the git host from ${GITHUB_SERVER_URL#https://}")
@@ -290,6 +296,143 @@ func TestReleaseCreatesDraftRelease(t *testing.T) {
 	}
 }
 
+func TestReleaseJobConcurrency(t *testing.T) {
+	workflow := loadWorkflow(t, "release.yml")
+	if workflow.Concurrency != nil {
+		t.Fatal("unrelated closed pull requests must not enter the release group")
+	}
+	job := workflow.Jobs["release"]
+	if job == nil || job.Concurrency == nil || job.Concurrency.Group == nil {
+		t.Fatal("release job must have a concurrency group")
+	}
+	if job.Concurrency.Group.Value != "otelc-release" {
+		t.Error("release jobs must share a fixed concurrency group")
+	}
+	if cancel := job.Concurrency.CancelInProgress; cancel == nil || cancel.Value {
+		t.Error("release jobs must not cancel a release already running")
+	}
+}
+
+func TestReleaseCreationOnRerun(t *testing.T) {
+	bash, bashErr := exec.LookPath("bash")
+	if bashErr != nil {
+		t.Skip("Bash is required to run the GitHub Actions release step")
+	}
+	step := findStep(t, "release.yml", "release", "Create GitHub release")
+	run, ok := runOf(step)
+	if !ok {
+		t.Fatal("Create GitHub release is not a run step")
+	}
+	const ghStub = `
+VERSION=v1.2.3-rc.1
+PKG_VERSION=v0.1.0
+IS_PRERELEASE=true
+
+gh() {
+  case "$1 $2" in
+    'release view')
+      [[ "$3" == "$VERSION" ]] || return 2
+      case "$RELEASE_CASE" in
+        'published') echo 'published' ;;
+        'complete draft') printf 'draft\notelc-linux-amd64\nchecksums.txt\n' ;;
+        'partial draft') printf 'draft\notelc-linux-amd64\n' ;;
+        'missing') echo 'release not found' >&2; return 1 ;;
+        'lookup failure') echo 'HTTP 500' >&2; return 1 ;;
+        *) return 2 ;;
+      esac
+      ;;
+    'release create')
+      shift 2
+      printf '%s\n' "$*"
+      ;;
+    *) return 2 ;;
+  esac
+}
+`
+	const skipOutput = "Release v1.2.3-rc.1 already exists. Skipping creation.\n"
+	const createOutput = "v1.2.3-rc.1 dist/otelc-linux-amd64 dist/checksums.txt --draft " +
+		"--title v1.2.3-rc.1/v0.1.0 --notes-file .github/release-notes.md --prerelease\n"
+	dir := t.TempDir()
+	dist := filepath.Join(dir, "dist")
+	if err := os.Mkdir(dist, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, asset := range []string{"otelc-linux-amd64", "checksums.txt"} {
+		if err := os.WriteFile(filepath.Join(dist, asset), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, wantOutput string
+		wantFailure      bool
+	}{
+		{name: "published", wantOutput: skipOutput},
+		{name: "complete draft", wantOutput: skipOutput},
+		{
+			name:        "partial draft",
+			wantOutput:  "Draft release v1.2.3-rc.1 is missing checksums.txt. Complete the draft before retrying.\n",
+			wantFailure: true,
+		},
+		{name: "missing", wantOutput: createOutput},
+		{name: "lookup failure", wantOutput: "HTTP 500\n", wantFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), bash, "--noprofile", "--norc", "-eo", "pipefail", "-s")
+			cmd.Dir = dir
+			cmd.Stdin = strings.NewReader("RELEASE_CASE='" + tc.name + "'\n" + ghStub + run.Run.Value)
+			output, err := cmd.CombinedOutput()
+			if (err != nil) != tc.wantFailure || string(output) != tc.wantOutput {
+				t.Fatalf("release step output %q, error %v; want %q, failure %t",
+					output, err, tc.wantOutput, tc.wantFailure)
+			}
+		})
+	}
+}
+
+// TestReleaseAttestsBinaries pins the build provenance attestation step,
+// top-level permissions, same-repo guard, and job permissions on release.yml.
+func TestReleaseAttestsBinaries(t *testing.T) {
+	workflow := loadWorkflow(t, "release.yml")
+	if workflow.Permissions == nil || len(workflow.Permissions.Scopes) != 0 {
+		t.Fatal("release.yml: must declare empty top-level permissions: {}")
+	}
+	job := workflow.Jobs["release"]
+	if job == nil || job.Permissions == nil {
+		t.Fatal("release.yml: missing release job permissions")
+	}
+	if job.If == nil || !strings.Contains(job.If.Value, "github.event.pull_request.head.repo.full_name == github.repository") {
+		t.Fatal("release.yml: release job must guard against fork PRs with head.repo.full_name == github.repository")
+	}
+	if !strings.Contains(job.If.Value, "!endsWith(github.event.pull_request.head.ref, '.x')") {
+		t.Fatal("release.yml: release job must exclude maintenance .x branches")
+	}
+	for _, perm := range []string{"id-token", "attestations"} {
+		scope := job.Permissions.Scopes[perm]
+		if scope == nil || scope.Value == nil || scope.Value.Value != "write" {
+			t.Errorf("release.yml: release job must grant %s: write", perm)
+		}
+	}
+
+	step := findStep(t, "release.yml", "release", "Attest release binaries")
+	uses, ok := usesOf(step)
+	if !ok {
+		t.Fatal("Attest release binaries is not an action step")
+	}
+	if !strings.HasPrefix(uses.Uses.Value, "actions/attest@") {
+		t.Fatalf("Attest release binaries uses %q, want actions/attest", uses.Uses.Value)
+	}
+	subjectPath, ok := input(uses, "subject-path")
+	if !ok {
+		t.Fatal("Attest release binaries missing subject-path input")
+	}
+	for _, want := range []string{"dist/otelc-*", "dist/checksums.txt"} {
+		if !strings.Contains(subjectPath, want) {
+			t.Errorf("Attest release binaries subject-path = %q, must include %q", subjectPath, want)
+		}
+	}
+}
+
 // TestReleaseWorkflowsExist guards the releaseWorkflows map against renames.
 func TestReleaseWorkflowsExist(t *testing.T) {
 	for name, jobID := range releaseWorkflows {
@@ -297,8 +440,8 @@ func TestReleaseWorkflowsExist(t *testing.T) {
 		if workflow.Jobs[jobID] == nil {
 			t.Fatalf("%s: missing job %s", name, jobID)
 		}
-		if findStepOptional(t, name, jobID, "app-token") == nil {
-			t.Fatalf("%s: missing app-token step", name)
-		}
+	}
+	if findStepOptional(t, "release-prepare.yml", "prepare", "app-token") == nil {
+		t.Fatal("release-prepare.yml: missing app-token step")
 	}
 }
