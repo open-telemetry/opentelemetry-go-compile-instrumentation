@@ -201,7 +201,19 @@ an earlier `otelc` binary release PR.
 | Windows | amd64        | `otelc-windows-amd64.exe`    |
 
 All binaries and a `checksums.txt` file are uploaded to the GitHub release as
-downloadable assets.
+downloadable assets, along with GitHub build provenance attestations generated
+by `actions/attest`.
+
+## Verifying Release Attestations
+
+Maintainers (before publishing a draft) and users can verify that a downloaded
+binary or `checksums.txt` was built by the official release workflow using the
+[GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify otelc-<os>-<arch> \
+  -R open-telemetry/opentelemetry-go-compile-instrumentation
+```
 
 ## Post-Release
 
