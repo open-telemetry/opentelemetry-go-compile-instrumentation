@@ -5,6 +5,7 @@ package workflows_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -287,6 +288,100 @@ func TestReleaseCreatesDraftRelease(t *testing.T) {
 	}
 	if !strings.Contains(run.Run.Value, "--draft") {
 		t.Error("Create GitHub release must create a draft release")
+	}
+}
+
+func TestReleaseJobConcurrency(t *testing.T) {
+	workflow := loadWorkflow(t, "release.yml")
+	if workflow.Concurrency != nil {
+		t.Fatal("unrelated closed pull requests must not enter the release group")
+	}
+	job := workflow.Jobs["release"]
+	if job == nil || job.Concurrency == nil || job.Concurrency.Group == nil {
+		t.Fatal("release job must have a concurrency group")
+	}
+	if job.Concurrency.Group.Value != "otelc-release" {
+		t.Error("release jobs must share a fixed concurrency group")
+	}
+	if cancel := job.Concurrency.CancelInProgress; cancel == nil || cancel.Value {
+		t.Error("release jobs must not cancel a release already running")
+	}
+}
+
+func TestReleaseCreationOnRerun(t *testing.T) {
+	bash, bashErr := exec.LookPath("bash")
+	if bashErr != nil {
+		t.Skip("Bash is required to run the GitHub Actions release step")
+	}
+	step := findStep(t, "release.yml", "release", "Create GitHub release")
+	run, ok := runOf(step)
+	if !ok {
+		t.Fatal("Create GitHub release is not a run step")
+	}
+	const ghStub = `
+VERSION=v1.2.3-rc.1
+PKG_VERSION=v0.1.0
+IS_PRERELEASE=true
+
+gh() {
+  case "$1 $2" in
+    'release view')
+      [[ "$3" == "$VERSION" ]] || return 2
+      case "$RELEASE_CASE" in
+        'published') echo 'published' ;;
+        'complete draft') printf 'draft\notelc-linux-amd64\nchecksums.txt\n' ;;
+        'partial draft') printf 'draft\notelc-linux-amd64\n' ;;
+        'missing') echo 'release not found' >&2; return 1 ;;
+        'lookup failure') echo 'HTTP 500' >&2; return 1 ;;
+        *) return 2 ;;
+      esac
+      ;;
+    'release create')
+      shift 2
+      printf '%s\n' "$*"
+      ;;
+    *) return 2 ;;
+  esac
+}
+`
+	const skipOutput = "Release v1.2.3-rc.1 already exists. Skipping creation.\n"
+	const createOutput = "v1.2.3-rc.1 dist/otelc-linux-amd64 dist/checksums.txt --draft " +
+		"--title v1.2.3-rc.1/v0.1.0 --notes-file .github/release-notes.md --prerelease\n"
+	dir := t.TempDir()
+	dist := filepath.Join(dir, "dist")
+	if err := os.Mkdir(dist, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, asset := range []string{"otelc-linux-amd64", "checksums.txt"} {
+		if err := os.WriteFile(filepath.Join(dist, asset), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, wantOutput string
+		wantFailure      bool
+	}{
+		{name: "published", wantOutput: skipOutput},
+		{name: "complete draft", wantOutput: skipOutput},
+		{
+			name:        "partial draft",
+			wantOutput:  "Draft release v1.2.3-rc.1 is missing checksums.txt. Complete the draft before retrying.\n",
+			wantFailure: true,
+		},
+		{name: "missing", wantOutput: createOutput},
+		{name: "lookup failure", wantOutput: "HTTP 500\n", wantFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), bash, "--noprofile", "--norc", "-eo", "pipefail", "-s")
+			cmd.Dir = dir
+			cmd.Stdin = strings.NewReader("RELEASE_CASE='" + tc.name + "'\n" + ghStub + run.Run.Value)
+			output, err := cmd.CombinedOutput()
+			if (err != nil) != tc.wantFailure || string(output) != tc.wantOutput {
+				t.Fatalf("release step output %q, error %v; want %q, failure %t",
+					output, err, tc.wantOutput, tc.wantFailure)
+			}
+		})
 	}
 }
 

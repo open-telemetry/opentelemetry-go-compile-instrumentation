@@ -13,6 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     if: >
       github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'release/v')
+    concurrency:
+      group: otelc-release
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -165,6 +168,28 @@ jobs:
           PKG_VERSION: ${{ steps.pkg_version.outputs.pkg_version }}
           IS_PRERELEASE: ${{ steps.prerelease.outputs.prerelease }}
         run: |
+          RELEASE_ASSETS=(dist/otelc-* dist/checksums.txt)
+          if RELEASE_LOOKUP=$(gh release view "${VERSION}" --json isDraft,assets \
+            --jq 'if .isDraft then "draft", (.assets[] | select(.state == "uploaded") | .name) else "published" end' 2>&1); then
+            if [[ "${RELEASE_LOOKUP%%$'\n'*}" == "draft" ]]; then
+              for ASSET in "${RELEASE_ASSETS[@]}"; do
+                if ! grep -Fxq -- "${ASSET##*/}" <<<"${RELEASE_LOOKUP}"; then
+                  printf 'Draft release %s is missing %s. Complete the draft before retrying.\n' \
+                    "${VERSION}" "${ASSET##*/}" >&2
+                  exit 1
+                fi
+              done
+            elif [[ "${RELEASE_LOOKUP}" != "published" ]]; then
+              printf 'Unexpected release lookup output for %s:\n%s\n' "${VERSION}" "${RELEASE_LOOKUP}" >&2
+              exit 1
+            fi
+            echo "Release ${VERSION} already exists. Skipping creation."
+            exit 0
+          elif [[ "${RELEASE_LOOKUP}" != "release not found" ]]; then
+            printf '%s\n' "${RELEASE_LOOKUP}" >&2
+            exit 1
+          fi
+
           RELEASE_FLAGS=()
           if [ "${IS_PRERELEASE}" = "true" ]; then
             RELEASE_FLAGS+=(--prerelease)
@@ -173,7 +198,7 @@ jobs:
           if [ -n "${PKG_VERSION}" ]; then
             RELEASE_TITLE="${VERSION}/${PKG_VERSION}"
           fi
-          gh release create "${VERSION}" dist/otelc-* dist/checksums.txt \
+          gh release create "${VERSION}" "${RELEASE_ASSETS[@]}" \
             --draft \
             --title "${RELEASE_TITLE}" \
             --notes-file .github/release-notes.md \
