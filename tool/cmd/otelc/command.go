@@ -34,7 +34,17 @@ var commandGo = cli.Command{
 	ArgsUsage:       "[go toolchain flags]",
 	SkipFlagParsing: true,
 	Before:          addLoggerPhaseAttribute,
-	Action:          setup.GoBuild,
+	Action:          helpOr(setup.GoBuild),
+}
+
+func helpOr(action cli.ActionFunc) cli.ActionFunc {
+	return func(ctx context.Context, cmd *cli.Command) error {
+		switch cmd.Args().First() {
+		case "-h", "-help", "--help":
+			return cli.ShowSubcommandHelp(cmd)
+		}
+		return action(ctx, cmd)
+	}
 }
 
 //nolint:gochecknoglobals // Implementation of a CLI command
@@ -82,7 +92,7 @@ var commandSetup = cli.Command{
 	ArgsUsage:       "[go build flags and packages]",
 	SkipFlagParsing: true,
 	Before:          addLoggerPhaseAttribute,
-	Action:          setup.Setup,
+	Action:          helpOr(setup.Setup),
 }
 
 //nolint:gochecknoglobals // Implementation of a CLI command

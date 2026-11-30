@@ -78,3 +78,19 @@ func TestCommandSetupPassesBuildFlags(t *testing.T) {
 	require.NoError(t, app.Run(context.Background(), []string{"otelc", "setup", "-tags", "foo", "-trimpath", "./..."}))
 	assert.Equal(t, []string{"-tags", "foo", "-trimpath", "./..."}, got)
 }
+
+func TestCommandsSkippingFlagParsingShowHelp(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, command := range []cli.Command{commandSetup, commandGo} {
+		for _, arg := range []string{"-h", "-help", "--help"} {
+			t.Run(command.Name+" "+arg, func(t *testing.T) {
+				var buf bytes.Buffer
+				sub := command
+				sub.Before = nil
+				app := &cli.Command{Name: "otelc", Writer: &buf, Commands: []*cli.Command{&sub}}
+				require.NoError(t, app.Run(t.Context(), []string{"otelc", sub.Name, arg}))
+				assert.Contains(t, buf.String(), "otelc "+sub.Name+" "+sub.ArgsUsage)
+			})
+		}
+	}
+}
