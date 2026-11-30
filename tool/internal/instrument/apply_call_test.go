@@ -3636,4 +3636,60 @@ func run() {
 		require.True(t, modified)
 		assert.Equal(t, 1, countImportSpecs(root))
 	})
+
+	t.Run("append_args variadic_type alias shadow does not block non-ellipsis call", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+func run(traced string) {
+	_, _ = http.Get("url")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "append_plain_shadow",
+				Imports: map[string]string{"traced": "fmt"},
+			},
+			FunctionCall: "net/http.Get",
+			ImportPath:   "net/http",
+			FuncName:     "Get",
+			AppendArgs:   []string{"extra"},
+			VariadicType: "traced.Stringer",
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 1, countImportSpecs(root))
+	})
+
+	t.Run("append_args variadic_type alias shadow blocks ellipsis call", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "fmt"
+
+func run(traced string) {
+	slice := []any{"hello"}
+	fmt.Println(slice...)
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "append_ellipsis_shadow",
+				Imports: map[string]string{"traced": "example.com/traced"},
+			},
+			FunctionCall: "fmt.Println",
+			ImportPath:   "fmt",
+			FuncName:     "Println",
+			AppendArgs:   []string{"extra"},
+			VariadicType: "traced.Stringer",
+		}
+
+		_, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "rule import alias conflict")
+	})
 }
