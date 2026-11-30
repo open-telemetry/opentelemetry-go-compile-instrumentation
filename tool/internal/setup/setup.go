@@ -56,6 +56,9 @@ type setupPhase struct {
 	ruleModuleRoots map[rule.InstRule]string
 	// graph caches the package graph loads setup shares between phases.
 	graph packageGraph
+	// imports holds the imports of every package setup loaded. A nil graph
+	// knows no package.
+	imports *importGraph
 }
 
 func (sp *setupPhase) getBuildContext() *gobuild.Context {
@@ -622,6 +625,8 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	sp.buildPackages = buildPkgs
 	sp.resolvedNames = pkgload.CollectPackageNames(allPkgs)
 	sp.testPackages = testPackages(buildPkgs, allPkgs)
+	sp.imports = &importGraph{}
+	sp.imports.add(allPkgs)
 
 	// Find the module directories for the build packages
 	moduleDirs, findModErr := pkgload.FindModuleDirs(ctx, buildPkgs)
@@ -715,26 +720,6 @@ func (sp *setupPhase) warnIfNoInstrumentationMatched(matched []*rule.InstRuleSet
 		_, _ = fmt.Fprintf(os.Stderr, "Warning: no instrumentation will be applied\n")
 		sp.Warn("no instrumentation rules matched any dependencies")
 	}
-}
-
-// setupGoCache creates a persistent GOCACHE in .otelc-build/gocache if one isn't already set.
-// This prevents cache pollution when modifying core packages via //go:linkname while
-// allowing incremental builds to work properly.
-func setupGoCache(ctx context.Context, env []string) ([]string, error) {
-	if os.Getenv("GOCACHE") != "" {
-		// User has explicitly set GOCACHE, respect it
-		return env, nil
-	}
-
-	logger := util.LoggerFromContext(ctx)
-	cacheDir := util.GetInvocationTemp("gocache")
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		return nil, ex.Wrapf(err, "failed to create persistent GOCACHE")
-	}
-
-	env = append(env, "GOCACHE="+cacheDir)
-	logger.DebugContext(ctx, "using GOCACHE", "path", cacheDir)
-	return env, nil
 }
 
 // extractBuildFlags extracts flags that affect the build context from the arguments.
@@ -1068,12 +1053,9 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 		logger.DebugContext(ctx, "forwarding build flags", "flags", buildFlags)
 	}
 
-	// Use a fresh GOCACHE to prevent cache pollution when modifying core packages
-	env, err = setupGoCache(ctx, env)
-	if err != nil {
-		return ex.Wrapf(err, "configuring go cache")
-	}
-
+	// The build uses the go command's own GOCACHE. The otelc marker in every
+	// tool ID (see instrument.markedToolVersion) keeps instrumented artifacts
+	// apart from plain ones and from other otelc configurations in that cache.
 	if subcommand == subcmdRun {
 		return runProgram(ctx, env, newArgs)
 	}

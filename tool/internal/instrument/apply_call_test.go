@@ -3553,3 +3553,22 @@ func run() {
 		assert.Equal(t, 1, countImportSpecs(root))
 	})
 }
+
+func TestApplyIgnoredCallSites_UnresolvableImportIsReported(t *testing.T) {
+	const missing = "go.opentelemetry.io/otelc/tool/internal/instrument/doesnotexist"
+	root := parseFile(t, `package main
+
+import "`+missing+`"
+
+func Run() {
+	//otelc:ignore
+	println("ignored")
+}
+`)
+
+	changed, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+
+	require.Error(t, err)
+	assert.False(t, changed)
+	assert.Contains(t, err.Error(), missing)
+}
