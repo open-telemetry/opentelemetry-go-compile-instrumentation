@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -665,6 +666,13 @@ func TestRootCommandFlagNamesUnique(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRootHelpTimeoutPlaceholder(t *testing.T) {
+	var buf bytes.Buffer
+	app := &cli.Command{Name: "otelc", Writer: &buf, Flags: rootFlags()}
+	require.NoError(t, app.Run(context.Background(), []string{"otelc", "--help"}))
+	assert.Contains(t, buf.String(), "--timeout duration")
 }
 
 // TestExit runs exit in a child process of the test binary, because exit ends
