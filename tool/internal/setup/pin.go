@@ -6,6 +6,7 @@ package setup
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"go/parser"
@@ -18,6 +19,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/dave/dst"
 	"go.yaml.in/yaml/v3"
@@ -168,6 +171,22 @@ type otelYAMLConfig struct {
 
 const yamlSelectionIndent = 2
 
+const (
+	utf16BOMByteLength         = 2
+	utf16CodeUnitByteLength    = 2
+	utf16LittleEndianBOM       = "\xff\xfe"
+	utf16BigEndianBOM          = "\xfe\xff"
+	yamlCRLFByteLength         = 2
+	yamlNELFirstByte           = 0xc2
+	yamlNELSecondByte          = 0x85
+	yamlNELByteLength          = 2
+	yamlUnicodeBreakFirst      = 0xe2
+	yamlUnicodeBreakMiddle     = 0x80
+	yamlLineSeparatorByte      = 0xa8
+	yamlParagraphSeparatorByte = 0xa9
+	yamlUnicodeBreakByteLength = 3
+)
+
 func isEmptyOtelYAMLDocument(document *yaml.Node) bool {
 	if document == nil || document.Kind != yaml.DocumentNode || len(document.Content) != 1 {
 		return false
@@ -218,7 +237,11 @@ func loadOtelYAMLImports(path string) (map[string]bool, error) {
 }
 
 func writeOtelYAMLImports(path string, imports map[string]bool) error {
-	documents, err := readOtelYAMLDocuments(path)
+	source, err := os.ReadFile(path)
+	if err != nil {
+		return ex.Wrapf(err, "reading %s", path)
+	}
+	documents, err := decodeOtelYAMLDocuments(source, path)
 	if err != nil {
 		return err
 	}
@@ -232,7 +255,19 @@ func writeOtelYAMLImports(path string, imports map[string]bool) error {
 	if !pruneOtelYAMLSequence(sequence, imports) {
 		return nil
 	}
-	return writeOtelYAMLDocuments(path, documents)
+	var trailing []byte
+	if len(documents) > 1 {
+		normalized, normalizeErr := normalizeOtelYAMLSource(source)
+		if normalizeErr != nil {
+			return ex.Wrapf(normalizeErr, "locating trailing YAML documents in %s", path)
+		}
+		offset, offsetErr := yamlSourceLineOffset(normalized, documents[1].Line)
+		if offsetErr != nil {
+			return ex.Wrapf(offsetErr, "locating trailing YAML documents in %s", path)
+		}
+		trailing = normalized[offset:]
+	}
+	return writeOtelYAMLDocuments(path, &documents[0], trailing)
 }
 
 func readOtelYAMLDocuments(path string) ([]yaml.Node, error) {
@@ -240,11 +275,15 @@ func readOtelYAMLDocuments(path string) ([]yaml.Node, error) {
 	if err != nil {
 		return nil, ex.Wrapf(err, "reading %s", path)
 	}
+	return decodeOtelYAMLDocuments(data, path)
+}
+
+func decodeOtelYAMLDocuments(data []byte, path string) ([]yaml.Node, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	documents := make([]yaml.Node, 0, 1)
 	for {
 		var document yaml.Node
-		if err = decoder.Decode(&document); err != nil {
+		if err := decoder.Decode(&document); err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
@@ -256,6 +295,74 @@ func readOtelYAMLDocuments(path string) ([]yaml.Node, error) {
 		documents = append(documents, document)
 	}
 	return documents, nil
+}
+
+func normalizeOtelYAMLSource(data []byte) ([]byte, error) {
+	if len(data) < utf16BOMByteLength {
+		return data, nil
+	}
+	littleEndian := bytes.HasPrefix(data, []byte(utf16LittleEndianBOM))
+	if !littleEndian && !bytes.HasPrefix(data, []byte(utf16BigEndianBOM)) {
+		return data, nil
+	}
+	data = data[utf16BOMByteLength:]
+	if len(data)%utf16CodeUnitByteLength != 0 {
+		return nil, ex.New("invalid UTF-16 YAML source length")
+	}
+	units := make([]uint16, len(data)/utf16CodeUnitByteLength)
+	for i := range units {
+		if littleEndian {
+			units[i] = binary.LittleEndian.Uint16(data[i*utf16CodeUnitByteLength:])
+		} else {
+			units[i] = binary.BigEndian.Uint16(data[i*utf16CodeUnitByteLength:])
+		}
+	}
+	return []byte(string(utf16.Decode(units))), nil
+}
+
+func yamlSourceLineOffset(source []byte, line int) (int, error) {
+	if line < 1 {
+		return 0, ex.Newf("invalid YAML source line %d", line)
+	}
+	currentLine := 1
+	for offset := 0; offset < len(source); {
+		if currentLine == line {
+			return offset, nil
+		}
+		if width := yamlSourceLineBreakWidth(source, offset); width > 0 {
+			offset += width
+			currentLine++
+			continue
+		}
+		_, width := utf8.DecodeRune(source[offset:])
+		offset += width
+	}
+	if currentLine == line {
+		return len(source), nil
+	}
+	return 0, ex.Newf("YAML source has no line %d", line)
+}
+
+func yamlSourceLineBreakWidth(source []byte, offset int) int {
+	switch source[offset] {
+	case '\r':
+		if offset+1 < len(source) && source[offset+1] == '\n' {
+			return yamlCRLFByteLength
+		}
+		return 1
+	case '\n':
+		return 1
+	case yamlNELFirstByte:
+		if offset+yamlNELByteLength <= len(source) && source[offset+1] == yamlNELSecondByte {
+			return yamlNELByteLength
+		}
+	case yamlUnicodeBreakFirst:
+		if offset+yamlUnicodeBreakByteLength <= len(source) && source[offset+1] == yamlUnicodeBreakMiddle &&
+			(source[offset+2] == yamlLineSeparatorByte || source[offset+2] == yamlParagraphSeparatorByte) {
+			return yamlUnicodeBreakByteLength
+		}
+	}
+	return 0
 }
 
 func otelYAMLInstrumentationSequence(documents []yaml.Node, path string) (*yaml.Node, bool, error) {
@@ -300,17 +407,18 @@ func pruneOtelYAMLSequence(sequence *yaml.Node, imports map[string]bool) bool {
 	return true
 }
 
-func writeOtelYAMLDocuments(path string, documents []yaml.Node) error {
+func writeOtelYAMLDocuments(path string, document *yaml.Node, trailing []byte) error {
 	var output bytes.Buffer
 	encoder := yaml.NewEncoder(&output)
 	encoder.SetIndent(yamlSelectionIndent)
-	defer encoder.Close()
-	for i := range documents {
-		if err := encoder.Encode(&documents[i]); err != nil {
-			return ex.Wrapf(err, "encoding %s", path)
-		}
+	if err := encoder.Encode(document); err != nil {
+		_ = encoder.Close()
+		return ex.Wrapf(err, "encoding %s", path)
 	}
 	if err := encoder.Close(); err != nil {
+		return ex.Wrapf(err, "encoding %s", path)
+	}
+	if _, err := output.Write(trailing); err != nil {
 		return ex.Wrapf(err, "encoding %s", path)
 	}
 	info, err := os.Stat(path)
@@ -673,10 +781,28 @@ type modulePinConfig struct {
 }
 
 type yamlPinState struct {
-	config          modulePinConfig
-	imports         map[string]bool
-	originalImports map[string]bool
-	toolFile        string
+	config              modulePinConfig
+	imports             map[string]bool
+	originalImports     map[string]bool
+	toolImports         map[string]bool
+	originalToolImports map[string]bool
+	toolFile            string
+}
+
+func loadToolFileImports(toolFile string) (map[string]bool, error) {
+	f, err := ast.NewAstParser().Parse(toolFile, parser.ImportsOnly)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := collectImports(toolFile, f, make(map[string]bool))
+	if err != nil {
+		return nil, err
+	}
+	imports := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		imports[path] = true
+	}
+	return imports, nil
 }
 
 func loadYAMLStates(configs []modulePinConfig) ([]yamlPinState, error) {
@@ -686,13 +812,36 @@ func loadYAMLStates(configs []modulePinConfig) ([]yamlPinState, error) {
 		if err != nil {
 			return nil, err
 		}
+		toolImports := make(map[string]bool)
+		if config.toolFile != "" {
+			toolImports, err = loadToolFileImports(config.toolFile)
+			if err != nil {
+				return nil, ex.Wrapf(err, "reading imports from %s", config.toolFile)
+			}
+		}
+		toolFile := config.toolFile
+		if toolFile == "" {
+			toolFile = filepath.Join(config.moduleDir, toolFileCanonical)
+		}
 		states = append(states, yamlPinState{
-			config:          config,
-			imports:         imports,
-			originalImports: maps.Clone(imports),
+			config:              config,
+			imports:             imports,
+			originalImports:     maps.Clone(imports),
+			toolImports:         toolImports,
+			originalToolImports: maps.Clone(toolImports),
+			toolFile:            toolFile,
 		})
 	}
 	return states, nil
+}
+
+func mergeYAMLSelectionImports(toolImports, yamlImports map[string]bool) map[string]bool {
+	merged := maps.Clone(toolImports)
+	if merged == nil {
+		merged = make(map[string]bool, len(yamlImports))
+	}
+	maps.Copy(merged, yamlImports)
+	return merged
 }
 
 func yamlStateManager(ctx context.Context, autoPin bool) (*stateManager, error) {
@@ -735,6 +884,7 @@ func pruneYAMLStates(states []yamlPinState, invalid map[string]map[string]bool) 
 	for i := range states {
 		for importPath := range invalid[states[i].toolFile] {
 			delete(states[i].imports, importPath)
+			delete(states[i].toolImports, importPath)
 		}
 	}
 }
@@ -747,10 +897,12 @@ func finalizeAutoPinYAML(
 	syncModule func(context.Context, string) error,
 ) error {
 	for _, state := range states {
-		if maps.Equal(state.imports, state.originalImports) {
+		currentImports := mergeYAMLSelectionImports(state.toolImports, state.imports)
+		originalImports := mergeYAMLSelectionImports(state.originalToolImports, state.originalImports)
+		if maps.Equal(currentImports, originalImports) {
 			continue
 		}
-		if err := ast.WriteFileAtomic(state.toolFile, generateOtelInstrumentationGo(state.imports, opts)); err != nil {
+		if err := ast.WriteFileAtomic(state.toolFile, generateOtelInstrumentationGo(currentImports, opts)); err != nil {
 			return ex.Join(ex.Wrapf(err, "writing %s", state.toolFile), manager.Revert())
 		}
 		if err := syncModule(ctx, state.config.moduleDir); err != nil {
@@ -781,11 +933,10 @@ func finalizeStandaloneYAML(states []yamlPinState, opts PinOptions, manager *sta
 	return manager.Discard()
 }
 
-func materializeYAMLConfigs(ctx context.Context, configs []modulePinConfig, opts PinOptions) ([]string, error) {
-	toolFiles := make([]string, 0, len(configs))
+func materializeYAMLConfigs(ctx context.Context, states []yamlPinState, opts PinOptions) error {
 	entries, err := manifest.Load()
 	if err != nil {
-		return nil, ex.Wrapf(err, "loading instrumentation manifest")
+		return ex.Wrapf(err, "loading instrumentation manifest")
 	}
 	moduleVersions := make(map[string]string, len(entries))
 	for _, entry := range entries {
@@ -793,28 +944,25 @@ func materializeYAMLConfigs(ctx context.Context, configs []modulePinConfig, opts
 			moduleVersions[entry.ModulePath] = entry.Version
 		}
 	}
-	for _, config := range configs {
-		imports, loadErr := loadOtelYAMLImports(config.yamlFile)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		toolFile := filepath.Join(config.moduleDir, toolFileCanonical)
+	for _, state := range states {
+		config := state.config
+		imports := mergeYAMLSelectionImports(state.toolImports, state.imports)
+		toolFile := state.toolFile
 		if writeErr := ast.WriteFileAtomic(toolFile, generateOtelInstrumentationGo(imports, opts)); writeErr != nil {
-			return nil, ex.Wrapf(writeErr, "writing %s", toolFile)
+			return ex.Wrapf(writeErr, "writing %s", toolFile)
 		}
 		if _, ensureErr := ensureOtelcRequire(config.moduleDir, util.Version); ensureErr != nil {
-			return nil, ex.Wrapf(ensureErr, "ensuring otelc require in go.mod in %s", config.moduleDir)
+			return ex.Wrapf(ensureErr, "ensuring otelc require in go.mod in %s", config.moduleDir)
 		}
 		if requireErr := ensureInstrumentationRequires(config.moduleDir, imports, moduleVersions); requireErr != nil {
-			return nil, ex.Wrapf(requireErr, "pinning selected instrumentation modules in %s", config.moduleDir)
+			return ex.Wrapf(requireErr, "pinning selected instrumentation modules in %s", config.moduleDir)
 		}
 		if syncErr := syncDeps(ctx, config.moduleDir); syncErr != nil {
-			return nil, ex.Wrapf(syncErr, "syncing dependencies in %s", config.moduleDir)
+			return ex.Wrapf(syncErr, "syncing dependencies in %s", config.moduleDir)
 		}
 		keepForDebug(ctx, toolFile, "")
-		toolFiles = append(toolFiles, toolFile)
 	}
-	return toolFiles, nil
+	return nil
 }
 
 func collectInvalidInstrumentationImports(
@@ -857,12 +1005,12 @@ func processYAMLConfigs(ctx context.Context, configs []modulePinConfig, opts Pin
 		return rollbackYAMLManager(manager, opts.AutoPin, err)
 	}
 
-	toolFiles, err := materializeYAMLConfigs(ctx, configs, opts)
-	if err != nil {
+	if err = materializeYAMLConfigs(ctx, states, opts); err != nil {
 		return rollbackYAMLManager(manager, opts.AutoPin, err)
 	}
-	for i := range states {
-		states[i].toolFile = toolFiles[i]
+	toolFiles := make([]string, len(states))
+	for i, state := range states {
+		toolFiles[i] = state.toolFile
 	}
 	invalid, err := collectInvalidInstrumentationImports(ctx, toolFiles, opts.Validate)
 	if err != nil {
@@ -883,16 +1031,16 @@ func discoverPinConfigs(moduleDirs []string) ([]modulePinConfig, error) {
 		if err != nil {
 			return nil, err
 		}
-		if toolFile != "" {
-			configs = append(configs, modulePinConfig{moduleDir: moduleDir, toolFile: toolFile})
-			continue
-		}
 		yamlFile, err := findInstrumentationYAMLFile(moduleDir)
 		if err != nil {
 			return nil, err
 		}
-		if yamlFile != "" {
-			configs = append(configs, modulePinConfig{moduleDir: moduleDir, yamlFile: yamlFile})
+		if toolFile != "" || yamlFile != "" {
+			configs = append(configs, modulePinConfig{
+				moduleDir: moduleDir,
+				toolFile:  toolFile,
+				yamlFile:  yamlFile,
+			})
 		}
 	}
 	return configs, nil
@@ -1035,13 +1183,14 @@ func Pin(ctx context.Context, opts PinOptions) (*PinResult, error) {
 	return result, err
 }
 
-func partitionPinConfigs(configs []modulePinConfig) ([]string, []modulePinConfig) {
+func partitionPinConfigs(configs []modulePinConfig, autoPin bool) ([]string, []modulePinConfig) {
 	toolFiles := make([]string, 0, len(configs))
 	yamlConfigs := make([]modulePinConfig, 0, len(configs))
 	for _, config := range configs {
-		if config.toolFile != "" {
+		if config.toolFile != "" && (!autoPin || config.yamlFile == "") {
 			toolFiles = append(toolFiles, config.toolFile)
-		} else if config.yamlFile != "" {
+		}
+		if config.yamlFile != "" {
 			yamlConfigs = append(yamlConfigs, config)
 		}
 	}
@@ -1050,7 +1199,7 @@ func partitionPinConfigs(configs []modulePinConfig) ([]string, []modulePinConfig
 }
 
 func processConfiguredModules(ctx context.Context, configs []modulePinConfig, opts PinOptions) (*PinResult, error) {
-	toolFiles, yamlConfigs := partitionPinConfigs(configs)
+	toolFiles, yamlConfigs := partitionPinConfigs(configs, opts.AutoPin)
 	var result *PinResult
 	if len(toolFiles) > 0 {
 		var err error
@@ -1101,7 +1250,7 @@ func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
 			return nil, processErr
 		}
 		// Explicit module-local selections replace manifest discovery for this
-		// build, matching the existing tool-file precedence.
+		// build. A module with both supported selection files contributes their union.
 		return result, nil
 	}
 

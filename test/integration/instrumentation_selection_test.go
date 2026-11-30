@@ -7,6 +7,7 @@ package test
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,16 +57,23 @@ func TestExplicitInstrumentationSelection(t *testing.T) {
 	assert.Contains(t, output, "base target called")
 }
 
-func TestYAMLInstrumentationSelectionBuildRestoresModule(t *testing.T) {
+func TestYAMLInstrumentationSelectionMergesWithToolFileAndRestoresModule(t *testing.T) {
 	t.Parallel()
 
 	app := copyTestApp(t, "customrules")
 	appsDir := filepath.Dir(app)
 	appName := filepath.Base(app)
 	toolFile := filepath.Join(app, "otel.instrumentation.go")
-	require.NoError(t, os.Remove(toolFile))
+	toolContents := []byte(`//go:build tools
+
+package tools
+
+import _ "go.opentelemetry.io/otelc/test/apps/customrules/base"
+`)
+	require.NoError(t, os.WriteFile(toolFile, toolContents, 0o644))
 
 	yamlPath := filepath.Join(app, "otel.instrumentation.yml")
+	// The YAML adds instrumentation to the existing tool-file selection.
 	yamlContent := []byte("instrumentations:\n  - go.opentelemetry.io/otelc/test/apps/customrules/instrumentation\n")
 	require.NoError(t, os.WriteFile(yamlPath, yamlContent, 0o644))
 	goModPath := filepath.Join(app, "go.mod")
@@ -111,7 +119,9 @@ func TestYAMLInstrumentationSelectionBuildRestoresModule(t *testing.T) {
 	} else {
 		require.ErrorIs(t, afterSumErr, os.ErrNotExist)
 	}
-	assert.NoFileExists(t, toolFile)
+	afterTool, err := os.ReadFile(toolFile)
+	require.NoError(t, err)
+	assert.Equal(t, toolContents, afterTool, "AutoPin must restore the existing Go tool file")
 }
 
 func TestEmptyYAMLInstrumentationSelectionSuppressesManifestDefaults(t *testing.T) {
@@ -139,8 +149,16 @@ func TestEmptyYAMLInstrumentationSelectionSuppressesManifestDefaults(t *testing.
 	require.FileExists(t, matchedPath)
 	matched, err := os.ReadFile(matchedPath)
 	require.NoError(t, err)
-	assert.Equal(t, []byte("null"), bytes.TrimSpace(matched),
-		"an explicit empty selection must suppress manifest-based matching")
+	var matchedSets []struct {
+		ModulePath string `json:"module_path"`
+	}
+	require.NoError(t, json.Unmarshal(matched, &matchedSets))
+	modulePaths := make([]string, 0, len(matchedSets))
+	for _, matchedSet := range matchedSets {
+		modulePaths = append(modulePaths, matchedSet.ModulePath)
+	}
+	assert.Equal(t, []string{"runtime"}, modulePaths,
+		"an empty selection must suppress manifest matches; only otelc's internal runtime rules remain")
 
 	output := testutil.Run(t, appsDir, appName, nil)
 	assert.Contains(t, output, "injecteddeps: done")

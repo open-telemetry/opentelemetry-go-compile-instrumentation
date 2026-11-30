@@ -127,14 +127,16 @@ OTEL_GO_DISABLED_INSTRUMENTATIONS=nethttp ./myapp
 2. **`--rules` flag** — same format as `OTELC_RULES`. Takes effect when `OTELC_RULES` is not
    set.
 3. **Module-local instrumentation selection** — an `otel.instrumentation.go` / `otelc.tool.go`
-   tool file, or `otel.instrumentation.yml` / `otel.instrumentation.yaml` when no tool file exists
-   in that module. See [External Configuration Sources](external-configuration.md).
+   tool file, `otel.instrumentation.yml` / `otel.instrumentation.yaml`, or both in one module. When
+   both are present, their imports are merged and deduplicated. See [External Configuration
+   Sources](external-configuration.md).
 4. **Manifest-based automatic discovery** — used when no module-local tool file or YAML selection
    is present in the build.
 
 `OTELC_RULES` and `--rules` replace module-local selection and manifest discovery. Within a module,
-a tool file takes precedence over YAML. Explicit selections from participating modules are combined;
-manifest-based defaults are used only when no module has an explicit selection.
+a tool file and YAML selection are merged and deduplicated. Explicit selections from participating
+modules are combined; manifest-based defaults are used only when no module has an explicit
+selection.
 
 ### Using `--rules` for development and debugging
 

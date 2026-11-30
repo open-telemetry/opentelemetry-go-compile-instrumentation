@@ -62,9 +62,10 @@ If standalone `otelc pin` is interrupted, run `otelc cleanup` to restore its tra
 module files; the next standalone pin also attempts to restore interrupted state
 automatically.
 
-A Go tool file takes precedence over YAML in the same module. Explicit selections from participating
-modules are combined. If any module in the invocation has an explicit selection, manifest-based
-automatic discovery is not added for unconfigured modules.
+When a module has both a Go tool file and a YAML selection, their imports are merged and
+deduplicated. Explicit selections from participating modules are combined. If any module in the
+invocation has an explicit selection, manifest-based automatic discovery is not added for
+unconfigured modules.
 
 This approach mirrors how [DataDog Orchestrion](https://github.com/DataDog/orchestrion)
 manages its instrumentation configuration with `orchestrion.tool.go`, and it realizes the
@@ -211,18 +212,19 @@ files. Packages outside that reachable set are never loaded.
 ## Rule Source Precedence
 
 The full precedence model is documented in [Rule Sources and Precedence](configuration.md#rule-sources-and-precedence).
-In short: `OTELC_RULES` > `--rules` > module-local selection > manifest-based automatic discovery.
-Within a module, a tool file takes precedence over instrumentation YAML. Explicit selections from
-participating modules are combined; manifest defaults apply only when none are configured.
+In short: `OTELC_RULES` > `--rules` > combined module-local selections > manifest-based automatic
+discovery. A Go tool file and YAML selection in the same module are merged and deduplicated.
+Explicit selections from participating modules are combined; manifest defaults apply only when
+none are configured.
 
 ## Errors and Diagnostics
 
 **Both config file names present in the same module.** Only one is allowed. Remove
 `otelc.tool.go` and keep `otel.instrumentation.go`.
 
-**Both YAML selection file names present in a module without a Go tool file.** Only one is allowed;
-keep either `otel.instrumentation.yml` or `otel.instrumentation.yaml`. If a Go tool file exists,
-it takes precedence and the YAML files in that module are not read.
+**Both YAML selection file names present in a module.** Only one is allowed; keep either
+`otel.instrumentation.yml` or `otel.instrumentation.yaml`. This applies whether or not a Go tool
+file is also present; a single Go tool file and a single YAML selection are merged.
 
 **Malformed YAML selection.** Use a single mapping with an `instrumentations` sequence containing
 non-empty import paths. Remove unknown fields and any additional populated YAML documents.

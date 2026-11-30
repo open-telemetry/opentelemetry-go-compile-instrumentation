@@ -6,6 +6,7 @@ package setup
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"go/token"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/dave/dst"
 	"github.com/stretchr/testify/assert"
@@ -464,6 +466,38 @@ instrumentations:
 	assert.True(t, isEmptyOtelYAMLDocument(&documents[2]))
 }
 
+func TestWriteOtelYAMLImportsPreservesTrailingCommentsInUTF16(t *testing.T) {
+	const source = "instrumentations: [example.com/stale]\r\n---\r\n# trailing document comment\r\n"
+	for _, test := range []struct {
+		name  string
+		order binary.ByteOrder
+		bom   []byte
+	}{
+		{name: "little endian", order: binary.LittleEndian, bom: []byte{0xff, 0xfe}},
+		{name: "big endian", order: binary.BigEndian, bom: []byte{0xfe, 0xff}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), instrumentationYAMLCanonical)
+			data := append([]byte(nil), test.bom...)
+			for _, unit := range utf16.Encode([]rune(source)) {
+				var encoded [2]byte
+				test.order.PutUint16(encoded[:], unit)
+				data = append(data, encoded[:]...)
+			}
+			require.NoError(t, os.WriteFile(path, data, 0o640))
+
+			require.NoError(t, writeOtelYAMLImports(path, map[string]bool{}))
+
+			pruned, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(pruned), "# trailing document comment")
+			imports, err := loadOtelYAMLImports(path)
+			require.NoError(t, err)
+			assert.Empty(t, imports)
+		})
+	}
+}
+
 func TestWriteOtelYAMLImportsRejectsPopulatedAdditionalDocuments(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -523,24 +557,20 @@ func TestDiscoverPinConfigsCombinesSelectionsAcrossModules(t *testing.T) {
 	assert.NotContains(t, byModule, unconfigured)
 }
 
-func TestDiscoverPinConfigsToolFileTakesPrecedence(t *testing.T) {
+func TestDiscoverPinConfigsCombinesToolAndYAMLSelections(t *testing.T) {
 	dir := t.TempDir()
 	toolFile := filepath.Join(dir, toolFileCanonical)
 	require.NoError(t, os.WriteFile(toolFile, []byte("//go:build tools\n\npackage tools\n"), 0o644))
+	yamlFile := filepath.Join(dir, instrumentationYAMLCanonical)
 	require.NoError(t, os.WriteFile(
-		filepath.Join(dir, instrumentationYAMLCanonical),
-		[]byte("instrumentations:\n  - example.com/ignored\n"),
-		0o644,
-	))
-	require.NoError(t, os.WriteFile(
-		filepath.Join(dir, instrumentationYAMLAlias),
-		[]byte("instrumentations:\n  - example.com/also-ignored\n"),
+		yamlFile,
+		[]byte("instrumentations:\n  - example.com/yaml\n"),
 		0o644,
 	))
 
 	configs, err := discoverPinConfigs([]string{dir})
 	require.NoError(t, err)
-	require.Equal(t, []modulePinConfig{{moduleDir: dir, toolFile: toolFile}}, configs)
+	require.Equal(t, []modulePinConfig{{moduleDir: dir, toolFile: toolFile, yamlFile: yamlFile}}, configs)
 }
 
 func TestPinLockedYAMLOnlyPrunesAndRestoresModuleState(t *testing.T) {
@@ -582,6 +612,44 @@ replace example.com/invalid => %s
 	imports, err := loadOtelYAMLImports(yamlFile)
 	require.NoError(t, err)
 	require.Empty(t, imports)
+}
+
+func TestPinLockedPrunesDuplicateImportFromToolAndYAMLSelections(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv(util.EnvOtelcWorkDir, tmp)
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+	root := filepath.Join(tmp, "root")
+	invalid := filepath.Join(tmp, "invalid")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	writeInstrumentationModule(t, invalid, "example.com/invalid", false, nil)
+	goMod := fmt.Appendf(nil, `module example.com/root
+
+go 1.25
+
+require example.com/invalid v0.0.0
+
+replace example.com/invalid => %s
+`, invalid)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "go.mod"), goMod, 0o644))
+	toolFile := filepath.Join(root, toolFileCanonical)
+	writeToolFile(t, toolFile, "example.com/invalid")
+	yamlFile := filepath.Join(root, instrumentationYAMLCanonical)
+	require.NoError(t, os.WriteFile(
+		yamlFile,
+		[]byte("instrumentations:\n  - example.com/invalid\n"),
+		0o644,
+	))
+
+	_, err := pinLocked(t.Context(), PinOptions{Prune: true, ModuleDirs: []string{root}})
+	require.NoError(t, err)
+
+	toolData, err := os.ReadFile(toolFile)
+	require.NoError(t, err)
+	assert.NotContains(t, string(toolData), "example.com/invalid")
+	imports, err := loadOtelYAMLImports(yamlFile)
+	require.NoError(t, err)
+	assert.Empty(t, imports)
 }
 
 func TestPinLockedPrunesDuplicateInvalidYAMLSelectionsPerRoot(t *testing.T) {

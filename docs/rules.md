@@ -530,15 +530,14 @@ When multiple rule sources are present, `otelc` resolves them using the followin
 4. Manifest-based automatic discovery.
 
 The first two sources are global overrides. If neither is set, selections from all
-participating modules are combined. Within a module, a Go tool file takes precedence
-over YAML. Manifest-based discovery is used only when no module has an explicit
-selection.
+participating modules are combined. Within a module, a Go tool file and YAML selection are merged
+and deduplicated. Manifest-based discovery is used only when no module has an explicit selection.
 
 For example:
 
 - If `OTELC_RULES` is set, all other rule sources are ignored.
 - If `--rules` is provided, discovery through tool files is skipped.
-- If a tool file exists in a module, YAML selection in that same module is ignored;
+- If a tool file and YAML selection both exist in a module, their imports are merged;
   selections in other modules still participate.
 - Manifest-based automatic discovery is used only when no module-local tool file or
   YAML selection is present.
