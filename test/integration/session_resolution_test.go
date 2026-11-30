@@ -373,10 +373,8 @@ func main() { fmt.Println("ws: " + inner.Work()) }
     dep: example.com/ws/dep
 `)
 
-	// Each build gets its own GOCACHE: an import a rule adds is not part of
-	// go's cache key for the compile it is added to, so a shared GOCACHE
-	// would hand one workspace's instrumented compile to the other no
-	// matter what the session does.
+	// Give each build its own GOCACHE so each compiles from scratch and
+	// exercises the session export memo in isolation.
 	env := append(preparedBuildBaseEnvironment(),
 		"OTELC_RULES="+rules,
 		"OTELC_STATS=1",
