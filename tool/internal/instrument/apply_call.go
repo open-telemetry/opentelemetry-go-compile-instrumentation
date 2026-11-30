@@ -291,7 +291,8 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	if err != nil {
 		return false, nil, err
 	}
-	shadowAliases := appendArgsRuleAliases(r, newArgs, true)
+	argAliases := appendArgsRuleAliases(r, newArgs, false)
+	ellipsisAliases := appendArgsRuleAliases(r, newArgs, true)
 
 	stmts := ast.CallEnclosingStmts(root)
 	var matchingCalls []*dst.CallExpr
@@ -305,7 +306,11 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 			ip.Debug("Skip call site due to //otelc:ignore", "rule", r.Name)
 			return true
 		}
-		if shadowErr = enclosing.checkShadowing(shadowAliases, call); shadowErr != nil {
+		aliases := argAliases
+		if call.Ellipsis {
+			aliases = ellipsisAliases
+		}
+		if shadowErr = enclosing.checkShadowing(aliases, call); shadowErr != nil {
 			return false
 		}
 		matchingCalls = append(matchingCalls, call)
