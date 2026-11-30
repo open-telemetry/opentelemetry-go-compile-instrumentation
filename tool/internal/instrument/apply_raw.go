@@ -334,7 +334,7 @@ func (ip *instrumentPhase) applyRawRuleTo(
 	}
 
 	// Handle imports if specified in the rule.
-	if err := ip.addRuleImports(ctx, root, selectedRuleImports(rule.Imports, usedAliases), rule.Name); err != nil {
+	if err = ip.addRuleImports(ctx, root, selectedRuleImports(rule.Imports, usedAliases), rule.Name); err != nil {
 		return err
 	}
 	if ip.appliedRawIdentities == nil {
