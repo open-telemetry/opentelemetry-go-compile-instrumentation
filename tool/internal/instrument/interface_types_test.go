@@ -567,6 +567,7 @@ type Service struct{}
 
 func (s *Service) Handle(x interface{ a.Marker }) {}
 func Variadic(xs ...interface{ a.Marker }) {}
+func SliceTarget(xs []interface{ a.Marker }) {}
 `
 
 	hookSrc := `package hooks
@@ -584,6 +585,8 @@ func BeforeHandle(ctx HookContext, s *Service, x interface{ aliasb.Marker }) {}
 func BeforeHandleMatch(ctx HookContext, s *Service, x interface{ (aliasmatch.Marker) }) {}
 func BeforeVariadic(ctx HookContext, xs ...interface{ aliasb.Marker }) {}
 func BeforeVariadicMatch(ctx HookContext, xs ...interface{ aliasmatch.Marker }) {}
+func BeforeSlice(ctx HookContext, xs []interface{ aliasb.Marker }) {}
+func BeforeSliceMatch(ctx HookContext, xs []interface{ aliasmatch.Marker }) {}
 `
 
 	dir := t.TempDir()
@@ -663,6 +666,32 @@ func BeforeVariadicMatch(ctx HookContext, xs ...interface{ aliasmatch.Marker }) 
 			t,
 			src,
 			"func "+stub+"(hookContext OtelHookContext, param0 ...interface{ a.Marker })",
+		)
+	})
+
+	t.Run("slice syntax unwraps slice element interface", func(t *testing.T) {
+		rMismatch := *baseRule
+		rMismatch.Func = "SliceTarget"
+		rMismatch.Before = "BeforeSlice"
+		_, applyErr := ip.applyFuncRule(
+			t.Context(),
+			&rMismatch,
+			root,
+			findFuncDeclInFile(t, root, "SliceTarget"),
+			true,
+		)
+		require.ErrorContains(t, applyErr, "type mismatch")
+
+		rMatch := *baseRule
+		rMatch.Func = "SliceTarget"
+		rMatch.Before = "BeforeSliceMatch"
+		applyHookRule(t, ip, root, "SliceTarget", &rMatch)
+		src := renderFile(t, root)
+		stub := hookLinkName(rMatch.Path, rMatch.Before)
+		assert.Contains(
+			t,
+			src,
+			"func "+stub+"(hookContext OtelHookContext, param0 []interface{ a.Marker })",
 		)
 	})
 }
