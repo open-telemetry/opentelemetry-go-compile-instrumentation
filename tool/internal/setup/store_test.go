@@ -372,6 +372,8 @@ func TestSetupPhaseInjectedHashFuncRulePath(t *testing.T) {
 	writeFile("go.mod", "module example.com/m\n\ngo 1.25.0\n")
 	writeFile("hooks/hook.go",
 		"package hooks\n\nimport \"example.com/m/helper\"\n\nfunc Before() string { return helper.Tag }\n")
+	writeFile("hooks/ignored.go", "//go:build otelc_hash_probe\n\npackage hooks\n\nfunc IgnoredBefore() {}\n")
+	writeFile("hooks/default.go", "//go:build !otelc_hash_probe\n\npackage hooks\n\nconst defaultMode = true\n")
 	writeFile("helper/helper.go", "package helper\n\nconst Tag = \"v1\"\n")
 	t.Chdir(modDir)
 
@@ -405,7 +407,15 @@ func TestSetupPhaseInjectedHashFuncRulePath(t *testing.T) {
 	assert.NotEqual(t, first, second, "editing a func_rule hook package must change the injected hash")
 
 	writeFile("helper/helper.go", "package helper\n\nconst Tag = \"v2\"\n")
-	assert.NotEqual(t, second, hash(), "editing a dependency of a func_rule hook package must change the injected hash")
+	third := hash()
+	assert.NotEqual(t, second, third, "editing a dependency of a func_rule hook package must change the injected hash")
+
+	writeFile("hooks/ignored.go", "//go:build otelc_hash_probe\n\npackage hooks\n\nfunc IgnoredBefore(_ any) {}\n")
+	assert.NotEqual(t, third, hash(), "editing an excluded hook file must change the hash")
+
+	untagged := hash()
+	sp.buildFlags = []string{"-tags=otelc_hash_probe"}
+	assert.NotEqual(t, untagged, hash(), "selecting a previously ignored file must change the injected hash")
 }
 
 // TestStoreInjectedHashSkipsUnloadableImports covers rule imports that do not
