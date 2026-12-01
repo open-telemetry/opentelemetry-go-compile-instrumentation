@@ -1476,15 +1476,15 @@ var (
 	addressed := AddressedCompositeLiterals(file)
 	assert.Len(t, addressed, 2)
 
-	var lits []*dst.CompositeLit
+	var literals []*dst.CompositeLit
 	dst.Inspect(file, func(n dst.Node) bool {
 		if lit, ok := n.(*dst.CompositeLit); ok {
-			lits = append(lits, lit)
+			literals = append(literals, lit)
 		}
 		return true
 	})
-	require.Len(t, lits, 3)
-	assert.True(t, addressed[lits[0]])
-	assert.True(t, addressed[lits[1]])
-	assert.False(t, addressed[lits[2]])
+	require.Len(t, literals, 3)
+	assert.True(t, addressed[literals[0]])
+	assert.True(t, addressed[literals[1]])
+	assert.False(t, addressed[literals[2]])
 }
