@@ -202,7 +202,8 @@ func callImports(r *rule.InstCallRule) []addedImportGroup {
 // so each import is added only to the files with a literal that gets code that
 // uses the import.
 func litImports(r *rule.InstLitRule) []addedImportGroup {
-	code := make([]string, 0, len(r.Field)*2+2)
+	const slotsPerPair = 2
+	code := make([]string, 0, len(r.Field)*slotsPerPair+slotsPerPair)
 	for _, f := range r.Field {
 		code = append(code, f.Value, f.Wrap)
 	}

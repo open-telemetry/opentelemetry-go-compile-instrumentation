@@ -212,7 +212,10 @@ func TestCollectRuleImports_UnusedImports(t *testing.T) {
 func TestFindRuleImportCycle(t *testing.T) {
 	callsNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.New()\n")
 	callsGenericNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.New[int]()\n")
-	callsGenericMultiNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.New[int, string]()\n")
+	callsGenericMultiNew := writeGoFile(
+		t,
+		"package a\n\nimport \"example.com/lib\"\n\nvar X = lib.New[int, string]()\n",
+	)
 	callsOther := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.Other()\n")
 	ignoresNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\n"+
 		"func x() int {\n\t//otelc:ignore\n\tv := lib.New()\n\treturn v\n}\n")
@@ -224,7 +227,10 @@ func TestFindRuleImportCycle(t *testing.T) {
 	positionalConfig := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.Config{1}\n")
 	addressedPositionalConfig := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = &(lib.Config{1})\n")
 	genericKeyedConfig := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.Config[int]{A: 1}\n")
-	genericPositionalConfig := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = &lib.Config[int, string]{1}\n")
+	genericPositionalConfig := writeGoFile(
+		t,
+		"package a\n\nimport \"example.com/lib\"\n\nvar X = &lib.Config[int, string]{1}\n",
+	)
 	otherType := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.Options{A: 1}\n")
 
 	withStruct := func(pkg, name, imported string) *rule.InstRuleSet {
