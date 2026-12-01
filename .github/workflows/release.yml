@@ -7,14 +7,22 @@ on:
       - main
       - 'release/v*.*.x'  # for hotfix releases
 
+permissions: {}
+
 jobs:
   release:
     name: Build and Release
     runs-on: ubuntu-latest
     if: >
-      github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'release/v')
+      github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref,
+      'release/v') && !endsWith(github.event.pull_request.head.ref, '.x')
+    concurrency:
+      group: otelc-release
+      cancel-in-progress: false
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Extract version
         id: version
@@ -39,30 +47,9 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Generate GitHub App token
-        id: app-token
-        # The client-id var gates App mode. When it is unset, the step is
-        # skipped by design and the workflow falls back to github.token.
-        if: vars.OTELBOT_GO_COMPILE_INSTRUMENTATION_CLIENT_ID != ''
-        continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510  # v3.3.0
-        with:
-          client-id: ${{ vars.OTELBOT_GO_COMPILE_INSTRUMENTATION_CLIENT_ID }}
-          private-key: ${{ secrets.OTELBOT_GO_COMPILE_INSTRUMENTATION_PRIVATE_KEY }}
-          # This workflow only pushes tags and creates releases, so it needs
-          # contents: write only. The release-prepare.yml copy also requests
-          # pull-requests: write. Keep the copies intentionally different and
-          # update both together on a SHA bump.
-          permission-contents: write
-
-      - name: Warn on App token failure
-        if: steps.app-token.outcome == 'failure'
-        run: echo "::warning::GitHub App token generation failed, falling back to github.token. Check the OTELBOT secrets."
-
       - name: Checkout merge commit
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
         with:
-          token: ${{ steps.app-token.outputs.token || github.token }}
           # Do not persist the checkout credential in the runner git config.
           # The tag push below authenticates with an explicit token instead.
           persist-credentials: false
@@ -108,9 +95,15 @@ jobs:
           cd dist
           sha256sum otelc-* > checksums.txt
 
+      - name: Attest release binaries
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-path: |
+            dist/otelc-*
+            dist/checksums.txt
+
       - name: Create and push tags
         env:
-          APP_TOKEN: ${{ steps.app-token.outputs.token }}
           GITHUB_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           RELEASE_PKG: ${{ steps.pkg_version.outputs.release_pkg }}
@@ -134,22 +127,12 @@ jobs:
                 exit 1
               fi
             else
-              # The bot identity must match the credential that pushes the
-              # tag. The numeric id is the App's bot user for the App named by
-              # OTELBOT_GO_COMPILE_INSTRUMENTATION_CLIENT_ID. Update it in the
-              # same commit if the App is ever recreated or renamed.
-              if [ -n "${APP_TOKEN}" ]; then
-                git config user.name "otelbot-go-compile-instrumentation[bot]"
-                git config user.email "350478713+otelbot-go-compile-instrumentation[bot]@users.noreply.github.com"
-              else
-                git config user.name "github-actions[bot]"
-                git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              fi
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
               git tag -a "${tag}" -m "Release ${tag}"
               # Push with an explicit token instead of persisted checkout
               # credentials, so no token lingers in .git/config.
-              local push_token="${APP_TOKEN:-${GITHUB_TOKEN}}"
-              git push "https://x-access-token:${push_token}@${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}.git" "${tag}"
+              git push "https://x-access-token:${GITHUB_TOKEN}@${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}.git" "${tag}"
             fi
           }
 
@@ -160,11 +143,33 @@ jobs:
 
       - name: Create GitHub release
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           PKG_VERSION: ${{ steps.pkg_version.outputs.pkg_version }}
           IS_PRERELEASE: ${{ steps.prerelease.outputs.prerelease }}
         run: |
+          RELEASE_ASSETS=(dist/otelc-* dist/checksums.txt)
+          if RELEASE_LOOKUP=$(gh release view "${VERSION}" --json isDraft,assets \
+            --jq 'if .isDraft then "draft", (.assets[] | select(.state == "uploaded") | .name) else "published" end' 2>&1); then
+            if [[ "${RELEASE_LOOKUP%%$'\n'*}" == "draft" ]]; then
+              for ASSET in "${RELEASE_ASSETS[@]}"; do
+                if ! grep -Fxq -- "${ASSET##*/}" <<<"${RELEASE_LOOKUP}"; then
+                  printf 'Draft release %s is missing %s. Complete the draft before retrying.\n' \
+                    "${VERSION}" "${ASSET##*/}" >&2
+                  exit 1
+                fi
+              done
+            elif [[ "${RELEASE_LOOKUP}" != "published" ]]; then
+              printf 'Unexpected release lookup output for %s:\n%s\n' "${VERSION}" "${RELEASE_LOOKUP}" >&2
+              exit 1
+            fi
+            echo "Release ${VERSION} already exists. Skipping creation."
+            exit 0
+          elif [[ "${RELEASE_LOOKUP}" != "release not found" ]]; then
+            printf '%s\n' "${RELEASE_LOOKUP}" >&2
+            exit 1
+          fi
+
           RELEASE_FLAGS=()
           if [ "${IS_PRERELEASE}" = "true" ]; then
             RELEASE_FLAGS+=(--prerelease)
@@ -173,7 +178,7 @@ jobs:
           if [ -n "${PKG_VERSION}" ]; then
             RELEASE_TITLE="${VERSION}/${PKG_VERSION}"
           fi
-          gh release create "${VERSION}" dist/otelc-* dist/checksums.txt \
+          gh release create "${VERSION}" "${RELEASE_ASSETS[@]}" \
             --draft \
             --title "${RELEASE_TITLE}" \
             --notes-file .github/release-notes.md \

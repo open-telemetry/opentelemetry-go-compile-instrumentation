@@ -87,7 +87,7 @@ func rootFlags() []cli.Flag {
 			Name:    flagTimeout,
 			Sources: cli.EnvVars(envBuildTimeout),
 			Usage: "Limit the whole build (setup, the go command, and every toolexec " +
-				"it spawns) to this duration; 0 disables it. For `otelc go test`, " +
+				"it spawns) to this duration; 0 disables it. For otelc go test, " +
 				"this also bounds running the tests, which overlaps with -timeout " +
 				"passed to go test itself.",
 			Value: 0,

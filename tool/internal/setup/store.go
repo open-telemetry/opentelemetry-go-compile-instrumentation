@@ -202,12 +202,12 @@ func (sp *setupPhase) storePGOProfile() error {
 
 // storeInjectedHash records a hash of the packages that rules add to the build.
 // go computes the action ID of a compile from the package as written, so a
-// package that only a rule's imports or add_file source bring in never reaches
-// it. markedToolVersion folds this hash into the tool ID, so a change in one of
-// those packages still invalidates the cached compiles. Setup fails when the
-// hash cannot be computed: an incomplete hash would let a warm build reuse a
-// compile made against an older injected package. A rule import that does not
-// load is not part of any compile, so it is left out (see injectedHash).
+// package brought in only by a rule's imports, hook package, or add_file rule
+// never reaches it. markedToolVersion folds this hash into the tool ID, so a
+// change in one of those packages still invalidates the cached compiles. Setup
+// fails when the hash cannot be computed: an incomplete hash would let a warm
+// build reuse a compile made against an older injected package. A rule import
+// that does not load is not part of any compile, so it is left out (see injectedHash).
 //
 // The hash reads the files on disk, so it misses two inputs of the compile: a
 // file replaced through -overlay, where only the overlay's backing file
@@ -438,9 +438,14 @@ func hashPackages(w io.Writer, goroot string, pkgs []*packages.Package) error {
 		// The go directive of the module sets the language version, which can
 		// change what the same files compile to (loop variable scope, for one).
 		_, _ = fmt.Fprintf(w, "%s go=%s\n", pkg.PkgPath, goVersion)
-		for _, file := range slices.Sorted(slices.Values(packageFiles(pkg))) {
-			if err := hashFileAs(w, file); err != nil {
-				return err
+		// Hook lookup also reads excluded Go files. Keep the file groups
+		// separate so switching the files that Go compiles changes the hash.
+		for group, files := range [][]string{packageFiles(pkg), pkg.IgnoredFiles} {
+			_, _ = fmt.Fprintf(w, "file group %d\n", group)
+			for _, file := range slices.Sorted(slices.Values(files)) {
+				if err := hashFileAs(w, file); err != nil {
+					return err
+				}
 			}
 		}
 	}

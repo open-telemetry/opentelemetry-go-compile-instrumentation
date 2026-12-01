@@ -55,7 +55,6 @@ var requiredImports = map[string]string{
 func genImportDecl(
 	funcRules []*rule.InstFuncRule,
 	fileRules []*rule.InstFileRule,
-	includeConfigurationSnapshot bool,
 ) []dst.Decl {
 	var imports map[string]string
 	if len(funcRules) > 0 {
@@ -72,9 +71,6 @@ func genImportDecl(
 		if m.Path != util.InternalPath {
 			imports[m.Path] = ast.IdentIgnore
 		}
-	}
-	if includeConfigurationSnapshot {
-		imports[util.ConfigurationSnapshotImportPath] = ast.IdentIgnore
 	}
 	importDecls := make([]dst.Decl, 0, len(imports))
 	// Sort the keys to ensure deterministic order
@@ -447,13 +443,12 @@ func (sp *setupPhase) addDeps(
 		return err
 	}
 
-	includeConfigurationSnapshot := len(sp.validatedApplicationConfig.Snapshot) > 0
-	if len(funcRules) == 0 && len(fileRules) == 0 && !includeConfigurationSnapshot {
+	if len(funcRules) == 0 && len(fileRules) == 0 {
 		return sp.removeRuntimeFile(ctx, pkg.dir)
 	}
 
 	// Add required imports.
-	importDecls := genImportDecl(funcRules, fileRules, includeConfigurationSnapshot)
+	importDecls := genImportDecl(funcRules, fileRules)
 
 	// Generate the variable declarations used by the runtime.
 	varDecls := genVarDecl(funcRules)

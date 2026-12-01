@@ -119,3 +119,19 @@ func TestInstrumentationConfigFlagIsAvailableToSetup(t *testing.T) {
 	}))
 	assert.Equal(t, "instrumentation.yaml", got)
 }
+
+func TestCommandsSkippingFlagParsingShowHelp(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, command := range []cli.Command{commandSetup, commandGo} {
+		for _, arg := range []string{"-h", "-help", "--help"} {
+			t.Run(command.Name+" "+arg, func(t *testing.T) {
+				var buf bytes.Buffer
+				sub := command
+				sub.Before = nil
+				app := &cli.Command{Name: "otelc", Writer: &buf, Commands: []*cli.Command{&sub}}
+				require.NoError(t, app.Run(t.Context(), []string{"otelc", sub.Name, arg}))
+				assert.Contains(t, buf.String(), "otelc "+sub.Name+" "+sub.ArgsUsage)
+			})
+		}
+	}
+}

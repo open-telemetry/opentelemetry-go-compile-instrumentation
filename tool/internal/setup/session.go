@@ -38,7 +38,7 @@ func sessionEnv(env []string) []string {
 }
 
 // writeResolutionScope records the digest that scopes the export memo: the
-// otelc version, the matched rules, the module files of moduleDirs after
+// otelc executable identity, the matched rules, the module files of moduleDirs after
 // setup's edits, the go.work and go.work.sum each module directory actually
 // resolves (an implicit workspace in a parent directory included), and the
 // build environment. buildDir is the directory the go command of the build
@@ -61,7 +61,11 @@ func writeResolutionScope(ctx context.Context, buildDir string, moduleDirs []str
 		sum := sha256.Sum256(content)
 		_, _ = h.Write([]byte(path + "=" + hex.EncodeToString(sum[:]) + "\x00"))
 	}
-	_, _ = h.Write([]byte("otelc=" + util.Version + "\x00rules=" + instrument.RulesDigest() + "\x00"))
+	identity, identityErr := instrument.OtelcIdentity(executablePath)
+	if identityErr != nil {
+		return identityErr
+	}
+	_, _ = h.Write([]byte("otelc=" + identity + "\x00rules=" + instrument.RulesDigest() + "\x00"))
 	hashWorkspace := func(label, dir string) error {
 		goWork, err := resolvedGoWork(ctx, dir)
 		if err != nil {

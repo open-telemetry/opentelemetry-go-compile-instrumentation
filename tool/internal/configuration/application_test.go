@@ -1172,9 +1172,12 @@ func TestValidateApplicationOptionsRequiresParsedSourceDocument(t *testing.T) {
 
 func TestValidateApplicationOptionsReportsOriginalSDKFieldLocation(t *testing.T) {
 	var document yaml.Node
-	require.NoError(t, yaml.Unmarshal([]byte(`file_format: "1.2"
+	require.NoError(t, yaml.Unmarshal([]byte(`# file-format comment
+file_format: "1.2"
 
+# resource comment
 resource:
+  # preserve this source line
   unknown_sdk_field: true
 
 instrumentation/development:
@@ -1188,7 +1191,7 @@ instrumentation/development:
 		map[string]any{"go": map[string]any{"sample": map[string]any{"enabled": true}}},
 		map[string]Entry{"go.sample.enabled": {Name: "go.sample.enabled", Type: booleanType}},
 	)
-	require.ErrorContains(t, err, `app.yaml:4:3: unsupported field "unknown_sdk_field"`)
+	require.ErrorContains(t, err, `app.yaml:7:3: unsupported field "unknown_sdk_field"`)
 	require.ErrorContains(t, err, "resource.unknown_sdk_field")
 }
 
