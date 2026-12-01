@@ -150,6 +150,7 @@ func (ip *instrumentPhase) applyCallReplace(
 	tmpl.typeInfo = ip.fileTypes()
 
 	stmts := ast.CallEnclosingStmts(root)
+	dotImports := ast.DotImportPaths(root)
 
 	// Match only original calls. Template-generated calls must not be matched
 	// again, even when a wrapper calls the same function as the target.
@@ -160,7 +161,7 @@ func (ip *instrumentPhase) applyCallReplace(
 	candidates := make(map[*dst.CallExpr]candidate)
 	var wrapError error
 	walkCallsWithEnclosingFunc(root, func(call *dst.CallExpr, enclosing callEnclosure) bool {
-		if !ip.matchesRule(ctx, call, r, importAliases) {
+		if !ip.matchesRule(ctx, call, r, importAliases, dotImports) {
 			return true
 		}
 		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
@@ -288,10 +289,11 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	usedAliases := appendArgsRuleAliases(r, newArgs)
 
 	stmts := ast.CallEnclosingStmts(root)
+	dotImports := ast.DotImportPaths(root)
 	var matchingCalls []*dst.CallExpr
 	var shadowErr error
 	walkCallsWithEnclosingFunc(root, func(call *dst.CallExpr, enclosing callEnclosure) bool {
-		if !ip.matchesRule(ctx, call, r, importAliases) {
+		if !ip.matchesRule(ctx, call, r, importAliases, dotImports) {
 			return true
 		}
 		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
@@ -402,27 +404,41 @@ func appendParsedCallArgs(
 
 // matchesCallRule checks if a call expression matches the rule's criteria.
 //
-// Only qualified calls are supported: pkg.Function()
+// Supported call forms:
+//   - Qualified calls: pkg.Function() or pkg.Function[T]()
+//   - Unqualified calls to a dot-imported package: Function() or Function[T]()
+//     when the file dot-imports the rule's package and the identifier is not
+//     declared or shadowed in the file.
+//
 // The function_call rule must specify the full import path: "package/path.FunctionName"
-//
-// Examples in source code:
-//   - http.Get() after "import 'net/http'" matches "net/http.Get"
-//   - redis.Get() after "import redis 'github.com/redis/go-redis/v9'" matches "github.com/redis/go-redis/v9.Get"
-//   - sql.Open() after "import 'database/sql'" matches "database/sql.Open"
-//
-// An explicit instantiation such as pkg.Function[int]() matches like pkg.Function().
-//
-// What does NOT match:
-//   - Get() without package qualifier (unqualified calls not supported)
-//   - other.Get() where other is from a different package
 func matchesCallRule(call *dst.CallExpr, r *rule.InstCallRule, importAliases map[string]string) bool {
+	return matchesCallRuleWithDotImports(call, r, importAliases, nil)
+}
+
+func matchesCallRuleWithDotImports(
+	call *dst.CallExpr,
+	r *rule.InstCallRule,
+	importAliases map[string]string,
+	dotImports map[string]bool,
+) bool {
 	// Use pre-parsed fields - no parsing needed!
 	importPath := r.ImportPath
 	funcName := r.FuncName
 
-	// Only match qualified calls: pkg.Function(), or pkg.Function[T]() when the
+	fun := withoutTypeArguments(call.Fun)
+	if ident, ok := fun.(*dst.Ident); ok {
+		if ident.Name != funcName || ident.Obj != nil {
+			return false
+		}
+		if ident.Path != "" {
+			return ident.Path == importPath
+		}
+		return dotImports[importPath]
+	}
+
+	// Qualified calls: pkg.Function(), or pkg.Function[T]() when the
 	// type arguments are written out.
-	sel, ok := withoutTypeArguments(call.Fun).(*dst.SelectorExpr)
+	sel, ok := fun.(*dst.SelectorExpr)
 	if !ok {
 		return false
 	}
@@ -476,11 +492,12 @@ func (ip *instrumentPhase) matchesRule(
 	call *dst.CallExpr,
 	r *rule.InstCallRule,
 	importAliases map[string]string,
+	dotImports map[string]bool,
 ) bool {
 	if r.MethodCall != "" {
 		return ip.matchesMethodCallRule(ctx, call, r)
 	}
-	return matchesCallRule(call, r, importAliases)
+	return matchesCallRuleWithDotImports(call, r, importAliases, dotImports)
 }
 
 // matchesMethodCallRule ensures that files that never mention the method
