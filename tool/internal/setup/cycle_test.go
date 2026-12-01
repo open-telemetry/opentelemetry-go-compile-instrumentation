@@ -186,6 +186,12 @@ func TestCollectRuleImports_UnusedImports(t *testing.T) {
 		{"literal", func(set *rule.InstRuleSet, file string) {
 			set.AddLitRule(file, litRule("r", imports, &rule.InstLitField{Name: "A", Wrap: "used.Wrap({{ . }})"}))
 		}},
+		{"wrap_literal", func(set *rule.InstRuleSet, file string) {
+			r := litRule("r", imports)
+			r.Pointer = "used.WrapPtr({{ . }})"
+			r.Value = "used.WrapVal({{ . }})"
+			set.AddLitRule(file, r)
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -205,6 +211,8 @@ func TestCollectRuleImports_UnusedImports(t *testing.T) {
 
 func TestFindRuleImportCycle(t *testing.T) {
 	callsNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.New()\n")
+	callsGenericNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.New[int]()\n")
+	callsGenericMultiNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.New[int, string]()\n")
 	callsOther := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.Other()\n")
 	ignoresNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\n"+
 		"func x() int {\n\t//otelc:ignore\n\tv := lib.New()\n\treturn v\n}\n")
@@ -214,6 +222,9 @@ func TestFindRuleImportCycle(t *testing.T) {
 	keyedConfig := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = &lib.Config{A: 1}\n")
 	emptyConfig := writeGoFile(t, "package a\n\nimport l \"example.com/lib\"\n\nvar X = l.Config {}\n")
 	positionalConfig := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.Config{1}\n")
+	addressedPositionalConfig := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = &(lib.Config{1})\n")
+	genericKeyedConfig := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.Config[int]{A: 1}\n")
+	genericPositionalConfig := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = &lib.Config[int, string]{1}\n")
 	otherType := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.Options{A: 1}\n")
 
 	withStruct := func(pkg, name, imported string) *rule.InstRuleSet {
@@ -244,6 +255,14 @@ func TestFindRuleImportCycle(t *testing.T) {
 	withLit := func(file string, fields ...*rule.InstLitField) *rule.InstRuleSet {
 		set := rule.NewInstRuleSet("example.com/a")
 		set.AddLitRule(file, litRule("set_config", map[string]string{"helper": "example.com/helper"}, fields...))
+		return set
+	}
+	withWrapLit := func(file, pointer, value string, fields ...*rule.InstLitField) *rule.InstRuleSet {
+		set := rule.NewInstRuleSet("example.com/a")
+		r := litRule("set_config", map[string]string{"helper": "example.com/helper"}, fields...)
+		r.Pointer = pointer
+		r.Value = value
+		set.AddLitRule(file, r)
 		return set
 	}
 	setsA := &rule.InstLitField{Name: "A", Wrap: "helper.Wrap({{ . }})"}
@@ -429,6 +448,47 @@ func TestFindRuleImportCycle(t *testing.T) {
 			name:    "literal rule and a literal of another type",
 			graph:   litCycle,
 			matched: []*rule.InstRuleSet{withLit(otherType, defaultsB)},
+		},
+		{
+			name:    "call rule matching explicit single type argument",
+			graph:   litCycle,
+			matched: []*rule.InstRuleSet{withCall(callsGenericNew)},
+			wantErr: callErr,
+		},
+		{
+			name:    "call rule matching explicit multiple type arguments",
+			graph:   litCycle,
+			matched: []*rule.InstRuleSet{withCall(callsGenericMultiNew)},
+			wantErr: callErr,
+		},
+		{
+			name:    "literal rule matching generic struct literal",
+			graph:   litCycle,
+			matched: []*rule.InstRuleSet{withLit(genericKeyedConfig, setsA)},
+			wantErr: litErr,
+		},
+		{
+			name:    "wrap_literal pointer wraps addressed positional literal",
+			graph:   litCycle,
+			matched: []*rule.InstRuleSet{withWrapLit(addressedPositionalConfig, "helper.Wrap({{ . }})", "")},
+			wantErr: litErr,
+		},
+		{
+			name:    "wrap_literal value skips addressed positional literal",
+			graph:   litCycle,
+			matched: []*rule.InstRuleSet{withWrapLit(addressedPositionalConfig, "", "helper.Wrap({{ . }})")},
+		},
+		{
+			name:    "wrap_literal value wraps unaddressed positional literal",
+			graph:   litCycle,
+			matched: []*rule.InstRuleSet{withWrapLit(positionalConfig, "", "helper.Wrap({{ . }})", setsB)},
+			wantErr: litErr,
+		},
+		{
+			name:    "wrap_literal pointer wraps generic positional literal",
+			graph:   litCycle,
+			matched: []*rule.InstRuleSet{withWrapLit(genericPositionalConfig, "helper.Wrap({{ . }})", "")},
+			wantErr: litErr,
 		},
 		{
 			name: "literal rule in a package that does not import the type's package",

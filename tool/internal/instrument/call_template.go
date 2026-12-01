@@ -406,7 +406,7 @@ func (t *callTemplate) newCallTemplateData(
 		data.enclosing = newFuncTemplateData(funcLitDecl(site.lit), nil, imports, "")
 		data.enclosing.typeInfo = t.typeInfo
 	}
-	if call, ok := unwrap(node).(*dst.CallExpr); ok {
+	if call, ok := toolast.UnwrapExpr(node).(*dst.CallExpr); ok {
 		data.isCall = true
 		data.callArgs = call.Args
 		data.callEllipsis = call.Ellipsis
@@ -736,17 +736,6 @@ func hasNoSideEffects(expr dst.Expr) bool {
 		return hasNoSideEffects(e.X)
 	default:
 		return false
-	}
-}
-
-// unwrap strips any enclosing parentheses from expr, e.g. (foo()) -> foo().
-func unwrap(expr dst.Expr) dst.Expr {
-	for {
-		paren, ok := expr.(*dst.ParenExpr)
-		if !ok {
-			return expr
-		}
-		expr = paren.X
 	}
 }
 

@@ -198,13 +198,15 @@ func callImports(r *rule.InstCallRule) []addedImportGroup {
 }
 
 // litImports returns the imports that the literal rule r adds. Each literal
-// gets only the code of the fields that apply to it, so each import is added
-// only to the files with a literal that gets code that uses the import.
+// gets only the code of the fields or wrap_literal templates that apply to it,
+// so each import is added only to the files with a literal that gets code that
+// uses the import.
 func litImports(r *rule.InstLitRule) []addedImportGroup {
-	code := make([]string, 0, len(r.Field))
+	code := make([]string, 0, len(r.Field)*2+2)
 	for _, f := range r.Field {
 		code = append(code, f.Value, f.Wrap)
 	}
+	code = append(code, r.Pointer, r.Value)
 	used := referencedImports(r.Imports, code...)
 	groups := make([]addedImportGroup, 0, len(used))
 	blankAndDot := make(map[string]string)
@@ -279,7 +281,7 @@ func callMatch(r *rule.InstCallRule, spread bool) *fileMatch {
 				if !ok || (spread && !call.Ellipsis) {
 					return false
 				}
-				sel, ok := call.Fun.(*dst.SelectorExpr)
+				sel, ok := ast.WithoutTypeArguments(call.Fun).(*dst.SelectorExpr)
 				if !ok || sel.Sel.Name != r.FuncName {
 					return false
 				}
@@ -292,26 +294,32 @@ func callMatch(r *rule.InstCallRule, spread bool) *fileMatch {
 }
 
 // litMatch returns how to find the files that the literal rule r adds the
-// import named alias to: the files with a keyed or empty literal of the rule's
-// type that gets code from the rule that selects from alias. With an empty
-// alias, any code counts.
+// import named alias to: the files with a literal of the rule's type (keyed or
+// empty for set_fields, or any literal wrapped by wrap_literal) that gets code
+// from the rule that selects from alias. With an empty alias, any code counts.
 func litMatch(r *rule.InstLitRule, alias string) *fileMatch {
+	hasWrap := r.Pointer != "" || r.Value != ""
 	return &fileMatch{
 		importPath: r.ImportPath,
-		text:       regexp.MustCompile(`\.\s*` + regexp.QuoteMeta(r.TypeName) + `\s*\{`),
+		text:       regexp.MustCompile(`\.\s*` + regexp.QuoteMeta(r.TypeName) + `\b`),
 		changes: func(tree *dst.File, aliases map[string]string) bool {
+			var addressed map[*dst.CompositeLit]bool
+			if hasWrap {
+				addressed = ast.AddressedCompositeLiterals(tree)
+			}
 			return containsNode(tree, func(node dst.Node) bool {
 				lit, ok := node.(*dst.CompositeLit)
-				return ok && isRuleLiteral(lit, r, aliases) && changesLiteral(lit, r, alias)
+				return ok && isRuleLiteral(lit, r, aliases) && changesLiteral(lit, r, alias, addressed[lit])
 			})
 		},
 	}
 }
 
 // isRuleLiteral reports whether lit builds the type of the literal rule r.
-// Only a literal with a qualified type, as in pkg.Type{}, matches.
+// Only a literal with a qualified type, as in pkg.Type{} or pkg.Type[T]{},
+// matches.
 func isRuleLiteral(lit *dst.CompositeLit, r *rule.InstLitRule, aliases map[string]string) bool {
-	sel, ok := lit.Type.(*dst.SelectorExpr)
+	sel, ok := ast.WithoutTypeArguments(lit.Type).(*dst.SelectorExpr)
 	if !ok || sel.Sel.Name != r.TypeName {
 		return false
 	}
@@ -326,23 +334,34 @@ func isRuleLiteral(lit *dst.CompositeLit, r *rule.InstLitRule, aliases map[strin
 }
 
 // changesLiteral reports whether the literal rule r writes code into lit that
-// selects from the import name alias, or any code when alias is empty. The
-// rule skips a literal with positional elements.
-func changesLiteral(lit *dst.CompositeLit, r *rule.InstLitRule, alias string) bool {
+// selects from the import name alias, or any code when alias is empty.
+// set_fields skips literals with positional elements; wrap_literal wraps
+// addressed (&T{}) literals via Pointer and non-addressed (T{}) literals via
+// Value, regardless of whether their elements are positional.
+func changesLiteral(lit *dst.CompositeLit, r *rule.InstLitRule, alias string, addressed bool) bool {
 	keys := make(map[string]bool, len(lit.Elts))
+	keyed := true
 	for _, elt := range lit.Elts {
 		kv, ok := elt.(*dst.KeyValueExpr)
 		if !ok {
-			return false
+			keyed = false
+			break
 		}
 		if key, isIdent := kv.Key.(*dst.Ident); isIdent {
 			keys[key.Name] = true
 		}
 	}
-	return slices.ContainsFunc(r.Field, func(f *rule.InstLitField) bool {
+	if keyed && slices.ContainsFunc(r.Field, func(f *rule.InstLitField) bool {
 		code := appliedCode(f, keys[f.Name])
 		return code != "" && (alias == "" || selectsFrom(code, alias))
-	})
+	}) {
+		return true
+	}
+	wrapCode := r.Value
+	if addressed {
+		wrapCode = r.Pointer
+	}
+	return wrapCode != "" && (alias == "" || selectsFrom(wrapCode, alias))
 }
 
 // appliedCode returns the code that the field f writes into a literal: its
