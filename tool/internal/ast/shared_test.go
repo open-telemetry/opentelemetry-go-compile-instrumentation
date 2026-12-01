@@ -1439,3 +1439,52 @@ func init() { println("b") }
 	require.True(t, ok)
 	assert.Same(t, decls[0], first)
 }
+
+func TestWithoutTypeArguments(t *testing.T) {
+	base := &dst.Ident{Name: "Fn"}
+	assert.Same(t, base, WithoutTypeArguments(base))
+	assert.Same(t, base, WithoutTypeArguments(&dst.IndexExpr{X: base, Index: &dst.Ident{Name: "int"}}))
+	assert.Same(t, base, WithoutTypeArguments(&dst.IndexListExpr{
+		X:       base,
+		Indices: []dst.Expr{&dst.Ident{Name: "int"}, &dst.Ident{Name: "string"}},
+	}))
+}
+
+func TestUnwrapExpr(t *testing.T) {
+	inner := &dst.Ident{Name: "v"}
+	assert.Same(t, inner, UnwrapExpr(inner))
+	wrapped := &dst.ParenExpr{X: &dst.ParenExpr{X: inner}}
+	assert.Same(t, inner, UnwrapExpr(wrapped))
+}
+
+func TestAddressedCompositeLiterals(t *testing.T) {
+	src := `package main
+
+type cfg struct{ v int }
+
+var (
+	a = &cfg{v: 1}
+	b = &(cfg{v: 2})
+	c = cfg{v: 3}
+	x = 4
+	d = &x
+)
+`
+	file, err := NewAstParser().ParseSource(src)
+	require.NoError(t, err)
+
+	addressed := AddressedCompositeLiterals(file)
+	assert.Len(t, addressed, 2)
+
+	var lits []*dst.CompositeLit
+	dst.Inspect(file, func(n dst.Node) bool {
+		if lit, ok := n.(*dst.CompositeLit); ok {
+			lits = append(lits, lit)
+		}
+		return true
+	})
+	require.Len(t, lits, 3)
+	assert.True(t, addressed[lits[0]])
+	assert.True(t, addressed[lits[1]])
+	assert.False(t, addressed[lits[2]])
+}
