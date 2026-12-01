@@ -1129,3 +1129,13 @@ func brokenHookSyntaxDir(t *testing.T) string {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.go"), []byte("package hook\nfunc {"), 0o600))
 	return dir
 }
+
+func TestUnwrapInterfaceSlotPairFixedArray(t *testing.T) {
+	iface := &dst.InterfaceType{Methods: &dst.FieldList{}}
+	sliceExpr := &dst.ArrayType{Elt: iface}
+	fixedExpr := &dst.ArrayType{Len: ast.IntLit(2), Elt: iface}
+
+	assert.False(t, unwrapInterfaceSlotPair(sliceExpr, fixedExpr).ok)
+	assert.False(t, unwrapInterfaceSlotPair(fixedExpr, sliceExpr).ok)
+	assert.True(t, unwrapInterfaceSlotPair(sliceExpr, sliceExpr).ok)
+}
