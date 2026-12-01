@@ -10,7 +10,7 @@ jobs:
   welcome:
     permissions:
       pull-requests: write  # required by the shared workflow to post the welcome comment
-    uses: open-telemetry/shared-workflows/.github/workflows/first-time-pr.yml@dde3047a8f219c296772c17936b9d02bb7447af5  # v0.12.0
+    uses: open-telemetry/shared-workflows/.github/workflows/first-time-pr.yml@f73c28e3be66444181acb54f07ada23f144c0c39  # v0.25.0
     with:
       custom_message: |
         - Build and test locally before pushing: `make build`, then `make test`. `make all` runs build, format, lint and test in sequence.
