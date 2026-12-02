@@ -552,7 +552,7 @@ func findImportedPackage(pkg *types.Package, file *dst.File, qual string) *types
 		byPath[imp.Path()] = imp
 	}
 	for _, spec := range file.Imports {
-		path := strings.Trim(spec.Path.Value, `"`)
+		path := imports.SpecPath(spec)
 		if spec.Name != nil {
 			if spec.Name.Name == qual {
 				return byPath[path]
@@ -872,7 +872,7 @@ func (ip *instrumentPhase) tryCheckHookFromExportConfig(
 func missingHookImport(files []*dst.File, exportFiles map[string]string) string {
 	for _, file := range files {
 		for _, spec := range file.Imports {
-			importPath := strings.Trim(spec.Path.Value, `"`)
+			importPath := imports.SpecPath(spec)
 			if importPath == unsafePackageName || importPath == "C" {
 				continue
 			}
