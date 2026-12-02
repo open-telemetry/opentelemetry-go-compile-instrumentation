@@ -106,7 +106,7 @@ func TestLoadPackagesWithChangeDirectoryFlag(t *testing.T) {
 	))
 	t.Chdir(tmpDir)
 
-	for _, buildFlags := range [][]string{{"-C", "app"}, {"-C=app"}} {
+	for _, buildFlags := range [][]string{{"-C", "app"}, {"-C=app"}, {"--C", "app"}, {"--C=app"}} {
 		pkgs, err := LoadPackages(t.Context(), packages.NeedName|packages.NeedModule, buildFlags, false, ".")
 		require.NoError(t, err)
 		require.Len(t, pkgs, 1)
