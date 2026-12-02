@@ -544,9 +544,10 @@ func (sp *setupPhase) buildDeps(
 	moduleDirs []string,
 	subcommand string,
 	args []string,
+	pkgs []*packages.Package,
 ) ([]*Dependency, error) {
 	if sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
-		pinResult, err := autoPin(ctx, moduleDirs, subcommand, args)
+		pinResult, err := autoPin(ctx, moduleDirs, subcommand, args, pkgs)
 		if err != nil {
 			return nil, err
 		}
@@ -640,7 +641,7 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		ctx = contextWithStateManager(ctx, stateManager)
 	}
 
-	deps, err := sp.buildDeps(ctx, moduleDirs, subcommand, args)
+	deps, err := sp.buildDeps(ctx, moduleDirs, subcommand, args, allPkgs)
 	if err != nil {
 		return err
 	}
