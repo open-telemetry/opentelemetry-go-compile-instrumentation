@@ -935,6 +935,8 @@ func TestSpecPath(t *testing.T) {
 		"`fmt`":                "fmt",
 		`"example.com/a/b"`:    "example.com/a/b",
 		"`example.com/a/b/v2`": "example.com/a/b/v2",
+		// Not a valid Go string literal, so the old quote trimming is kept.
+		`"fmt`: "fmt",
 	}
 	for literal, want := range tests {
 		t.Run(literal, func(t *testing.T) {
