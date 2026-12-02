@@ -201,6 +201,23 @@ func FileImports(file *dst.File, path string) bool {
 	return false
 }
 
+// FileDotImports reports whether file dot-imports the package at path, so an
+// unqualified identifier in file can refer to one of that package's
+// exported names. A qualified import of the same path, under any alias,
+// does not bring its identifiers into file's own scope. Returns false when
+// file is nil.
+func FileDotImports(file *dst.File, path string) bool {
+	for _, imp := range importSpecs(file) {
+		if imp.Path == nil || imp.Name == nil || imp.Name.Name != "." {
+			continue
+		}
+		if importPath, err := strconv.Unquote(imp.Path.Value); err == nil && importPath == path {
+			return true
+		}
+	}
+	return false
+}
+
 // importSpecs returns the import specs of file. A file built in memory can
 // leave file.Imports empty, so its import declarations are read instead.
 func importSpecs(file *dst.File) []*dst.ImportSpec {
