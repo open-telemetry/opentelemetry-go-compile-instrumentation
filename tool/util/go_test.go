@@ -995,6 +995,29 @@ func TestActiveBuildTags(t *testing.T) {
 	assert.Equal(t, []string{"integration", "test"}, tags)
 }
 
+func TestGoEnvGoflags(t *testing.T) {
+	tests := []struct {
+		name     string
+		goenv    string
+		expected string
+	}{
+		{name: "not set", goenv: "", expected: ""},
+		{name: "set", goenv: "GOFLAGS=-tags=foo -race\n", expected: "-tags=foo -race"},
+		{name: "json entry", goenv: "GOFLAGS=-json -tags=foo\n", expected: "-json -tags=foo"},
+		{name: "quoted entry", goenv: "GOFLAGS='-tags=a b' -race\n", expected: "'-tags=a b' -race"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			goenv := filepath.Join(t.TempDir(), "env")
+			require.NoError(t, os.WriteFile(goenv, []byte(tt.goenv), 0o600))
+			t.Setenv("GOENV", goenv)
+			t.Setenv("GOFLAGS", "")
+
+			assert.Equal(t, tt.expected, GoEnvGoflags(t.Context()))
+		})
+	}
+}
+
 func TestIsTestBuild(t *testing.T) {
 	tests := []struct {
 		name     string

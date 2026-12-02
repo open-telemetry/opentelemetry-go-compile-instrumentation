@@ -234,10 +234,24 @@ func TestInitGoflags(t *testing.T) {
 	tests := []struct {
 		name       string
 		goflags    string
+		goenvFile  string
 		expected   string
 		jsonOutput bool
 	}{
 		{name: "unset", goflags: "", expected: ""},
+		{name: "set with go env -w", goenvFile: "GOFLAGS=-tags=foo\n", expected: "-tags=foo"},
+		{
+			name:       "set with go env -w and stripped",
+			goenvFile:  "GOFLAGS=-tags=foo -json '-toolexec=otelc toolexec'\n",
+			expected:   "-tags=foo",
+			jsonOutput: true,
+		},
+		{
+			name:      "environment wins over go env -w",
+			goflags:   "-race",
+			goenvFile: "GOFLAGS=-tags=foo\n",
+			expected:  "-race",
+		},
 		{name: "nothing to strip", goflags: "-mod=mod", expected: "-mod=mod"},
 		{name: "toolexec", goflags: "-mod=mod '-toolexec=otelc toolexec'", expected: "-mod=mod"},
 		{name: "json", goflags: "-json -mod=mod", expected: "-mod=mod", jsonOutput: true},
@@ -252,6 +266,9 @@ func TestInitGoflags(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			goenv := filepath.Join(t.TempDir(), "env")
+			require.NoError(t, os.WriteFile(goenv, []byte(tt.goenvFile), 0o600))
+			t.Setenv("GOENV", goenv)
 			t.Setenv("GOFLAGS", tt.goflags)
 
 			ctx, err := initGoflags(t.Context(), nil)
