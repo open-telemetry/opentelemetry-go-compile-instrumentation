@@ -3491,3 +3491,158 @@ func Run() {
 	assert.False(t, changed)
 	assert.Contains(t, err.Error(), missing)
 }
+
+func TestApplyCallRule_DotImport(t *testing.T) {
+	t.Run("matches unqualified call to dot-imported function", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import . "github.com/cloudevents/sdk-go/v2/client"
+
+func f() {
+	_, _ = New(nil)
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "client_new",
+				Imports: map[string]string{"__ce": "strings"},
+			},
+			FunctionCall: "github.com/cloudevents/sdk-go/v2/client.New",
+			ImportPath:   "github.com/cloudevents/sdk-go/v2/client",
+			FuncName:     "New",
+			Replace:      "__ce.WrapClient({{ . }})",
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		assert.True(t, modified)
+		rendered := renderFile(t, root)
+		assert.Contains(t, rendered, "__ce.WrapClient(New(nil))")
+		assert.Contains(t, rendered, `__ce "strings"`)
+	})
+
+	t.Run("matches generic call to dot-imported function", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import . "example.com/pkg"
+
+func f() {
+	_ = New[int]()
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pkg_new"},
+			FunctionCall: "example.com/pkg.New",
+			ImportPath:   "example.com/pkg",
+			FuncName:     "New",
+			Replace:      "wrap({{ . }})",
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		assert.True(t, modified)
+		assert.Contains(t, renderFile(t, root), "wrap(New[int]())")
+	})
+
+	t.Run("supports append_args on dot-imported call", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import . "example.com/pkg"
+
+func f() {
+	_ = New("a")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pkg_append"},
+			FunctionCall: "example.com/pkg.New",
+			ImportPath:   "example.com/pkg",
+			FuncName:     "New",
+			AppendArgs:   []string{`"extra"`},
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		assert.True(t, modified)
+		assert.Contains(t, renderFile(t, root), `New("a", "extra")`)
+	})
+
+	t.Run("does not match when shadowed by local declaration", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import . "example.com/pkg"
+
+func New() int { return 1 }
+
+func f() {
+	_ = New()
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pkg_new"},
+			FunctionCall: "example.com/pkg.New",
+			ImportPath:   "example.com/pkg",
+			FuncName:     "New",
+			Replace:      "wrap({{ . }})",
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		assert.False(t, modified)
+	})
+
+	t.Run("does not match when shadowed by local variable", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import . "example.com/pkg"
+
+func f() {
+	New := func() int { return 1 }
+	_ = New()
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pkg_new"},
+			FunctionCall: "example.com/pkg.New",
+			ImportPath:   "example.com/pkg",
+			FuncName:     "New",
+			Replace:      "wrap({{ . }})",
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		assert.False(t, modified)
+	})
+
+	t.Run("does not match unqualified call when package is not dot-imported", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import (
+	"example.com/pkg"
+	. "example.com/other"
+)
+
+func f() {
+	_ = pkg.Other()
+	_ = New()
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pkg_new"},
+			FunctionCall: "example.com/pkg.New",
+			ImportPath:   "example.com/pkg",
+			FuncName:     "New",
+			Replace:      "wrap({{ . }})",
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		assert.False(t, modified)
+	})
+}

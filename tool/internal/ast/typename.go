@@ -201,6 +201,24 @@ func FileImports(file *dst.File, path string) bool {
 	return false
 }
 
+// DotImportPaths returns the set of import paths dot-imported in file.
+// Returns nil when file is nil or has no dot imports.
+func DotImportPaths(file *dst.File) map[string]bool {
+	var paths map[string]bool
+	for _, imp := range importSpecs(file) {
+		if imp.Name == nil || imp.Name.Name != "." || imp.Path == nil {
+			continue
+		}
+		if importPath, err := strconv.Unquote(imp.Path.Value); err == nil {
+			if paths == nil {
+				paths = make(map[string]bool)
+			}
+			paths[importPath] = true
+		}
+	}
+	return paths
+}
+
 // importSpecs returns the import specs of file. A file built in memory can
 // leave file.Imports empty, so its import declarations are read instead.
 func importSpecs(file *dst.File) []*dst.ImportSpec {
