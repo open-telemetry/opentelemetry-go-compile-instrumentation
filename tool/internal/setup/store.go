@@ -162,7 +162,7 @@ func (sp *setupPhase) store(matched []*rule.InstRuleSet) error {
 func (sp *setupPhase) storePGOProfile() error {
 	profile, ambiguous := pgoProfile(sp.pgo, sp.buildPackages)
 	if ambiguous {
-		sp.Warn("cannot pick a PGO profile for nested builds: main packages have different default.pgo files")
+		sp.Warn("cannot pick a PGO profile for nested builds: main packages do not share a single default.pgo")
 	}
 	f := util.GetPGOProfileFile()
 	if err := util.WriteFileAtomic(f, []byte(profile)); err != nil {
