@@ -55,6 +55,9 @@ func TestPGOProfile(t *testing.T) {
 		},
 		{name: "non-main package", pkgs: []*packages.Package{library}},
 		{name: "multiple profiles", pkgs: []*packages.Package{mainPkg, otherMain}, ambiguous: true},
+		{name: "mixed profiled and unprofiled main packages", pkgs: []*packages.Package{mainPkg, noProfile}, ambiguous: true},
+		{name: "mixed unprofiled then profiled main packages", pkgs: []*packages.Package{noProfile, mainPkg}, ambiguous: true},
+		{name: "profiled main with non-main package", pkgs: []*packages.Package{mainPkg, library}, want: profilePath},
 		{name: "same profile twice", pkgs: []*packages.Package{mainPkg, mainPkg}, want: profilePath},
 		{name: "main without files", pkgs: []*packages.Package{{Name: "main"}}},
 		{
