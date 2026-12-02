@@ -20,6 +20,7 @@ import (
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
+	"golang.org/x/tools/go/packages"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
@@ -538,9 +539,15 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 	}
 
 	// No tool file found? Try generating one.
-	deps, findDepsErr := findDeps(ctx, subcommand, opts.Args)
-	if findDepsErr != nil {
-		return nil, findDepsErr
+	var deps []*Dependency
+	if len(opts.Packages) > 0 {
+		deps = depsFromPackages(opts.Packages)
+	} else {
+		var findDepsErr error
+		deps, findDepsErr = findDeps(ctx, subcommand, opts.Args)
+		if findDepsErr != nil {
+			return nil, findDepsErr
+		}
 	}
 
 	entries, err := manifest.Load()
@@ -569,8 +576,12 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 		)
 		logger.WarnContext(ctx, "no instrumentations matched, skipping generating tool file")
 
-		// Ok to re-use deps here, because we do not run "go mod tidy".
-		return &PinResult{AllDeps: deps}, nil
+		// Ok to re-use deps here only when they came from findDeps (with
+		// Sources/CgoFiles/IsTest populated) and we did not run "go mod tidy".
+		if len(opts.Packages) == 0 {
+			return &PinResult{AllDeps: deps}, nil
+		}
+		return &PinResult{}, nil
 	}
 
 	// Generate otel.instrumentation.go file with imports for all matched rules.
@@ -626,6 +637,10 @@ type PinOptions struct {
 	// Vendor automatically runs go mod vendor after tidying when a vendor
 	// directory is active. Enabled by `otelc pin`, disabled by autoPin.
 	Vendor bool
+	// Packages is an optional pre-loaded package graph (e.g. from getBuildPackages).
+	// When non-empty, generatePinnedProjects derives dependencies from it instead
+	// of running a build-plan dry run (go build -a -x -n).
+	Packages []*packages.Package
 }
 
 type PinResult struct {
@@ -700,9 +715,41 @@ func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
 	return generatePinnedProjects(ctx, moduleDirs, opts)
 }
 
+// depsFromPackages builds Dependency entries (ImportPath and Version) from a
+// pre-loaded package graph so auto-pin can match instrumentations without
+// running a separate build-plan dry run.
+func depsFromPackages(pkgs []*packages.Package) []*Dependency {
+	seen := make(map[string]bool)
+	var deps []*Dependency
+	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
+		if pkg.PkgPath == "" || seen[pkg.PkgPath] {
+			return
+		}
+		seen[pkg.PkgPath] = true
+		var version string
+		if pkg.Module != nil {
+			version = pkg.Module.Version
+			if pkg.Module.Replace != nil {
+				version = pkg.Module.Replace.Version
+			}
+		}
+		deps = append(deps, &Dependency{
+			ImportPath: pkg.PkgPath,
+			Version:    version,
+		})
+	})
+	return deps
+}
+
 // autoPin is a convenience function that automatically tracks generated/modified files before calling Pin
 // in order to restore them after the build completes.
-func autoPin(ctx context.Context, moduleDirs []string, subcommand string, args []string) (*PinResult, error) {
+func autoPin(
+	ctx context.Context,
+	moduleDirs []string,
+	subcommand string,
+	args []string,
+	pkgs []*packages.Package,
+) (*PinResult, error) {
 	stateManager, found := stateManagerFromContext(ctx)
 	if !found {
 		return nil, ex.New("state manager not found in context")
@@ -721,6 +768,7 @@ func autoPin(ctx context.Context, moduleDirs []string, subcommand string, args [
 		Args:       args,
 		Subcommand: subcommand,
 		ModuleDirs: moduleDirs,
+		Packages:   pkgs,
 	})
 
 	return pinResult, pinErr
