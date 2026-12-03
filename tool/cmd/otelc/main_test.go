@@ -608,6 +608,18 @@ func TestCreateBuildTempDir(t *testing.T) {
 		assert.Equal(t, workDirGitignore, string(got))
 	})
 
+	t.Run("adds a gitignore to a work directory from an older otelc", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, debugLogFilename), nil, 0o644))
+
+		require.NoError(t, createBuildTempDir(dir))
+
+		got, err := os.ReadFile(filepath.Join(dir, gitignoreFilename))
+		require.NoError(t, err)
+		assert.Equal(t, workDirGitignore, string(got))
+	})
+
 	t.Run("keeps an existing gitignore", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
 		require.NoError(t, os.MkdirAll(dir, 0o755))
@@ -623,15 +635,19 @@ func TestCreateBuildTempDir(t *testing.T) {
 }
 
 // TestInitLoggerKeepsWorkDirOutOfGit checks that the work directory otelc
-// creates in a module does not show up in git status, since the go command
-// stamps a binary built from a module with untracked files as vcs.modified.
+// creates in a git checkout does not show up in git status. The go command
+// stamps a binary built from a checkout with untracked files as vcs.modified.
 func TestInitLoggerKeepsWorkDirOutOfGit(t *testing.T) {
 	t.Setenv(util.EnvOtelcDebug, "")
 	t.Setenv(util.EnvOtelcWorkDir, "")
+	// A global or system excludes file that already ignores .otelc-build
+	// would hide a missing .gitignore.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	module := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", module}, args...)...)
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", module}, args...)...)
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "git %v: %s", args, string(out))
 		return string(out)

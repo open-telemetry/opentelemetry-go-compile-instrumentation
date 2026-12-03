@@ -323,15 +323,17 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 }
 
 // createBuildTempDir creates the work directory with a .gitignore that ignores
-// everything in it. The directory sits in the user's module and stays after a
-// build, so without the .gitignore git lists it as untracked and the go command
-// stamps binaries built from the module with vcs.modified=true. A .gitignore
-// that already exists is left as it is.
+// everything in it. The directory is usually inside the user's git checkout and
+// stays after the build. Without the .gitignore, git lists it as untracked, and
+// the go command stamps binaries built from the checkout afterwards with
+// vcs.modified=true. A .gitignore that already exists is left as it is.
 func createBuildTempDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ex.Wrapf(err, "failed to create work directory %q", dir)
 	}
 
+	// O_EXCL lets exactly one of several concurrent otelc processes write the
+	// file. The others see it exists and leave it alone.
 	path := filepath.Join(dir, gitignoreFilename)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if errors.Is(err, fs.ErrExist) {
@@ -342,7 +344,8 @@ func createBuildTempDir(dir string) error {
 	}
 	_, err = f.WriteString(workDirGitignore)
 	if err = ex.Join(err, f.Close()); err != nil {
-		return ex.Wrapf(err, "failed to write %q", path)
+		// A partly written file would be kept by every later run.
+		return ex.Wrapf(ex.Join(err, os.Remove(path)), "failed to write %q", path)
 	}
 	return nil
 }

@@ -244,6 +244,7 @@ Run `otelc cleanup` to remove them.
 
 | File / Directory | Contents |
 | --- | --- |
+| `.gitignore` | Ignores everything in `.otelc-build/`, so git does not list it as untracked. Written once; an existing file is kept. |
 | `debug.log` | Full build log, appended each run (not truncated). |
 | `matched.json` | Rules that matched dependencies; empty array when nothing matched. |
 | `debug/<package>/*.diff` | Instrumentation diff reports (per-rule and full diffs, plus `/dev/null` added files). |
