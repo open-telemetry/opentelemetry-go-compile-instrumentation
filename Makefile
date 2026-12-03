@@ -259,16 +259,20 @@ lint/typos: ## Check for typos using crate-ci/typos
 
 ##@ Markdown
 
-# The glob is quoted so markdownlint-cli expands it. Bash without globstar
-# expands an unquoted **/*.md to files exactly one directory deep.
-# --ignore-path keeps gitignored build output out of the lint and fix runs.
+# The Markdown files git tracks or would add, at any depth, outside dot
+# directories such as .github. Asking git applies every ignore rule (nested
+# .gitignore files, .git/info/exclude), so build output and local notes are
+# neither linted nor rewritten. An unquoted **/*.md would only match files one
+# directory deep, because bash runs without globstar.
+MARKDOWN_FILES = git ls-files -z --cached --others --exclude-standard -- '*.md' ':(exclude,glob)**/.*/**'
+
 .PHONY: lint/markdown
 lint/markdown: ## Lint Check the markdown files.
-	npx markdownlint-cli -c .tools/markdownlint.yaml --ignore-path .gitignore '**/*.md'
+	set -o pipefail; $(MARKDOWN_FILES) | xargs -0 npx markdownlint-cli -c .tools/markdownlint.yaml
 
 .PHONY: lint/markdown/fix
 lint/markdown/fix: ## Lint Check the markdown files and fix them.
-	npx markdownlint-cli -c .tools/markdownlint.yaml --ignore-path .gitignore --fix '**/*.md'
+	set -o pipefail; $(MARKDOWN_FILES) | xargs -0 npx markdownlint-cli -c .tools/markdownlint.yaml --fix
 
 # Ratchet targets for GitHub Actions pinning
 
