@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -22,9 +23,11 @@ import (
 )
 
 const (
-	debugLogFilename = "debug.log"
-	flagWorkDir      = "work-dir"
-	flagTimeout      = "timeout"
+	debugLogFilename  = "debug.log"
+	gitignoreFilename = ".gitignore"
+	workDirGitignore  = "# Created by otelc.\n*\n"
+	flagWorkDir       = "work-dir"
+	flagTimeout       = "timeout"
 	// envBuildTimeout is the user-facing env var for --timeout. It is
 	// distinct from util.EnvOtelcBuildDeadline, which carries the absolute
 	// deadline --timeout computes once resolved, not the duration itself.
@@ -279,9 +282,8 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 	}
 
 	buildTempDir := util.GetBuildTempDir()
-	err = os.MkdirAll(buildTempDir, 0o755)
-	if err != nil {
-		return ctx, ex.Wrapf(err, "failed to create work directory %q", buildTempDir)
+	if err = createBuildTempDir(buildTempDir); err != nil {
+		return ctx, err
 	}
 
 	logFilename := filepath.Join(buildTempDir, debugLogFilename)
@@ -318,6 +320,31 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 	ctx = util.ContextWithLogWriter(ctx, logFile)
 
 	return ctx, nil
+}
+
+// createBuildTempDir creates the work directory with a .gitignore that ignores
+// everything in it. The directory sits in the user's module and stays after a
+// build, so without the .gitignore git lists it as untracked and the go command
+// stamps binaries built from the module with vcs.modified=true. A .gitignore
+// that already exists is left as it is.
+func createBuildTempDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return ex.Wrapf(err, "failed to create work directory %q", dir)
+	}
+
+	path := filepath.Join(dir, gitignoreFilename)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return ex.Wrapf(err, "failed to create %q", path)
+	}
+	_, err = f.WriteString(workDirGitignore)
+	if err = ex.Join(err, f.Close()); err != nil {
+		return ex.Wrapf(err, "failed to write %q", path)
+	}
+	return nil
 }
 
 func closeLogger(ctx context.Context) error {

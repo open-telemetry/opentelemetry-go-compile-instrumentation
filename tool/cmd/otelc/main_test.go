@@ -597,6 +597,61 @@ func TestCloseLoggerNoWriter(t *testing.T) {
 	}
 }
 
+func TestCreateBuildTempDir(t *testing.T) {
+	t.Run("writes a gitignore that ignores everything", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
+
+		require.NoError(t, createBuildTempDir(dir))
+
+		got, err := os.ReadFile(filepath.Join(dir, gitignoreFilename))
+		require.NoError(t, err)
+		assert.Equal(t, workDirGitignore, string(got))
+	})
+
+	t.Run("keeps an existing gitignore", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		path := filepath.Join(dir, gitignoreFilename)
+		require.NoError(t, os.WriteFile(path, []byte("debug.log\n"), 0o644))
+
+		require.NoError(t, createBuildTempDir(dir))
+
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, "debug.log\n", string(got))
+	})
+}
+
+// TestInitLoggerKeepsWorkDirOutOfGit checks that the work directory otelc
+// creates in a module does not show up in git status, since the go command
+// stamps a binary built from a module with untracked files as vcs.modified.
+func TestInitLoggerKeepsWorkDirOutOfGit(t *testing.T) {
+	t.Setenv(util.EnvOtelcDebug, "")
+	t.Setenv(util.EnvOtelcWorkDir, "")
+	module := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", module}, args...)...)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, string(out))
+		return string(out)
+	}
+	git("init")
+
+	app := &cli.Command{
+		Flags:  rootFlags(),
+		Before: initLogger,
+		Action: func(context.Context, *cli.Command) error { return nil },
+		After: func(ctx context.Context, _ *cli.Command) error {
+			return closeLogger(ctx)
+		},
+	}
+	require.NoError(t, app.Run(t.Context(), []string{"otelc", "--" + flagWorkDir, module}))
+
+	assert.FileExists(t, filepath.Join(module, util.BuildTempDir, debugLogFilename))
+	assert.Empty(t, git("status", "--porcelain", "--untracked-files=all"))
+}
+
 func TestCleanupSubcommand(t *testing.T) {
 	t.Setenv(util.EnvOtelcWorkDir, "")
 	workDir := t.TempDir()
