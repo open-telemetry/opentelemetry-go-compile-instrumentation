@@ -259,13 +259,15 @@ lint/typos: ## Check for typos using crate-ci/typos
 
 ##@ Markdown
 
+# The glob is quoted so markdownlint-cli expands it. Bash without globstar
+# expands an unquoted **/*.md to files exactly one directory deep.
 .PHONY: lint/markdown
 lint/markdown: ## Lint Check the markdown files.
-	npx markdownlint-cli -c .tools/markdownlint.yaml **/*.md
+	npx markdownlint-cli -c .tools/markdownlint.yaml '**/*.md'
 
 .PHONY: lint/markdown/fix
 lint/markdown/fix: ## Lint Check the markdown files and fix them.
-	npx markdownlint-cli -c .tools/markdownlint.yaml --fix **/*.md
+	npx markdownlint-cli -c .tools/markdownlint.yaml --fix '**/*.md'
 
 # Ratchet targets for GitHub Actions pinning
 
