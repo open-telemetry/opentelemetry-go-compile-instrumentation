@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v3"
+
 	"go.opentelemetry.io/otelc/tool/util"
 )
 
@@ -1094,6 +1096,31 @@ func TestListBuildPlan_KeepsTestOutputOffStdout(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, strings.Join(plan, "\n"), "-p testmodule/a ")
 	assert.Empty(t, readStdout())
+}
+
+func TestListBuildPlan_PreservesGoExitCodeAndOutput(t *testing.T) {
+	setupTestModule(t, []string{"a"})
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	dir, err := os.Getwd()
+	require.NoError(t, err)
+	t.Setenv(util.EnvOtelcWorkDir, dir)
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join("a", "main.go"), []byte("package a\n"), 0o644))
+
+	_, planErr := listBuildPlan(t.Context(), subcmdTest, []string{"-count=abc", "./a"})
+	var bpErr *buildPlanExitError
+	require.ErrorAs(t, planErr, &bpErr)
+	assert.Equal(t, 2, bpErr.code)
+	assert.Contains(t, bpErr.output, "invalid value \"abc\" for flag -count")
+
+	readStderr := captureStderr(t)
+	cmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: GoBuild}
+	goErr := cmd.Run(t.Context(), []string{"go", "test", "-count=abc", "./a"})
+	var codeErr *ExitCodeError
+	require.ErrorAs(t, goErr, &codeErr)
+	assert.Equal(t, 2, codeErr.Code)
+	assert.Contains(t, readStderr(), "invalid value \"abc\" for flag -count")
 }
 
 // captureStdout points os.Stdout at a file for the rest of the test and returns
