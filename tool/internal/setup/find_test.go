@@ -1113,6 +1113,8 @@ func TestListBuildPlan_PreservesGoExitCodeAndOutput(t *testing.T) {
 	require.ErrorAs(t, planErr, &bpErr)
 	assert.Equal(t, 2, bpErr.code)
 	assert.Contains(t, bpErr.output, "invalid value \"abc\" for flag -count")
+	var execExitErr *exec.ExitError
+	require.ErrorAs(t, planErr, &execExitErr)
 
 	readStderr := captureStderr(t)
 	cmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: GoBuild}
@@ -1121,6 +1123,12 @@ func TestListBuildPlan_PreservesGoExitCodeAndOutput(t *testing.T) {
 	require.ErrorAs(t, goErr, &codeErr)
 	assert.Equal(t, 2, codeErr.Code)
 	assert.Contains(t, readStderr(), "invalid value \"abc\" for flag -count")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, cancelErr := listBuildPlan(ctx, subcmdTest, []string{"./a"})
+	require.ErrorContains(t, cancelErr, "failed to run build plan")
+	assert.NotErrorAs(t, cancelErr, &bpErr)
 }
 
 // captureStdout points os.Stdout at a file for the rest of the test and returns
