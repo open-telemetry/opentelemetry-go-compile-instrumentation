@@ -1150,6 +1150,20 @@ grpc.Dial(addr, func(v ...grpc.DialOption) []grpc.DialOption {
 
 If a matched call uses `...` and `variadic_type` is not set, the call is **skipped** with a logged warning.
 
+- **A call whose only argument returns several values** (e.g. `lib.New(defaults())` with `func defaults() (lib.Option, lib.Option)`): Go accepts such an argument only on its own, so the call is changed into a call of a function literal. The literal takes the values, calls the function with them and the new arguments, and returns its results. `variadic_type` is not needed:
+
+```go
+// Before:
+lib.New(defaults())
+
+// After:
+func(otelcArg0 lib.Option, otelcArg1 lib.Option) *lib.Client {
+    return lib.New(otelcArg0, otelcArg1, lib.Option("traced"))
+}(defaults())
+```
+
+`defaults()` is still evaluated where it was, also in a `go` or `defer` statement. Explicit type arguments such as `lib.NewHandler[Req, Res](args())` are kept. The literal uses the parameter and result types of the called function. When the file does not import the package of one of these types, otelc adds an import with a name that starts with `otelc`. otelc needs type information about the package to find such a call. If type-checking the package fails, the arguments are appended as written, and the compiler reports the call. The build fails with an error that names the rule and the call when a type cannot be written in the file, such as an unexported type of another package, and for a `method_call` rule.
+
 **Understanding function_call Matching:**
 
 The `function_call` field must use the qualified format: `package/path.FunctionName`
