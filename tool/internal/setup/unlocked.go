@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"github.com/urfave/cli/v3"
+	"golang.org/x/mod/modfile"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
@@ -62,12 +63,50 @@ func canBuildUnlocked(ctx context.Context, cmd *cli.Command, vendored bool) bool
 	if !found {
 		return false
 	}
-	for path := range state.files {
-		if filepath.Base(path) == "go.work.sum" {
+	for path, existed := range state.files {
+		switch filepath.Base(path) {
+		case "go.work.sum":
 			return false
+		case goModFileName:
+			// The go command selects its toolchain from the go.mod on disk,
+			// which is restored before the compile, and only then reads the
+			// overlay. If setup raised the go or toolchain line, the selected
+			// Go can be older than the overlay's go.mod requires.
+			if existed && toolchainLinesChanged(path) {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// toolchainLinesChanged reports whether the go or toolchain line of the go.mod
+// at path differs from the snapshot taken when it was tracked. It reports true
+// when either file cannot be parsed.
+func toolchainLinesChanged(path string) bool {
+	before, err := parseGoMod(filepath.Join(util.GetBuildTemp(stateDir), stateSnapshotPath(path)))
+	if err != nil {
+		return true
+	}
+	after, err := parseGoMod(path)
+	if err != nil {
+		return true
+	}
+	return goLine(before) != goLine(after) || toolchainLine(before) != toolchainLine(after)
+}
+
+func goLine(f *modfile.File) string {
+	if f.Go == nil {
+		return ""
+	}
+	return f.Go.Version
+}
+
+func toolchainLine(f *modfile.File) string {
+	if f.Toolchain == nil {
+		return ""
+	}
+	return f.Toolchain.Name
 }
 
 func newSetupSnapshot() (*setupSnapshot, error) {
