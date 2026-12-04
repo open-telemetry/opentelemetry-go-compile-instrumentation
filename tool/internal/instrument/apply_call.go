@@ -842,6 +842,9 @@ func buildEllipsisIIFE(spreadArg, varType dst.Expr, newArgs []dst.Expr) *dst.Cal
 
 	returnType := &dst.ArrayType{Elt: util.AssertType[dst.Expr](dst.Clone(varType))}
 
+	// Copy into a fresh slice via append([]T{}, v...) instead of v[:len(v):len(v)]
+	// so we never write into the caller's spare capacity and avoid referencing
+	// len, which user code can shadow.
 	copySlice := &dst.CallExpr{
 		Fun: &dst.Ident{Name: "append"},
 		Args: []dst.Expr{

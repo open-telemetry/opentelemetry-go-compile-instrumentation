@@ -1144,7 +1144,7 @@ grpc.Dial(addr, opts...)
 
 // After (variadic_type: "grpc.DialOption"):
 grpc.Dial(addr, func(v ...grpc.DialOption) []grpc.DialOption {
-    return append(v, grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
+    return append(append([]grpc.DialOption{}, v...), grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
 }(opts...)...)
 ```
 
@@ -1354,7 +1354,7 @@ This transforms `grpc.Dial(addr, opts...)` into:
 
 ```go
 grpc.Dial(addr, func(v ...grpc.DialOption) []grpc.DialOption {
-    return append(v, grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
+    return append(append([]grpc.DialOption{}, v...), grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
 }(opts...)...)
 ```
 
