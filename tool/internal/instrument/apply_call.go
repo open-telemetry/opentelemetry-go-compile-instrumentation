@@ -830,9 +830,10 @@ func (imp *exportImporter) ImportFrom(path, _ string, _ types.ImportMode) (*type
 	return pkg, nil
 }
 
-// buildEllipsisIIFE constructs the IIFE that appends new args to a spread argument:
+// buildEllipsisIIFE constructs the IIFE that appends new args to a copy of a
+// spread argument so it never writes into the caller's spare slice capacity:
 //
-//	func(v ...VariadicType) []VariadicType { return append(v, newArgs...) }(spreadArg...)
+//	func(v ...VariadicType) []VariadicType { return append(append([]VariadicType{}, v...), newArgs...) }(spreadArg...)
 func buildEllipsisIIFE(spreadArg, varType dst.Expr, newArgs []dst.Expr) *dst.CallExpr {
 	param := &dst.Field{
 		Names: []*dst.Ident{{Name: "v"}},
@@ -841,8 +842,22 @@ func buildEllipsisIIFE(spreadArg, varType dst.Expr, newArgs []dst.Expr) *dst.Cal
 
 	returnType := &dst.ArrayType{Elt: util.AssertType[dst.Expr](dst.Clone(varType))}
 
+	// Copy into a fresh slice via append([]T{}, v...) instead of v[:len(v):len(v)]
+	// so we never write into the caller's spare capacity and avoid referencing
+	// len, which user code can shadow.
+	copySlice := &dst.CallExpr{
+		Fun: &dst.Ident{Name: "append"},
+		Args: []dst.Expr{
+			&dst.CompositeLit{
+				Type: &dst.ArrayType{Elt: util.AssertType[dst.Expr](dst.Clone(varType))},
+			},
+			&dst.Ident{Name: "v"},
+		},
+		Ellipsis: true,
+	}
+
 	appendArgs := make([]dst.Expr, 0, 1+len(newArgs))
-	appendArgs = append(appendArgs, &dst.Ident{Name: "v"})
+	appendArgs = append(appendArgs, copySlice)
 	appendArgs = append(appendArgs, newArgs...)
 
 	appendCall := &dst.CallExpr{
