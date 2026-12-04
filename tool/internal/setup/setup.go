@@ -5,6 +5,7 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	gobuild "go/build"
 	"log/slog"
@@ -1059,7 +1060,7 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 	if subcommand == subcmdRun {
 		return runProgram(ctx, env, newArgs)
 	}
-	return runBuildCmd(ctx, env, newArgs...)
+	return wrapExitCode(runBuildCmd(ctx, env, newArgs...))
 }
 
 func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
@@ -1105,8 +1106,15 @@ func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 		compile, buildErr = runGoBuild(ctx, cmd, snapshot)
 		return buildErr
 	})
-	if err != nil || compile == nil {
+	if err != nil {
+		if bpErr, ok := errors.AsType[*buildPlanExitError](err); ok {
+			_, _ = os.Stderr.WriteString(bpErr.output)
+			return &ExitCodeError{Code: bpErr.code}
+		}
 		return err
+	}
+	if compile == nil {
+		return nil
 	}
 	return compile(ctx)
 }
