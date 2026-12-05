@@ -577,7 +577,7 @@ func TestApplyCallReplace_DoesNotRewriteOriginalCallArguments(t *testing.T) {
 	r := httpGetRule(`traced.Wrap({{ . }})`)
 	importAliases := map[string]string{"http": "net/http"}
 
-	modified, err := newTestPhase().applyCallReplace(t.Context(), r, root, importAliases)
+	modified, err := newTestPhase().applyCallReplace(t.Context(), r, root, importAliases, ast.DotImportedPaths(root))
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -1225,7 +1225,7 @@ func TestMatchesCallRule_UnqualifiedCallMatchesDotImport(t *testing.T) {
 		},
 	}
 
-	assert.True(t, matchesCallRule(file, call, r, nil))
+	assert.True(t, matchesCallRule(ast.DotImportedPaths(file), call, r, nil))
 }
 
 func TestMatchesCallRule_UnqualifiedCallWithoutMatchingDotImportDoesNotMatch(t *testing.T) {
@@ -1253,7 +1253,7 @@ func TestMatchesCallRule_UnqualifiedCallWithoutMatchingDotImportDoesNotMatch(t *
 		},
 	}
 
-	assert.False(t, matchesCallRule(file, call, r, nil))
+	assert.False(t, matchesCallRule(ast.DotImportedPaths(file), call, r, nil))
 }
 
 func TestMatchesCallRule_ShadowedDotImportedNameDoesNotMatch(t *testing.T) {
@@ -1281,7 +1281,7 @@ func TestMatchesCallRule_ShadowedDotImportedNameDoesNotMatch(t *testing.T) {
 		},
 	}
 
-	assert.False(t, matchesCallRule(file, call, r, nil))
+	assert.False(t, matchesCallRule(ast.DotImportedPaths(file), call, r, nil))
 }
 
 func TestMatchesCallRule_ShadowedPackageDoesNotMatch(t *testing.T) {
@@ -1412,7 +1412,7 @@ func TestMatchesCallRule_ImportAliasFromVersionSuffix(t *testing.T) {
 	}
 
 	importAliases := ast.ImportAliasMap(file, nil)
-	matches := matchesCallRule(file, call, r, importAliases)
+	matches := matchesCallRule(ast.DotImportedPaths(file), call, r, importAliases)
 
 	assert.True(t, matches)
 }
@@ -1632,7 +1632,7 @@ func TestMatchesCallRule_ImportAliasFromGopkgIn(t *testing.T) {
 	}
 
 	importAliases := ast.ImportAliasMap(file, nil)
-	matches := matchesCallRule(file, call, r, importAliases)
+	matches := matchesCallRule(ast.DotImportedPaths(file), call, r, importAliases)
 
 	assert.True(t, matches)
 }
@@ -1681,7 +1681,7 @@ func TestApplyCallAppendArgs_NoMatchReturnsFalse(t *testing.T) {
 
 	ip := newTestPhase()
 	importAliases := ast.ImportAliasMap(file, nil)
-	result, err := ip.applyCallAppendArgs(t.Context(), r, file, importAliases)
+	result, err := ip.applyCallAppendArgs(t.Context(), r, file, importAliases, ast.DotImportedPaths(file))
 
 	require.NoError(t, err)
 	assert.False(t, result, "applyCallAppendArgs must return false when no calls match")

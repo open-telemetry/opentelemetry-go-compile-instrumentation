@@ -207,15 +207,27 @@ func FileImports(file *dst.File, path string) bool {
 // does not bring its identifiers into file's own scope. Returns false when
 // file is nil.
 func FileDotImports(file *dst.File, path string) bool {
+	return DotImportedPaths(file)[path]
+}
+
+// DotImportedPaths returns the set of import paths that file dot-imports, so
+// an unqualified identifier in file can refer to one of that path's exported
+// names. Callers that check membership for many paths or many call sites in
+// the same file should compute this once and look up in the result, rather
+// than calling FileDotImports repeatedly, since each call re-scans file's
+// import specs. Returns an empty, non-nil map when file is nil or has no dot
+// imports.
+func DotImportedPaths(file *dst.File) map[string]bool {
+	paths := make(map[string]bool)
 	for _, imp := range importSpecs(file) {
 		if imp.Path == nil || imp.Name == nil || imp.Name.Name != "." {
 			continue
 		}
-		if importPath, err := strconv.Unquote(imp.Path.Value); err == nil && importPath == path {
-			return true
+		if importPath, err := strconv.Unquote(imp.Path.Value); err == nil {
+			paths[importPath] = true
 		}
 	}
-	return false
+	return paths
 }
 
 // importSpecs returns the import specs of file. A file built in memory can

@@ -434,6 +434,28 @@ import (
 	})
 }
 
+func TestDotImportedPaths(t *testing.T) {
+	t.Run("nil file dot-imports nothing", func(t *testing.T) {
+		assert.Empty(t, DotImportedPaths(nil))
+	})
+
+	t.Run("collects every dot-imported path, skipping plain, aliased, and blank imports", func(t *testing.T) {
+		file, err := NewAstParser().ParseSource(`package main
+
+import (
+	"net/http"
+	tpl "text/template"
+	_ "unsafe"
+	. "fmt"
+	. "io"
+)
+`)
+		require.NoError(t, err)
+
+		assert.Equal(t, map[string]bool{"fmt": true, "io": true}, DotImportedPaths(file))
+	})
+}
+
 func TestImportAliasMap(t *testing.T) {
 	t.Run("nil file returns nil", func(t *testing.T) {
 		assert.Nil(t, ImportAliasMap(nil, nil))
