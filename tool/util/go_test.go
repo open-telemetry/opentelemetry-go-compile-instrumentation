@@ -1033,7 +1033,8 @@ func TestGoEnvGoflagsInvalidOutput(t *testing.T) {
 	}
 	dir := t.TempDir()
 	script := "#!/bin/sh\necho not-json\n"
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o700)) //nolint:gosec // test helper must be executable
+	goBin := filepath.Join(dir, "go")
+	require.NoError(t, os.WriteFile(goBin, []byte(script), 0o700))
 	t.Setenv("PATH", dir)
 
 	assert.Empty(t, GoEnvGoflags(t.Context()))

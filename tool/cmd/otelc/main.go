@@ -251,6 +251,13 @@ func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error)
 	if jsonOutput {
 		ctx = setup.ContextWithJSONOutput(ctx)
 	}
+	// The go command treats an empty GOFLAGS like an unset one and falls back
+	// to the go env file, so an empty value would let child go commands read
+	// -toolexec or -json from that file again. A single space overrides the
+	// file and still parses as no flags.
+	if stripped == "" {
+		stripped = " "
+	}
 	if stripped != current {
 		if err := os.Setenv("GOFLAGS", stripped); err != nil {
 			return ctx, ex.Wrapf(err, "stripping -toolexec and -json from GOFLAGS")
