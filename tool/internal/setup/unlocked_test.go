@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -93,45 +94,6 @@ func TestCanBuildUnlocked(t *testing.T) {
 				},
 			}
 			require.NoError(t, cmd.Run(ctx, append([]string{"otelc"}, test.args...)))
-		})
-	}
-}
-
-func TestCanBuildUnlockedGoModToolchainLines(t *testing.T) {
-	const original = "module example.com/app\n\ngo 1.25.0\n"
-	for _, test := range []struct {
-		name, after string
-		want        bool
-	}{
-		{name: "unchanged", after: original, want: true},
-		{name: "require added", after: original + "\nrequire example.com/dep v1.0.0\n", want: true},
-		{name: "go raised", after: "module example.com/app\n\ngo 1.26.0\n"},
-		{name: "toolchain added", after: original + "\ntoolchain go1.26.10\n"},
-		{name: "unparsable", after: "module example.com/app\n\ngo bad version\n"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Chdir(t.TempDir())
-			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
-			t.Setenv(envUnlockedCompile, "1")
-			t.Setenv("GOFLAGS", "")
-			t.Setenv(util.EnvOtelcSessionDir, "")
-			goMod, err := filepath.Abs("go.mod")
-			require.NoError(t, err)
-			mustWriteFile(t, goMod, original)
-			state := newStateManager()
-			require.NoError(t, state.Track(goMod))
-			mustWriteFile(t, goMod, test.after)
-
-			cmd := &cli.Command{
-				SkipFlagParsing: true,
-				Flags:           []cli.Flag{&cli.BoolFlag{Name: "debug"}},
-				Action: func(ctx context.Context, cmd *cli.Command) error {
-					assert.Equal(t, test.want, canBuildUnlocked(ctx, cmd, false))
-					return nil
-				},
-			}
-			ctx := contextWithStateManager(t.Context(), state)
-			require.NoError(t, cmd.Run(ctx, []string{"otelc", "build", "."}))
 		})
 	}
 }
@@ -329,4 +291,48 @@ func TestRestoreBeforeCompileFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestKeepsGoVersion(t *testing.T) {
+	for _, test := range []struct {
+		name, before, after string
+		err                 error
+		want                bool
+	}{
+		{name: "unchanged", before: "go1.26.10", after: "go1.26.10", want: true},
+		{name: "go line raised above local Go", before: "go1.25.0", after: "go1.26.0"},
+		{name: "toolchain line added", before: "go1.26.10", after: "go1.26.11"},
+		{name: "version before setup unknown", after: "go1.26.10"},
+		{name: "version after setup unknown", before: "go1.26.10", err: errors.New("go env failed")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var gotDir string
+			goVersion := func(_ context.Context, dir string) (string, error) {
+				gotDir = dir
+				return test.after, test.err
+			}
+			assert.Equal(t, test.want, keepsGoVersion(t.Context(), "module", test.before, goVersion))
+			if test.before != "" {
+				assert.Equal(t, "module", gotDir)
+			}
+		})
+	}
+}
+
+func TestSelectedGoVersion(t *testing.T) {
+	version := runtime.Version()
+	if !strings.HasPrefix(version, "go1.") || strings.ContainsAny(version, " -") {
+		t.Skipf("toolchain %q cannot be selected by GOTOOLCHAIN", version)
+	}
+	dir := t.TempDir()
+	mustWriteFile(t, filepath.Join(dir, "go.mod"), "module example.com/app\n\ngo 1.25.0\n")
+	t.Setenv("GOTOOLCHAIN", version)
+	t.Setenv("GOFLAGS", "")
+
+	got, err := selectedGoVersion(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, version, got)
+
+	_, err = selectedGoVersion(t.Context(), filepath.Join(dir, "missing"))
+	require.Error(t, err)
 }

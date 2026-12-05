@@ -9,11 +9,12 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/urfave/cli/v3"
-	"golang.org/x/mod/modfile"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
@@ -63,50 +64,68 @@ func canBuildUnlocked(ctx context.Context, cmd *cli.Command, vendored bool) bool
 	if !found {
 		return false
 	}
-	for path, existed := range state.files {
-		switch filepath.Base(path) {
-		case "go.work.sum":
+	for path := range state.files {
+		if filepath.Base(path) == "go.work.sum" {
 			return false
-		case goModFileName:
-			// The go command selects its toolchain from the go.mod on disk,
-			// which is restored before the compile, and only then reads the
-			// overlay. If setup raised the go or toolchain line, the selected
-			// Go can be older than the overlay's go.mod requires.
-			if existed && toolchainLinesChanged(path) {
-				return false
-			}
 		}
 	}
 	return true
 }
 
-// toolchainLinesChanged reports whether the go or toolchain line of the go.mod
-// at path differs from the snapshot taken when it was tracked. It reports true
-// when either file cannot be parsed.
-func toolchainLinesChanged(path string) bool {
-	before, err := parseGoMod(filepath.Join(util.GetBuildTemp(stateDir), stateSnapshotPath(path)))
+// goVersionFunc reports the Go version the go command selects in dir.
+type goVersionFunc func(ctx context.Context, dir string) (string, error)
+
+// selectedGoVersion runs go env GOVERSION in dir. The go command selects its
+// toolchain from GOTOOLCHAIN and the go and toolchain lines of the go.mod or
+// go.work it finds there, and switches to it before printing the version.
+func selectedGoVersion(ctx context.Context, dir string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION")
+	cmd.Dir = dir
+	out, err := cmd.Output()
 	if err != nil {
-		return true
+		return "", ex.Wrapf(err, "running go env GOVERSION in %q", dir)
 	}
-	after, err := parseGoMod(path)
-	if err != nil {
-		return true
-	}
-	return goLine(before) != goLine(after) || toolchainLine(before) != toolchainLine(after)
+	return strings.TrimSpace(string(out)), nil
 }
 
-func goLine(f *modfile.File) string {
-	if f.Go == nil {
+// goVersionBeforeSetup returns the Go version the go command selects in dir
+// before setup edits the module. It returns "" when the build has no snapshot
+// to compile from or the version cannot be read, which keeps the compile
+// under the lock.
+func goVersionBeforeSetup(ctx context.Context, snapshot *setupSnapshot, dir string) string {
+	if snapshot == nil {
 		return ""
 	}
-	return f.Go.Version
+	version, err := selectedGoVersion(ctx, dir)
+	if err != nil {
+		util.LoggerFromContext(ctx).DebugContext(ctx, "reading the Go version before setup", "error", err)
+		return ""
+	}
+	return version
 }
 
-func toolchainLine(f *modfile.File) string {
-	if f.Toolchain == nil {
-		return ""
+// keepsGoVersion reports whether the go command in dir, with setup's edits on
+// disk, still selects before, the Go version it selected before setup. An
+// unlocked compile restores the original go.mod first, and the go command
+// selects its toolchain from that file before it reads -overlay. When setup's
+// edits select another Go, for example by raising the go line above the
+// local Go, only the locked compile runs the Go the edited go.mod asks for.
+func keepsGoVersion(ctx context.Context, dir, before string, goVersion goVersionFunc) bool {
+	if before == "" {
+		return false
 	}
-	return f.Toolchain.Name
+	after, err := goVersion(ctx, dir)
+	if err != nil {
+		util.LoggerFromContext(ctx).DebugContext(ctx, "reading the Go version after setup", "error", err)
+		return false
+	}
+	if after != before {
+		util.LoggerFromContext(ctx).InfoContext(ctx,
+			"compiling under the build lock: setup changed the selected Go version",
+			"before", before, "after", after)
+		return false
+	}
+	return true
 }
 
 func newSetupSnapshot() (*setupSnapshot, error) {
