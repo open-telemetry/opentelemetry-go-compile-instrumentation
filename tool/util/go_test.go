@@ -4,9 +4,11 @@
 package util
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1016,6 +1018,25 @@ func TestGoEnvGoflags(t *testing.T) {
 			assert.Equal(t, tt.expected, GoEnvGoflags(t.Context()))
 		})
 	}
+}
+
+func TestGoEnvGoflagsGoFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	assert.Empty(t, GoEnvGoflags(ctx))
+}
+
+func TestGoEnvGoflagsInvalidOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the go command")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho not-json\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o700)) //nolint:gosec // test helper must be executable
+	t.Setenv("PATH", dir)
+
+	assert.Empty(t, GoEnvGoflags(t.Context()))
 }
 
 func TestIsTestBuild(t *testing.T) {
