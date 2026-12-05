@@ -4,6 +4,7 @@
 package rule
 
 import (
+	"go/token"
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
@@ -58,6 +59,9 @@ func (r *InstStructRule) validate() error {
 		}
 		if strings.TrimSpace(f.Name) == "" {
 			return ex.Newf("new_field[%d].name cannot be empty", i)
+		}
+		if !token.IsIdentifier(f.Name) {
+			return ex.Newf("new_field[%d].name %q is not a valid Go identifier", i, f.Name)
 		}
 		if strings.TrimSpace(f.Type) == "" {
 			return ex.Newf("new_field[%d].type cannot be empty", i)

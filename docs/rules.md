@@ -716,7 +716,7 @@ This rule adds one or more new fields to a specified struct type.
 **Modifier (`do: - add_struct_fields:`):**
 
 - `new_field` (list of objects, required): A list of new fields to add to the struct. Each object in the list must contain:
-  - `name` (string, required): The name of the new field.
+  - `name` (string, required): The name of the new field. It must be a valid Go identifier.
   - `type` (string, required): The Go type of the new field.
 
 **Example:**
