@@ -8,6 +8,7 @@ package test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -49,9 +50,22 @@ func TestUnlockedBuildUsesSetupGoVersion(t *testing.T) {
 				"OTELC_UNLOCKED_COMPILE=1", "OTEL_SDK_DISABLED=true")
 			runOtelcCommand(t, module, env, otelc, "go", "build", "-o", binary, "./cmd/a")
 
-			assert.Equal(t, test.locked,
-				strings.Contains(statsLog(t, module), "setup changed the selected Go version"))
-			assert.NotContains(t, goOutput(t, module, "version", binary), "go1.25")
+			log := statsLog(t, module)
+			// The build must run the Go that the edited go.mod selects: the
+			// "after" version setup logs when it changed, else the running Go.
+			want := version
+			m := regexp.MustCompile(`setup changed the selected Go version.* after=(\S+)`).FindStringSubmatch(log)
+			assert.Equal(t, test.locked, m != nil)
+			if m != nil {
+				want = m[1]
+			}
+			goVersion := strings.TrimSpace(goOutput(t, module, "version", binary))
+			assert.True(t, strings.HasSuffix(goVersion, " "+want), "%s, want %s", goVersion, want)
+			// Only the unlocked compile builds from the -overlay snapshot.
+			build := regexp.MustCompile(`(?m)^.*Running go build with toolexec.*$`).FindString(log)
+			t.Logf("toolexec build: %s", build)
+			require.NotEmpty(t, build, "log:\n%s", log)
+			assert.Equal(t, test.locked, !strings.Contains(build, "-overlay="), build)
 			goMod, readErr := os.ReadFile(filepath.Join(module, "go.mod"))
 			require.NoError(t, readErr)
 			assert.Equal(t, concurrentBuildsGoMod, string(goMod))

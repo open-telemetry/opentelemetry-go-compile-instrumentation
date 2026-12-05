@@ -78,8 +78,9 @@ type goVersionFunc func(ctx context.Context, dir string) (string, error)
 // selectedGoVersion runs go env GOVERSION in dir. The go command selects its
 // toolchain from GOTOOLCHAIN and the go and toolchain lines of the go.mod or
 // go.work it finds there, and switches to it before printing the version.
+// -json=false keeps the output a bare version when GOFLAGS sets -json.
 func selectedGoVersion(ctx context.Context, dir string) (string, error) {
-	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION")
+	cmd := exec.CommandContext(ctx, "go", "env", "-json=false", "GOVERSION")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {

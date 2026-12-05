@@ -333,6 +333,17 @@ func TestSelectedGoVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, version, got)
 
-	_, err = selectedGoVersion(t.Context(), filepath.Join(dir, "missing"))
+	// -json in GOFLAGS would make go env print JSON.
+	t.Setenv("GOFLAGS", "-json")
+	got, err = selectedGoVersion(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, version, got)
+
+	missing := filepath.Join(dir, "missing")
+	_, err = selectedGoVersion(t.Context(), missing)
 	require.Error(t, err)
+
+	assert.Empty(t, goVersionBeforeSetup(t.Context(), nil, dir))
+	assert.Equal(t, version, goVersionBeforeSetup(t.Context(), &setupSnapshot{}, dir))
+	assert.Empty(t, goVersionBeforeSetup(t.Context(), &setupSnapshot{}, missing))
 }
