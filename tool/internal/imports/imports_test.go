@@ -513,6 +513,25 @@ func TestAddToFile(t *testing.T) {
 				assert.Len(t, genDecl.Specs, 2)
 			},
 		},
+		{
+			name: "same path as a raw string import, unrelated import skipped",
+			root: &dst.File{
+				Decls: []dst.Decl{
+					&dst.GenDecl{
+						Tok: token.IMPORT,
+						Specs: []dst.Spec{
+							&dst.ImportSpec{Name: dst.NewIdent("o"), Path: &dst.BasicLit{Value: `"os"`}},
+							&dst.ImportSpec{Path: &dst.BasicLit{Value: "`context`"}},
+						},
+					},
+					useIdent("o"),
+				},
+			},
+			newImports: map[string]string{"c": "context"},
+			checkResult: func(t *testing.T, root *dst.File) {
+				assert.Equal(t, []string{"o os", "c `context`"}, specsOf(root))
+			},
+		},
 	}
 
 	for _, tt := range tests {
