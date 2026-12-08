@@ -7,6 +7,7 @@ package imports
 import (
 	"context"
 	"go/token"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -229,7 +230,7 @@ func AddToFile(
 	// The injected code can replace the last use of the file's own import of
 	// a path, for example when a rule assigns a new value. That import is
 	// renamed to the rule's alias, because Go rejects an unused import.
-	qualifiers := selectorQualifiers(root)
+	qualifiers := QualifierNames(root)
 	aliasOf := func(spec *dst.ImportSpec) string {
 		return specAlias(ctx, spec, resolvedNames, buildFlags...)
 	}
@@ -284,47 +285,281 @@ func AddToFile(
 	return nil
 }
 
-// selectorQualifiers returns every identifier that root uses as the qualifier
-// of a selector, such as f in f.Sprint.
-func selectorQualifiers(root *dst.File) map[string]bool {
-	names := make(map[string]bool)
-	dst.Inspect(root, func(n dst.Node) bool {
-		if sel, ok := n.(*dst.SelectorExpr); ok {
-			if ident, isIdent := sel.X.(*dst.Ident); isIdent {
-				names[ident.Name] = true
-			}
-		}
-		return true
-	})
-	return names
+// QualifierNames returns the names that root uses as the qualifier of a
+// selector, such as fmt in fmt.Sprint, and that no declaration in scope at
+// the selector binds. Every use of an import is such a name.
+//
+// The walk follows the lexical scoping rules of Go, so it agrees with the
+// compiler on a name that a parameter, a local, or a type parameter shadows,
+// and on the name of a type switch guard, which is only in scope in the
+// bodies of the case clauses and not in their type lists. It does not rely on
+// the parser's resolution of names, which a changed or injected tree lacks.
+func QualifierNames(root *dst.File) map[string]bool {
+	w := &qualifierWalker{names: make(map[string]bool), scopes: []map[string]bool{fileScopeNames(root)}}
+	for _, decl := range root.Decls {
+		w.walk(decl)
+	}
+	return w.names
 }
 
-// QualifierNames returns the names that root uses as the qualifier of a
-// selector, such as fmt in fmt.Sprint, and that the parser did not resolve to
-// a declaration in root. Every use of an import is such a name.
-func QualifierNames(root *dst.File) map[string]bool {
-	names := make(map[string]bool)
-	dst.Inspect(root, func(n dst.Node) bool {
-		if sel, ok := n.(*dst.SelectorExpr); ok {
-			if ident, isIdent := sel.X.(*dst.Ident); isIdent && ident.Obj == nil {
-				names[ident.Name] = true
+// qualifierWalker collects selector qualifiers that are not declared in scope.
+// A nil entry in scopes is a scope that declares nothing yet.
+type qualifierWalker struct {
+	names  map[string]bool
+	scopes []map[string]bool
+}
+
+func (w *qualifierWalker) push() { w.scopes = append(w.scopes, nil) }
+func (w *qualifierWalker) pop()  { w.scopes = w.scopes[:len(w.scopes)-1] }
+
+func (w *qualifierWalker) declare(name string) {
+	if name == "_" {
+		return
+	}
+	top := len(w.scopes) - 1
+	if w.scopes[top] == nil {
+		w.scopes[top] = make(map[string]bool)
+	}
+	w.scopes[top][name] = true
+}
+
+func (w *qualifierWalker) isDeclared(name string) bool {
+	for _, scope := range w.scopes {
+		if scope[name] {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *qualifierWalker) walk(n dst.Node) {
+	if n == nil || reflect.ValueOf(n).IsNil() {
+		return
+	}
+	dst.Inspect(n, w.visit)
+}
+
+func (w *qualifierWalker) walkStmts(list []dst.Stmt) {
+	for _, stmt := range list {
+		w.walk(stmt)
+	}
+}
+
+// declareFields declares the names of a parameter, result, or receiver list.
+func (w *qualifierWalker) declareFields(fields *dst.FieldList) {
+	if fields == nil {
+		return
+	}
+	for _, field := range fields.List {
+		for _, name := range field.Names {
+			w.declare(name.Name)
+		}
+	}
+}
+
+// declareIdent declares expr when it is an identifier.
+func (w *qualifierWalker) declareIdent(expr dst.Expr) {
+	if ident, ok := expr.(*dst.Ident); ok {
+		w.declare(ident.Name)
+	}
+}
+
+// declareReceiverTypeParams declares T and U of a method on Box[T, U].
+func (w *qualifierWalker) declareReceiverTypeParams(recv *dst.FieldList) {
+	if recv == nil || len(recv.List) == 0 {
+		return
+	}
+	typ := recv.List[0].Type
+	for {
+		switch t := typ.(type) {
+		case *dst.StarExpr:
+			typ = t.X
+			continue
+		case *dst.ParenExpr:
+			typ = t.X
+			continue
+		case *dst.IndexExpr:
+			w.declareIdent(t.Index)
+		case *dst.IndexListExpr:
+			for _, index := range t.Indices {
+				w.declareIdent(index)
 			}
 		}
+		return
+	}
+}
+
+// walkSignature walks the types of a function signature in the current scope,
+// then declares the names it binds for the body.
+func (w *qualifierWalker) walkSignature(typ *dst.FuncType, recv *dst.FieldList) {
+	w.walk(recv)
+	w.walk(typ.Params)
+	w.walk(typ.Results)
+	w.declareFields(recv)
+	w.declareFields(typ.Params)
+	w.declareFields(typ.Results)
+}
+
+func (w *qualifierWalker) visit(n dst.Node) bool {
+	switch x := n.(type) {
+	case *dst.SelectorExpr:
+		if ident, ok := x.X.(*dst.Ident); ok {
+			if ident.Name != "_" && !w.isDeclared(ident.Name) {
+				w.names[ident.Name] = true
+			}
+		} else {
+			w.walk(x.X)
+		}
+	case *dst.FuncDecl:
+		w.funcDecl(x)
+	case *dst.FuncLit:
+		w.push()
+		w.walkSignature(x.Type, nil)
+		w.walkStmts(x.Body.List)
+		w.pop()
+	case *dst.GenDecl:
+		w.genDecl(x)
+	case *dst.BlockStmt:
+		w.push()
+		w.walkStmts(x.List)
+		w.pop()
+	case *dst.AssignStmt:
+		if x.Tok != token.DEFINE {
+			return true
+		}
+		for _, rhs := range x.Rhs {
+			w.walk(rhs)
+		}
+		for _, lhs := range x.Lhs {
+			w.declareIdent(lhs)
+		}
+	case *dst.IfStmt:
+		w.scoped(x.Init, x.Cond, x.Body, x.Else)
+	case *dst.ForStmt:
+		w.scoped(x.Init, x.Cond, x.Post, x.Body)
+	case *dst.RangeStmt:
+		w.rangeStmt(x)
+	case *dst.SwitchStmt:
+		w.push()
+		w.walk(x.Init)
+		w.walk(x.Tag)
+		w.caseClauses(x.Body, nil)
+		w.pop()
+	case *dst.TypeSwitchStmt:
+		w.typeSwitch(x)
+	case *dst.CommClause:
+		w.push()
+		w.walk(x.Comm)
+		w.walkStmts(x.Body)
+		w.pop()
+	default:
 		return true
-	})
-	return names
+	}
+	return false
+}
+
+// scoped walks nodes in order in a scope of their own.
+func (w *qualifierWalker) scoped(nodes ...dst.Node) {
+	w.push()
+	for _, node := range nodes {
+		w.walk(node)
+	}
+	w.pop()
+}
+
+func (w *qualifierWalker) funcDecl(d *dst.FuncDecl) {
+	w.push()
+	w.declareReceiverTypeParams(d.Recv)
+	w.declareFields(d.Type.TypeParams)
+	w.walk(d.Type.TypeParams)
+	w.walkSignature(d.Type, d.Recv)
+	if d.Body != nil {
+		w.walkStmts(d.Body.List)
+	}
+	w.pop()
+}
+
+// genDecl walks a declaration. A name is in scope after its spec, except a
+// type name, which is in scope in its own type.
+func (w *qualifierWalker) genDecl(d *dst.GenDecl) {
+	for _, spec := range d.Specs {
+		switch sp := spec.(type) {
+		case *dst.TypeSpec:
+			w.declare(sp.Name.Name)
+			w.push()
+			w.declareFields(sp.TypeParams)
+			w.walk(sp.TypeParams)
+			w.walk(sp.Type)
+			w.pop()
+		case *dst.ValueSpec:
+			w.walk(sp.Type)
+			for _, value := range sp.Values {
+				w.walk(value)
+			}
+			for _, name := range sp.Names {
+				w.declare(name.Name)
+			}
+		}
+	}
+}
+
+func (w *qualifierWalker) rangeStmt(r *dst.RangeStmt) {
+	w.push()
+	w.walk(r.X)
+	if r.Tok == token.DEFINE {
+		w.declareIdent(r.Key)
+		w.declareIdent(r.Value)
+	} else {
+		w.walk(r.Key)
+		w.walk(r.Value)
+	}
+	w.walk(r.Body)
+	w.pop()
+}
+
+// typeSwitch declares the guard in each case body, not in the case lists.
+func (w *qualifierWalker) typeSwitch(s *dst.TypeSwitchStmt) {
+	w.push()
+	w.walk(s.Init)
+	var guard dst.Expr
+	if assign, ok := s.Assign.(*dst.AssignStmt); ok {
+		for _, rhs := range assign.Rhs {
+			w.walk(rhs)
+		}
+		guard = assign.Lhs[0]
+	} else {
+		w.walk(s.Assign)
+	}
+	w.caseClauses(s.Body, guard)
+	w.pop()
+}
+
+// caseClauses walks the case lists in the current scope and each body in a
+// scope of its own, where guard, if not nil, is declared.
+func (w *qualifierWalker) caseClauses(body *dst.BlockStmt, guard dst.Expr) {
+	for _, stmt := range body.List {
+		cc, ok := stmt.(*dst.CaseClause)
+		if !ok {
+			continue
+		}
+		for _, expr := range cc.List {
+			w.walk(expr)
+		}
+		w.push()
+		if guard != nil {
+			w.declareIdent(guard)
+		}
+		w.walkStmts(cc.Body)
+		w.pop()
+	}
 }
 
 // BlankUnused blanks each import of root whose name is in usedBefore, but
 // that root no longer uses. usedBefore is the result of QualifierNames before
 // root was changed. BlankUnused returns the paths of the blanked imports.
 //
-// A qualifier that the parser resolved to a local is still a use here. The
-// parser does not always resolve a name to the same declaration as the
-// compiler: in the case list of a type switch, it resolves the name of the
-// guard variable to the guard, and the compiler resolves it to the package.
-// When a local has the name of the import, the import is not blanked, so the
-// compiler reports it if it is unused.
+// A qualifier that a parameter, local, or type parameter shadows is not a use
+// of the import, so an import that only such names qualified is blanked.
 //
 // The blank import keeps the package in the build and its initialization
 // order the same. An import that root did not use before is not changed, so
@@ -340,7 +575,7 @@ func BlankUnused(
 	resolvedNames map[string]string,
 	buildFlags ...string,
 ) []string {
-	usedNow := selectorQualifiers(root)
+	usedNow := QualifierNames(root)
 	lost := make(map[string]bool)
 	for name := range usedBefore {
 		if !usedNow[name] {
@@ -410,28 +645,33 @@ func unusedSpec(
 func fileScopeNames(root *dst.File) map[string]bool {
 	names := make(map[string]bool)
 	for _, decl := range root.Decls {
-		switch d := decl.(type) {
-		case *dst.FuncDecl:
-			if d.Recv == nil && d.Name != nil {
-				names[d.Name.Name] = true
-			}
-		case *dst.GenDecl:
-			if d.Tok == token.IMPORT {
-				continue
-			}
-			for _, spec := range d.Specs {
-				switch sp := spec.(type) {
-				case *dst.TypeSpec:
-					names[sp.Name.Name] = true
-				case *dst.ValueSpec:
-					for _, name := range sp.Names {
-						names[name.Name] = true
-					}
+		collectTopLevelDeclNames(decl, names)
+	}
+	delete(names, "_")
+	return names
+}
+
+func collectTopLevelDeclNames(decl dst.Decl, names map[string]bool) {
+	switch d := decl.(type) {
+	case *dst.FuncDecl:
+		if d.Recv == nil && d.Name != nil {
+			names[d.Name.Name] = true
+		}
+	case *dst.GenDecl:
+		if d.Tok == token.IMPORT {
+			return
+		}
+		for _, spec := range d.Specs {
+			switch sp := spec.(type) {
+			case *dst.TypeSpec:
+				names[sp.Name.Name] = true
+			case *dst.ValueSpec:
+				for _, name := range sp.Names {
+					names[name.Name] = true
 				}
 			}
 		}
 	}
-	return names
 }
 
 // CollectImportPaths returns a map of all unique import paths declared in root

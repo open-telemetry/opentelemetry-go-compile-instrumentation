@@ -293,6 +293,37 @@ func keep(v any) {
 	}
 }
 `,
+		// Only parameters named strings use the name besides the Clone call,
+		// so the import is unused once the call is replaced.
+		"shadowed_param.go": `package p
+
+import "strings"
+
+func F(s string) string { return strings.Clone(s) }
+
+func g(strings interface{ String() string }) string { return strings.String() }
+`,
+		// A local and a type switch guard shadow strings, so the import is
+		// unused once the call is replaced.
+		"shadowed_local.go": `package p
+
+import "strings"
+
+func H(s string) string { return strings.Clone(s) }
+
+func local() string {
+	strings := interface{ String() string }(nil)
+	return strings.String()
+}
+
+func guard(v any) string {
+	switch strings := v.(type) {
+	case interface{ String() string }:
+		return strings.String()
+	}
+	return ""
+}
+`,
 	}
 	cloneRule := &rule.InstCallRule{
 		InstBaseRule: rule.InstBaseRule{Name: "replace_clone", Imports: map[string]string{"fmt": "fmt"}},
@@ -334,6 +365,13 @@ func keep(v any) {
 	assert.ElementsMatch(t, []string{" os", " strings", " fmt"}, imports("rule_use.go"))
 	assert.ElementsMatch(t, []string{" os", "_ strings", " fmt"}, imports("own_unused.go"))
 	assert.ElementsMatch(t, []string{" strings", " fmt"}, imports("type_switch.go"))
+	assert.ElementsMatch(t, []string{"_ strings", " fmt"}, imports("shadowed_param.go"))
+	assert.ElementsMatch(t, []string{"_ strings", " fmt"}, imports("shadowed_local.go"))
+	for _, name := range []string{"only_use.go", "other_use.go", "type_switch.go", "shadowed_param.go", "shadowed_local.go"} {
+		out, err := os.ReadFile(filepath.Join(ip.workDir, name))
+		require.NoError(t, err)
+		requireTypeChecks(t, string(out))
+	}
 }
 
 func TestUpdateImportConfigForFile(t *testing.T) {
