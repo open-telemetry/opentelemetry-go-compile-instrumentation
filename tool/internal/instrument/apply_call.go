@@ -131,6 +131,12 @@ func (e callEnclosure) checkShadowing(aliases map[string]bool, call dst.Node) er
 	return nil
 }
 
+// matchedCall is a call that a rule matches, with what contains it.
+type matchedCall struct {
+	call      *dst.CallExpr
+	enclosing callEnclosure
+}
+
 // applyCallReplace applies replacement wrapping to all matching calls in root using a
 // two-pass approach to avoid re-matching wrapped nodes.
 // Returns true if any replacement was made.
@@ -288,7 +294,7 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	usedAliases := appendArgsRuleAliases(r, newArgs)
 
 	stmts := ast.CallEnclosingStmts(root)
-	var matchingCalls []*dst.CallExpr
+	var matchingCalls []matchedCall
 	var shadowErr error
 	walkCallsWithEnclosingFunc(root, func(call *dst.CallExpr, enclosing callEnclosure) bool {
 		if !ip.matchesRule(ctx, call, r, importAliases) {
@@ -302,19 +308,27 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 		if shadowErr = enclosing.checkShadowing(usedAliases, call); shadowErr != nil {
 			return false
 		}
-		matchingCalls = append(matchingCalls, call)
+		matchingCalls = append(matchingCalls, matchedCall{call: call, enclosing: enclosing})
 		return true
 	})
 	if shadowErr != nil {
 		return false, shadowErr
 	}
 	modified := false
-	for _, call := range matchingCalls {
+	for _, match := range matchingCalls {
 		callArgs := make([]dst.Expr, len(newArgs))
 		for i, arg := range newArgs {
 			callArgs[i] = util.AssertType[dst.Expr](dst.Clone(arg))
 		}
-		ok, appendErr := appendParsedCallArgs(call, r, callArgs)
+		wrapped, wrapErr := ip.appendArgsAfterMultiValue(ctx, r, root, match, callArgs)
+		if wrapErr != nil {
+			return false, wrapErr
+		}
+		if wrapped {
+			modified = true
+			continue
+		}
+		ok, appendErr := appendParsedCallArgs(match.call, r, callArgs)
 		if appendErr != nil {
 			return false, appendErr
 		}
@@ -548,7 +562,8 @@ func (ip *instrumentPhase) ensureMethodCallInfo(ctx context.Context) *methodCall
 	}
 	if err != nil {
 		ip.Warn("type-checking failed; method_call rules will not match in this package, "+
-			"and *_implements selectors and ThatImplements helpers will match the type name only",
+			"*_implements selectors and ThatImplements helpers will match the type name only, "+
+			"and append_args cannot add arguments after an only argument that returns several values",
 			"package", pkgPath, "error", err)
 		return nil
 	}
@@ -598,6 +613,7 @@ type methodCallPosition struct {
 type methodCallPackageInfo struct {
 	selByPos       map[methodCallPosition]*types.Selection
 	sigByPos       map[methodCallPosition]*types.Signature // keyed by the position of the func keyword
+	soleCallArgs   map[methodCallPosition]soleCallArg      // keyed by the position of the opening parenthesis
 	pkg            *types.Package
 	importer       *exportImporter
 	firstTypeError error
@@ -644,6 +660,7 @@ func checkPackageForMethodCalls(
 	pi := &methodCallPackageInfo{
 		selByPos:       make(map[methodCallPosition]*types.Selection, len(info.Selections)),
 		sigByPos:       make(map[methodCallPosition]*types.Signature),
+		soleCallArgs:   make(map[methodCallPosition]soleCallArg),
 		pkg:            pkg,
 		importer:       importer,
 		firstTypeError: firstTypeError,
@@ -657,6 +674,9 @@ func checkPackageForMethodCalls(
 			if typ, sig := funcSignature(node, info); sig != nil {
 				pos := fset.Position(typ.Pos())
 				pi.sigByPos[methodCallPosition{file: pos.Filename, line: pos.Line, col: pos.Column}] = sig
+			}
+			if call, ok := node.(*goast.CallExpr); ok {
+				pi.recordSoleCallArg(fset, call, info)
 			}
 			return true
 		})
@@ -880,7 +900,10 @@ func (ip *instrumentPhase) applyIgnoredCallSites(ctx context.Context, root *dst.
 	// Calls in package runtime itself stay unqualified.
 	qualifier := ""
 	if !ip.isSuppressHooksPackage() {
-		qualifier = suppressHooksAlias(ctx, root)
+		var err error
+		if qualifier, err = suppressHooksAlias(ctx, root); err != nil {
+			return false, ex.Wrapf(err, "choosing the runtime import for //otelc:ignore")
+		}
 	}
 
 	bracketed := 0

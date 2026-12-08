@@ -215,7 +215,11 @@ func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rule
 	}
 	// Go rejects an unused import, so blank each import whose last use the
 	// rules removed.
-	for _, importPath := range imports.BlankUnused(ctx, root, usedNames, ip.importNames) {
+	blanked, err := imports.BlankUnused(ctx, root, usedNames, ip.importNames)
+	if err != nil {
+		return false, ex.Wrapf(err, "blanking unused imports for %s", file)
+	}
+	for _, importPath := range blanked {
 		ip.Debug("Blanked an import whose last use the rules removed", "file", file, "import", importPath)
 	}
 	// Mark the injected code, so stack traces and debuggers do not show it
@@ -242,13 +246,14 @@ func (ip *instrumentPhase) instrument(ctx context.Context, rset *rule.InstRuleSe
 			return ex.Wrapf(err, "applying file rule %s to package %s", rule.Name, rset.PackageName)
 		}
 	}
+	file2rules, files := groupRules(ip.workDir, rset)
 	// Run the type-check once, before any file in the package is rewritten,
 	// and only when a rule needs it.
-	if rsetHasMethodCallRule(rset) || rsetUsesImplements(rset) {
+	if rsetHasMethodCallRule(rset) || rsetUsesImplements(rset) || ip.rsetHasEmbeddedInterfaceHook(rset) ||
+		needsTypesForAppendArgs(file2rules) {
 		ip.ensureMethodCallInfo(ctx)
 	}
 
-	file2rules, files := groupRules(ip.workDir, rset)
 	for _, file := range files {
 		fileNeedsGlobals, err := ip.instrumentFile(ctx, file, file2rules[file])
 		if err != nil {
