@@ -143,6 +143,18 @@ func TestRunCmdInDir(t *testing.T) {
 	}
 }
 
+func TestRunCmdInDirCopyStderr(t *testing.T) {
+	var stderr strings.Builder
+	require.NoError(t, RunCmdInDirCopyStderr(t.Context(), t.TempDir(), &stderr, "go", "version"))
+	// go version prints to stdout.
+	assert.Empty(t, stderr.String())
+
+	stderr.Reset()
+	err := RunCmdInDirCopyStderr(t.Context(), t.TempDir(), &stderr, "go", "no-such-command")
+	require.ErrorContains(t, err, "failed to run command")
+	assert.Contains(t, stderr.String(), "no-such-command")
+}
+
 func TestRunCmdErrorMessages(t *testing.T) {
 	t.Run("error message includes command path", func(t *testing.T) {
 		err := RunCmd(t.Context(), "nonexistent-command-xyz", "arg1", "arg2")

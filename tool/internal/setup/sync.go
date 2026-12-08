@@ -11,7 +11,6 @@ import (
 	goversion "go/version"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -48,22 +47,19 @@ func writeGoMod(gomod string, modfile *modfile.File) error {
 // are found in two modules, one inside the other, it requires the inner module
 // at the version tidy reports and runs tidy again. See requireInnerModules.
 func runModTidy(ctx context.Context, moduleDir string) error {
-	cmd := exec.CommandContext(ctx, "go", "mod", "tidy")
-	cmd.Dir = moduleDir
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	err := cmd.Run()
-	// Print what tidy printed, unless it is retried below.
+	var stderr bytes.Buffer
+	err := util.RunCmdInDirCopyStderr(ctx, moduleDir, &stderr, "go", "mod", "tidy")
 	if err == nil {
-		_, _ = os.Stderr.Write(output.Bytes())
 		return nil
 	}
-	required, requireErr := requireInnerModules(filepath.Join(moduleDir, goModFileName), output.String())
+	required, requireErr := requireInnerModules(filepath.Join(moduleDir, goModFileName), stderr.String())
 	if requireErr != nil || len(required) == 0 {
-		_, _ = os.Stderr.Write(output.Bytes())
-		return errors.Join(ex.Wrapf(err, "running go mod tidy in %s", moduleDir), requireErr)
+		return errors.Join(err, requireErr)
 	}
+	// The errors of the first run are already on stderr. Say that they are
+	// handled.
+	_, _ = fmt.Fprintf(os.Stderr, "Requiring %s for the ambiguous imports above and running go mod tidy again\n",
+		strings.Join(required, ", "))
 	util.LoggerFromContext(ctx).InfoContext(ctx,
 		"go mod tidy found packages in more than one module; requiring the inner modules",
 		"modules", required)

@@ -318,7 +318,8 @@ func TestSyncDeps_PackageInSplitModule(t *testing.T) {
 				map[string]bool{"example.com/inst": true}, map[string]string{"example.com/inst": "v1.0.0"}))
 			err := syncDeps(t.Context(), appDir)
 			if tt.wantErr {
-				require.Error(t, err)
+				require.ErrorContains(t, err, "failed to run command")
+				assert.Equal(t, 1, strings.Count(err.Error(), "running go mod tidy in"), err.Error())
 				return
 			}
 			require.NoError(t, err)

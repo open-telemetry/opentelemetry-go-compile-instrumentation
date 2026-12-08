@@ -25,7 +25,7 @@ import (
 // not exit in time.
 const cancelGrace = 10 * time.Second
 
-func runCmd(ctx context.Context, dir string, env []string, args ...string) error {
+func runCmd(ctx context.Context, dir string, env []string, stderr io.Writer, args ...string) error {
 	if len(args) == 0 {
 		return ex.New("no command specified")
 	}
@@ -34,7 +34,7 @@ func runCmd(ctx context.Context, dir string, env []string, args ...string) error
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = stderr
 
 	if dir != "" {
 		cmd.Dir = dir
@@ -68,17 +68,24 @@ func runCmd(ctx context.Context, dir string, env []string, args ...string) error
 
 // RunCmdWithEnv executes a command with custom environment variables.
 func RunCmdWithEnv(ctx context.Context, env []string, args ...string) error {
-	return runCmd(ctx, "", env, args...)
+	return runCmd(ctx, "", env, os.Stderr, args...)
 }
 
 // RunCmd executes a command with the default environment.
 func RunCmd(ctx context.Context, args ...string) error {
-	return runCmd(ctx, "", nil, args...)
+	return runCmd(ctx, "", nil, os.Stderr, args...)
 }
 
 // RunCmdInDir executes a command in a specific directory.
 func RunCmdInDir(ctx context.Context, dir string, args ...string) error {
-	return runCmd(ctx, dir, nil, args...)
+	return runCmd(ctx, dir, nil, os.Stderr, args...)
+}
+
+// RunCmdInDirCopyStderr executes a command in a specific directory, like
+// RunCmdInDir, and also writes what the command prints to standard error to
+// stderrCopy.
+func RunCmdInDirCopyStderr(ctx context.Context, dir string, stderrCopy io.Writer, args ...string) error {
+	return runCmd(ctx, dir, nil, io.MultiWriter(os.Stderr, stderrCopy), args...)
 }
 
 func IsWindows() bool {
