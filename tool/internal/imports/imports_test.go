@@ -4,11 +4,13 @@
 package imports
 
 import (
+	"go/parser"
 	"go/token"
 	"strings"
 	"testing"
 
 	"github.com/dave/dst"
+	"github.com/dave/dst/decorator"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -762,6 +764,424 @@ func TestCollectImportPaths(t *testing.T) {
 			assert.Equal(t, tt.expected, result)
 		})
 	}
+}
+
+func TestQualifierNames(t *testing.T) {
+	root := parseSource(t, `package p
+
+import "fmt"
+
+var cfg struct{ Name string }
+
+func f(s fmt.Stringer) {
+	local := s
+	_ = local.String()
+	_ = cfg.Name
+	_ = other.Value
+}
+`)
+
+	// cfg and local are declared in the file. other is declared in another
+	// file of the package, so the parser leaves it unresolved.
+	assert.Equal(t, map[string]bool{"fmt": true, "other": true}, QualifierNames(root))
+}
+
+func TestQualifierNamesScopes(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		// want is whether lib, the import, is a qualifier.
+		want bool
+	}{
+		{
+			"param type uses import while body shadows it",
+			`func g(lib *lib.Client) *lib.Client { _ = lib.String(); return lib }`,
+			true,
+		},
+		{"result type uses import", `func g() (lib *lib.Client) { return lib }`, true},
+		{"param shadows import", `func g(lib fmt.Stringer) { _ = lib.String() }`, false},
+		{"short var decl rhs uses import", `func g() { lib := lib.Get(); _ = lib.X }`, true},
+		{"short var decl shadows later use", `func g() { lib := get(); _ = lib.X }`, false},
+		{"var rhs uses import", `func g() { var lib = lib.Get(); _ = lib.X }`, true},
+		{"var type uses import", `func g() { var lib lib.T; _ = lib.X }`, true},
+		{"var shadows later use", `func g() { var lib T; _ = lib.X }`, false},
+		{"use before local declaration", `func g() { _ = lib.X; lib := 1; _ = lib }`, true},
+		{"local scope ends with block", `func g() { { lib := 1; _ = lib }; _ = lib.X }`, true},
+		{
+			"type switch case list uses import",
+			`func g(v any) { switch lib := v.(type) { case *strings.Builder, *lib.Client: _ = lib } }`,
+			true,
+		},
+		{
+			"type switch case list keeps strings import",
+			`func g(v any) { switch lib := v.(type) { case *strings.Builder: _ = lib } }`,
+			false,
+		},
+		{
+			"type switch guard shadows in body",
+			`func g(v any) { switch lib := v.(type) { case fmt.Stringer: _ = lib.String() } }`,
+			false,
+		},
+		{
+			"type switch guard is not in scope after switch",
+			`func g(v any) { switch lib := v.(type) { default: _ = lib }; _ = lib.X }`,
+			true,
+		},
+		{"expression switch case uses import", `func g(v int) { switch v { case lib.A: } }`, true},
+		{"range define shadows", `func g(xs []T) { for _, lib := range xs { _ = lib.X } }`, false},
+		{"range expression uses import", `func g() { for lib := range lib.Items() { _ = lib } }`, true},
+		{"range assign uses import", `func g(xs []T) { var k T; for lib.K = range xs { _ = k } }`, true},
+		{"if init shadows in else", `func g() { if lib := get(); lib.OK() {} else { lib.Err() } }`, false},
+		{"if init scope ends", `func g() { if lib := get(); lib != nil {}; lib.X() }`, true},
+		{"for init shadows", `func g() { for lib := get(); lib.OK(); lib.Next() {} }`, false},
+		{"select comm shadows", `func g(ch chan T) { select { case lib := <-ch: lib.Do() } }`, false},
+		{"method receiver shadows", `func (lib *T) M() { lib.Do() }`, false},
+		{"method receiver with import param type", `func (lib *T) M(c *lib.Client) { lib.Do() }`, true},
+		{"func literal param shadows", `var _ = func(lib fmt.Stringer) { lib.String() }`, false},
+		{"func literal param type uses import", `var _ = func(lib *lib.Client) { lib.String() }`, true},
+		{"func literal sees outer shadow", `func g(lib fmt.Stringer) { _ = func() { lib.String() } }`, false},
+		{"labeled define binds in enclosing block", `func g() { L: lib := get(); _ = lib.X; goto L }`, false},
+		{"local type shadows", `func g() { type lib struct{ Base }; _ = lib.M }`, false},
+		{"generic function type param shadows", `func g[lib fmt.Stringer](x lib) { _ = x; _ = lib.M }`, false},
+		{"generic constraint uses import", `func g[T lib.Constraint](x T) {}`, true},
+		{"generic receiver type param shadows", `func (r *Box[lib]) M(x lib.T) {}`, false},
+		{"composite literal key is a selector", `var _ = map[int]int{lib.Const: 1}`, true},
+		{"composite literal field name is not a qualifier", `var _ = T{lib: 1}`, false},
+		{"blank param is not a declaration", `func g(_ int) { _ = lib.X }`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := "package p\n\nimport \"example.com/lib\"\n\n" + tt.body + "\n"
+			for _, parse := range []func() (*dst.File, error){
+				func() (*dst.File, error) { return decorator.Parse(src) },
+				func() (*dst.File, error) {
+					return decorator.ParseFile(token.NewFileSet(), "p.go", src, parser.SkipObjectResolution)
+				},
+			} {
+				root, err := parse()
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, QualifierNames(root)["lib"])
+			}
+		})
+	}
+}
+
+func TestBlankUnused(t *testing.T) {
+	resolvedNames := map[string]string{
+		"example.com/go-lib": "lib",
+		"example.com/lib":    "lib",
+		"example.com/wrap":   "wrap",
+	}
+	tests := []struct {
+		name string
+		// before is the file before the rules changed it, and after is the
+		// file the rules wrote.
+		before, after string
+		wantSpecs     []string
+		wantBlanked   []string
+	}{
+		{
+			name: "aliased import whose only use was removed is blanked",
+			before: `package p
+
+import l "example.com/lib"
+
+var _ = l.New()
+`,
+			after: `package p
+
+import (
+	l "example.com/lib"
+	"example.com/wrap"
+)
+
+var _ = wrap.New()
+`,
+			wantSpecs:   []string{"_ example.com/lib", " example.com/wrap"},
+			wantBlanked: []string{"example.com/lib"},
+		},
+		{
+			name: "unaliased import is blanked under its package name",
+			before: `package p
+
+import "example.com/go-lib"
+
+var _ = lib.New()
+`,
+			after: `package p
+
+import "example.com/go-lib"
+
+var _ = 1
+`,
+			wantSpecs:   []string{"_ example.com/go-lib"},
+			wantBlanked: []string{"example.com/go-lib"},
+		},
+		{
+			name: "import used elsewhere in the file is kept",
+			before: `package p
+
+import "example.com/lib"
+
+var _ = lib.New()
+
+var _ lib.Client
+`,
+			after: `package p
+
+import "example.com/lib"
+
+var _ = 1
+
+var _ lib.Client
+`,
+			wantSpecs: []string{" example.com/lib"},
+		},
+		{
+			name: "import the file did not use is kept so the compiler still reports it",
+			before: `package p
+
+import (
+	"example.com/lib"
+	"example.com/wrap"
+)
+
+// lib.New is only mentioned in a comment.
+var _ = wrap.New()
+`,
+			after: `package p
+
+import (
+	"example.com/lib"
+	"example.com/wrap"
+)
+
+// lib.New is only mentioned in a comment.
+var _ = 1
+`,
+			wantSpecs:   []string{" example.com/lib", "_ example.com/wrap"},
+			wantBlanked: []string{"example.com/wrap"},
+		},
+		{
+			name: "import is blanked when only a local named like it is still used",
+			before: `package p
+
+import "example.com/lib"
+
+func f() { lib.New() }
+
+func g(lib fmt.Stringer) { lib.String() }
+`,
+			after: `package p
+
+import "example.com/lib"
+
+func f() { wrap.New() }
+
+func g(lib fmt.Stringer) { lib.String() }
+`,
+			wantSpecs:   []string{"_ example.com/lib"},
+			wantBlanked: []string{"example.com/lib"},
+		},
+		{
+			// The guard variable is not in scope in the case list.
+			name: "import used in the case list of a type switch with a guard of its name is kept",
+			before: `package p
+
+import "example.com/lib"
+
+var _ = lib.New()
+
+func f(v any) {
+	switch lib := v.(type) {
+	case *lib.Client:
+		_ = lib
+	}
+}
+`,
+			after: `package p
+
+import "example.com/lib"
+
+var _ = 1
+
+func f(v any) {
+	switch lib := v.(type) {
+	case *lib.Client:
+		_ = lib
+	}
+}
+`,
+			wantSpecs: []string{" example.com/lib"},
+		},
+		{
+			name: "import used in a type switch case list is kept while its body guard shadows it",
+			before: `package p
+
+import "example.com/lib"
+
+var _ = lib.New()
+
+func f(v any) {
+	switch lib := v.(type) {
+	case fmt.Stringer:
+		_ = lib.String()
+	case *lib.Client:
+	}
+}
+`,
+			after: `package p
+
+import "example.com/lib"
+
+var _ = 1
+
+func f(v any) {
+	switch lib := v.(type) {
+	case fmt.Stringer:
+		_ = lib.String()
+	case *lib.Client:
+	}
+}
+`,
+			wantSpecs: []string{" example.com/lib"},
+		},
+		{
+			name: "import is blanked when a type switch guard shadows the remaining uses",
+			before: `package p
+
+import "example.com/lib"
+
+var _ = lib.New()
+
+func f(v any) {
+	switch lib := v.(type) {
+	case *strings.Builder:
+		_ = lib
+	}
+}
+`,
+			after: `package p
+
+import "example.com/lib"
+
+var _ = 1
+
+func f(v any) {
+	switch lib := v.(type) {
+	case fmt.Stringer:
+		_ = lib.String()
+	}
+}
+`,
+			wantSpecs:   []string{"_ example.com/lib"},
+			wantBlanked: []string{"example.com/lib"},
+		},
+		{
+			name: "import used by a parameter type is kept while the body shadows it",
+			before: `package p
+
+import "example.com/lib"
+
+var _ = lib.New()
+`,
+			after: `package p
+
+import "example.com/lib"
+
+func g(lib *lib.Client) *lib.Client { _ = lib.String(); return lib }
+`,
+			wantSpecs: []string{" example.com/lib"},
+		},
+		{
+			name: "blank, dot and cgo imports are not changed",
+			before: `package p
+
+import (
+	"C"
+	. "example.com/dot"
+	l "example.com/lib"
+	_ "example.com/side"
+)
+
+var _ = C.int(l.New())
+`,
+			after: `package p
+
+import (
+	"C"
+	. "example.com/dot"
+	l "example.com/lib"
+	_ "example.com/side"
+)
+
+var _ = 1
+`,
+			wantSpecs:   []string{" C", ". example.com/dot", "_ example.com/lib", "_ example.com/side"},
+			wantBlanked: []string{"example.com/lib"},
+		},
+		{
+			name: "of two imports of one path only the one that lost its use is blanked",
+			before: `package p
+
+import (
+	a "example.com/lib"
+	b "example.com/lib"
+)
+
+var _, _ = a.New(), b.New()
+`,
+			after: `package p
+
+import (
+	a "example.com/lib"
+	b "example.com/lib"
+)
+
+var _, _ = 1, b.New()
+`,
+			wantSpecs:   []string{"_ example.com/lib", "b example.com/lib"},
+			wantBlanked: []string{"example.com/lib"},
+		},
+		{
+			name: "no name lost leaves the file as it is",
+			before: `package p
+
+import "example.com/lib"
+
+var _ = lib.New()
+`,
+			after: `package p
+
+import "example.com/lib"
+
+var _ = lib.New(lib.Option())
+`,
+			wantSpecs: []string{" example.com/lib"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			usedBefore := QualifierNames(parseSource(t, tt.before))
+			after := parseSource(t, tt.after)
+
+			blanked, err := BlankUnused(t.Context(), after, usedBefore, resolvedNames)
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantBlanked, blanked)
+			assert.Equal(t, tt.wantSpecs, specsOf(after))
+		})
+	}
+}
+
+// parseSource parses src with object resolution, as otelc parses the files
+// it instruments. QualifierNames does not depend on the resolution.
+func parseSource(t *testing.T, src string) *dst.File {
+	t.Helper()
+	root, err := decorator.Parse(src)
+	require.NoError(t, err)
+	return root
 }
 
 // useIdent returns `var _ = name.X`, a declaration that uses name as the
