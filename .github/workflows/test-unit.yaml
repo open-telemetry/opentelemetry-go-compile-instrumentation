@@ -42,6 +42,7 @@ jobs:
               - 'pkg/**'
               - 'test/**'
               - '.github/workflows/test-unit.yaml'
+              - '.github/actions/setup-go-cache/**'
             tool:
               - 'tool/**'
             pkg:
@@ -58,7 +59,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: ./.github/actions/setup-go-cache
         with:
           go-version-file: go.mod
       # setup-go registers the default "go" problem matcher, whose regexp is
@@ -119,10 +120,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: ./.github/actions/setup-go-cache
         with:
           go-version-file: go.mod
-          cache-dependency-path: "**/go.mod"
       # See the comment on the "Disable Go problem matcher" step in the
       # test-unit-coverage job above: `go test -json` output here triggers
       # false failure annotations from the default "go" problem matcher.

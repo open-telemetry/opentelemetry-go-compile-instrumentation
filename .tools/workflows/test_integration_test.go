@@ -169,22 +169,31 @@ func TestIntegrationDone(t *testing.T) {
 	if !ok {
 		t.Fatal("missing result check script")
 	}
-	for _, changed := range []string{"false", "true"} {
-		for _, failed := range []string{"", "changes", "test-integration-coverage", "test-integration-coverage-merge", "test-integration"} {
-			script := run.Run.Value
-			for _, job := range []string{"changes", "test-integration-coverage", "test-integration-coverage-merge", "test-integration"} {
-				result := "success"
-				if job == failed {
-					result = "failure"
+	for _, event := range []string{"pull_request", "push", "schedule", "workflow_dispatch"} {
+		for _, changed := range []string{"", "false", "true"} {
+			for _, failed := range []string{"", "changes", "test-integration-coverage", "test-integration-coverage-merge", "test-integration"} {
+				for _, failure := range []string{"failure", "cancelled", "skipped"} {
+					script := run.Run.Value
+					for _, job := range []string{"changes", "test-integration-coverage", "test-integration-coverage-merge", "test-integration"} {
+						result := "success"
+						if job == failed {
+							result = failure
+						}
+						script = strings.ReplaceAll(script, "${{ needs."+job+".result }}", result)
+					}
+					code := changed
+					if event == "schedule" || event == "workflow_dispatch" {
+						// The changes job forces true when it skips its filter steps.
+						code = "true"
+					}
+					cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+					cmd.Env = append(os.Environ(), "NEEDS_CHANGES_OUTPUTS_CODE="+code, "GITHUB_EVENT_NAME="+event)
+					output, err := cmd.CombinedOutput()
+					wantSuccess := (code == "true" && failed == "") || (code == "false" && failed != "changes")
+					if (err == nil) != wantSuccess {
+						t.Errorf("event=%s changed=%s failed=%s result=%s: %v\n%s", event, changed, failed, failure, err, output)
+					}
 				}
-				script = strings.ReplaceAll(script, "${{ needs."+job+".result }}", result)
-			}
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
-			cmd.Env = append(os.Environ(), "NEEDS_CHANGES_OUTPUTS_CODE="+changed)
-			output, err := cmd.CombinedOutput()
-			wantSuccess := failed == "" || (changed == "false" && failed != "changes")
-			if (err == nil) != wantSuccess {
-				t.Errorf("changed=%s failed=%s: %v\n%s", changed, failed, err, output)
 			}
 		}
 	}
