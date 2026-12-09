@@ -309,7 +309,11 @@ wrap: "(func(t *http.Transport) *http.Transport { return t })({{ . }})"
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := NewInstDeclRule([]byte(tt.yaml), tt.ruleName)
+			base, where, action, err := splitFlatRule[DeclAction](tt.yaml, tt.ruleName, "replace", "wrap")
+			var r *InstDeclRule
+			if err == nil {
+				r, err = NewInstDeclRule(base, where, action)
+			}
 			if tt.wantErr {
 				require.Error(t, err)
 				if tt.errContains != "" {

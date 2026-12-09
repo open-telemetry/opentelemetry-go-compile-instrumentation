@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
 )
 
 func TestNewInstRawRule(t *testing.T) {
@@ -219,7 +218,11 @@ param: context.Context
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := NewInstRawRule([]byte(tt.yaml), tt.ruleID)
+			base, where, action, err := splitFlatRule[CodeAction](tt.yaml, tt.ruleID, "raw", "lang", "order")
+			var r *InstRawRule
+			if err == nil {
+				r, err = NewInstRawRule(base, where, action)
+			}
 			if tt.wantErr {
 				require.Error(t, err)
 				return
@@ -235,9 +238,8 @@ param: context.Context
 
 func rawIdentity(t *testing.T, name string, flat map[string]any) string {
 	t.Helper()
-	data, err := yaml.Marshal(flat)
-	require.NoError(t, err)
-	r, err := NewInstRawRule(data, name)
+	base, where, action := splitFlatMap[CodeAction](t, flat, name, "raw", "lang", "order")
+	r, err := NewInstRawRule(base, where, action)
 	require.NoError(t, err)
 	return r.Identity()
 }

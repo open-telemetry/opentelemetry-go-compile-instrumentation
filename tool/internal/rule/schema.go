@@ -4,15 +4,16 @@
 package rule
 
 // selector is a where-clause key recognized by the structured rule schema
-// (ADR-0003). Point selectors are hoisted to flat fields by Normalize; file
-// and combinator keys stay nested under where.
+// (ADR-0003). Point selectors are decoded onto concrete rule structs; file
+// predicates and combinators stay in WhereDef.
 type selector string
 
-// modifier is a do-clause key that names the instrumentation action and,
-// per docs/rules.md, declares the rule type.
+// modifier is a do-clause key that names the instrumentation action and
+// declares the rule type (ADR-0009).
 type modifier string
 
-// selector keys in the structured rule schema (where selectors, file/combinator keys, plus top-level target/version).
+// selector keys in the structured rule schema (where selectors, file/combinator
+// keys, plus top-level target/version).
 const (
 	selectorTarget            selector = "target"
 	selectorVersion           selector = "version"
@@ -56,44 +57,20 @@ const (
 	modifierWrapLiteral     modifier = "wrap_literal"
 )
 
-// String forms used as YAML / map keys. Existing call sites (normalize,
-// match) keep using these aliases so the registry is a single source of truth
-// without forcing every consumer onto the typed selector/modifier APIs.
+// String forms used as YAML keys in the structured parser.
 const (
-	selTarget            = string(selectorTarget)
-	selVersion           = string(selectorVersion)
-	selFunc              = string(selectorFunc)
-	selRecv              = string(selectorRecv)
-	selStruct            = string(selectorStruct)
-	selStructLiteral     = string(selectorStructLiteral)
-	selFunctionCall      = string(selectorFunctionCall)
-	selMethodCall        = string(selectorMethodCall)
-	selDirective         = string(selectorDirective)
-	selKind              = string(selectorKind)
-	selIdentifier        = string(selectorIdentifier)
-	selSignature         = string(selectorSignature)
-	selSignatureContains = string(selectorSignatureContains)
-	selResult            = string(selectorResult)
-	selLastResult        = string(selectorLastResult)
-	selParam             = string(selectorParam)
-	selPattern           = string(selectorPattern)
-	selPlacement         = string(selectorPlacement)
-
-	selParamImplements      = string(selectorParamImplements)
-	selResultImplements     = string(selectorResultImplements)
-	selLastResultImplements = string(selectorLastResultImplements)
-
-	whereFile = string(selectorFile)
-	combAllOf = string(selectorAllOf)
-	combOneOf = string(selectorOneOf)
-	combNot   = string(selectorNot)
-
-	// rawField is the modifier-output key produced by normalize for raw rules.
-	rawField = "raw"
+	selTarget  = string(selectorTarget)
+	selVersion = string(selectorVersion)
+	whereFile  = string(selectorFile)
 
 	// orderField is the modifier key that sets the order in which a rule is
 	// applied to a file.
 	orderField = "order"
+
+	keyName    = "name"
+	keyImports = "imports"
+	keyWhere   = "where"
+	keyDo      = "do"
 )
 
 // acceptsOrder reports whether the modifier m accepts an order.
@@ -101,17 +78,11 @@ func acceptsOrder(m string) bool {
 	return m == string(modifierInjectCode) || m == string(modifierExpandDirective)
 }
 
-// Structured top-level keys.
-const (
-	keyWhere = "where"
-	keyDo    = "do"
-)
-
 // selectors lists every key that may appear inside where (point selectors,
 // file group, and combinators). target/version are intentionally included so
 // isValidSelector can distinguish "known but misplaced" from "unknown";
-// normalizeWhere still rejects them inside where.
-
+// validateWhereKeys still rejects them inside where.
+//
 //nolint:gochecknoglobals // lookup set derived from allSelectors(); intentionally package-level so isValidSelector can query it without reconstruction
 var selectors = toSet(allSelectors())
 
@@ -131,7 +102,7 @@ var modifiers = toSet(allModifiers())
 // isValidSelector reports whether s is part of the rule schema's selector
 // vocabulary. This includes target/version, which are valid selectors but
 // are rejected specifically when used inside a where block — see
-// normalizeWhere.
+// validateWhereKeys.
 func isValidSelector(s string) bool {
 	_, ok := selectors[selector(s)]
 	return ok

@@ -40,18 +40,24 @@ func TestRenameReturnValuesUsesStableBareNames(t *testing.T) {
 func TestInsertRaw_SharedSyntheticName(t *testing.T) {
 	ctx := util.ContextWithLogger(context.Background(), slog.New(slog.DiscardHandler))
 
-	ruleA, err := rule.NewInstRawRule([]byte(`
-target: main
-func: Foo
-raw: "use({{ .FuncArgument 0 }})"
-`), "ruleA")
-	require.NoError(t, err)
-	ruleB, err := rule.NewInstRawRule([]byte(`
-target: main
-func: Foo
-raw: "log({{ .FuncArgument 0 }})"
-`), "ruleB")
-	require.NoError(t, err)
+	ruleA := mustParseRawRule(t, `
+ruleA:
+  target: main
+  where:
+    func: Foo
+  do:
+    - inject_code:
+        raw: "use({{ .FuncArgument 0 }})"
+`)
+	ruleB := mustParseRawRule(t, `
+ruleB:
+  target: main
+  where:
+    func: Foo
+  do:
+    - inject_code:
+        raw: "log({{ .FuncArgument 0 }})"
+`)
 	require.NotEqual(t, ruleA.Identity(), ruleB.Identity(),
 		"test setup: the two rules must actually differ for this check to mean anything")
 
@@ -98,12 +104,15 @@ func Handler(r *althttp.Request) (resp *althttp.Request, err error) {
 	return r, nil
 }
 `)
-		rawRule, err := rule.NewInstRawRule([]byte(`
-target: main
-func: Handler
-raw: 'use({{ .FuncArgumentOfType "*net/http.Request" }}, {{ .FuncReturnOfType "*net/http.Request" }})'
-`), "typed")
-		require.NoError(t, err)
+		rawRule := mustParseRawRule(t, `
+typed:
+  target: main
+  where:
+    func: Handler
+  do:
+    - inject_code:
+        raw: 'use({{ .FuncArgumentOfType "*net/http.Request" }}, {{ .FuncReturnOfType "*net/http.Request" }})'
+`)
 
 		funcDecl := findFuncDeclInFile(t, root, "Handler")
 		aliases := rawAliasContext{imports: ast.ImportAliasMap(root, nil)}
@@ -132,10 +141,9 @@ func Handler(t *template.Template) (page *htmltemplate.Template, err error) {
 			`"{{ .FuncArgumentOfType "*html/template.Template" }}", ` +
 			`{{ .FuncReturnOfType "*html/template.Template" }}, ` +
 			`"{{ .FuncReturnOfType "*text/template.Template" }}")`
-		rawRule, err := rule.NewInstRawRule([]byte(
-			"target: main\nfunc: Handler\nraw: '"+raw+"'\n",
-		), "typed")
-		require.NoError(t, err)
+		rawRule := mustParseRawRule(t,
+			"typed:\n  target: main\n  where:\n    func: Handler\n  do:\n    - inject_code:\n        raw: '"+raw+"'\n",
+		)
 
 		funcDecl := findFuncDeclInFile(t, root, "Handler")
 		aliases := rawAliasContext{imports: ast.ImportAliasMap(root, nil)}
@@ -1525,4 +1533,16 @@ func init() { println("second") }
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no statement matches the pattern")
+}
+
+func mustParseRawRule(t *testing.T, yamlContent string) *rule.InstRawRule {
+	t.Helper()
+	doc, err := rule.ParseFile([]byte(yamlContent))
+	require.NoError(t, err)
+	rules, err := doc.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	r, ok := rules[0].(*rule.InstRawRule)
+	require.True(t, ok, "expected *rule.InstRawRule, got %T", rules[0])
+	return r
 }

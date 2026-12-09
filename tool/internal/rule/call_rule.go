@@ -92,14 +92,20 @@ var callPartsPlaceholderPattern = regexp.MustCompile(`\{\{-?\s*\$?\.Call(Receive
 // callReceiverPattern matches a use of .CallReceiver anywhere in a template.
 var callReceiverPattern = regexp.MustCompile(`\.CallReceiver\b`)
 
-// NewInstCallRule loads and validates an InstCallRule from YAML data.
-func NewInstCallRule(data []byte, name string) (*InstCallRule, error) {
-	var r InstCallRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+// NewInstCallRule constructs and validates an InstCallRule from its base
+// fields, where selectors, and typed wrap_call payload.
+func NewInstCallRule(base InstBaseRule, where *yaml.Node, action *CallAction) (*InstCallRule, error) {
+	if action == nil {
+		return nil, ex.Newf("invalid call rule %q: nil wrap_call payload", base.Name)
 	}
-	if r.Name == "" {
-		r.Name = name
+	r := InstCallRule{
+		InstBaseRule: base,
+		Replace:      action.Replace,
+		AppendArgs:   action.AppendArgs,
+		VariadicType: action.VariadicType,
+	}
+	if err := decodeWhereSelectors(where, &r); err != nil {
+		return nil, ex.Wrapf(err, "invalid call rule %q", base.Name)
 	}
 
 	if err := r.parseSelector(); err != nil {
@@ -108,13 +114,13 @@ func NewInstCallRule(data []byte, name string) (*InstCallRule, error) {
 
 	// Validate other fields
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid call rule %q", name)
+		return nil, ex.Wrapf(err, "invalid call rule %q", base.Name)
 	}
 
 	// Validate replacement template syntax
 	if r.Replace != "" {
 		if _, err := fasttemplate.NewTemplate(r.Replace, "{{", "}}"); err != nil {
-			return nil, ex.Wrapf(err, "invalid replace syntax for rule %q", name)
+			return nil, ex.Wrapf(err, "invalid replace syntax for rule %q", base.Name)
 		}
 	}
 

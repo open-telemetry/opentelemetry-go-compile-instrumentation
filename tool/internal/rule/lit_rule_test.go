@@ -5,6 +5,7 @@ package rule
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -250,7 +251,26 @@ field:
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := NewInstLitRule([]byte(tt.yaml), tt.ruleName)
+			var r *InstLitRule
+			var err error
+			if strings.HasPrefix(tt.name, "wrap_literal") {
+				base, where, action, splitErr := splitFlatRule[WrapLiteralAction](
+					tt.yaml,
+					tt.ruleName,
+					"pointer",
+					"value",
+				)
+				err = splitErr
+				if err == nil {
+					r, err = NewInstWrapLiteralRule(base, where, action)
+				}
+			} else {
+				base, where, action, splitErr := splitFlatRule[SetFieldsAction](tt.yaml, tt.ruleName, "field")
+				err = splitErr
+				if err == nil {
+					r, err = NewInstLitRule(base, where, action)
+				}
+			}
 			if tt.wantErr {
 				require.Error(t, err)
 				if tt.errContains != "" {
@@ -303,11 +323,13 @@ func TestInstLitRule_UnmarshalJSON(t *testing.T) {
 	})
 
 	t.Run("round-trips wrap_literal templates", func(t *testing.T) {
-		orig, err := NewInstLitRule([]byte(`
+		base, where, action, err := splitFlatRule[WrapLiteralAction](`
 struct_literal: github.com/gocql/gocql.ClusterConfig
 pointer: "Observe({{ . }})"
 value: "*Observe(&{{ . }})"
-`), "observe_cluster")
+`, "observe_cluster", "pointer", "value")
+		require.NoError(t, err)
+		orig, err := NewInstWrapLiteralRule(base, where, action)
 		require.NoError(t, err)
 		data, err := json.Marshal(orig)
 		require.NoError(t, err)

@@ -353,7 +353,17 @@ replace: "traced({{ . }})"
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := NewInstCallRule([]byte(tt.yaml), tt.ruleName)
+			base, where, action, err := splitFlatRule[CallAction](
+				tt.yaml,
+				tt.ruleName,
+				"replace",
+				"append_args",
+				"variadic_type",
+			)
+			var r *InstCallRule
+			if err == nil {
+				r, err = NewInstCallRule(base, where, action)
+			}
 			if tt.wantErr {
 				require.Error(t, err)
 				if tt.errContains != "" {
@@ -499,17 +509,21 @@ func TestCallRulesByFileJSON(t *testing.T) {
 	dir := t.TempDir()
 	fileA := filepath.Join(dir, "a.go")
 	fileB := filepath.Join(dir, "b.go")
-	methodRule, err := NewInstCallRule([]byte(`
+	mBase, mWhere, mAct, err := splitFlatRule[CallAction](`
 target: "**"
 method_call: net/http.*Client.Do
 replace: "{{ . }}"
-`), "wrap_do")
+`, "wrap_do", "replace", "append_args", "variadic_type")
 	require.NoError(t, err)
-	funcRule, err := NewInstCallRule([]byte(`
+	methodRule, err := NewInstCallRule(mBase, mWhere, mAct)
+	require.NoError(t, err)
+	fBase, fWhere, fAct, err := splitFlatRule[CallAction](`
 target: "**"
 function_call: net/http.Get
 replace: "{{ . }}"
-`), "wrap_get")
+`, "wrap_get", "replace", "append_args", "variadic_type")
+	require.NoError(t, err)
+	funcRule, err := NewInstCallRule(fBase, fWhere, fAct)
 	require.NoError(t, err)
 	copyOfMethodRule := *methodRule
 

@@ -4,6 +4,8 @@
 package rule
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -62,27 +64,7 @@ func TestStringAliasesMatchTypedConstants(t *testing.T) {
 	}{
 		{selTarget, selectorTarget},
 		{selVersion, selectorVersion},
-		{selFunc, selectorFunc},
-		{selRecv, selectorRecv},
-		{selStruct, selectorStruct},
-		{selFunctionCall, selectorFunctionCall},
-		{selDirective, selectorDirective},
-		{selKind, selectorKind},
-		{selIdentifier, selectorIdentifier},
-		{selSignature, selectorSignature},
-		{selSignatureContains, selectorSignatureContains},
-		{selResult, selectorResult},
-		{selLastResult, selectorLastResult},
-		{selParam, selectorParam},
-		{selParamImplements, selectorParamImplements},
-		{selResultImplements, selectorResultImplements},
-		{selLastResultImplements, selectorLastResultImplements},
-		{selPattern, selectorPattern},
-		{selPlacement, selectorPlacement},
 		{whereFile, selectorFile},
-		{combAllOf, selectorAllOf},
-		{combOneOf, selectorOneOf},
-		{combNot, selectorNot},
 	}
 	for _, c := range selectorCases {
 		assert.Equalf(t, string(c.typed), c.alias, "alias must equal string(%v)", c.typed)
@@ -98,8 +80,27 @@ func TestStringAliasesMatchTypedConstants(t *testing.T) {
 		{"wrap_call", modifierWrapCall},
 		{"expand_directive", modifierExpandDirective},
 		{"assign_value", modifierAssignValue},
+		{"set_fields", modifierSetFields},
+		{"wrap_literal", modifierWrapLiteral},
 	}
 	for _, c := range modifierCases {
 		assert.Equalf(t, string(c.typed), c.alias, "alias must equal string(%v)", c.typed)
+	}
+}
+
+func TestDoDefMatchesAllModifiers(t *testing.T) {
+	typ := reflect.TypeFor[DoDef]()
+	doTags := make(map[string]struct{}, typ.NumField())
+	for field := range typ.Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+		require.NotEmptyf(t, name, "DoDef field %s must have a yaml tag", field.Name)
+		doTags[name] = struct{}{}
+	}
+
+	mods := allModifiers()
+	require.Len(t, doTags, len(mods))
+	for _, m := range mods {
+		_, ok := doTags[string(m)]
+		assert.Truef(t, ok, "modifier %q missing from DoDef", m)
 	}
 }

@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
 )
 
 func TestNewInstFuncRule(t *testing.T) {
@@ -175,11 +174,11 @@ last_result_implements: error
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var fields map[string]any
-			_ = yaml.Unmarshal([]byte(tt.yaml), &fields)
-			data, _ := yaml.Marshal(fields)
-
-			r, err := NewInstFuncRule(data, tt.name)
+			base, where, action, err := splitFlatRule[HookAction](tt.yaml, tt.name, "before", "after", "path")
+			var r *InstFuncRule
+			if err == nil {
+				r, err = NewInstFuncRule(base, where, action)
+			}
 			if tt.wantErr {
 				require.Error(t, err)
 				return
@@ -199,9 +198,8 @@ last_result_implements: error
 // production.
 func ruleIdentity(t *testing.T, name string, flat map[string]any) string {
 	t.Helper()
-	data, err := yaml.Marshal(flat)
-	require.NoError(t, err)
-	r, err := NewInstFuncRule(data, name)
+	base, where, action := splitFlatMap[HookAction](t, flat, name, "before", "after", "path")
+	r, err := NewInstFuncRule(base, where, action)
 	require.NoError(t, err)
 	return r.Identity()
 }

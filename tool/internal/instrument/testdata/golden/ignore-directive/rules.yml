@@ -1,13 +1,19 @@
 hook_ignored:
   target: main
-  func: IgnoredFunc
-  before: HBefore
-  after: HAfter
-  path: testdata/golden/ignore-directive
+  where:
+    func: IgnoredFunc
+  do:
+    - inject_hooks:
+        before: HBefore
+        after: HAfter
+        path: testdata/golden/ignore-directive
 
 hook_instrumented:
   target: main
-  func: InstrumentedFunc
-  before: HBefore
-  after: HAfter
-  path: testdata/golden/ignore-directive
+  where:
+    func: InstrumentedFunc
+  do:
+    - inject_hooks:
+        before: HBefore
+        after: HAfter
+        path: testdata/golden/ignore-directive

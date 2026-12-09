@@ -888,8 +888,11 @@ func TestValidateRuleFiles(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(`version: "v1.0.0"
 rule:
   target: main
-  func: Example
-  raw: "_ = 1"
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"
 `), 0o644))
 
 		require.NoError(t, validateRuleFiles(t.Context(), []string{path}))
