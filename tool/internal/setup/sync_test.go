@@ -343,6 +343,7 @@ func TestSyncDeps_PackageInSplitModule(t *testing.T) {
 	const (
 		importOld       = "package main\n\nimport _ \"example.com/old\"\n\nfunc main() {}\n"
 		importOldAndRPC = "package main\n\nimport (\n\t_ \"example.com/mono/rpc\"\n\t_ \"example.com/old\"\n)\n\nfunc main() {}\n"
+		importP1AndP2   = "package inst\n\nimport (\n\t_ \"example.com/a/b/c/p2\"\n\t_ \"example.com/a/b/p1\"\n)\n"
 		notRequired     = ""
 	)
 	for _, tt := range []struct {
@@ -413,6 +414,66 @@ func TestSyncDeps_PackageInSplitModule(t *testing.T) {
 			goMod:    goModRequiring("example.com/app", "example.com/mono/rpc", "example.com/old"),
 			mainGo:   importOldAndRPC,
 			wantReqs: map[string]string{"example.com/mono/rpc": "v1.1.0"},
+		},
+		{
+			name: "packages split over three nested modules",
+			modules: []proxyModule{
+				{
+					"example.com/a", "v1.0.0", goModFile("example.com/a", "1.21"),
+					map[string]string{"b/p1/p1.go": "package p1\n", "b/c/p2/p2.go": "package p2\n"},
+				},
+				{
+					"example.com/a/b", "v1.1.0", goModFile("example.com/a/b", "1.21"),
+					map[string]string{"p1/p1.go": "package p1\n"},
+				},
+				{
+					"example.com/a/b/c", "v1.0.0", goModFile("example.com/a/b/c", "1.21"),
+					map[string]string{"p2/p2.go": "package p2\n"},
+				},
+				{
+					"example.com/old", "v1.0.0", goModRequiring("example.com/old", "example.com/a"),
+					map[string]string{"old.go": "package old\n"},
+				},
+				{
+					"example.com/inst", "v1.0.0",
+					goModFile("example.com/inst", "1.21", "example.com/a/b v1.1.0", "example.com/a/b/c v1.0.0"),
+					map[string]string{"inst.go": importP1AndP2},
+				},
+			},
+			goMod:    goModRequiring("example.com/app", "example.com/old"),
+			mainGo:   importOld,
+			wantReqs: map[string]string{"example.com/a/b": "v1.1.0", "example.com/a/b/c": "v1.0.0"},
+		},
+		{
+			name: "middle of three nested modules still holds a package of the innermost",
+			modules: []proxyModule{
+				{
+					"example.com/a", "v1.0.0", goModFile("example.com/a", "1.21"),
+					map[string]string{"b/p1/p1.go": "package p1\n", "b/c/p2/p2.go": "package p2\n"},
+				},
+				{
+					"example.com/a/b", "v1.0.0", goModFile("example.com/a/b", "1.21"),
+					map[string]string{"p1/p1.go": "package p1\n", "c/p2/p2.go": "package p2\n"},
+				},
+				{
+					"example.com/a/b/c", "v1.0.0", goModFile("example.com/a/b/c", "1.21"),
+					map[string]string{"p2/p2.go": "package p2\n"},
+				},
+				{
+					"example.com/old", "v1.0.0", goModRequiring("example.com/old", "example.com/a"),
+					map[string]string{"old.go": "package old\n"},
+				},
+				{
+					"example.com/inst", "v1.0.0",
+					goModRequiring("example.com/inst", "example.com/a/b", "example.com/a/b/c"),
+					map[string]string{"inst.go": importP1AndP2},
+				},
+			},
+			goMod:  goModRequiring("example.com/app", "example.com/old"),
+			mainGo: importOld,
+			// Requiring only the middle module would make tidy take p2 from
+			// it, and requiring both leaves p2 in two of the app's modules.
+			wantErr: true,
 		},
 		{
 			name: "package of a new module imports a package of another",
@@ -499,6 +560,33 @@ func TestSyncDeps_PackageInSplitModule(t *testing.T) {
 }
 
 // A canceled go mod tidy is not retried, and go.mod is left as it was.
+func TestRunModTidy_OtherFailure(t *testing.T) {
+	useFileProxy(t, t.TempDir())
+	const goMod = "module example.com/app\n\ngo 1.21\n"
+	const mainGo = "package main\n\nimport _ \"example.com/missing\"\n\nfunc main() {}\n"
+
+	t.Run("go.mod is not written", func(t *testing.T) {
+		dir := t.TempDir()
+		goModPath := filepath.Join(dir, "go.mod")
+		require.NoError(t, os.WriteFile(goModPath, []byte(goMod), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte(mainGo), 0o644))
+		past := time.Now().Add(-time.Hour).Truncate(time.Second)
+		require.NoError(t, os.Chtimes(goModPath, past, past))
+
+		err := runModTidy(t.Context(), dir)
+		require.ErrorContains(t, err, "failed to run command")
+		info, statErr := os.Stat(goModPath)
+		require.NoError(t, statErr)
+		assert.Equal(t, past, info.ModTime())
+	})
+
+	t.Run("no go.mod", func(t *testing.T) {
+		err := runModTidy(t.Context(), t.TempDir())
+		require.ErrorContains(t, err, "failed to run command")
+		assert.NotContains(t, err.Error(), "reading")
+	})
+}
+
 func TestRunModTidy_Canceled(t *testing.T) {
 	const block = "go: example.com/app imports\n" +
 		"\texample.com/mono/rpc: ambiguous import: found package example.com/mono/rpc in multiple modules:\n" +
@@ -552,10 +640,20 @@ func TestInnerAmbiguousModules(t *testing.T) {
 		"\texample.com/mono v1.0.0 (/mod/mono/rpc)\n" +
 		"\texample.com/mono/rpc (/local/rpc)\n"
 
+	const directoriesError = "go: example.com/app imports\n" +
+		"\texample.com/pkg: ambiguous import: found package example.com/pkg in multiple directories:\n" +
+		"\t/src/app v1.0.0 (main)/pkg\n" +
+		"\t/src/app-vendor v2.0.0 (vendor)/pkg\n"
+
 	for _, tt := range []struct {
 		name, output string
 		want         map[string]innerModule
 	}{
+		{
+			name:   "package in multiple directories",
+			output: directoriesError,
+			want:   map[string]innerModule{},
+		},
 		{
 			name:   "inner module of each package",
 			output: rpcError + apiError + "go: other error\n",
@@ -609,8 +707,10 @@ func TestRequireInnerModules(t *testing.T) {
 		"\texample.com/mono/rpc v1.1.0 (/mod/rpc)\n"
 	for _, tt := range []struct {
 		name, goMod, output string
-		wantAdded           []string
-		wantErr             bool
+		// added are the modules earlier calls required.
+		added     []string
+		wantAdded []string
+		wantErr   bool
 	}{
 		{
 			name:      "adds the inner module",
@@ -635,6 +735,13 @@ func TestRequireInnerModules(t *testing.T) {
 			output: output,
 		},
 		{
+			name:      "outer module required by an earlier call",
+			goMod:     goModRequiring("example.com/app", "example.com/mono"),
+			output:    output,
+			added:     []string{"example.com/mono"},
+			wantAdded: []string{"example.com/mono/rpc@v1.1.0"},
+		},
+		{
 			name:   "no ambiguous import",
 			goMod:  goModRequiring("example.com/app"),
 			output: "go: something else failed\n",
@@ -649,13 +756,23 @@ func TestRequireInnerModules(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			goModPath := filepath.Join(t.TempDir(), "go.mod")
 			require.NoError(t, os.WriteFile(goModPath, []byte(tt.goMod), 0o644))
-			added, err := requireInnerModules(goModPath, tt.output)
+			addedModules := make(map[string]bool)
+			for _, path := range tt.added {
+				addedModules[path] = true
+			}
+			added, err := requireInnerModules(goModPath, tt.output, addedModules)
 			if tt.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantAdded, added)
+			for _, want := range tt.wantAdded {
+				path, _, _ := strings.Cut(want, "@")
+				// A raised requirement stays the app's own.
+				wasRequired := strings.Contains(tt.goMod, "require "+path+" ")
+				assert.Equal(t, !wasRequired, addedModules[path], "%s recorded as required by otelc", path)
+			}
 			mf, err := parseGoMod(goModPath)
 			require.NoError(t, err)
 			for _, want := range tt.wantAdded {

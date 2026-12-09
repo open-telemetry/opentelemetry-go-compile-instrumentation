@@ -53,24 +53,27 @@ const maxTidyRetries = 5
 // When tidy still fails, go.mod is left as it was before the first run.
 func runModTidy(ctx context.Context, moduleDir string) error {
 	goModFile := filepath.Join(moduleDir, goModFileName)
+	// original is go.mod before the first edit, nil until then.
 	var original []byte
+	// added are the modules runModTidy required.
+	added := make(map[string]bool)
 	for retry := 0; ; retry++ {
 		var stderr bytes.Buffer
 		err := util.RunCmdInDirCopyStderr(ctx, moduleDir, &stderr, "go", "mod", "tidy")
 		if err == nil {
 			return nil
 		}
-		if ctx.Err() != nil || retry == maxTidyRetries {
+		if ctx.Err() != nil || retry == maxTidyRetries || len(innerAmbiguousModules(stderr.String())) == 0 {
 			return restoreGoMod(goModFile, original, err)
 		}
-		if original == nil {
-			data, readErr := os.ReadFile(goModFile)
-			if readErr != nil {
-				return ex.Wrapf(err, "reading %s: %v", goModFile, readErr)
-			}
-			original = data
+		before, readErr := os.ReadFile(goModFile)
+		if readErr != nil {
+			return restoreGoMod(goModFile, original, ex.Wrapf(err, "reading %s: %v", goModFile, readErr))
 		}
-		required, requireErr := requireInnerModules(goModFile, stderr.String())
+		required, requireErr := requireInnerModules(goModFile, stderr.String(), added)
+		if original == nil && len(required) > 0 {
+			original = before
+		}
 		if requireErr != nil {
 			return restoreGoMod(goModFile, original, ex.Wrapf(err, "requiring inner modules: %v", requireErr))
 		}
@@ -118,7 +121,8 @@ func innerAmbiguousModules(output string) map[string]innerModule {
 	modules := make(map[string]innerModule)
 	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
 	for i := 0; i < len(lines); i++ {
-		if !strings.Contains(lines[i], ": ambiguous import: found package ") {
+		if !strings.Contains(lines[i], ": ambiguous import: found package ") ||
+			!strings.HasSuffix(lines[i], " in multiple modules:") {
 			continue
 		}
 		// The modules follow, one per line: "\t<path> <version> (<dir>)".
@@ -166,10 +170,12 @@ func innerAmbiguousModules(output string) map[string]innerModule {
 // version the module graph already selects, lets tidy find the package there.
 //
 // It changes nothing for a package when go.mod requires one of the other
-// modules: the app then gets the package from that module, and requiring the
-// inner one too would make the import ambiguous. It also changes nothing when
-// go.mod already requires the inner module at the version listed or later.
-func requireInnerModules(goModFile, tidyOutput string) ([]string, error) {
+// modules, other than the modules in added: the app then gets the package from
+// that module, and requiring the inner one too would make the import
+// ambiguous. It also changes nothing when go.mod already requires the inner
+// module at the version listed or later. added holds the modules required by
+// earlier calls, and requireInnerModules adds the ones it requires.
+func requireInnerModules(goModFile, tidyOutput string, added map[string]bool) ([]string, error) {
 	inner := innerAmbiguousModules(tidyOutput)
 	if len(inner) == 0 {
 		return nil, nil
@@ -186,15 +192,26 @@ func requireInnerModules(goModFile, tidyOutput string) ([]string, error) {
 		}
 		return nil
 	}
-	var required []string
+	// The modules the app requires itself, before this call adds any. A
+	// module required for another package is not the app's choice: with
+	// packages split over three nested modules, requiring the middle one
+	// would otherwise keep the innermost one from being required.
+	appRequires := make(map[string]bool)
+	for _, req := range mf.Require {
+		if !added[req.Mod.Path] {
+			appRequires[req.Mod.Path] = true
+		}
+	}
+	var required, newModules []string
 	for _, path := range slices.Sorted(maps.Keys(inner)) {
 		mod := inner[path]
-		if requires(mod.outer...) != nil {
+		if slices.ContainsFunc(mod.outer, func(outer string) bool { return appRequires[outer] }) {
 			continue
 		}
 		switch current := requires(path); {
 		case current == nil:
 			mf.AddNewRequire(path, mod.version, true)
+			newModules = append(newModules, path)
 		case semver.Compare(current.Mod.Version, mod.version) < 0:
 			if err = mf.AddRequire(path, mod.version); err != nil {
 				return nil, ex.Wrapf(err, "requiring %s@%s", path, mod.version)
@@ -207,7 +224,13 @@ func requireInnerModules(goModFile, tidyOutput string) ([]string, error) {
 	if len(required) == 0 {
 		return nil, nil
 	}
-	return required, writeGoMod(goModFile, mf)
+	if err = writeGoMod(goModFile, mf); err != nil {
+		return nil, err
+	}
+	for _, path := range newModules {
+		added[path] = true
+	}
+	return required, nil
 }
 
 // versionSnapshot records go directive and direct dep versions before tidy.
