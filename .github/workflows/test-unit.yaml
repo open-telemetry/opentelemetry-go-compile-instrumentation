@@ -8,6 +8,9 @@ on:
 # Declare default permissions as read only.
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # This is a required workflow, so it must always run and report a status.
   # We use dorny/paths-filter at the job level instead of workflow-level path filters
@@ -70,6 +73,8 @@ jobs:
         run: echo "::remove-matcher owner=go::"
       - name: Run unit test coverage
         run: make test-unit/coverage
+      - name: Verify demo builds
+        run: make build-demo
       # make test-unit/coverage leaves coverage-tool.txt and coverage-pkg.txt
       # in the workspace. "files" only *adds* to the files the action discovers
       # on its own, so without disable_search each upload below would carry both
