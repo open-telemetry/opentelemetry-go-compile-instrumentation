@@ -144,7 +144,7 @@ func TestStoreApplicationConfigurationWriteErrors(t *testing.T) {
 
 func TestSetupPhaseStoreIndexErrorIsNonfatal(t *testing.T) {
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
-	require.NoError(t, os.MkdirAll(util.GetBuildTemp("compile_index.json"), 0o755))
+	require.NoError(t, os.MkdirAll(util.GetInvocationTemp("compile_index.json"), 0o755))
 	sp := newTestSetupPhase()
 	require.NoError(t, sp.store([]*rule.InstRuleSet{}))
 	assert.False(t, compileindex.Excludes("example.com/unmatched"))

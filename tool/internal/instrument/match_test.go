@@ -51,6 +51,9 @@ func TestMatchPicksRuleSetOfThisPackage(t *testing.T) {
 	// any package with the import path.
 	fileRulesOnly := rule.NewInstRuleSet("main")
 	assert.Same(t, fileRulesOnly, ip.match([]*rule.InstRuleSet{fileRulesOnly}, argsB))
+	otherPackage := rule.NewInstRuleSet("example.com/other")
+	assert.Same(t, fileRulesOnly, ip.match([]*rule.InstRuleSet{otherPackage, fileRulesOnly}, argsB))
+	assert.Nil(t, ip.match([]*rule.InstRuleSet{otherPackage}, argsB))
 }
 
 func TestMatchPicksRuleSetOfSameCompileKind(t *testing.T) {
