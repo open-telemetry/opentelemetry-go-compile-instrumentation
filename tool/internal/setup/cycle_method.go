@@ -70,7 +70,7 @@ func (m *methodMatch) callPositions(file string) ([]sourcePosition, error) {
 		if !ok || (m.spread && !call.Ellipsis) {
 			return true
 		}
-		sel, ok := call.Fun.(*dst.SelectorExpr)
+		sel, ok := ast.WithoutTypeArguments(call.Fun).(*dst.SelectorExpr)
 		if !ok || sel.Sel.Name != m.rule.FuncName || ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
 			return true
 		}

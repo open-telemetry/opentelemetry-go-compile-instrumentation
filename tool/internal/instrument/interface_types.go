@@ -207,7 +207,17 @@ func targetExprForCheck(
 }
 
 func unwrapInterfaceSlotPair(targetExpr, hookExpr dst.Expr) interfaceSlotPair {
-	if hookEl, ok := hookExpr.(*dst.Ellipsis); ok {
+	var hookElt dst.Expr
+	switch h := hookExpr.(type) {
+	case *dst.Ellipsis:
+		hookElt = h.Elt
+	case *dst.ArrayType:
+		if h.Len != nil {
+			return interfaceSlotPair{}
+		}
+		hookElt = h.Elt
+	}
+	if hookElt != nil {
 		switch target := targetExpr.(type) {
 		case *dst.Ellipsis:
 			targetExpr = target.Elt
@@ -219,7 +229,7 @@ func unwrapInterfaceSlotPair(targetExpr, hookExpr dst.Expr) interfaceSlotPair {
 		default:
 			return interfaceSlotPair{}
 		}
-		hookExpr = hookEl.Elt
+		hookExpr = hookElt
 	}
 	targetIface, okT := unwrapInterfaceExpr(targetExpr)
 	hookIface, okH := unwrapInterfaceExpr(hookExpr)
@@ -552,7 +562,7 @@ func findImportedPackage(pkg *types.Package, file *dst.File, qual string) *types
 		byPath[imp.Path()] = imp
 	}
 	for _, spec := range file.Imports {
-		path := strings.Trim(spec.Path.Value, `"`)
+		path := imports.SpecPath(spec)
 		if spec.Name != nil {
 			if spec.Name.Name == qual {
 				return byPath[path]
@@ -872,7 +882,7 @@ func (ip *instrumentPhase) tryCheckHookFromExportConfig(
 func missingHookImport(files []*dst.File, exportFiles map[string]string) string {
 	for _, file := range files {
 		for _, spec := range file.Imports {
-			importPath := strings.Trim(spec.Path.Value, `"`)
+			importPath := imports.SpecPath(spec)
 			if importPath == unsafePackageName || importPath == "C" {
 				continue
 			}

@@ -108,6 +108,8 @@ Field notes:
 
   The injected code uses the aliases as written. When the instrumented file already imports a path under another alias, otelc imports the path again under the rule's alias. If the file no longer uses its own import of that path after the rule is applied, otelc renames that import to the rule's alias instead. The build fails when a parameter, result, or local variable at the place where the code is injected has the same name as an alias that the code uses, or when a declaration in the file does. A dot import is the exception: the file must dot-import the path itself.
 
+  When the rules remove the last use of another import of the file, for example a `wrap_call` template that drops the matched call, otelc blanks that import (`_ "path"`), so the package stays in the build. An import that the file did not use before the rules ran is left as it is. A dot import is never blanked, so the build still fails when the rules remove its last use.
+
 #### Added-import cycles
 
 otelc resolves a rule-added import with a nested build. That build sees each package's original imports only, so Go cannot detect a cycle that the added imports form: when the rule for `p` adds an import of `q` and the rule for `q` adds an import of `p`, each nested build starts another one and the build never ends. otelc stops this and fails the build:
@@ -716,7 +718,7 @@ This rule adds one or more new fields to a specified struct type.
 **Modifier (`do: - add_struct_fields:`):**
 
 - `new_field` (list of objects, required): A list of new fields to add to the struct. Each object in the list must contain:
-  - `name` (string, required): The name of the new field.
+  - `name` (string, required): The name of the new field. It must be a valid Go identifier.
   - `type` (string, required): The Go type of the new field.
 
 **Example:**
@@ -1144,11 +1146,25 @@ grpc.Dial(addr, opts...)
 
 // After (variadic_type: "grpc.DialOption"):
 grpc.Dial(addr, func(v ...grpc.DialOption) []grpc.DialOption {
-    return append(v, grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
+    return append(append([]grpc.DialOption{}, v...), grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
 }(opts...)...)
 ```
 
 If a matched call uses `...` and `variadic_type` is not set, the call is **skipped** with a logged warning.
+
+- **A call whose only argument returns several values** (e.g. `lib.New(defaults())` with `func defaults() (lib.Option, lib.Option)`): Go accepts such an argument only on its own, so the call is changed into a call of a function literal. The literal takes the values, calls the function with them and the new arguments, and returns its results. `variadic_type` is not needed:
+
+```go
+// Before:
+lib.New(defaults())
+
+// After:
+func(otelcArg0 lib.Option, otelcArg1 lib.Option) *lib.Client {
+    return lib.New(otelcArg0, otelcArg1, lib.Option("traced"))
+}(defaults())
+```
+
+`defaults()` is still evaluated where it was, also in a `go` or `defer` statement. Explicit type arguments such as `lib.NewHandler[Req, Res](args())` are kept. The literal uses the parameter and result types of the called function. When the file does not import the package of one of these types, otelc adds an import with a name that starts with `otelc`. otelc needs type information about the package to find such a call. If type-checking the package fails, the arguments are appended as written, and the compiler reports the call. The build fails with an error that names the rule and the call when a type cannot be written in the file, such as an unexported type of another package, and for a `method_call` rule.
 
 **Understanding function_call Matching:**
 
@@ -1354,7 +1370,7 @@ This transforms `grpc.Dial(addr, opts...)` into:
 
 ```go
 grpc.Dial(addr, func(v ...grpc.DialOption) []grpc.DialOption {
-    return append(v, grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
+    return append(append([]grpc.DialOption{}, v...), grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
 }(opts...)...)
 ```
 
@@ -1621,7 +1637,7 @@ A rule targeting `main` also applies to the `main` package that `go test` genera
 
 **Modifier (`do: - add_file:`):**
 
-- `file` (string, required): The name of the new file to be added (e.g., `newfile.go`).
+- `file` (string, required): The name of the new file to be added (e.g., `newfile.go`). It must be a relative path inside the directory of the package given by `path`. Absolute paths, `..` segments, and symlinks that are absolute or point outside that directory are rejected.
 - `path` (string, required): The import path of the package where the content of the new file is located. The instrumentation tool will find the file within this package.
 
   The package referenced by `path` must be importable by `go/packages`. If the implementation files are marked with `//go:build ignore` (for example because they rely on otelc compile-time transformations), include a small buildable stub file so the package remains importable during rule resolution.

@@ -16,8 +16,10 @@ may leave a temporary directory behind.
 
 This is opt-in. Tests, named-file builds, vendored projects, debug builds,
 inherited sessions, user-supplied `-overlay`/`-modfile` flags or non-`readonly`
-`-mod` flags (including quoted tokens in `GOFLAGS`), and builds tracking
-`go.work.sum` retain the lock throughout compilation.
+`-mod` flags (including quoted tokens in `GOFLAGS`), builds tracking
+`go.work.sum`, and builds where setup's `go.mod` edits make the go command
+select a different Go version (for example, setup raises the `go` line above
+the local Go) retain the lock throughout compilation.
 Restoration failure aborts the build before unlocking rather than compiling
 against an unrestored module. Concurrent compilation may not improve wall time
 on CPU-limited machines and uses additional temporary disk space. Unlocked

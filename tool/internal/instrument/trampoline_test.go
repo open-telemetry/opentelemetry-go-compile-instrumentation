@@ -697,6 +697,78 @@ func H1Before(ctx hook.HookContext, p1 struct{ Age int }) {}`,
 			expectError: true,
 			errorMsg:    "type mismatch",
 		},
+		{
+			name: "invalid - before hook []any for concrete slice without targetParams",
+			trampSrc: `
+package main
+func OtelBeforeTrampoline(param0 *[]string) (hookContext *HookContext, skipCall bool) { return nil, false }`,
+			hookSrc: `
+package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1Before(ctx hook.HookContext, p1 []any) {}`,
+			before:      true,
+			expectError: true,
+			errorMsg:    "use any instead of []any",
+		},
+		{
+			name: "invalid - after hook []any for concrete slice",
+			trampSrc: `
+package main
+func OtelAfterTrampoline(hookContext HookContext, arg0 *[]string) {}`,
+			hookSrc: `
+package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1After(ctx hook.HookContext, p1 []any) {}`,
+			before:      false,
+			expectError: true,
+			errorMsg:    "use any instead of []any",
+		},
+		{
+			name: "invalid - after hook ...any for concrete slice",
+			trampSrc: `
+package main
+func OtelAfterTrampoline(hookContext HookContext, arg0 *[]string) {}`,
+			hookSrc: `
+package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1After(ctx hook.HookContext, p1 ...any) {}`,
+			before:      false,
+			expectError: true,
+			errorMsg:    "use any instead of ...any",
+		},
+		{
+			name: "valid - after hook []any for slice of any",
+			trampSrc: `
+package main
+func OtelAfterTrampoline(hookContext HookContext, arg0 *[]any) {}`,
+			hookSrc: `
+package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1After(ctx hook.HookContext, p1 []any) {}`,
+			before: false,
+		},
+		{
+			name: "valid - after hook ...any for slice of any",
+			trampSrc: `
+package main
+func OtelAfterTrampoline(hookContext HookContext, arg0 *[]any) {}`,
+			hookSrc: `
+package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1After(ctx hook.HookContext, p1 ...any) {}`,
+			before: false,
+		},
+		{
+			name: "valid - after hook plain any for concrete slice",
+			trampSrc: `
+package main
+func OtelAfterTrampoline(hookContext HookContext, arg0 *[]string) {}`,
+			hookSrc: `
+package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1After(ctx hook.HookContext, p1 any) {}`,
+			before: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -814,6 +886,52 @@ import "go.opentelemetry.io/otelc/pkg/hook"
 func H1Before(ctx hook.HookContext, id int, opts ...any) {}`,
 			errorMsg: "use any instead of ...any",
 		},
+		{
+			name: "invalid - []any for non-variadic slice",
+			targetSrc: `package main
+func New(id int, opts []string) string { return "" }`,
+			hookSrc: `package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1Before(ctx hook.HookContext, id int, opts []any) {}`,
+			errorMsg: "use any instead of []any",
+		},
+		{
+			name: "invalid - []any for non-variadic slice of unnameable func type",
+			targetSrc: `package main
+type options struct{ name string }
+func New(id int, opts []func(*options)) string { return "" }`,
+			hookSrc: `package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1Before(ctx hook.HookContext, id int, opts []any) {}`,
+			errorMsg: "use any instead of []any",
+		},
+		{
+			name: "invalid - []any for non-variadic generic slice",
+			targetSrc: `package main
+func New[T any](id int, opts []T) string { return "" }`,
+			hookSrc: `package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1Before(ctx hook.HookContext, id int, opts []any) {}`,
+			errorMsg: "use any instead of []any",
+		},
+		{
+			name: "valid - plain any for non-variadic slice of unnameable func type",
+			targetSrc: `package main
+type options struct{ name string }
+func New(id int, opts []func(*options)) string { return "" }`,
+			hookSrc: `package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1Before(ctx hook.HookContext, id int, opts any) {}`,
+		},
+		{
+			name: "invalid - scalar vs []any reports type mismatch",
+			targetSrc: `package main
+func New(id int, name string) string { return "" }`,
+			hookSrc: `package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1Before(ctx hook.HookContext, id int, name []any) {}`,
+			errorMsg: "type mismatch, expected string, got []interface{}",
+		},
 	}
 
 	for _, tt := range tests {
@@ -829,6 +947,83 @@ func H1Before(ctx hook.HookContext, id int, opts ...any) {}`,
 			ip.buildTrampSignature(true)
 
 			err := ip.checkHookDecl(hookFunc, findTargetParamType(targetFunc), true)
+			if tt.errorMsg == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.errorMsg)
+		})
+	}
+}
+
+func TestCheckAfterHookSliceAny(t *testing.T) {
+	tests := []struct {
+		name      string
+		targetSrc string
+		hookSrc   string
+		errorMsg  string
+	}{
+		{
+			name: "invalid - []any for concrete slice result",
+			targetSrc: `package main
+type options struct{ name string }
+func Build() []func(*options) { return nil }`,
+			hookSrc: `package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1After(ctx hook.HookContext, opts []any) {}`,
+			errorMsg: "use any instead of []any",
+		},
+		{
+			name: "invalid - ...any for concrete slice result",
+			targetSrc: `package main
+func Build() []int { return nil }`,
+			hookSrc: `package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1After(ctx hook.HookContext, nums ...any) {}`,
+			errorMsg: "use any instead of ...any",
+		},
+		{
+			name: "invalid - []any for generic slice result",
+			targetSrc: `package main
+func Build[T any]() []T { return nil }`,
+			hookSrc: `package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1After(ctx hook.HookContext, items []any) {}`,
+			errorMsg: "use any instead of []any",
+		},
+		{
+			name: "valid - plain any for concrete slice result",
+			targetSrc: `package main
+type options struct{ name string }
+func Build() []func(*options) { return nil }`,
+			hookSrc: `package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1After(ctx hook.HookContext, opts any) {}`,
+		},
+		{
+			name: "valid - []any for []any result",
+			targetSrc: `package main
+func Build() []any { return nil }`,
+			hookSrc: `package testdata
+import "go.opentelemetry.io/otelc/pkg/hook"
+func H1After(ctx hook.HookContext, items []any) {}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			targetFunc := parseFunc(t, tt.targetSrc)
+			hookFunc := parseFunc(t, tt.hookSrc)
+
+			ip := &instrumentPhase{targetFunc: targetFunc}
+			ip.afterTrampFunc = &dst.FuncDecl{
+				Name: ast.Ident("OtelAfterTrampoline"),
+				Type: &dst.FuncType{},
+			}
+			ip.buildTrampSignature(false)
+
+			err := ip.checkHookDecl(hookFunc, nil, false)
 			if tt.errorMsg == "" {
 				require.NoError(t, err)
 				return

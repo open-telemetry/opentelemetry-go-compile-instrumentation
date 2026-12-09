@@ -22,9 +22,9 @@ var commandCleanup = cli.Command{
 	Name:        "cleanup",
 	Description: "Remove all artifacts created by the setup and build phases",
 	Before:      addLoggerPhaseAttribute,
-	Action: func(ctx context.Context, _ *cli.Command) error {
+	Action: noArgs(func(ctx context.Context, _ *cli.Command) error {
 		return setup.Cleanup(ctx, true)
-	},
+	}),
 }
 
 //nolint:gochecknoglobals // Implementation of a CLI command
@@ -35,6 +35,15 @@ var commandGo = cli.Command{
 	SkipFlagParsing: true,
 	Before:          addLoggerPhaseAttribute,
 	Action:          helpOr(setup.GoBuild),
+}
+
+func noArgs(action cli.ActionFunc) cli.ActionFunc {
+	return func(ctx context.Context, cmd *cli.Command) error {
+		if cmd.Args().Present() {
+			return ex.Newf("otelc %s takes no arguments, got %q", cmd.Name, cmd.Args().First())
+		}
+		return action(ctx, cmd)
+	}
 }
 
 func helpOr(action cli.ActionFunc) cli.ActionFunc {
@@ -95,9 +104,12 @@ var commandSetup = cli.Command{
 	Action:          helpOr(setup.Setup),
 }
 
+// nameToolexec is the name of the hidden toolexec command.
+const nameToolexec = "toolexec"
+
 //nolint:gochecknoglobals // Implementation of a CLI command
 var commandToolexec = cli.Command{
-	Name:            "toolexec",
+	Name:            nameToolexec,
 	Description:     "Wrap a command run by the go toolchain",
 	SkipFlagParsing: true,
 	Hidden:          true,
@@ -127,7 +139,7 @@ var commandVersion = cli.Command{
 		},
 	},
 	Before: addLoggerPhaseAttribute,
-	Action: func(_ context.Context, cmd *cli.Command) error {
+	Action: noArgs(func(_ context.Context, cmd *cli.Command) error {
 		_, err := fmt.Fprintf(cmd.Writer, "otelc version %s", util.Version)
 		if err != nil {
 			return ex.Wrapf(err, "failed to print version")
@@ -160,5 +172,5 @@ var commandVersion = cli.Command{
 		}
 
 		return nil
-	},
+	}),
 }

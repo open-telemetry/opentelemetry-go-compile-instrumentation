@@ -41,6 +41,7 @@ If a method in `HookContext` becomes obsolete or is superseded by a newer API:
 
 **Zero Performance Impact:**
 Soft deprecation in this architecture carries zero runtime cost:
+
 - **0 struct fields:** Retaining a stub method requires no additional state or fields on `HookContextImpl`.
 - **0 heap allocations:** No memory is allocated by unused stub methods.
 - **0 CPU overhead:** An uncalled stub method is never executed, adding zero instruction overhead to hot execution paths.

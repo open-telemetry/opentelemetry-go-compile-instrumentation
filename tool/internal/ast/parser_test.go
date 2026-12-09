@@ -63,6 +63,30 @@ func TestFindPosition(t *testing.T) {
 	})
 }
 
+func TestLparen(t *testing.T) {
+	p := NewAstParser()
+	file, err := p.ParseSource("package main\n\nfunc Foo() {\n\tf(1)(2)\n}\n")
+	require.NoError(t, err)
+	fn := FindFuncDeclWithoutRecv(file, "Foo")
+	require.NotNil(t, fn)
+	outer, ok := fn.Body.List[0].(*dst.ExprStmt).X.(*dst.CallExpr)
+	require.True(t, ok)
+	inner, ok := outer.Fun.(*dst.CallExpr)
+	require.True(t, ok)
+
+	t.Run("calls that start together have their own parenthesis", func(t *testing.T) {
+		assert.Equal(t, p.FindPosition(inner), p.FindPosition(outer))
+		assert.Equal(t, 3, p.Lparen(inner).Column)
+		assert.Equal(t, 6, p.Lparen(outer).Column)
+		assert.Equal(t, 4, p.Lparen(outer).Line)
+	})
+
+	t.Run("unknown call returns invalid position", func(t *testing.T) {
+		pos := p.Lparen(&dst.CallExpr{Fun: Ident("orphan")})
+		assert.Equal(t, token.Position{}, pos)
+	})
+}
+
 func TestOriginalPosition(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orig.go")
 	src := "package main\n\nfunc Foo() {\n\tbar(1)\n}\n"

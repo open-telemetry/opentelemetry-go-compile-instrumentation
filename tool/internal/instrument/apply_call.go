@@ -131,6 +131,12 @@ func (e callEnclosure) checkShadowing(aliases map[string]bool, call dst.Node) er
 	return nil
 }
 
+// matchedCall is a call that a rule matches, with what contains it.
+type matchedCall struct {
+	call      *dst.CallExpr
+	enclosing callEnclosure
+}
+
 // applyCallReplace applies replacement wrapping to all matching calls in root using a
 // two-pass approach to avoid re-matching wrapped nodes.
 // Returns true if any replacement was made.
@@ -288,7 +294,7 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	usedAliases := appendArgsRuleAliases(r, newArgs)
 
 	stmts := ast.CallEnclosingStmts(root)
-	var matchingCalls []*dst.CallExpr
+	var matchingCalls []matchedCall
 	var shadowErr error
 	walkCallsWithEnclosingFunc(root, func(call *dst.CallExpr, enclosing callEnclosure) bool {
 		if !ip.matchesRule(ctx, call, r, importAliases) {
@@ -302,19 +308,27 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 		if shadowErr = enclosing.checkShadowing(usedAliases, call); shadowErr != nil {
 			return false
 		}
-		matchingCalls = append(matchingCalls, call)
+		matchingCalls = append(matchingCalls, matchedCall{call: call, enclosing: enclosing})
 		return true
 	})
 	if shadowErr != nil {
 		return false, shadowErr
 	}
 	modified := false
-	for _, call := range matchingCalls {
+	for _, match := range matchingCalls {
 		callArgs := make([]dst.Expr, len(newArgs))
 		for i, arg := range newArgs {
 			callArgs[i] = util.AssertType[dst.Expr](dst.Clone(arg))
 		}
-		ok, appendErr := appendParsedCallArgs(call, r, callArgs)
+		wrapped, wrapErr := ip.appendArgsAfterMultiValue(ctx, r, root, match, callArgs)
+		if wrapErr != nil {
+			return false, wrapErr
+		}
+		if wrapped {
+			modified = true
+			continue
+		}
+		ok, appendErr := appendParsedCallArgs(match.call, r, callArgs)
 		if appendErr != nil {
 			return false, appendErr
 		}
@@ -422,7 +436,7 @@ func matchesCallRule(call *dst.CallExpr, r *rule.InstCallRule, importAliases map
 
 	// Only match qualified calls: pkg.Function(), or pkg.Function[T]() when the
 	// type arguments are written out.
-	sel, ok := withoutTypeArguments(call.Fun).(*dst.SelectorExpr)
+	sel, ok := ast.WithoutTypeArguments(call.Fun).(*dst.SelectorExpr)
 	if !ok {
 		return false
 	}
@@ -454,20 +468,6 @@ func matchesCallRule(call *dst.CallExpr, r *rule.InstCallRule, importAliases map
 
 	resolvedPath, ok := importAliases[ident.Name]
 	return ok && resolvedPath == importPath
-}
-
-// withoutTypeArguments returns the generic function or type that expr
-// instantiates, so pkg.Name[int] gives pkg.Name. Any other expression is
-// returned unchanged.
-func withoutTypeArguments(expr dst.Expr) dst.Expr {
-	switch e := expr.(type) {
-	case *dst.IndexExpr:
-		return e.X
-	case *dst.IndexListExpr:
-		return e.X
-	default:
-		return expr
-	}
 }
 
 // matchesRule dispatches by selector: function_call or method_call.
@@ -548,7 +548,8 @@ func (ip *instrumentPhase) ensureMethodCallInfo(ctx context.Context) *methodCall
 	}
 	if err != nil {
 		ip.Warn("type-checking failed; method_call rules will not match in this package, "+
-			"and *_implements selectors and ThatImplements helpers will match the type name only",
+			"*_implements selectors and ThatImplements helpers will match the type name only, "+
+			"and append_args cannot add arguments after an only argument that returns several values",
 			"package", pkgPath, "error", err)
 		return nil
 	}
@@ -598,6 +599,7 @@ type methodCallPosition struct {
 type methodCallPackageInfo struct {
 	selByPos       map[methodCallPosition]*types.Selection
 	sigByPos       map[methodCallPosition]*types.Signature // keyed by the position of the func keyword
+	soleCallArgs   map[methodCallPosition]soleCallArg      // keyed by the position of the opening parenthesis
 	pkg            *types.Package
 	importer       *exportImporter
 	firstTypeError error
@@ -644,6 +646,7 @@ func checkPackageForMethodCalls(
 	pi := &methodCallPackageInfo{
 		selByPos:       make(map[methodCallPosition]*types.Selection, len(info.Selections)),
 		sigByPos:       make(map[methodCallPosition]*types.Signature),
+		soleCallArgs:   make(map[methodCallPosition]soleCallArg),
 		pkg:            pkg,
 		importer:       importer,
 		firstTypeError: firstTypeError,
@@ -657,6 +660,9 @@ func checkPackageForMethodCalls(
 			if typ, sig := funcSignature(node, info); sig != nil {
 				pos := fset.Position(typ.Pos())
 				pi.sigByPos[methodCallPosition{file: pos.Filename, line: pos.Line, col: pos.Column}] = sig
+			}
+			if call, ok := node.(*goast.CallExpr); ok {
+				pi.recordSoleCallArg(fset, call, info)
 			}
 			return true
 		})
@@ -830,9 +836,10 @@ func (imp *exportImporter) ImportFrom(path, _ string, _ types.ImportMode) (*type
 	return pkg, nil
 }
 
-// buildEllipsisIIFE constructs the IIFE that appends new args to a spread argument:
+// buildEllipsisIIFE constructs the IIFE that appends new args to a copy of a
+// spread argument so it never writes into the caller's spare slice capacity:
 //
-//	func(v ...VariadicType) []VariadicType { return append(v, newArgs...) }(spreadArg...)
+//	func(v ...VariadicType) []VariadicType { return append(append([]VariadicType{}, v...), newArgs...) }(spreadArg...)
 func buildEllipsisIIFE(spreadArg, varType dst.Expr, newArgs []dst.Expr) *dst.CallExpr {
 	param := &dst.Field{
 		Names: []*dst.Ident{{Name: "v"}},
@@ -841,8 +848,22 @@ func buildEllipsisIIFE(spreadArg, varType dst.Expr, newArgs []dst.Expr) *dst.Cal
 
 	returnType := &dst.ArrayType{Elt: util.AssertType[dst.Expr](dst.Clone(varType))}
 
+	// Copy into a fresh slice via append([]T{}, v...) instead of v[:len(v):len(v)]
+	// so we never write into the caller's spare capacity and avoid referencing
+	// len, which user code can shadow.
+	copySlice := &dst.CallExpr{
+		Fun: &dst.Ident{Name: "append"},
+		Args: []dst.Expr{
+			&dst.CompositeLit{
+				Type: &dst.ArrayType{Elt: util.AssertType[dst.Expr](dst.Clone(varType))},
+			},
+			&dst.Ident{Name: "v"},
+		},
+		Ellipsis: true,
+	}
+
 	appendArgs := make([]dst.Expr, 0, 1+len(newArgs))
-	appendArgs = append(appendArgs, &dst.Ident{Name: "v"})
+	appendArgs = append(appendArgs, copySlice)
 	appendArgs = append(appendArgs, newArgs...)
 
 	appendCall := &dst.CallExpr{

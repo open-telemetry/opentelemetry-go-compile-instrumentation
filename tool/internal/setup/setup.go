@@ -5,6 +5,7 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	gobuild "go/build"
 	"log/slog"
@@ -1059,7 +1060,7 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 	if subcommand == subcmdRun {
 		return runProgram(ctx, env, newArgs)
 	}
-	return runBuildCmd(ctx, env, newArgs...)
+	return wrapExitCode(runBuildCmd(ctx, env, newArgs...))
 }
 
 func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
@@ -1105,8 +1106,15 @@ func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 		compile, buildErr = runGoBuild(ctx, cmd, snapshot)
 		return buildErr
 	})
-	if err != nil || compile == nil {
+	if err != nil {
+		if bpErr, ok := errors.AsType[*buildPlanExitError](err); ok {
+			_, _ = os.Stderr.WriteString(bpErr.output)
+			return &ExitCodeError{Code: bpErr.code}
+		}
 		return err
+	}
+	if compile == nil {
+		return nil
 	}
 	return compile(ctx)
 }
@@ -1158,7 +1166,9 @@ func runGoBuildLocked(
 	// entry points, otelc setup and otelc go build). vendored is still computed
 	// here too so buildWithToolexec can rewrite an explicit CLI -mod=vendor,
 	// which beats GOFLAGS.
-	vendored := vendoringActive(ctx, buildDir(cmd.Args().First(), cmd.Args().Tail()))
+	dir := buildDir(cmd.Args().First(), cmd.Args().Tail())
+	vendored := vendoringActive(ctx, dir)
+	goVersion := goVersionBeforeSetup(ctx, snapshot, dir)
 
 	setupStart := time.Now()
 	err := Setup(ctx, cmd)
@@ -1182,7 +1192,8 @@ func runGoBuildLocked(
 		return nil
 	}
 
-	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vendored) {
+	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vendored) ||
+		!keepsGoVersion(ctx, dir, goVersion, selectedGoVersion) {
 		return nil, compile(ctx)
 	}
 	state, _ := stateManagerFromContext(ctx)
