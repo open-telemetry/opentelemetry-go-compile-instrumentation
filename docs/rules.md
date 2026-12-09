@@ -1176,11 +1176,13 @@ Examples:
 - `github.com/redis/go-redis/v9.Get` matches `redis.Get()` from that package
 - `database/sql.Open` matches `sql.Open()` calls
 - `slices.Sort` matches both `slices.Sort(s)` and the instantiation `slices.Sort[[]int](s)`
+- `net/http.Get` also matches the unqualified call `Get()` in a file that dot-imports `net/http` (`import . "net/http"`), the same way the Go compiler resolves it
 
 **What does NOT match:**
 
-- Unqualified calls like `Get()` without a package prefix
+- An unqualified call like `Get()` without a package prefix, unless the file dot-imports the rule's package
 - Calls from different packages (e.g., `other.Get()` when rule specifies `net/http.Get`)
+- A call to a local declaration that shadows a dot-imported name (e.g. a package-level `func Get(...)` of its own)
 
 **Understanding method_call Matching:**
 

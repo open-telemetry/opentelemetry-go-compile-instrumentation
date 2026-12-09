@@ -33,15 +33,16 @@ import (
 // reports whether it changed root.
 func (ip *instrumentPhase) applyCallRule(ctx context.Context, r *rule.InstCallRule, root *dst.File) (bool, error) {
 	importAliases := ip.importAliasMap(root)
+	dotImportedPaths := ast.DotImportedPaths(root)
 
-	appendModified, err := ip.applyCallAppendArgs(ctx, r, root, importAliases)
+	appendModified, err := ip.applyCallAppendArgs(ctx, r, root, importAliases, dotImportedPaths)
 	if err != nil {
 		return false, err
 	}
 
 	replaceModified := false
 	if r.Replace != "" {
-		replaceModified, err = ip.applyCallReplace(ctx, r, root, importAliases)
+		replaceModified, err = ip.applyCallReplace(ctx, r, root, importAliases, dotImportedPaths)
 		if err != nil {
 			return false, err
 		}
@@ -148,6 +149,7 @@ func (ip *instrumentPhase) applyCallReplace(
 	r *rule.InstCallRule,
 	root *dst.File,
 	importAliases map[string]string,
+	dotImportedPaths map[string]bool,
 ) (bool, error) {
 	tmpl, err := newCallTemplate(r.Replace)
 	if err != nil {
@@ -166,7 +168,7 @@ func (ip *instrumentPhase) applyCallReplace(
 	candidates := make(map[*dst.CallExpr]candidate)
 	var wrapError error
 	walkCallsWithEnclosingFunc(root, func(call *dst.CallExpr, enclosing callEnclosure) bool {
-		if !ip.matchesRule(ctx, call, r, importAliases) {
+		if !ip.matchesRule(ctx, call, r, importAliases, dotImportedPaths) {
 			return true
 		}
 		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
@@ -282,6 +284,7 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	r *rule.InstCallRule,
 	root *dst.File,
 	importAliases map[string]string,
+	dotImportedPaths map[string]bool,
 ) (bool, error) {
 	if len(r.AppendArgs) == 0 {
 		return false, nil
@@ -297,7 +300,7 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	var matchingCalls []matchedCall
 	var shadowErr error
 	walkCallsWithEnclosingFunc(root, func(call *dst.CallExpr, enclosing callEnclosure) bool {
-		if !ip.matchesRule(ctx, call, r, importAliases) {
+		if !ip.matchesRule(ctx, call, r, importAliases, dotImportedPaths) {
 			return true
 		}
 		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
@@ -416,27 +419,44 @@ func appendParsedCallArgs(
 
 // matchesCallRule checks if a call expression matches the rule's criteria.
 //
-// Only qualified calls are supported: pkg.Function()
+// Qualified calls are matched: pkg.Function(). An unqualified call matches
+// too, when root dot-imports the rule's import path and the identifier is
+// not shadowed: a function the package itself declares under the same name
+// cannot coexist with a dot-imported one of that name in the same file
+// scope, since the compiler rejects that redeclaration.
 // The function_call rule must specify the full import path: "package/path.FunctionName"
 //
 // Examples in source code:
 //   - http.Get() after "import 'net/http'" matches "net/http.Get"
 //   - redis.Get() after "import redis 'github.com/redis/go-redis/v9'" matches "github.com/redis/go-redis/v9.Get"
 //   - sql.Open() after "import 'database/sql'" matches "database/sql.Open"
+//   - Get() after "import . 'net/http'" matches "net/http.Get"
 //
 // An explicit instantiation such as pkg.Function[int]() matches like pkg.Function().
 //
 // What does NOT match:
-//   - Get() without package qualifier (unqualified calls not supported)
 //   - other.Get() where other is from a different package
-func matchesCallRule(call *dst.CallExpr, r *rule.InstCallRule, importAliases map[string]string) bool {
+func matchesCallRule(
+	dotImportedPaths map[string]bool,
+	call *dst.CallExpr,
+	r *rule.InstCallRule,
+	importAliases map[string]string,
+) bool {
 	// Use pre-parsed fields - no parsing needed!
 	importPath := r.ImportPath
 	funcName := r.FuncName
 
+	fun := withoutTypeArguments(call.Fun)
+
+	// An unqualified call, e.g. Get() rather than pkg.Get(), matches when the
+	// file dot-imports the rule's package.
+	if ident, ok := fun.(*dst.Ident); ok {
+		return ident.Name == funcName && ident.Obj == nil && dotImportedPaths[importPath]
+	}
+
 	// Only match qualified calls: pkg.Function(), or pkg.Function[T]() when the
 	// type arguments are written out.
-	sel, ok := withoutTypeArguments(call.Fun).(*dst.SelectorExpr)
+	sel, ok := fun.(*dst.SelectorExpr)
 	if !ok {
 		return false
 	}
@@ -490,11 +510,12 @@ func (ip *instrumentPhase) matchesRule(
 	call *dst.CallExpr,
 	r *rule.InstCallRule,
 	importAliases map[string]string,
+	dotImportedPaths map[string]bool,
 ) bool {
 	if r.MethodCall != "" {
 		return ip.matchesMethodCallRule(ctx, call, r)
 	}
-	return matchesCallRule(call, r, importAliases)
+	return matchesCallRule(dotImportedPaths, call, r, importAliases)
 }
 
 // matchesMethodCallRule ensures that files that never mention the method
