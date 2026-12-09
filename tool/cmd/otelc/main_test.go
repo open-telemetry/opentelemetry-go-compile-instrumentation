@@ -661,6 +661,42 @@ func TestCreateBuildTempDir(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "debug.log\n", string(got))
 	})
+
+	t.Run("work directory cannot be created", func(t *testing.T) {
+		parent := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(parent, nil, 0o644))
+
+		require.ErrorContains(t, createBuildTempDir(filepath.Join(parent, util.BuildTempDir)),
+			"failed to create work directory")
+	})
+
+	t.Run("gitignore cannot be created", func(t *testing.T) {
+		// Windows lets a process create files in a read-only directory, and
+		// so does root.
+		if util.IsWindows() || os.Geteuid() == 0 {
+			t.Skip("needs a directory the test cannot write to")
+		}
+		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
+		require.NoError(t, os.MkdirAll(dir, 0o555))
+
+		require.ErrorContains(t, createBuildTempDir(dir), "failed to create")
+		assert.NoFileExists(t, filepath.Join(dir, gitignoreFilename))
+	})
+}
+
+func TestInitLoggerWorkDirError(t *testing.T) {
+	t.Setenv(util.EnvOtelcDebug, "")
+	t.Setenv(util.EnvOtelcWorkDir, "")
+	workDir := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(workDir, nil, 0o644))
+
+	app := &cli.Command{
+		Flags:  rootFlags(),
+		Before: initLogger,
+		Action: func(context.Context, *cli.Command) error { return nil },
+	}
+	require.ErrorContains(t, app.Run(t.Context(), []string{"otelc", "--" + flagWorkDir, workDir}),
+		"failed to create work directory")
 }
 
 // TestInitLoggerKeepsWorkDirOutOfGit checks that the work directory otelc
