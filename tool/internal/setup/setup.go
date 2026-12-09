@@ -45,6 +45,8 @@ type setupPhase struct {
 	resolvedNames map[string]string
 	// injectedDepsIncomplete disables shared identity when dependency matching fails.
 	injectedDepsIncomplete bool
+	// pkgImports maps each package variant to its direct import paths.
+	pkgImports map[pkgImportKey]map[string]struct{}
 
 	// fileImportsCache caches discovered source imports for add_file rules during setup.
 	fileImportsCache map[string][]string
@@ -656,6 +658,7 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	// table, because they carry imports that only _test.go files use.
 	sp.buildPackages = buildPkgs
 	sp.resolvedNames = pkgload.CollectPackageNames(allPkgs)
+	sp.pkgImports = collectPackageImports(allPkgs)
 	sp.testPackages = testPackages(buildPkgs, allPkgs)
 	sp.imports = &importGraph{}
 	sp.imports.add(allPkgs)

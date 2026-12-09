@@ -847,3 +847,52 @@ func assertBuiltCombinator(t *testing.T, name string, got filter, want filterExp
 		assertBuiltFilter(t, name, gotNot.Inner, want.Children[0])
 	}
 }
+
+func TestFilterNeedsAST(t *testing.T) {
+	fast := &packageNameFilter{Name: "p"}
+	needsAST := &funcFilter{Func: "f"}
+	for _, tt := range []struct {
+		name   string
+		filter filter
+		want   bool
+	}{
+		{name: "nil"},
+		{name: "package", filter: fast},
+		{name: "test", filter: &isTestFilter{}},
+		{name: "function", filter: needsAST, want: true},
+		{name: "struct", filter: &structFilter{Struct: "T"}, want: true},
+		{name: "directive", filter: &directiveFilter{Directive: "otelc:test"}, want: true},
+		{name: "empty all", filter: allOf{}},
+		{name: "empty one", filter: oneOf{}},
+		{name: "all fast", filter: allOf{fast, &isTestFilter{}}},
+		{name: "all AST", filter: allOf{fast, needsAST}, want: true},
+		{name: "one fast", filter: oneOf{fast, &isTestFilter{}}},
+		{name: "one AST", filter: oneOf{fast, needsAST}, want: true},
+		{name: "not fast", filter: &not{Inner: fast}},
+		{name: "not AST", filter: &not{Inner: needsAST}, want: true},
+		{name: "nested fast", filter: allOf{oneOf{fast, &not{Inner: fast}}}},
+		{name: "nested AST", filter: &not{Inner: oneOf{fast, allOf{fast, needsAST}}}, want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := filterNeedsAST(tt.filter); got != tt.want {
+				t.Fatalf("filterNeedsAST() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+	for _, name := range []string{"[]byte", "map[string]any", "chan struct{}", "func(context.Context) error"} {
+		t.Run(name, func(t *testing.T) {
+			if !filterNeedsAST(&funcFilter{Func: "f", Recv: name}) {
+				t.Fatal("composite type-name filter must require AST")
+			}
+		})
+	}
+}
+
+func TestPackageNameFilter_MatchWithoutAST(t *testing.T) {
+	f := &packageNameFilter{Name: "app"}
+	for _, name := range []string{"app", "other", ""} {
+		if got := f.Match(&matchContext{PackageName: name}); got != (name == "app") {
+			t.Errorf("Match(PackageName=%q) = %t", name, got)
+		}
+	}
+}

@@ -170,7 +170,7 @@ func B() {
 	assert.Equal(t, 1, visited, "must stop visiting literals in the same and later decls once fn returns false")
 }
 
-// --- matchesLitRule tests ---
+// --- MatchesLitRule tests ---
 
 func TestMatchesLitRule(t *testing.T) {
 	r := transportRule(&rule.InstLitField{Name: "Internal", Value: "true"})
@@ -249,7 +249,7 @@ func TestMatchesLitRule(t *testing.T) {
 			if aliases == nil {
 				aliases = map[string]string{}
 			}
-			assert.Equal(t, tt.want, matchesLitRule(tt.lit, r, aliases))
+			assert.Equal(t, tt.want, MatchesLitRule(tt.lit, r, aliases))
 		})
 	}
 }

@@ -41,7 +41,7 @@ func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule
 
 	var matched []litWithEnclosingFunc
 	walkLiteralsWithEnclosingFunc(root, func(lit *dst.CompositeLit, enclosing *dst.FuncDecl) bool {
-		if matchesLitRule(lit, r, importAliases) {
+		if MatchesLitRule(lit, r, importAliases) {
 			matched = append(matched, litWithEnclosingFunc{lit: lit, enclosing: enclosing})
 		}
 		return true
@@ -239,14 +239,14 @@ func wrapLiterals(
 	return changed, wrapErr
 }
 
-// matchesLitRule reports whether a composite literal builds the rule's type.
+// MatchesLitRule reports whether a composite literal builds the rule's type.
 //
 // Only qualified literals are matched: pkg.Type{...}, including the &pkg.Type{...}
 // form, whose composite literal node is the same. A generic type matches with
 // its type arguments written out: pkg.Type[int]{...}. A literal with an elided
 // type (an element of a slice or map literal) has no type to match and is
 // skipped.
-func matchesLitRule(lit *dst.CompositeLit, r *rule.InstLitRule, importAliases map[string]string) bool {
+func MatchesLitRule(lit *dst.CompositeLit, r *rule.InstLitRule, importAliases map[string]string) bool {
 	sel, ok := ast.WithoutTypeArguments(lit.Type).(*dst.SelectorExpr)
 	if !ok {
 		return false

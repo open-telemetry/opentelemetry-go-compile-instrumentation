@@ -414,7 +414,7 @@ func appendParsedCallArgs(
 	return true, nil
 }
 
-// matchesCallRule checks if a call expression matches the rule's criteria.
+// MatchesCallRule checks if a call expression matches the rule's criteria.
 //
 // Only qualified calls are supported: pkg.Function()
 // The function_call rule must specify the full import path: "package/path.FunctionName"
@@ -429,7 +429,7 @@ func appendParsedCallArgs(
 // What does NOT match:
 //   - Get() without package qualifier (unqualified calls not supported)
 //   - other.Get() where other is from a different package
-func matchesCallRule(call *dst.CallExpr, r *rule.InstCallRule, importAliases map[string]string) bool {
+func MatchesCallRule(call *dst.CallExpr, r *rule.InstCallRule, importAliases map[string]string) bool {
 	// Use pre-parsed fields - no parsing needed!
 	importPath := r.ImportPath
 	funcName := r.FuncName
@@ -480,7 +480,7 @@ func (ip *instrumentPhase) matchesRule(
 	if r.MethodCall != "" {
 		return ip.matchesMethodCallRule(ctx, call, r)
 	}
-	return matchesCallRule(call, r, importAliases)
+	return MatchesCallRule(call, r, importAliases)
 }
 
 // matchesMethodCallRule ensures that files that never mention the method
