@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -290,4 +291,59 @@ func TestRestoreBeforeCompileFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestKeepsGoVersion(t *testing.T) {
+	for _, test := range []struct {
+		name, before, after string
+		err                 error
+		want                bool
+	}{
+		{name: "unchanged", before: "go1.26.10", after: "go1.26.10", want: true},
+		{name: "go line raised above local Go", before: "go1.25.0", after: "go1.26.0"},
+		{name: "toolchain line added", before: "go1.26.10", after: "go1.26.11"},
+		{name: "version before setup unknown", after: "go1.26.10"},
+		{name: "version after setup unknown", before: "go1.26.10", err: errors.New("go env failed")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var gotDir string
+			goVersion := func(_ context.Context, dir string) (string, error) {
+				gotDir = dir
+				return test.after, test.err
+			}
+			assert.Equal(t, test.want, keepsGoVersion(t.Context(), "module", test.before, goVersion))
+			if test.before != "" {
+				assert.Equal(t, "module", gotDir)
+			}
+		})
+	}
+}
+
+func TestSelectedGoVersion(t *testing.T) {
+	version := runtime.Version()
+	if !strings.HasPrefix(version, "go1.") || strings.ContainsAny(version, " -") {
+		t.Skipf("toolchain %q cannot be selected by GOTOOLCHAIN", version)
+	}
+	dir := t.TempDir()
+	mustWriteFile(t, filepath.Join(dir, "go.mod"), "module example.com/app\n\ngo 1.25.0\n")
+	t.Setenv("GOTOOLCHAIN", version)
+	t.Setenv("GOFLAGS", "")
+
+	got, err := selectedGoVersion(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, version, got)
+
+	// -json in GOFLAGS would make go env print JSON.
+	t.Setenv("GOFLAGS", "-json")
+	got, err = selectedGoVersion(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, version, got)
+
+	missing := filepath.Join(dir, "missing")
+	_, err = selectedGoVersion(t.Context(), missing)
+	require.Error(t, err)
+
+	assert.Empty(t, goVersionBeforeSetup(t.Context(), nil, dir))
+	assert.Equal(t, version, goVersionBeforeSetup(t.Context(), &setupSnapshot{}, dir))
+	assert.Empty(t, goVersionBeforeSetup(t.Context(), &setupSnapshot{}, missing))
 }
