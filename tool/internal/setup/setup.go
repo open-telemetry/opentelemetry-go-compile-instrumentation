@@ -206,7 +206,17 @@ func getBuildPackages(
 	// from the real build packages.
 	mode := packages.NeedName | packages.NeedFiles | packages.NeedModule |
 		packages.NeedImports | packages.NeedDeps | packages.NeedForTest
-	return loadBuildPackages(ctx, mode, subcommand, args)
+	buildPkgs, allPkgs, err := loadBuildPackages(ctx, mode, subcommand, args)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(allPkgs) == 0 {
+		if _, planErr := findDeps(ctx, subcommand, args); planErr != nil {
+			return nil, nil, planErr
+		}
+		return nil, nil, ex.New("no valid packages found in build targets")
+	}
+	return buildPkgs, allPkgs, nil
 }
 
 // loadBuildPackages loads the build packages of getBuildPackages with the
@@ -270,10 +280,6 @@ func loadBuildPackages(
 			continue
 		}
 		buildPkgs = append(buildPkgs, pkg)
-	}
-
-	if len(allPkgs) == 0 {
-		return nil, nil, ex.New("no valid packages found in build targets")
 	}
 
 	return buildPkgs, allPkgs, nil
