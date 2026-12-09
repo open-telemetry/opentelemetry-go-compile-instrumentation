@@ -1471,12 +1471,12 @@ func TestApplicationValidationHelperBranches(t *testing.T) {
 	sequence := &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{
 		{Kind: yaml.ScalarNode, Value: "value"},
 	}}
-	assert.NoError(t, validateYAMLSequenceFields(sequence, reflect.TypeFor[int](), "app.yaml", "items"))
+	assert.NoError(t, validateYAMLFields(sequence, reflect.TypeFor[int](), "app.yaml", "items"))
 
 	nonStringKey := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
 		{Kind: yaml.SequenceNode}, {Kind: yaml.ScalarNode, Value: "value"},
 	}}
-	assert.NoError(t, validateYAMLStructFields(
+	assert.NoError(t, validateYAMLFields(
 		nonStringKey, reflect.TypeFor[struct{}](), "app.yaml", "",
 	))
 

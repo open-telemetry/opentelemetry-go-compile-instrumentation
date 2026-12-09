@@ -1094,24 +1094,37 @@ func parseSingleYAMLDocument(data []byte, source string) (*yaml.Node, error) {
 }
 
 func rejectDuplicateYAMLKeys(node *yaml.Node, source string) error {
-	return rejectDuplicateYAMLKeysOnPath(node, source, "", make(map[*yaml.Node]struct{}))
+	return rejectDuplicateYAMLKeysOnPath(node, source, "", make(map[*yaml.Node]bool))
 }
 
 func rejectDuplicateYAMLKeysOnPath(
 	node *yaml.Node,
 	source, path string,
-	active map[*yaml.Node]struct{},
+	visited map[*yaml.Node]bool,
 ) error {
 	if node == nil {
 		return nil
 	}
-	if _, found := active[node]; found {
+	if complete, found := visited[node]; found {
+		if complete {
+			return nil
+		}
 		return ex.Newf("%s:%d:%d: %s: cyclic YAML alias", source, node.Line, node.Column, path)
 	}
-	active[node] = struct{}{}
-	defer delete(active, node)
+	// False marks the active path; true marks a successfully checked subtree.
+	// Aliases share nodes, so revisiting completed subtrees would expand a DAG
+	// before yaml.v3's value decoder can enforce its alias limit.
+	visited[node] = false
+	if err := checkYAMLNodeKeys(node, source, path, visited); err != nil {
+		return err
+	}
+	visited[node] = true
+	return nil
+}
+
+func checkYAMLNodeKeys(node *yaml.Node, source, path string, visited map[*yaml.Node]bool) error {
 	if node.Kind == yaml.AliasNode {
-		return rejectDuplicateYAMLKeysOnPath(node.Alias, source, path, active)
+		return rejectDuplicateYAMLKeysOnPath(node.Alias, source, path, visited)
 	}
 	if node.Kind == yaml.MappingNode {
 		seen := make(map[string]*yaml.Node, len(node.Content)/yamlMappingPairSize)
@@ -1133,7 +1146,7 @@ func rejectDuplicateYAMLKeysOnPath(
 			}
 			seen[key.Value] = key
 			childPath := joinYAMLPath(path, key.Value)
-			if err := rejectDuplicateYAMLKeysOnPath(node.Content[i+1], source, childPath, active); err != nil {
+			if err := rejectDuplicateYAMLKeysOnPath(node.Content[i+1], source, childPath, visited); err != nil {
 				return err
 			}
 		}
@@ -1141,7 +1154,8 @@ func rejectDuplicateYAMLKeysOnPath(
 	}
 	if node.Kind == yaml.SequenceNode {
 		for i, child := range node.Content {
-			if err := rejectDuplicateYAMLKeysOnPath(child, source, fmt.Sprintf("%s[%d]", path, i), active); err != nil {
+			childPath := fmt.Sprintf("%s[%d]", path, i)
+			if err := rejectDuplicateYAMLKeysOnPath(child, source, childPath, visited); err != nil {
 				return err
 			}
 		}
@@ -1150,19 +1164,50 @@ func rejectDuplicateYAMLKeysOnPath(
 }
 
 func validateYAMLFields(node *yaml.Node, target reflect.Type, source, path string) error {
+	validator := newYAMLFieldValidator(source)
+	return validator.validate(node, target, path)
+}
+
+type yamlFieldVisit struct {
+	node   *yaml.Node
+	target reflect.Type
+}
+
+type yamlFieldValidator struct {
+	source    string
+	completed map[yamlFieldVisit]struct{}
+}
+
+func newYAMLFieldValidator(source string) *yamlFieldValidator {
+	return &yamlFieldValidator{source: source, completed: make(map[yamlFieldVisit]struct{})}
+}
+
+func (v *yamlFieldValidator) validate(node *yaml.Node, target reflect.Type, path string) error {
 	if node == nil {
 		return nil
 	}
-	if node.Kind == yaml.AliasNode {
-		return validateYAMLFields(node.Alias, target, source, path)
+	target = dereferenceYAMLType(target)
+	// A shared node may be used for different SDK types. Only reuse a success
+	// for the same type; invalid fields must still report their original path.
+	visit := yamlFieldVisit{node: node, target: target}
+	if _, ok := v.completed[visit]; ok {
+		return nil
 	}
-	if node.Kind == yaml.MappingNode {
-		return validateYAMLMappingFields(node, dereferenceYAMLType(target), source, path)
+	var err error
+	switch node.Kind {
+	case yaml.AliasNode:
+		err = v.validate(node.Alias, target, path)
+	case yaml.MappingNode:
+		err = v.validateMappingFields(node, target, path)
+	case yaml.SequenceNode:
+		err = v.validateSequenceFields(node, target, path)
+	case yaml.DocumentNode, yaml.ScalarNode:
+		// Only mappings and sequences have fields to validate.
 	}
-	if node.Kind == yaml.SequenceNode {
-		return validateYAMLSequenceFields(node, dereferenceYAMLType(target), source, path)
+	if err == nil {
+		v.completed[visit] = struct{}{}
 	}
-	return nil
+	return err
 }
 
 func dereferenceYAMLType(target reflect.Type) reflect.Type {
@@ -1172,17 +1217,17 @@ func dereferenceYAMLType(target reflect.Type) reflect.Type {
 	return target
 }
 
-func validateYAMLMappingFields(node *yaml.Node, target reflect.Type, source, path string) error {
+func (v *yamlFieldValidator) validateMappingFields(node *yaml.Node, target reflect.Type, path string) error {
 	if target.Kind() == reflect.Struct {
-		return validateYAMLStructFields(node, target, source, path)
+		return v.validateStructFields(node, target, path)
 	}
 	if target.Kind() == reflect.Map {
-		return validateYAMLMapFields(node, target, source, path)
+		return v.validateMapFields(node, target, path)
 	}
 	return nil
 }
 
-func validateYAMLStructFields(node *yaml.Node, target reflect.Type, source, path string) error {
+func (v *yamlFieldValidator) validateStructFields(node *yaml.Node, target reflect.Type, path string) error {
 	fieldSet, fieldSetErr := yamlStructFields(target)
 	if fieldSetErr != nil {
 		return ex.Wrapf(fieldSetErr, "inspect YAML fields for %s", target)
@@ -1195,10 +1240,9 @@ func validateYAMLStructFields(node *yaml.Node, target reflect.Type, source, path
 		fieldType, ok := fieldSet.fields[key.Value]
 		if !ok {
 			if fieldSet.inlineMap != nil {
-				if err := validateYAMLFields(
+				if err := v.validate(
 					node.Content[i+1],
 					fieldSet.inlineMap.Elem(),
-					source,
 					joinYAMLPath(path, key.Value),
 				); err != nil {
 					return err
@@ -1209,31 +1253,30 @@ func validateYAMLStructFields(node *yaml.Node, target reflect.Type, source, path
 				continue
 			}
 			return &unsupportedApplicationFieldError{
-				Source: source,
+				Source: v.source,
 				Path:   joinYAMLPath(path, key.Value),
 				Field:  key.Value,
 				Line:   key.Line,
 				Column: key.Column,
 			}
 		}
-		if err := validateYAMLFields(node.Content[i+1], fieldType, source, joinYAMLPath(path, key.Value)); err != nil {
+		if err := v.validate(node.Content[i+1], fieldType, joinYAMLPath(path, key.Value)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateYAMLMapFields(node *yaml.Node, target reflect.Type, source, path string) error {
+func (v *yamlFieldValidator) validateMapFields(node *yaml.Node, target reflect.Type, path string) error {
 	keyKind := target.Key().Kind()
 	if keyKind != reflect.Interface && keyKind != reflect.String {
 		return nil
 	}
 	for i := 0; i+1 < len(node.Content); i += yamlMappingPairSize {
 		key := node.Content[i]
-		if err := validateYAMLFields(
+		if err := v.validate(
 			node.Content[i+1],
 			target.Elem(),
-			source,
 			joinYAMLPath(path, key.Value),
 		); err != nil {
 			return err
@@ -1242,12 +1285,12 @@ func validateYAMLMapFields(node *yaml.Node, target reflect.Type, source, path st
 	return nil
 }
 
-func validateYAMLSequenceFields(node *yaml.Node, target reflect.Type, source, path string) error {
+func (v *yamlFieldValidator) validateSequenceFields(node *yaml.Node, target reflect.Type, path string) error {
 	if target.Kind() != reflect.Slice && target.Kind() != reflect.Array {
 		return nil
 	}
 	for i, child := range node.Content {
-		if err := validateYAMLFields(child, target.Elem(), source, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+		if err := v.validate(child, target.Elem(), fmt.Sprintf("%s[%d]", path, i)); err != nil {
 			return err
 		}
 	}
@@ -1281,6 +1324,7 @@ func validateApplicationRootFields(node *yaml.Node, target reflect.Type, source 
 	if fieldSetErr != nil {
 		return ex.Wrapf(fieldSetErr, "inspect YAML fields for %s", target)
 	}
+	validator := newYAMLFieldValidator(source)
 	for i := 0; i+1 < len(node.Content); i += yamlMappingPairSize {
 		key := node.Content[i]
 		if key.Kind != yaml.ScalarNode || key.Tag != yamlStringTag {
@@ -1294,10 +1338,9 @@ func validateApplicationRootFields(node *yaml.Node, target reflect.Type, source 
 		fieldType, ok := fieldSet.fields[key.Value]
 		if !ok {
 			if fieldSet.inlineMap != nil {
-				if err := validateYAMLFields(
+				if err := validator.validate(
 					node.Content[i+1],
 					fieldSet.inlineMap.Elem(),
-					source,
 					key.Value,
 				); err != nil {
 					return err
@@ -1315,7 +1358,7 @@ func validateApplicationRootFields(node *yaml.Node, target reflect.Type, source 
 				key.Value,
 			)
 		}
-		if err := validateYAMLFields(node.Content[i+1], fieldType, source, key.Value); err != nil {
+		if err := validator.validate(node.Content[i+1], fieldType, key.Value); err != nil {
 			return err
 		}
 	}

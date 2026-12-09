@@ -101,6 +101,18 @@ func (ap *AstParser) FindPosition(node dst.Node) token.Position {
 	return ap.fset.Position(astNode.Pos())
 }
 
+// Lparen finds the source position of the opening parenthesis of call, like
+// FindPosition finds the start of a node. Calls such as f(x) and f(x)(y)
+// start at the same position, but each has its own opening parenthesis. It
+// returns a zero-value token.Position{} when call is unmapped.
+func (ap *AstParser) Lparen(call *dst.CallExpr) token.Position {
+	astCall, ok := ap.dec.Ast.Nodes[call].(*goast.CallExpr)
+	if !ok {
+		return token.Position{}
+	}
+	return ap.fset.Position(astCall.Lparen)
+}
+
 // OriginalPosition returns the position that node has in the source file that
 // Parse read. The second result is false when node is not from that source:
 // code that was generated, cloned, or parsed from a snippet.
