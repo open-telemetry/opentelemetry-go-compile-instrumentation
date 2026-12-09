@@ -4,7 +4,6 @@
 package setup
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	goversion "go/version"
@@ -51,34 +50,53 @@ const maxTidyRetries = 5
 // are found in two modules, one inside the other, it requires the inner module
 // at the version tidy reports and runs tidy again. See requireInnerModules.
 // When tidy still fails, go.mod is left as it was before the first run.
+//
+// Tidy runs as it does without this handling, printing to os.Stderr. Only
+// after it fails does runModTidy run it again to read its errors.
 func runModTidy(ctx context.Context, moduleDir string) error {
 	goModFile := filepath.Join(moduleDir, goModFileName)
 	// original is go.mod before the first edit, nil until then.
 	var original []byte
-	// added are the modules runModTidy required.
+	// added are the modules runModTidy required, and requiredAll the
+	// path@version of each requirement it wrote.
 	added := make(map[string]bool)
+	var requiredAll []string
+	giveUp := func(err error) error {
+		if original != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "go mod tidy still fails after requiring %s; go.mod is restored\n",
+				strings.Join(requiredAll, ", "))
+		}
+		return restoreGoMod(goModFile, original, err)
+	}
 	for retry := 0; ; retry++ {
-		var stderr bytes.Buffer
-		err := util.RunCmdInDirCopyStderr(ctx, moduleDir, &stderr, "go", "mod", "tidy")
+		err := util.RunCmdInDir(ctx, moduleDir, "go", "mod", "tidy")
 		if err == nil {
 			return nil
 		}
-		if ctx.Err() != nil || retry == maxTidyRetries || len(innerAmbiguousModules(stderr.String())) == 0 {
-			return restoreGoMod(goModFile, original, err)
+		if ctx.Err() != nil || retry == maxTidyRetries {
+			return giveUp(err)
+		}
+		output, rerunErr := tidyErrors(ctx, moduleDir)
+		if rerunErr == nil {
+			return nil
+		}
+		if ctx.Err() != nil || len(innerAmbiguousModules(output)) == 0 {
+			return giveUp(err)
 		}
 		before, readErr := os.ReadFile(goModFile)
 		if readErr != nil {
-			return restoreGoMod(goModFile, original, ex.Wrapf(err, "reading %s: %v", goModFile, readErr))
+			return giveUp(ex.Wrapf(err, "reading %s: %v", goModFile, readErr))
 		}
-		required, requireErr := requireInnerModules(goModFile, stderr.String(), added)
+		required, requireErr := requireInnerModules(goModFile, output, added)
 		if original == nil && len(required) > 0 {
 			original = before
 		}
+		requiredAll = append(requiredAll, required...)
 		if requireErr != nil {
-			return restoreGoMod(goModFile, original, ex.Wrapf(err, "requiring inner modules: %v", requireErr))
+			return giveUp(ex.Wrapf(err, "requiring inner modules: %v", requireErr))
 		}
 		if len(required) == 0 {
-			return restoreGoMod(goModFile, original, err)
+			return giveUp(err)
 		}
 		// The errors of this run are already on stderr. Say that they are
 		// handled.
@@ -88,6 +106,26 @@ func runModTidy(ctx context.Context, moduleDir string) error {
 			"go mod tidy found packages in more than one module; requiring the inner modules",
 			"modules", required)
 	}
+}
+
+// tidyErrors runs go mod tidy in moduleDir again and returns what it prints to
+// standard error, and its error. Tidy writes to a temporary file rather than
+// a pipe, so a process it leaves running cannot hold up the build.
+func tidyErrors(ctx context.Context, moduleDir string) (string, error) {
+	f, err := os.CreateTemp("", "otelc-tidy-*.log")
+	if err != nil {
+		return "", ex.Wrap(err)
+	}
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
+	runErr := util.RunCmdInDirWithStderr(ctx, moduleDir, f, "go", "mod", "tidy")
+	output, readErr := os.ReadFile(f.Name())
+	if readErr != nil {
+		return "", ex.Join(runErr, readErr)
+	}
+	return string(output), runErr
 }
 
 // restoreGoMod writes original to goModFile unless original is nil, and

@@ -697,6 +697,14 @@ func TestRunModTidy_Canceled(t *testing.T) {
 	useFakeGo(t, false, true)
 
 	appDir := t.TempDir()
+	// On Windows the fake go command's wait outlives the canceled command and
+	// keeps appDir open, and t.TempDir cannot remove it until the wait ends.
+	t.Cleanup(func() {
+		deadline := time.Now().Add(15 * time.Second)
+		for os.RemoveAll(appDir) != nil && time.Now().Before(deadline) {
+			time.Sleep(200 * time.Millisecond)
+		}
+	})
 	goMod := goModRequiring("example.com/app", "example.com/old")
 	require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(goMod), 0o644))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)

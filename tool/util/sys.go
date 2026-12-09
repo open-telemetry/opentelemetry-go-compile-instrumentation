@@ -81,14 +81,17 @@ func RunCmdInDir(ctx context.Context, dir string, args ...string) error {
 	return runCmd(ctx, dir, nil, os.Stderr, args...)
 }
 
-// RunCmdInDirCopyStderr executes a command in a specific directory, like
-// RunCmdInDir, and also writes what the command prints to standard error to
-// stderrCopy, unless stderrCopy is nil.
-func RunCmdInDirCopyStderr(ctx context.Context, dir string, stderrCopy io.Writer, args ...string) error {
-	if stderrCopy == nil {
-		return runCmd(ctx, dir, nil, os.Stderr, args...)
+// RunCmdInDirWithStderr executes a command in a specific directory, like
+// RunCmdInDir, with its standard error going to stderr instead of os.Stderr,
+// or to os.Stderr when stderr is nil. It takes a file, which the command
+// writes to directly: for any other writer os/exec copies through a pipe and
+// waits for every process that keeps the pipe open, including one the command
+// left running.
+func RunCmdInDirWithStderr(ctx context.Context, dir string, stderr *os.File, args ...string) error {
+	if stderr == nil {
+		stderr = os.Stderr
 	}
-	return runCmd(ctx, dir, nil, io.MultiWriter(os.Stderr, stderrCopy), args...)
+	return runCmd(ctx, dir, nil, stderr, args...)
 }
 
 func IsWindows() bool {
