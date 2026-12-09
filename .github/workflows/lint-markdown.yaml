@@ -5,6 +5,7 @@ on:
       - '**/*.md'
       - '.tools/markdownlint.yaml'
       - '.github/workflows/lint-markdown.yaml'
+      - 'Makefile'
   push:
     branches:
       - main
@@ -13,6 +14,7 @@ on:
       - '**/*.md'
       - '.tools/markdownlint.yaml'
       - '.github/workflows/lint-markdown.yaml'
+      - 'Makefile'
 
 permissions:
   contents: read
