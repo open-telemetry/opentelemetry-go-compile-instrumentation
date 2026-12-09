@@ -391,17 +391,6 @@ func goastWithoutTypeArguments(expr goast.Expr) goast.Expr {
 	}
 }
 
-func dstWithoutTypeArguments(expr dst.Expr) dst.Expr {
-	switch e := expr.(type) {
-	case *dst.IndexExpr:
-		return e.X
-	case *dst.IndexListExpr:
-		return e.X
-	default:
-		return expr
-	}
-}
-
 func collectGoASTCallsAndLiterals(file *goast.File, aliases map[string]string) fileCallLiterals {
 	res := fileCallLiterals{
 		calls:    make(map[qualifiedName]struct{}),
@@ -447,28 +436,12 @@ func collectDSTCallsAndLiterals(file *dst.File, aliases map[string]string) fileC
 	dst.Inspect(file, func(n dst.Node) bool {
 		switch node := n.(type) {
 		case *dst.CallExpr:
-			sel, ok := dstWithoutTypeArguments(node.Fun).(*dst.SelectorExpr)
-			if !ok {
-				return true
-			}
-			ident, isIdent := sel.X.(*dst.Ident)
-			if !isIdent {
-				return true
-			}
-			if pkgPath, hasAlias := aliases[ident.Name]; hasAlias {
-				res.calls[qualifiedName{importPath: pkgPath, name: sel.Sel.Name}] = struct{}{}
+			if target, ok := ast.CallTarget(node, aliases); ok {
+				res.calls[qualifiedName{importPath: target.ImportPath, name: target.Name}] = struct{}{}
 			}
 		case *dst.CompositeLit:
-			sel, ok := dstWithoutTypeArguments(node.Type).(*dst.SelectorExpr)
-			if !ok {
-				return true
-			}
-			ident, isIdent := sel.X.(*dst.Ident)
-			if !isIdent {
-				return true
-			}
-			if pkgPath, hasAlias := aliases[ident.Name]; hasAlias {
-				res.literals[qualifiedName{importPath: pkgPath, name: sel.Sel.Name}] = struct{}{}
+			if target, ok := ast.LiteralTarget(node, aliases); ok {
+				res.literals[qualifiedName{importPath: target.ImportPath, name: target.Name}] = struct{}{}
 			}
 		}
 		return true

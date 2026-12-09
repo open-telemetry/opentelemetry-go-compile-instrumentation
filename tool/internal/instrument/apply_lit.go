@@ -239,38 +239,10 @@ func wrapLiterals(
 	return changed, wrapErr
 }
 
-// MatchesLitRule reports whether a composite literal builds the rule's type.
-// Fast skip is sound because this matcher requires the literal TypeName
-// identifier in the source bytes.
-//
-// Only qualified literals are matched: pkg.Type{...}, including the &pkg.Type{...}
-// form, whose composite literal node is the same. A generic type matches with
-// its type arguments written out: pkg.Type[int]{...}. A literal with an elided
-// type (an element of a slice or map literal) has no type to match and is
-// skipped.
+// MatchesLitRule compares the qualified target from [ast.LiteralTarget] with the rule.
 func MatchesLitRule(lit *dst.CompositeLit, r *rule.InstLitRule, importAliases map[string]string) bool {
-	sel, ok := ast.WithoutTypeArguments(lit.Type).(*dst.SelectorExpr)
-	if !ok {
-		return false
-	}
-
-	if sel.Sel.Name != r.TypeName {
-		return false
-	}
-
-	// The package qualifier must be a plain identifier, not a chained selector.
-	ident, ok := sel.X.(*dst.Ident)
-	if !ok {
-		return false
-	}
-
-	pkgPath := ident.Path
-	if pkgPath != "" {
-		return pkgPath == r.ImportPath
-	}
-
-	resolvedPath, ok := importAliases[ident.Name]
-	return ok && resolvedPath == r.ImportPath
+	target, ok := ast.LiteralTarget(lit, importAliases)
+	return ok && target.ImportPath == r.ImportPath && target.Name == r.TypeName
 }
 
 // hasPositionalElements reports whether the literal uses positional elements.
