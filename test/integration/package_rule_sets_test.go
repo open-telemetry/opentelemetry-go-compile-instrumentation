@@ -117,6 +117,8 @@ func buildAndRun(t *testing.T, moduleDir string) string {
 // runtime, so the application builds, the accessors work, and the hook does
 // not run for the ignored call.
 func TestRuntimeRulesKeepOtelcRuntimeGLS(t *testing.T) {
+	t.Parallel()
+
 	const module = "example.com/otelc-runtime-rules"
 	moduleDir := writeRulesModule(t, module)
 	writeTestFile(t, moduleDir, "otel.instrumentation.go", fmt.Sprintf(`// Copyright The OpenTelemetry Authors

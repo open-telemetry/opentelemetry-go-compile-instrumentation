@@ -179,6 +179,8 @@ func (h *sessionHarness) tryBuild(ctx context.Context, workDir string, extraEnv 
 // after the first link resolves the rule-added import, later builds read the
 // memo and run no go list -export at link time.
 func TestSessionReusesLinkResolution(t *testing.T) {
+	t.Parallel()
+
 	h := newSessionHarness(t)
 	h.build(t) // prime GOCACHE
 
@@ -195,6 +197,8 @@ func TestSessionReusesLinkResolution(t *testing.T) {
 // one session: the single-flight lock lets one link resolve the import while
 // the others read its result.
 func TestSessionConcurrentBuildsResolveOnce(t *testing.T) {
+	t.Parallel()
+
 	h := newSessionHarness(t)
 	h.build(t) // prime GOCACHE
 
@@ -223,6 +227,8 @@ func TestSessionConcurrentBuildsResolveOnce(t *testing.T) {
 // TestSessionNotSharedAcrossBuilds checks the scoping: builds that inherit no
 // session each own one, so neither reuses the other's resolution.
 func TestSessionNotSharedAcrossBuilds(t *testing.T) {
+	t.Parallel()
+
 	h := newSessionHarness(t)
 	h.build(t) // prime GOCACHE
 	for range 2 {
@@ -236,6 +242,8 @@ func TestSessionNotSharedAcrossBuilds(t *testing.T) {
 // their own work dir. The inner builds inherit the outer session and share
 // its memo.
 func TestSessionReachesNestedOtelcBuilds(t *testing.T) {
+	t.Parallel()
+
 	h := newSessionHarness(t)
 	h.build(t) // prime GOCACHE
 
@@ -305,6 +313,8 @@ func TestInnerB(t *testing.T) { build(t) }
 // workspace from the directory the build runs in, not from the module root.
 // Both builds share one session, and each must link its own replacement.
 func TestSessionSeparatesSubdirectoryWorkspaces(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

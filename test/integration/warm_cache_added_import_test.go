@@ -63,6 +63,8 @@ func assertStatsLinkRecovered(t *testing.T, log string) {
 // it. This is the CI shape: a fresh checkout (no .otelc-build) combined with
 // a restored GOCACHE.
 func TestWarmCacheKeepsRuleAddedImports(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)
@@ -206,6 +208,8 @@ replace example.com/warmcache/extra => ./extra
 // the cached compile of dep recorded. The profile makes extra.Note hot, the
 // one shape in which profiled and unprofiled compiles of a package differ.
 func TestWarmCacheKeepsRuleAddedImportsWithPGO(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

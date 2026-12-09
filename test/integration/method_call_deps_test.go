@@ -220,6 +220,8 @@ func main() {
 // package of the receiver type. Every call the rules match must still be
 // wrapped, in the build and in the tests.
 func TestMethodCallRulesFollowPackageDependencies(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

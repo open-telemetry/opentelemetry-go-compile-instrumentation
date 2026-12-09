@@ -63,6 +63,8 @@ func TestBuildOtherModule(t *testing.T) {
 // The test starts two outer builds together; each nested test builds the
 // sibling module while the other outer invocation holds its module lock.
 func TestNestedBuildsAcrossModules(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

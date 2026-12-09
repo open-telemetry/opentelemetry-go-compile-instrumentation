@@ -24,6 +24,8 @@ import (
 // edited go.mod selects: under the lock when the original go.mod selects an
 // older Go, and outside the lock when both select the same Go.
 func TestUnlockedBuildUsesSetupGoVersion(t *testing.T) {
+	t.Parallel()
+
 	version := runtime.Version()
 	if !strings.HasPrefix(version, "go1.") || strings.ContainsAny(version, " -") {
 		t.Skipf("toolchain %q cannot be selected by GOTOOLCHAIN", version)

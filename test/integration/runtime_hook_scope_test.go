@@ -30,6 +30,8 @@ import (
 // must link the hook of log although their own code does not use log. That
 // hook records itself when it runs, so it does not change what a and b report.
 func TestRuntimeHookScope(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

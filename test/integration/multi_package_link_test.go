@@ -21,6 +21,8 @@ import (
 // Each selected package receives an otelc.runtime.go, and the link must not
 // fail with a duplicated definition of the hook stack symbols.
 func TestMultiPackageLinkUnit(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

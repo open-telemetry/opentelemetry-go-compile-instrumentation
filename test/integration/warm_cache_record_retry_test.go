@@ -13,6 +13,8 @@ import (
 )
 
 func TestRecordUntilNoteHot(t *testing.T) {
+	t.Parallel()
+
 	const miss = "./extra.go:11:6: cannot inline Note: function too complex: cost 106 exceeds budget 80"
 	const hit = "./extra.go:11:6: can inline Note with cost 106"
 

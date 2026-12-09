@@ -19,6 +19,8 @@ import (
 // rule's import alias to the name a _test.go file uses for the same path,
 // when no other file of the package imports that path.
 func TestRuleImportAliasForTestOnlyImport(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

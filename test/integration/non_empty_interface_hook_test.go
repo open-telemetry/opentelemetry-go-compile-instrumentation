@@ -23,6 +23,8 @@ import (
 // stub rather than being rewritten to empty interface{}, which would violate
 // the runtime iface/eface calling convention and fault on method dispatch.
 func TestNonEmptyInterfaceHookParam(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)
@@ -206,6 +208,8 @@ func main() {
 }
 
 func TestEmbeddedInterfaceHookParam(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

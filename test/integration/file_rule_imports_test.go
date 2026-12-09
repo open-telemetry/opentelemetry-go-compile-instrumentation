@@ -24,6 +24,8 @@ import (
 // discovered during setup by matchInjectedDeps so that rules targeting those
 // injected packages are matched and instrumented in the build.
 func TestFileRuleSourceImports(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)
