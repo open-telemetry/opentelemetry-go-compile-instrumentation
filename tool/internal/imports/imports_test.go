@@ -515,6 +515,25 @@ func TestAddToFile(t *testing.T) {
 				assert.Len(t, genDecl.Specs, 2)
 			},
 		},
+		{
+			name: "same path as a raw string import, unrelated import skipped",
+			root: &dst.File{
+				Decls: []dst.Decl{
+					&dst.GenDecl{
+						Tok: token.IMPORT,
+						Specs: []dst.Spec{
+							&dst.ImportSpec{Name: dst.NewIdent("o"), Path: &dst.BasicLit{Value: `"os"`}},
+							&dst.ImportSpec{Path: &dst.BasicLit{Value: "`context`"}},
+						},
+					},
+					useIdent("o"),
+				},
+			},
+			newImports: map[string]string{"c": "context"},
+			checkResult: func(t *testing.T, root *dst.File) {
+				assert.Equal(t, []string{"o os", "c `context`"}, specsOf(root))
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -1308,4 +1327,59 @@ func TestParseFile_ResolvedNamesSkipLookup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"f": "fmt"}, result.NewImports)
 	assert.Equal(t, "ghost", result.ExistingAliases[missingImport])
+}
+
+func TestFindNew_RawStringImportPath(t *testing.T) {
+	root := &dst.File{
+		Decls: []dst.Decl{
+			&dst.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []dst.Spec{
+					&dst.ImportSpec{Path: &dst.BasicLit{Value: "`fmt`"}},
+				},
+			},
+		},
+	}
+
+	result, err := FindNew(t.Context(), root, map[string]string{"fmt": "fmt", "f": "fmt"}, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"f": "fmt"}, result.NewImports)
+	assert.Equal(t, map[string]string{"fmt": "fmt"}, result.ExistingAliases)
+}
+
+func TestAddToFile_RawStringImportPath(t *testing.T) {
+	root := &dst.File{
+		Decls: []dst.Decl{
+			&dst.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []dst.Spec{
+					&dst.ImportSpec{Path: &dst.BasicLit{Value: "`context`"}},
+				},
+			},
+		},
+	}
+
+	err := AddToFile(t.Context(), root, map[string]string{"f": "fmt"}, nil)
+
+	require.NoError(t, err)
+	decl, ok := root.Decls[0].(*dst.GenDecl)
+	require.True(t, ok)
+	require.Len(t, decl.Specs, 2)
+}
+
+func TestSpecPath(t *testing.T) {
+	tests := map[string]string{
+		`"fmt"`:                "fmt",
+		"`fmt`":                "fmt",
+		`"example.com/a/b"`:    "example.com/a/b",
+		"`example.com/a/b/v2`": "example.com/a/b/v2",
+		// Not a valid Go string literal, so the old quote trimming is kept.
+		`"fmt`: "fmt",
+	}
+	for literal, want := range tests {
+		t.Run(literal, func(t *testing.T) {
+			assert.Equal(t, want, SpecPath(&dst.ImportSpec{Path: &dst.BasicLit{Value: literal}}))
+		})
+	}
 }

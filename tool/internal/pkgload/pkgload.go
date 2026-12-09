@@ -118,14 +118,16 @@ func loadDirFromBuildFlags(buildFlags []string) (string, []string, error) {
 		flag := buildFlags[i]
 
 		switch {
-		case flag == "-C":
+		case flag == "-C" || flag == "--C":
 			if i+1 >= len(buildFlags) {
-				return "", nil, ex.New("missing value for -C")
+				return "", nil, ex.Newf("missing value for %s", flag)
 			}
 			dir = buildFlags[i+1]
 			i++
 		case strings.HasPrefix(flag, "-C="):
 			dir = strings.TrimPrefix(flag, "-C=")
+		case strings.HasPrefix(flag, "--C="):
+			dir = strings.TrimPrefix(flag, "--C=")
 		default:
 			filtered = append(filtered, flag)
 		}

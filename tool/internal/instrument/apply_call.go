@@ -436,7 +436,7 @@ func matchesCallRule(call *dst.CallExpr, r *rule.InstCallRule, importAliases map
 
 	// Only match qualified calls: pkg.Function(), or pkg.Function[T]() when the
 	// type arguments are written out.
-	sel, ok := withoutTypeArguments(call.Fun).(*dst.SelectorExpr)
+	sel, ok := ast.WithoutTypeArguments(call.Fun).(*dst.SelectorExpr)
 	if !ok {
 		return false
 	}
@@ -468,20 +468,6 @@ func matchesCallRule(call *dst.CallExpr, r *rule.InstCallRule, importAliases map
 
 	resolvedPath, ok := importAliases[ident.Name]
 	return ok && resolvedPath == importPath
-}
-
-// withoutTypeArguments returns the generic function or type that expr
-// instantiates, so pkg.Name[int] gives pkg.Name. Any other expression is
-// returned unchanged.
-func withoutTypeArguments(expr dst.Expr) dst.Expr {
-	switch e := expr.(type) {
-	case *dst.IndexExpr:
-		return e.X
-	case *dst.IndexListExpr:
-		return e.X
-	default:
-		return expr
-	}
 }
 
 // matchesRule dispatches by selector: function_call or method_call.

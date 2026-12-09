@@ -1182,7 +1182,9 @@ func runGoBuildLocked(
 	// entry points, otelc setup and otelc go build). vendored is still computed
 	// here too so buildWithToolexec can rewrite an explicit CLI -mod=vendor,
 	// which beats GOFLAGS.
-	vendored := vendoringActive(ctx, buildDir(cmd.Args().First(), cmd.Args().Tail()))
+	dir := buildDir(cmd.Args().First(), cmd.Args().Tail())
+	vendored := vendoringActive(ctx, dir)
+	goVersion := goVersionBeforeSetup(ctx, snapshot, dir)
 
 	setupStart := time.Now()
 	err := Setup(ctx, cmd)
@@ -1206,7 +1208,8 @@ func runGoBuildLocked(
 		return nil
 	}
 
-	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vendored) {
+	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vendored) ||
+		!keepsGoVersion(ctx, dir, goVersion, selectedGoVersion) {
 		return nil, compile(ctx)
 	}
 	state, _ := stateManagerFromContext(ctx)

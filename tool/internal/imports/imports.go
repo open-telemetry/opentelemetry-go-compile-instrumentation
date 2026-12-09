@@ -66,7 +66,7 @@ func parseFile(
 			if !isImport || importSpec.Path == nil {
 				continue
 			}
-			importPath := strings.Trim(importSpec.Path.Value, `"`)
+			importPath := SpecPath(importSpec)
 			if importSpec.Name != nil {
 				maps.ExplicitAlias[importPath] = true
 			}
@@ -86,6 +86,15 @@ func parseFile(
 	return maps, nil
 }
 
+// SpecPath returns the import path of spec. The path is a Go string literal,
+// so a raw string such as `fmt` reads the same as "fmt".
+func SpecPath(spec *dst.ImportSpec) string {
+	if path, err := strconv.Unquote(spec.Path.Value); err == nil {
+		return path
+	}
+	return strings.Trim(spec.Path.Value, `"`)
+}
+
 // specAlias returns the name that spec binds in the file: its explicit alias,
 // or else the package name of its path. See parseFile for how the package
 // name is resolved.
@@ -95,7 +104,7 @@ func specAlias(
 	if spec.Name != nil {
 		return spec.Name.Name, nil
 	}
-	importPath := strings.Trim(spec.Path.Value, `"`)
+	importPath := SpecPath(spec)
 	if name, resolved := resolvedNames[importPath]; resolved {
 		return name, nil
 	}
@@ -669,7 +678,7 @@ func unusedSpec(
 		}
 		for _, spec := range genDecl.Specs {
 			importSpec, isImport := spec.(*dst.ImportSpec)
-			if !isImport || importSpec.Path == nil || strings.Trim(importSpec.Path.Value, `"`) != importPath {
+			if !isImport || importSpec.Path == nil || SpecPath(importSpec) != importPath {
 				continue
 			}
 			alias := aliasOf(importSpec)
@@ -732,11 +741,7 @@ func CollectImportPaths(root *dst.File) map[string]string {
 			if !specOk || importSpec.Path == nil {
 				continue
 			}
-			p, err := strconv.Unquote(importSpec.Path.Value)
-			if err != nil {
-				p = strings.Trim(importSpec.Path.Value, `"`)
-			}
-			if p != "" {
+			if p := SpecPath(importSpec); p != "" {
 				paths[p] = p
 			}
 		}
