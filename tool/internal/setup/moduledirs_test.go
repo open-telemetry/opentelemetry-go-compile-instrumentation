@@ -200,3 +200,13 @@ func TestFindBuildModuleDirs(t *testing.T) {
 		})
 	}
 }
+
+func TestFindBuildModuleDirs_NoValidPackages(t *testing.T) {
+	newBuildRoot(t, plainModuleFiles())
+
+	got, err := findBuildModuleDirs(t.Context(), subcmdBuild, []string{"./nonexistent"})
+	require.ErrorContains(t, err, "no valid packages found in build targets")
+	assert.Nil(t, got)
+	var codeErr *ExitCodeError
+	assert.NotErrorAs(t, err, &codeErr)
+}
