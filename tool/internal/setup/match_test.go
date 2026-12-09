@@ -1649,6 +1649,27 @@ func TestLoadCustomRulesLoadsEachFileOnce(t *testing.T) {
 	}
 }
 
+func TestCustomRuleFilesEmptyPath(t *testing.T) {
+	files, err := customRuleFiles("")
+	require.NoError(t, err)
+	assert.Empty(t, files)
+}
+
+func TestLoadCustomRulesTrailingComma(t *testing.T) {
+	p := writeCustomRules(t, "comma.otelc.yml", `hook:
+  target: main
+  func: Example
+  raw: "_ = 1"`)
+
+	want, err := loadCustomRules(t.Context(), p, util.Version)
+	require.NoError(t, err)
+
+	got, err := loadCustomRules(t.Context(), p+",", util.Version)
+	require.NoError(t, err)
+	assert.Equal(t, ruleNames(want), ruleNames(got))
+	assert.Equal(t, []string{"hook"}, ruleNames(got))
+}
+
 func TestRunMatch_EmptyRules(t *testing.T) {
 	dep := &Dependency{
 		ImportPath: "example.com/noop",
@@ -2769,7 +2790,7 @@ func TestLoadCustomRulesBrokenFile(t *testing.T) {
 			_, err := loadCustomRules(t.Context(), filepath.Dir(path), otelcVersion)
 			require.Error(t, err)
 			if tc.readErr {
-				require.ErrorContains(t, err, "failed to read "+path+" from -rules flag")
+				require.ErrorContains(t, err, "failed to read rule file "+path)
 				return
 			}
 			require.ErrorContains(t, err, tc.wantErr)
