@@ -393,7 +393,7 @@ func (ip *instrumentPhase) writeInstrumented(root *dst.File, oldFile string, cha
 		return ex.Newf("cannot replace %s with %s during %v",
 			oldFile, newFile, ip.compileArgs)
 	}
-	ip.Info("Write instrumented AST", "old", oldFile, "new", newFile)
+	ip.Debug("Write instrumented AST", "old", oldFile, "new", newFile)
 	return nil
 }
 
@@ -501,6 +501,6 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 		ip.appliedFuncIdentities = make(map[string][]*dst.FuncDecl)
 	}
 	ip.appliedFuncIdentities[id] = append(applied, funcDecl)
-	ip.Info("Apply func rule", "rule", rule)
+	ip.Debug("Apply func rule", "rule", rule)
 	return true, nil
 }

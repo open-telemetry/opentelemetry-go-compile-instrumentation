@@ -87,6 +87,7 @@ const (
 	OtelcInstRoot                       = OtelcRoot + "/instrumentation"
 	OtelcToolCmdRoot                    = OtelcRoot + "/tool/cmd/otelc"
 	OtelcToolExe                        = "otelc"
+	DebugLogFilename                    = "debug.log"
 	// InternalPath is a sentinel Path value for compiler-internal rules and
 	// synthetic files (e.g. runtime GLS context propagation) injected directly
 	// by otelc rather than loaded from an external Go package.
@@ -273,6 +274,12 @@ func GetInvocationTemp(name string) string {
 // GetBuildTemp returns the path to the build temp directory $BUILD_TEMP/name
 func GetBuildTemp(name string) string {
 	return filepath.Join(GetOtelcWorkDir(), BuildTempDir, name)
+}
+
+// GetDebugLogFile returns the path to the debug log file,
+// $OTELC_WORK_DIR/.otelc-build/debug.log.
+func GetDebugLogFile() string {
+	return GetBuildTemp(DebugLogFilename)
 }
 
 // GetSessionDir returns the session directory of this otelc process: the

@@ -90,8 +90,9 @@ otelc --debug go build .
 OTELC_DEBUG=1 otelc go build .
 ```
 
-Debug output goes to `.otelc-build/debug.log`. The file is opened in append mode, so
-entries accumulate across runs. Delete it between runs if you want a clean log.
+Debug output goes to `.otelc-build/debug.log`.
+Each `otelc go` and `otelc setup` run truncates `debug.log` at start, while it holds
+the build lock. With `OTELC_UNLOCKED_COMPILE=1`, runs only append.
 
 ### Rule matching decisions
 
@@ -251,7 +252,7 @@ Run `otelc cleanup` to remove them.
 | File / Directory | Contents |
 | --- | --- |
 | `.gitignore` | Ignores everything in `.otelc-build/`, so git does not list it as untracked. Written once; an existing file is kept. |
-| `debug.log` | Full build log, appended each run (not truncated). |
+| `debug.log` | Each `otelc go` and `otelc setup` run truncates `debug.log` at start, while it holds the build lock. With `OTELC_UNLOCKED_COMPILE=1`, runs only append. |
 | `matched.json` | Rules that matched dependencies; empty array when nothing matched. |
 | `debug/<package>/*.diff` | Instrumentation diff reports (per-rule and full diffs, plus `/dev/null` added files). |
 | `debug/<package>/*` | Retained copies of instrumented and generated source files sent to the compiler. |

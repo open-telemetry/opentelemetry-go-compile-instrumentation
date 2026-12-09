@@ -117,7 +117,8 @@ func TestBuildAcrossWorkDirsReusesCache(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Contains(t, string(logA), "package=runtime", "cold build should compile runtime")
-	assert.Contains(t, string(logA), "Apply file rule", "cold build should apply runtime_gls.go file rule")
+	assert.Contains(t, string(logA), `msg="Instrumented package" phase=toolexec package=runtime rules=`,
+		"cold build should instrument runtime")
 	assert.NotContains(t, string(logB), "package=runtime", "rebuild in new work-dir must reuse GOCACHE for runtime")
 	assert.NotContains(
 		t,

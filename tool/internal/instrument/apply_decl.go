@@ -80,7 +80,7 @@ func (ip *instrumentPhase) applyDeclRule(ctx context.Context, r *rule.InstDeclRu
 		return err
 	}
 
-	ip.Info("Apply decl rule", "rule", r)
+	ip.Debug("Apply decl rule", "rule", r)
 	return nil
 }
 

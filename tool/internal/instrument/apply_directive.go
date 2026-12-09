@@ -66,7 +66,7 @@ func (ip *instrumentPhase) applyDirectiveRule(
 			return false, ex.Wrapf(err, "checking import aliases for func %s", name)
 		}
 		funcDecl.Body.List = append(stmts, funcDecl.Body.List...)
-		ip.Info("Apply directive rule", "rule", r, "func", name)
+		ip.Debug("Apply directive rule", "rule", r, "func", name)
 	}
 
 	if importErr := ip.addRuleImports(

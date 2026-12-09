@@ -90,7 +90,7 @@ func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule
 	if err = ip.addRuleImports(ctx, root, usedRuleImports(root, r.Imports), r.Name); err != nil {
 		return false, err
 	}
-	ip.Info("Apply literal rule", "rule", r)
+	ip.Debug("Apply literal rule", "rule", r)
 
 	return true, nil
 }

@@ -54,7 +54,7 @@ func (ip *instrumentPhase) applyCallRule(ctx context.Context, r *rule.InstCallRu
 	if err = ip.addRuleImports(ctx, root, usedRuleImports(root, r.Imports), r.Name); err != nil {
 		return false, err
 	}
-	ip.Info("Apply call rule", "rule", r)
+	ip.Debug("Apply call rule", "rule", r)
 
 	return true, nil
 }

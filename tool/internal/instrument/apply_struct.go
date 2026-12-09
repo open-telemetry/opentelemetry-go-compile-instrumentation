@@ -55,7 +55,7 @@ func (ip *instrumentPhase) applyStructRule(ctx context.Context, rule *rule.InstS
 		return err
 	}
 
-	ip.Info("Apply struct rule", "rule", rule)
+	ip.Debug("Apply struct rule", "rule", rule)
 	return nil
 }
 

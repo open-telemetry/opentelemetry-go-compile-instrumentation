@@ -28,6 +28,9 @@ between builds. Invocation-specific overlay paths can reduce warm-cache reuse ev
 with a persistent `GOCACHE`. Compare both full rebuilds and incremental builds
 before enabling this in CI; releasing the lock does not guarantee a speedup.
 
+Each `otelc go` and `otelc setup` run truncates `debug.log` at start, while it holds
+the build lock. With `OTELC_UNLOCKED_COMPILE=1`, runs only append.
+
 ### Enable concurrent builds
 
 From your own module, enable the optimization for one package build:

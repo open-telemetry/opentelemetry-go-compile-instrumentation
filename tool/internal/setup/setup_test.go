@@ -4,9 +4,11 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,6 +55,124 @@ func TestEnsureStateManager(t *testing.T) {
 	got, found := stateManagerFromContext(ctx)
 	require.True(t, found)
 	assert.Same(t, existing, got)
+}
+
+func TestTruncateDebugLog(t *testing.T) {
+	t.Run("ignores missing debug log", func(t *testing.T) {
+		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+		require.NoError(t, truncateDebugLog(t.Context()))
+	})
+
+	t.Run("truncates existing debug log", func(t *testing.T) {
+		workDir := t.TempDir()
+		t.Setenv(util.EnvOtelcWorkDir, workDir)
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+		logPath := util.GetDebugLogFile()
+		require.NoError(t, os.WriteFile(logPath, []byte("stale content\n"), 0o644))
+
+		require.NoError(t, truncateDebugLog(t.Context()))
+
+		content, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Empty(t, content)
+
+		appendHandle, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		require.NoError(t, err)
+		defer appendHandle.Close()
+		_, err = appendHandle.WriteString("fresh line\n")
+		require.NoError(t, err)
+
+		content, err = os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Equal(t, "fresh line\n", string(content))
+	})
+
+	t.Run("preserves debug log when unlocked compile is enabled", func(t *testing.T) {
+		workDir := t.TempDir()
+		t.Setenv(util.EnvOtelcWorkDir, workDir)
+		t.Setenv(envUnlockedCompile, "1")
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+		logPath := util.GetDebugLogFile()
+		want := "concurrent unlocked build log\n"
+		require.NoError(t, os.WriteFile(logPath, []byte(want), 0o644))
+
+		require.NoError(t, truncateDebugLog(t.Context()))
+
+		content, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(content))
+	})
+}
+
+func TestTruncateDebugLogPreservesStartupRecords(t *testing.T) {
+	for _, unlocked := range []string{"", "1"} {
+		t.Run("unlocked="+unlocked, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+			t.Setenv(envUnlockedCompile, unlocked)
+			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+			path := util.GetDebugLogFile()
+			require.NoError(t, os.WriteFile(path, []byte("prior run\n"), 0o644))
+			file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+			require.NoError(t, err)
+			writer := util.NewBufferedLogWriter(file)
+			t.Cleanup(func() { require.NoError(t, writer.Close()) })
+			logger := slog.New(slog.NewTextHandler(writer, nil))
+			ctx := util.ContextWithLogWriter(t.Context(), writer)
+			logger.Info("startup record")
+			require.NoError(t, truncateDebugLog(ctx))
+			logger.Info("after lock")
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(content), "startup record")
+			assert.Contains(t, string(content), "after lock")
+			assert.Equal(t, unlocked == "1", strings.Contains(string(content), "prior run"))
+		})
+	}
+}
+
+func TestTruncateDebugLogFailureContinues(t *testing.T) {
+	for _, command := range []string{"setup", "go"} {
+		t.Run(command, func(t *testing.T) {
+			setupTestModule(t, nil)
+			t.Setenv(envUnlockedCompile, "")
+			cwd, err := os.Getwd()
+			require.NoError(t, err)
+			t.Setenv(util.EnvOtelcWorkDir, cwd)
+			var goMod string
+			if command == "go" {
+				goMod = leaveInterruptedBuild(t, cwd)
+			}
+			require.NoError(t, os.MkdirAll(util.GetDebugLogFile(), 0o755))
+			require.Error(t, truncateDebugLog(t.Context()))
+
+			var logs bytes.Buffer
+			ctx := util.ContextWithLogger(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)))
+			cmd := &cli.Command{Name: command, SkipFlagParsing: true, Action: Setup}
+			args := []string{"setup", "./nonexistent_pkg"}
+			if command == "go" {
+				cmd.Action = GoBuild
+				args = []string{"go", "build", "./nonexistent_pkg"}
+			}
+			err = cmd.Run(ctx, args)
+			if command == "go" {
+				var codeErr *ExitCodeError
+				require.ErrorAs(t, err, &codeErr)
+				assert.Equal(t, 1, codeErr.Code)
+			} else {
+				require.ErrorContains(t, err, "failed to run build plan")
+				assert.Contains(t, err.Error(), "nonexistent_pkg")
+			}
+			assert.Contains(t, logs.String(), `level=WARN msg="failed to truncate debug log"`)
+			if command == "go" {
+				assert.Contains(t, logs.String(), "restoring the files of an interrupted build")
+				content, readErr := os.ReadFile(goMod)
+				require.NoError(t, readErr)
+				assert.Equal(t, "module example.com/app\n\ngo 1.25.0\n", string(content))
+			}
+		})
+	}
 }
 
 func TestToolexecInsertArg(t *testing.T) {
@@ -2018,6 +2138,55 @@ func TestRunGoBuild_CleansDebugArtifactsWhenDebugEnabled(t *testing.T) {
 	_ = cmd.Run(t.Context(), []string{"go", "build", "./nonexistent_pkg"})
 
 	assert.NoDirExists(t, staleDir, "expected stale debug directory to be cleaned by runGoBuild")
+}
+
+func TestRunGoBuild_PreservesRecoveryLogsAfterTruncation(t *testing.T) {
+	setupTestModule(t, []string{"cmd"})
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	leaveInterruptedBuild(t, cwd)
+
+	logPath := util.GetDebugLogFile()
+	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o755))
+	require.NoError(t, os.WriteFile(logPath, []byte("stale content\n"), 0o644))
+
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	require.NoError(t, err)
+	defer logFile.Close()
+
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.NewTextHandler(logFile, nil)))
+	cmd := &cli.Command{
+		Name:            "go",
+		SkipFlagParsing: true,
+		Action:          GoBuild,
+	}
+	_ = cmd.Run(ctx, []string{"go", "build", "./nonexistent_pkg"})
+
+	content, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), "stale content")
+	assert.Contains(t, string(content), "restoring the files of an interrupted build")
+}
+
+func TestRunGoBuild_UnlockedCompilePreservesDebugLog(t *testing.T) {
+	setupTestModule(t, []string{"cmd"})
+	t.Setenv(envUnlockedCompile, "1")
+
+	logPath := util.GetDebugLogFile()
+	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o755))
+	existing := "active unlocked build log\n"
+	require.NoError(t, os.WriteFile(logPath, []byte(existing), 0o644))
+
+	cmd := &cli.Command{
+		Name:            "go",
+		SkipFlagParsing: true,
+		Action:          GoBuild,
+	}
+	_ = cmd.Run(t.Context(), []string{"go", "build", "./nonexistent_pkg"})
+
+	content, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), existing)
 }
 
 func TestSetupDebugDir_EmptyPkgPath(t *testing.T) {
