@@ -6,6 +6,7 @@ package setup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/url"
 	"os"
@@ -587,25 +588,113 @@ func TestRunModTidy_OtherFailure(t *testing.T) {
 	})
 }
 
-func TestRunModTidy_Canceled(t *testing.T) {
-	const block = "go: example.com/app imports\n" +
-		"\texample.com/mono/rpc: ambiguous import: found package example.com/mono/rpc in multiple modules:\n" +
-		"\texample.com/mono v1.0.0 (/mod/mono/rpc)\n" +
-		"\texample.com/mono/rpc v1.1.0 (/mod/rpc)\n"
+// ambiguousBlock is an ambiguous import error that requireInnerModules acts on.
+const ambiguousBlock = "go: example.com/app imports\n" +
+	"\texample.com/mono/rpc: ambiguous import: found package example.com/mono/rpc in multiple modules:\n" +
+	"\texample.com/mono v1.0.0 (/mod/mono/rpc)\n" +
+	"\texample.com/mono/rpc v1.1.0 (/mod/rpc)\n"
+
+// useFakeGo puts first on PATH a go command that creates a file named ran,
+// removes go.mod if removeGoMod is set, prints ambiguousBlock to stderr, waits
+// about 3 seconds if wait is set, and fails.
+func useFakeGo(t *testing.T, removeGoMod, wait bool) {
+	t.Helper()
 	binDir := t.TempDir()
+	name, script := "go", fakeGoShell(removeGoMod, wait)
 	if util.IsWindows() {
-		var script strings.Builder
-		script.WriteString("@echo off\r\ntype nul > ran\r\n")
-		for line := range strings.Lines(block) {
-			script.WriteString("echo " + strings.TrimSuffix(line, "\n") + " 1>&2\r\n")
-		}
-		script.WriteString("ping -n 4 127.0.0.1 >nul\r\nexit /b 1\r\n")
-		require.NoError(t, os.WriteFile(filepath.Join(binDir, "go.bat"), []byte(script.String()), 0o755))
-	} else {
-		script := "#!/bin/sh\n: > ran\nprintf '%s' '" + block + "' >&2\nsleep 3\nexit 1\n"
-		require.NoError(t, os.WriteFile(filepath.Join(binDir, "go"), []byte(script), 0o755))
+		name, script = "go.bat", fakeGoBatch(removeGoMod, wait)
 	}
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// fakeGoShell is the useFakeGo command as a shell script.
+func fakeGoShell(removeGoMod, wait bool) string {
+	script := "#!/bin/sh\n: > ran\n"
+	if removeGoMod {
+		script += "rm -f go.mod\n"
+	}
+	script += "printf '%s' '" + ambiguousBlock + "' >&2\n"
+	if wait {
+		script += "sleep 3\n"
+	}
+	return script + "exit 1\n"
+}
+
+// fakeGoBatch is the useFakeGo command as a Windows batch file.
+func fakeGoBatch(removeGoMod, wait bool) string {
+	var script strings.Builder
+	script.WriteString("@echo off\r\ntype nul > ran\r\n")
+	if removeGoMod {
+		script.WriteString("del go.mod\r\n")
+	}
+	for line := range strings.Lines(ambiguousBlock) {
+		// The redirection goes first: echo would keep a space before it.
+		script.WriteString(">&2 echo " + strings.TrimSuffix(line, "\n") + "\r\n")
+	}
+	if wait {
+		script.WriteString("ping -n 4 127.0.0.1 >nul\r\n")
+	}
+	script.WriteString("exit /b 1\r\n")
+	return script.String()
+}
+
+func TestRunModTidy_GoModErrors(t *testing.T) {
+	t.Run("go.mod removed by tidy", func(t *testing.T) {
+		useFakeGo(t, true, false)
+		appDir := t.TempDir()
+		goMod := goModRequiring("example.com/app", "example.com/old")
+		require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(goMod), 0o644))
+
+		err := runModTidy(t.Context(), appDir)
+		require.ErrorContains(t, err, "failed to run command")
+		require.ErrorContains(t, err, "reading ")
+		assert.NoFileExists(t, filepath.Join(appDir, "go.mod"), "go.mod is not written back")
+	})
+
+	t.Run("invalid go.mod", func(t *testing.T) {
+		useFakeGo(t, false, false)
+		appDir := t.TempDir()
+		const goMod = "require (\n"
+		require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(goMod), 0o644))
+
+		err := runModTidy(t.Context(), appDir)
+		require.ErrorContains(t, err, "failed to run command")
+		require.ErrorContains(t, err, "requiring inner modules")
+		after, readErr := os.ReadFile(filepath.Join(appDir, "go.mod"))
+		require.NoError(t, readErr)
+		assert.Equal(t, goMod, string(after))
+	})
+}
+
+func TestRestoreGoMod(t *testing.T) {
+	tidyErr := errors.New("tidy failed")
+
+	t.Run("nothing to restore", func(t *testing.T) {
+		goModFile := filepath.Join(t.TempDir(), "go.mod")
+		require.ErrorIs(t, restoreGoMod(goModFile, nil, tidyErr), tidyErr)
+		assert.NoFileExists(t, goModFile)
+	})
+
+	t.Run("restores the original", func(t *testing.T) {
+		goModFile := filepath.Join(t.TempDir(), "go.mod")
+		require.NoError(t, os.WriteFile(goModFile, []byte("edited\n"), 0o644))
+		require.ErrorIs(t, restoreGoMod(goModFile, []byte("original\n"), tidyErr), tidyErr)
+		after, err := os.ReadFile(goModFile)
+		require.NoError(t, err)
+		assert.Equal(t, "original\n", string(after))
+	})
+
+	t.Run("write fails", func(t *testing.T) {
+		goModFile := filepath.Join(t.TempDir(), "missing", "go.mod")
+		err := restoreGoMod(goModFile, []byte("original\n"), tidyErr)
+		require.ErrorContains(t, err, "restoring "+goModFile)
+		assert.ErrorContains(t, err, "tidy failed")
+	})
+}
+
+func TestRunModTidy_Canceled(t *testing.T) {
+	useFakeGo(t, false, true)
 
 	appDir := t.TempDir()
 	goMod := goModRequiring("example.com/app", "example.com/old")
