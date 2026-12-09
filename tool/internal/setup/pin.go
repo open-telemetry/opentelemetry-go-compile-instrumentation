@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -670,8 +671,33 @@ func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
 		if err != nil {
 			return nil, err
 		}
-	}
 
+		// A standalone pin keeps its edits. When it fails partway, put the
+		// files back: a tool file whose modules are not in go.sum makes
+		// every later build fail.
+		backup, err := backupPinFiles(ctx, buildDir(subcommand, opts.Args), moduleDirs)
+		if err != nil {
+			return nil, err
+		}
+		result, err := pinModules(ctx, moduleDirs, opts)
+		if err != nil {
+			restored, restoreErr := backup.restore()
+			if len(restored) > 0 {
+				_, _ = fmt.Fprintf(os.Stderr, "otelc pin failed; restored %s\n", strings.Join(restored, ", "))
+			}
+			if restoreErr != nil {
+				return nil, ex.Join(err, restoreErr)
+			}
+			return nil, err
+		}
+		return result, nil
+	}
+	return pinModules(ctx, moduleDirs, opts)
+}
+
+// pinModules updates the tool files of moduleDirs, or generates them when
+// there are none.
+func pinModules(ctx context.Context, moduleDirs []string, opts PinOptions) (*PinResult, error) {
 	toolFiles, findToolErr := findToolFiles(moduleDirs)
 	if findToolErr != nil {
 		return nil, findToolErr
@@ -712,4 +738,73 @@ func autoPin(ctx context.Context, moduleDirs []string, subcommand string, args [
 	})
 
 	return pinResult, pinErr
+}
+
+// pinFile is a file a standalone pin may change, as it was before the pin.
+type pinFile struct {
+	path    string
+	existed bool
+	data    []byte
+	mode    os.FileMode
+}
+
+// pinBackup holds the files a standalone pin may change.
+type pinBackup []pinFile
+
+// backupPinFiles reads the files getBackupFiles lists for moduleDirs: their
+// go.mod, go.sum and tool file, and the workspace's go.work.sum.
+func backupPinFiles(ctx context.Context, dir string, moduleDirs []string) (pinBackup, error) {
+	paths, err := getBackupFiles(ctx, dir, moduleDirs)
+	if err != nil {
+		return nil, err
+	}
+	backup := make(pinBackup, 0, len(paths))
+	for _, path := range paths {
+		info, statErr := os.Stat(path)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			backup = append(backup, pinFile{path: path})
+			continue
+		}
+		if statErr != nil {
+			return nil, ex.Wrapf(statErr, "backing up %s", path)
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil, ex.Wrapf(readErr, "backing up %s", path)
+		}
+		backup = append(backup, pinFile{path: path, existed: true, data: data, mode: info.Mode().Perm()})
+	}
+	return backup, nil
+}
+
+// restore puts back each file that changed: it removes a file that did not
+// exist and writes the old content of one that did. It returns the files it
+// restored.
+func (b pinBackup) restore() ([]string, error) {
+	var restored []string
+	var err error
+	for _, file := range b {
+		current, readErr := os.ReadFile(file.path)
+		var restoreErr error
+		switch {
+		case !file.existed:
+			if readErr != nil {
+				continue
+			}
+			restoreErr = os.Remove(file.path)
+		case readErr != nil || !bytes.Equal(current, file.data):
+			restoreErr = util.WriteFileAtomic(file.path, file.data, file.mode)
+		default:
+			continue
+		}
+		if restoreErr != nil {
+			err = ex.Join(err, restoreErr)
+			continue
+		}
+		restored = append(restored, file.path)
+	}
+	if err != nil {
+		return restored, ex.Wrapf(err, "restoring the files otelc pin changed")
+	}
+	return restored, nil
 }

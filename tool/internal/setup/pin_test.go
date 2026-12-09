@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dave/dst"
 	"github.com/stretchr/testify/assert"
@@ -1604,6 +1605,90 @@ func newPinRoot(t *testing.T, files map[string]string) string {
 	t.Setenv(util.EnvOtelcWorkDir, root)
 	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
 	return root
+}
+
+func TestPinLocked_StandaloneRestoresOnFailure(t *testing.T) {
+	// net/http matches an instrumentation, so pin writes the tool file and
+	// the requirements, and then go mod tidy fails because GOPROXY=off
+	// disables module lookups.
+	const goMod = "module example.com/app\n\ngo 1.25\n"
+	root := newPinRoot(t, map[string]string{
+		"go.mod":  goMod,
+		"main.go": "package main\n\nimport _ \"net/http\"\n\nfunc main() {}\n",
+	})
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOTOOLCHAIN", "local")
+
+	_, err := pinLocked(t.Context(), PinOptions{Prune: true, Args: []string{"."}})
+	require.Error(t, err)
+
+	after, readErr := os.ReadFile(filepath.Join(root, "go.mod"))
+	require.NoError(t, readErr)
+	assert.Equal(t, goMod, string(after))
+	assert.NoFileExists(t, filepath.Join(root, toolFileCanonical))
+	assert.NoFileExists(t, filepath.Join(root, "go.sum"))
+}
+
+func TestPinBackupRestore(t *testing.T) {
+	dir := t.TempDir()
+	changed := filepath.Join(dir, "go.mod")
+	unchanged := filepath.Join(dir, "go.sum")
+	created := filepath.Join(dir, toolFileCanonical)
+	require.NoError(t, os.WriteFile(changed, []byte("module a\n"), 0o600))
+	require.NoError(t, os.WriteFile(unchanged, []byte("sum\n"), 0o644))
+
+	backup := pinBackup{
+		{path: changed, existed: true, data: []byte("module a\n"), mode: 0o600},
+		{path: unchanged, existed: true, data: []byte("sum\n"), mode: 0o644},
+		{path: created},
+	}
+	require.NoError(t, os.WriteFile(changed, []byte("module a\n\nrequire b v1.0.0\n"), 0o600))
+	require.NoError(t, os.WriteFile(created, []byte("package tools\n"), 0o644))
+	past := time.Now().Add(-time.Hour).Truncate(time.Second)
+	require.NoError(t, os.Chtimes(unchanged, past, past))
+
+	restored, err := backup.restore()
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{changed, created}, restored, "only changed files are restored")
+
+	got, err := os.ReadFile(changed)
+	require.NoError(t, err)
+	assert.Equal(t, "module a\n", string(got))
+	assert.NoFileExists(t, created)
+	info, err := os.Stat(unchanged)
+	require.NoError(t, err)
+	assert.Equal(t, past, info.ModTime(), "an unchanged file is not written")
+
+	missing := pinBackup{{path: filepath.Join(dir, "missing", "go.mod"), existed: true, data: []byte("module a\n")}}
+	restored, err = missing.restore()
+	require.ErrorContains(t, err, "restoring the files otelc pin changed")
+	assert.Empty(t, restored)
+}
+
+func TestBackupPinFiles(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module a\n"), 0o600))
+
+	backup, err := backupPinFiles(t.Context(), dir, []string{dir})
+	require.NoError(t, err)
+	byName := make(map[string]pinFile, len(backup))
+	for _, file := range backup {
+		byName[filepath.Base(file.path)] = file
+	}
+	require.Len(t, byName, 3)
+	assert.True(t, byName["go.mod"].existed)
+	assert.Equal(t, "module a\n", string(byName["go.mod"].data))
+	assert.False(t, byName["go.sum"].existed)
+	assert.False(t, byName[toolFileCanonical].existed)
+
+	// go.sum is a directory, so it cannot be read.
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "go.sum"), 0o755))
+	_, err = backupPinFiles(t.Context(), dir, []string{dir})
+	require.ErrorContains(t, err, "backing up")
+
+	_, err = backupPinFiles(t.Context(), filepath.Join(dir, "missing"), []string{dir})
+	require.Error(t, err, "go env GOWORK cannot run in a missing directory")
 }
 
 func TestPinLocked_StandaloneToolFile(t *testing.T) {
