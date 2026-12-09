@@ -97,8 +97,9 @@ const (
 // already imports rule, so rule importing ast back would cycle. Both
 // packages import util instead.
 const (
-	DirectiveIgnore     = "otelc:ignore"
-	DirectiveInstrument = "otelc:instrument"
+	DirectivePrefix     = "otelc:"
+	DirectiveIgnore     = DirectivePrefix + "ignore"
+	DirectiveInstrument = DirectivePrefix + "instrument"
 )
 
 // BuiltinDirectives lists directive names reserved for otelc. A directive

@@ -14,6 +14,7 @@ import (
 
 	"github.com/dave/dst"
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 // DirectiveArg represents a single key:value argument parsed from a directive comment.
@@ -63,11 +64,9 @@ func matchDirective(dec, directive string) (string, bool) {
 	return rest, true
 }
 
-const otelcDirectivePrefix = "otelc:"
-
 func otelcDirectiveName(dec string) (string, bool) {
 	s, ok := directiveCommentBody(dec)
-	if !ok || !strings.HasPrefix(s, otelcDirectivePrefix) {
+	if !ok || !strings.HasPrefix(s, util.DirectivePrefix) {
 		return "", false
 	}
 	end := len(s)
