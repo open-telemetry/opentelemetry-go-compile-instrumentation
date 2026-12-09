@@ -347,7 +347,7 @@ func TestAutoPin_RemovesGeneratedToolFile(t *testing.T) {
 	toolFile := filepath.Join(workDir, toolFileCanonical)
 	assert.NoFileExists(t, toolFile)
 
-	testutil.Build(t, workDir, ".", "go", "build", "-a")
+	testutil.Build(t, workDir, ".", "go", "build")
 
 	// AutoPin should restore the workspace after the build completes.
 	assert.NoFileExists(t, toolFile)

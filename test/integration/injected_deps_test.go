@@ -37,7 +37,7 @@ import (
 func TestInjectedDependenciesAreMatched(t *testing.T) {
 	const targetPkg = util.OtelcRoot + "/test/apps/injecteddeps/instrumentation/target"
 
-	testutil.Build(t, "", "injecteddeps", "go", "build", "-a")
+	testutil.Build(t, "", "injecteddeps", "go", "build")
 
 	matchedPath := filepath.Join("../", "apps", "injecteddeps", ".otelc-build", "matched.json")
 	require.FileExists(t, matchedPath)
@@ -79,7 +79,7 @@ func TestInjectedDependenciesAreMatched(t *testing.T) {
 func TestInjectedDependenciesRespectBuildFlags(t *testing.T) {
 	const extraPkg = util.OtelcRoot + "/test/apps/injecteddeps/instrumentation/extra"
 
-	testutil.Build(t, "", "injecteddeps", "go", "build", "-a", "-tags", "injectedtag")
+	testutil.Build(t, "", "injecteddeps", "go", "build", "-tags", "injectedtag")
 
 	matchedPath := filepath.Join("../", "apps", "injecteddeps", ".otelc-build", "matched.json")
 	require.FileExists(t, matchedPath)

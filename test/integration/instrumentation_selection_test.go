@@ -25,7 +25,7 @@ func TestExplicitInstrumentationSelection(t *testing.T) {
 	appsDir := filepath.Dir(app)
 	appName := filepath.Base(app)
 
-	testutil.Build(t, appsDir, appName, "go", "build", "-a")
+	testutil.Build(t, appsDir, appName, "go", "build")
 
 	matchedPath := filepath.Join(app, ".otelc-build", "matched.json")
 	require.FileExists(t, matchedPath)

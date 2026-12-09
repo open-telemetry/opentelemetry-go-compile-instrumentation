@@ -21,7 +21,7 @@ func TestBasic(t *testing.T) {
 	t.Parallel()
 
 	appsDir := filepath.Join("..", "..", "demo", "app")
-	testutil.Build(t, appsDir, "basic", "go", "build", "-a")
+	testutil.Build(t, appsDir, "basic", "go", "build")
 	output := testutil.Run(t, appsDir, "basic", nil)
 	expect := []string{
 		"UnusedContext before: 41",
