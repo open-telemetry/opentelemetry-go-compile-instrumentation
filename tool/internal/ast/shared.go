@@ -662,3 +662,43 @@ func FileHasIgnoredCall(root *dst.File, directive string) bool {
 	}
 	return false
 }
+
+// WithoutTypeArguments returns the generic function or type that expr
+// instantiates, so pkg.Name[int] gives pkg.Name. Any other expression is
+// returned unchanged.
+func WithoutTypeArguments(expr dst.Expr) dst.Expr {
+	switch e := expr.(type) {
+	case *dst.IndexExpr:
+		return e.X
+	case *dst.IndexListExpr:
+		return e.X
+	default:
+		return expr
+	}
+}
+
+// UnwrapExpr strips any enclosing parentheses from expr, e.g. (foo()) -> foo().
+func UnwrapExpr(expr dst.Expr) dst.Expr {
+	for {
+		paren, ok := expr.(*dst.ParenExpr)
+		if !ok {
+			return expr
+		}
+		expr = paren.X
+	}
+}
+
+// AddressedCompositeLiterals returns the set of composite literals in root
+// whose address is taken directly, as in &T{...} or &(T{...}).
+func AddressedCompositeLiterals(root *dst.File) map[*dst.CompositeLit]bool {
+	addressed := make(map[*dst.CompositeLit]bool)
+	dst.Inspect(root, func(node dst.Node) bool {
+		if u, ok := node.(*dst.UnaryExpr); ok && u.Op == token.AND {
+			if lit, isLit := UnwrapExpr(u.X).(*dst.CompositeLit); isLit {
+				addressed[lit] = true
+			}
+		}
+		return true
+	})
+	return addressed
+}
