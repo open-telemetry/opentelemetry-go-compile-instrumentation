@@ -80,7 +80,7 @@ type instrumentPhase struct {
 	// trampoline/HookContext declarations and fail to compile. Scoped to the
 	// whole package because HookContext declarations accumulate into one globals
 	// file across all instrumented source files.
-	appliedFuncIdentities map[string]struct{}
+	appliedFuncIdentities map[string][]*dst.FuncDecl
 	// Local //go:linkname stub names already emitted in this package. Hook
 	// stubs are named from the hook path and function (see hookLinkName), so
 	// the same hook used in two files is declared once and both trampolines

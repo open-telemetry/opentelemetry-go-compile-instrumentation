@@ -72,10 +72,10 @@ func Target(value string) error { return nil }
 	}
 
 	ip := newTestPhase()
-	ip.appliedFuncIdentities = map[string]struct{}{r.Identity(): {}}
 
 	funcDecl, found, err := ast.FindFuncDecl(root, r, ip.importNames)
 	require.NoError(t, err)
+	ip.appliedFuncIdentities = map[string][]*dst.FuncDecl{r.Identity(): {funcDecl}}
 
 	_, err = ip.applyFuncRule(context.Background(), r, root, funcDecl, found)
 
@@ -100,10 +100,10 @@ func Target(value string) error { return nil }
 	}
 
 	ip := newTestPhase()
-	ip.appliedFuncIdentities = map[string]struct{}{r.Identity(): {}}
 
 	funcDecl, found, err := ast.FindFuncDecl(root, r, ip.importNames)
 	require.NoError(t, err)
+	ip.appliedFuncIdentities = map[string][]*dst.FuncDecl{r.Identity(): {funcDecl}}
 
 	_, err = ip.applyFuncRule(context.Background(), r, root, funcDecl, found)
 
