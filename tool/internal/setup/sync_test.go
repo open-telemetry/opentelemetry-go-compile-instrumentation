@@ -639,6 +639,27 @@ func fakeGoBatch(removeGoMod, wait bool) string {
 	return script.String()
 }
 
+func TestRunModTidy_SecondRunSucceeds(t *testing.T) {
+	// The go command fails the first time, as on a network error, and succeeds
+	// when runModTidy runs it again to read its errors.
+	binDir := t.TempDir()
+	name, script := "go", "#!/bin/sh\nif [ -e ran ]; then exit 0; fi\n: > ran\necho 'go: network error' >&2\nexit 1\n"
+	if util.IsWindows() {
+		name, script = "go.bat", "@echo off\r\nif exist ran exit /b 0\r\ntype nul > ran\r\n>&2 echo go: network error\r\nexit /b 1\r\n"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	appDir := t.TempDir()
+	goMod := goModRequiring("example.com/app", "example.com/old")
+	require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(goMod), 0o644))
+
+	require.NoError(t, runModTidy(t.Context(), appDir))
+	after, err := os.ReadFile(filepath.Join(appDir, "go.mod"))
+	require.NoError(t, err)
+	assert.Equal(t, goMod, string(after))
+}
+
 func TestRunModTidy_GoModErrors(t *testing.T) {
 	t.Run("go.mod removed by tidy", func(t *testing.T) {
 		useFakeGo(t, true, false)
