@@ -83,8 +83,11 @@ func RunCmdInDir(ctx context.Context, dir string, args ...string) error {
 
 // RunCmdInDirCopyStderr executes a command in a specific directory, like
 // RunCmdInDir, and also writes what the command prints to standard error to
-// stderrCopy.
+// stderrCopy, unless stderrCopy is nil.
 func RunCmdInDirCopyStderr(ctx context.Context, dir string, stderrCopy io.Writer, args ...string) error {
+	if stderrCopy == nil {
+		return runCmd(ctx, dir, nil, os.Stderr, args...)
+	}
 	return runCmd(ctx, dir, nil, io.MultiWriter(os.Stderr, stderrCopy), args...)
 }
 

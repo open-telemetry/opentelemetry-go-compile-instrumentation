@@ -153,6 +153,10 @@ func TestRunCmdInDirCopyStderr(t *testing.T) {
 	err := RunCmdInDirCopyStderr(t.Context(), t.TempDir(), &stderr, "go", "no-such-command")
 	require.ErrorContains(t, err, "failed to run command")
 	assert.Contains(t, stderr.String(), "no-such-command")
+
+	// A nil copy is ignored.
+	require.ErrorContains(t, RunCmdInDirCopyStderr(t.Context(), t.TempDir(), nil, "go", "no-such-command"),
+		"failed to run command")
 }
 
 func TestRunCmdErrorMessages(t *testing.T) {
