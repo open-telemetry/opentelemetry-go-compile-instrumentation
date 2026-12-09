@@ -282,7 +282,7 @@ func interceptCompile(ctx context.Context, args []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	ip.buildUsesIgnoreDirective = anyRuleSetHasIgnoredCallFiles(allSet)
+	ip.buildUsesIgnoreDirective = rule.AnySetHasIgnoredCallFiles(allSet)
 
 	// Load the import name table, if one exists. A missing table is
 	// not fatal.
@@ -1456,32 +1456,75 @@ func rulesDigest(content []byte, tags []string, cgoEnabled bool, glsSource, inje
 	if len(injectedHash) > 0 {
 		content = append(content, "\ninjected="+string(injectedHash)...)
 	}
-	sum := sha256.Sum256(content)
-	return hex.EncodeToString(sum[:8])
+	return util.ShortSHA256(content)
 }
 
 // markedToolVersion turns a tool's raw `-V=full` output into the line otelc
 // reports in its place: the version with an otelc marker, plus the current
-// matched-rules hash when one exists.
+// rules digest when one exists.
 func markedToolVersion(rawOutput, identity string) string {
 	return toolVersionLine(strings.TrimSpace(rawOutput), RulesDigest(), identity)
 }
 
-// RulesDigest returns a short hash of the matched rules setup stored plus the
-// active build tags, cgo setting and injected packages, or "" when no matched
-// rules exist. It feeds the tool ID and the export memo's resolution scope.
-func RulesDigest() string {
-	content, err := os.ReadFile(util.GetMatchedRuleFile())
+// readTrustedRulesDigest validates the stored digest and its optional matched.json binding.
+// Paired with setup.writeRulesDigest: "<digest> <matched-sha256-prefix>".
+func readTrustedRulesDigest(readMatched func() ([]byte, error)) string {
+	raw, err := os.ReadFile(util.GetRulesDigestFile())
 	if err != nil {
+		return ""
+	}
+	const boundDigestFields = 2
+	fields := strings.Fields(string(raw))
+	switch len(fields) {
+	case 1:
+		if len(fields[0]) == 16 && isLowerHex(fields[0]) {
+			return fields[0]
+		}
+	case boundDigestFields:
+		mBytes, mErr := readMatched()
+		if mErr != nil {
+			return ""
+		}
+		if len(fields[0]) == 16 && isLowerHex(fields[0]) && util.ShortSHA256(mBytes) == fields[1] {
+			return fields[0]
+		}
+	}
+	return ""
+}
+
+// RulesDigest returns a short hash of the loaded rules and build inputs setup
+// stored in rules_digest, falling back to hashing matched.json, active build
+// tags, the cgo setting, embedded GLS source, and injected_hash when rules_digest is absent.
+// It returns "" when neither rules_digest nor matched.json exists. It feeds the
+// tool ID otelc reports and the export memo's resolution scope.
+// A binding mismatch also falls back to hashing matched.json.
+func RulesDigest() string {
+	var content []byte
+	var matchedErr error
+	matchedLoaded := false
+	readMatched := func() ([]byte, error) {
+		if !matchedLoaded {
+			content, matchedErr = os.ReadFile(util.GetMatchedRuleFile())
+			matchedLoaded = true
+		}
+		return content, matchedErr
+	}
+
+	if trusted := readTrustedRulesDigest(readMatched); trusted != "" {
+		if tags := canonicalBuildTags(); len(tags) > 0 {
+			return util.ShortSHA256([]byte(trusted + "\ntags=" + strings.Join(tags, ",")))
+		}
+		return trusted
+	}
+	mBytes, mErr := readMatched()
+	if mErr != nil {
 		return ""
 	}
 	var injected []byte
 	if inj, injErr := os.ReadFile(util.GetInjectedHashFile()); injErr == nil {
 		injected = inj
 	}
-	return rulesDigest(
-		content, util.ActiveBuildTags(), build.Default.CgoEnabled, toolruntime.RuntimeGLSSource, injected,
-	)
+	return rulesDigest(mBytes, canonicalBuildTags(), build.Default.CgoEnabled, toolruntime.RuntimeGLSSource, injected)
 }
 
 // WithoutWorkDirPaths gives invocation-owned files stable names in cache
@@ -1665,4 +1708,19 @@ func EnableNestedToolexec() error {
 		return ex.Wrapf(err, "setting %s", util.EnvOtelcNestedToolexec)
 	}
 	return nil
+}
+
+func canonicalBuildTags() []string {
+	tags := slices.Clone(util.ActiveBuildTags())
+	slices.Sort(tags)
+	return slices.Compact(tags)
+}
+
+func isLowerHex(s string) bool {
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

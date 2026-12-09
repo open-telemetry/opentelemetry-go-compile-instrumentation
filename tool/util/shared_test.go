@@ -4,6 +4,8 @@
 package util
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -271,6 +273,7 @@ func TestGetBuildTempPaths(t *testing.T) {
 	)
 	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "pgo_profile"), GetPGOProfileFile())
 	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "injected_hash"), GetInjectedHashFile())
+	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "rules_digest"), GetRulesDigestFile())
 
 	// The per-process import file embeds the current PID.
 	want := filepath.Join(workDir, BuildTempDir, fmt.Sprintf("added_imports.%d.json", os.Getpid()))
@@ -299,6 +302,7 @@ func TestInvocationPaths(t *testing.T) {
 			"resolution_scope":                     GetResolutionScopeFile,
 			"setup_generation":                     GetSetupGenerationFile,
 			SessionTempDir:                         GetSessionDir,
+			"rules_digest":                         GetRulesDigestFile,
 			fmt.Sprintf("added_imports.%d.json", os.Getpid()): GetAddedImportsFileForProcess,
 		} {
 			assert.Equal(t, filepath.Join(base, name), getter())
@@ -418,4 +422,23 @@ func TestSessionDirHelpers(t *testing.T) {
 	assert.True(t, InheritedSession())
 
 	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "resolution_scope"), GetResolutionScopeFile())
+}
+
+func TestShortSHA256(t *testing.T) {
+	assert.Equal(t, "e3b0c44298fc1c14", ShortSHA256(nil))
+	sum := sha256.Sum256([]byte("abc"))
+	want := hex.EncodeToString(sum[:8])
+	assert.Equal(t, want, ShortSHA256([]byte("abc")))
+	assert.Equal(t, want, ShortSHA256Sum(sum))
+	assert.Len(t, want, 16)
+}
+
+func TestIsHookSourceFile(t *testing.T) {
+	for _, name := range []string{"hook.go", "hook_linux.go"} {
+		assert.True(t, IsHookSourceFile(name, false))
+		assert.False(t, IsHookSourceFile(name, true))
+	}
+	for _, name := range []string{"hook_test.go", ".hook.go", "_hook.go", "hook.txt"} {
+		assert.False(t, IsHookSourceFile(name, false))
+	}
 }
