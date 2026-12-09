@@ -46,12 +46,18 @@ jobs:
               - 'pkg/**'
               - 'test/**'
               - '.github/workflows/test-integration.yaml'
+              - '.github/scripts/select-integration-shard.sh'
+              - '.github/scripts/integration-shard-weights.txt'
 
   test-integration-coverage:
-    name: Coverage Integration Tests
+    name: Coverage Integration Tests (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
         with:
@@ -61,27 +67,70 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: "**/go.mod"
       - name: Run coverage integration tests
-        run: make test-integration/coverage
+        shell: bash
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: "3"
+        run: |
+          set -euo pipefail
+          names=$(go -C test test -tags integration -list '^Test' ./integration/... | grep -E '^Test' | LC_ALL=C sort)
+          run=$(printf '%s\n' "$names" | .github/scripts/select-integration-shard.sh "$SHARD_INDEX" "$SHARD_TOTAL" .github/scripts/integration-shard-weights.txt)
+          echo "Coverage shard $SHARD_INDEX/$SHARD_TOTAL -run: $run"
+          INTEGRATION_TEST_RUN="$run" make test-integration/coverage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-integration-shard-${{ matrix.shard }}
+          path: coverage-integration.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  test-integration-coverage-merge:
+    name: Upload Coverage Integration Report
+    runs-on: ubuntu-latest
+    needs: [changes, test-integration-coverage]
+    if: needs.changes.outputs.code == 'true'
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: coverage-shards
+          pattern: coverage-integration-shard-*
+          merge-multiple: false
+      - name: Merge coverage integration reports
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "mode: atomic" > coverage-integration.txt
+          files=(coverage-shards/coverage-integration-shard-*/coverage-integration.txt)
+          [[ ${#files[@]} -eq 3 ]]
+          grep -h -v "^mode:" coverage-shards/coverage-integration-shard-*/coverage-integration.txt >> coverage-integration.txt
       - uses: codecov/codecov-action@5a1091511ad55cbe89839c7260b706298ca349f7  # v5.5.1
+        with:
+          files: coverage-integration.txt
+          disable_search: true
 
   test-integration:
-    name: Integration Tests (go ${{ matrix.platform.os }} ${{ matrix.platform.arch }} shard ${{ matrix.shard }})
+    name: Integration Tests (go ${{ matrix.os }} ${{ matrix.arch }} shard ${{ matrix.shard }})
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
-        platform:
-          - os: ubuntu-latest
-            arch: amd64
-          - os: ubuntu-22.04-arm
-            arch: arm64
-          - os: macos-latest
-            arch: arm64
-          - os: windows-latest
-            arch: amd64
-    runs-on: ${{ matrix.platform.os }}
+        include:
+          - {os: ubuntu-latest, arch: amd64, shard: 0, shard_total: 3}
+          - {os: ubuntu-latest, arch: amd64, shard: 1, shard_total: 3}
+          - {os: ubuntu-latest, arch: amd64, shard: 2, shard_total: 3}
+          - {os: ubuntu-22.04-arm, arch: arm64, shard: 0, shard_total: 3}
+          - {os: ubuntu-22.04-arm, arch: arm64, shard: 1, shard_total: 3}
+          - {os: ubuntu-22.04-arm, arch: arm64, shard: 2, shard_total: 3}
+          - {os: macos-latest, arch: arm64, shard: 0, shard_total: 2}
+          - {os: macos-latest, arch: arm64, shard: 1, shard_total: 2}
+          - {os: windows-latest, arch: amd64, shard: 0, shard_total: 3}
+          - {os: windows-latest, arch: amd64, shard: 1, shard_total: 3}
+          - {os: windows-latest, arch: amd64, shard: 2, shard_total: 3}
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout code
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
@@ -101,30 +150,23 @@ jobs:
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
       - name: Build and test
         env:
-          GOARCH: ${{ matrix.platform.arch }}
+          GOARCH: ${{ matrix.arch }}
           SHARD_INDEX: ${{ matrix.shard }}
-          SHARD_TOTAL: "3"
+          SHARD_TOTAL: ${{ matrix.shard_total }}
         shell: bash
         run: |
           set -euo pipefail
           # grpcpb is committed, so listing tests does not need to build otelc.
           names=$(go -C test test -tags integration -list '^Test' ./integration/... | grep -E '^Test' | LC_ALL=C sort)
 
-          # This shard's tests: every SHARD_TOTAL-th name, starting at SHARD_INDEX.
-          shard=$(printf '%s\n' "$names" | awk -v idx="$SHARD_INDEX" -v tot="$SHARD_TOTAL" '(NR-1) % tot == idx')
-
-          if [ -z "$shard" ]; then
-            run='^$'
-          else
-            run="^($(printf '%s\n' "$shard" | paste -sd '|' -))$"
-          fi
+          run=$(printf '%s\n' "$names" | .github/scripts/select-integration-shard.sh "$SHARD_INDEX" "$SHARD_TOTAL" .github/scripts/integration-shard-weights.txt)
           echo "Shard $SHARD_INDEX/$SHARD_TOTAL -run: $run"
           INTEGRATION_TEST_RUN="$run" make test-integration
 
   done:
     name: Done (Integration Tests)
     runs-on: ubuntu-latest
-    needs: [changes, test-integration-coverage, test-integration]
+    needs: [changes, test-integration-coverage, test-integration-coverage-merge, test-integration]
     if: always()
     steps:
       - name: Check result
@@ -132,10 +174,12 @@ jobs:
           changes_result="${{ needs.changes.result }}"
           code_changed="${NEEDS_CHANGES_OUTPUTS_CODE}"
           coverage_result="${{ needs.test-integration-coverage.result }}"
+          coverage_merge_result="${{ needs.test-integration-coverage-merge.result }}"
           integration_result="${{ needs.test-integration.result }}"
           echo "Changes result: $changes_result"
           echo "Code changed: $code_changed"
           echo "Coverage result: $coverage_result"
+          echo "Coverage merge result: $coverage_merge_result"
           echo "Integration result: $integration_result"
           if [[ "$changes_result" != "success" ]]; then
             echo "❌ Change detection failed"
@@ -149,7 +193,7 @@ jobs:
             echo "❌ Unexpected change detection output: $code_changed"
             exit 1
           fi
-          if [[ "$coverage_result" == "success" && "$integration_result" == "success" ]]; then
+          if [[ "$coverage_result" == "success" && "$coverage_merge_result" == "success" && "$integration_result" == "success" ]]; then
             echo "✅ Tests passed"
             exit 0
           fi

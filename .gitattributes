@@ -1,3 +1,4 @@
 *.golden text eol=lf
+*.sh text eol=lf
 # Preserve the upstream schema snapshot byte-for-byte; its SHA-256 is verified in tests.
 tool/internal/configuration/upstream-instrumentation.yaml -text
