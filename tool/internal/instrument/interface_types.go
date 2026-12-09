@@ -207,7 +207,17 @@ func targetExprForCheck(
 }
 
 func unwrapInterfaceSlotPair(targetExpr, hookExpr dst.Expr) interfaceSlotPair {
-	if hookEl, ok := hookExpr.(*dst.Ellipsis); ok {
+	var hookElt dst.Expr
+	switch h := hookExpr.(type) {
+	case *dst.Ellipsis:
+		hookElt = h.Elt
+	case *dst.ArrayType:
+		if h.Len != nil {
+			return interfaceSlotPair{}
+		}
+		hookElt = h.Elt
+	}
+	if hookElt != nil {
 		switch target := targetExpr.(type) {
 		case *dst.Ellipsis:
 			targetExpr = target.Elt
@@ -219,7 +229,7 @@ func unwrapInterfaceSlotPair(targetExpr, hookExpr dst.Expr) interfaceSlotPair {
 		default:
 			return interfaceSlotPair{}
 		}
-		hookExpr = hookEl.Elt
+		hookExpr = hookElt
 	}
 	targetIface, okT := unwrapInterfaceExpr(targetExpr)
 	hookIface, okH := unwrapInterfaceExpr(hookExpr)

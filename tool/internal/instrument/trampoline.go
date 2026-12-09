@@ -496,11 +496,14 @@ func hasAnyElement(expr dst.Expr) bool {
 }
 
 // validateVariadicHookParam rejects hook parameter forms that pass
-// matchBaseType but cannot be generated into valid code. An any-element slice
-// and an any-element variadic share the same representation, so []any and
-// ...any are interchangeable for a target that is already any-element. A plain
-// any hook for a variadic of a type parameter is allowed: the unknown element
-// type cannot be spread, so the hook receives the whole slice.
+// matchBaseType but cannot be generated into valid code or would corrupt the
+// ABI across //go:linkname. An any-element slice and an any-element variadic
+// share the same representation, so []any and ...any are interchangeable when
+// the target element type is already any/interface{}. Otherwise a non-variadic
+// target slice ([]T) must use plain any rather than []any or ...any, and a
+// concrete variadic (...T) must use ...any. A plain any hook for a variadic of
+// a type parameter is allowed: the unknown element type cannot be spread, so
+// the hook receives the whole slice.
 func validateVariadicHookParam(idx int, targetType, hookType dst.Expr, genericTypes *dst.FieldList) error {
 	targetVariadic := ast.IsEllipsis(targetType)
 	hookVariadic := ast.IsEllipsis(hookType)
@@ -517,8 +520,11 @@ func validateVariadicHookParam(idx int, targetType, hookType dst.Expr, genericTy
 		}
 		return nil
 	}
-	if hookVariadic && !targetAnyElement && hasAnyElement(hookType) {
-		return ex.Newf("hook func param %d: target parameter is not variadic, use any instead of ...any", idx)
+	if !targetAnyElement && hasAnyElement(hookType) {
+		if hookVariadic {
+			return ex.Newf("hook func param %d: target is not variadic, use any instead of ...any", idx)
+		}
+		return ex.Newf("hook func param %d: target slice element type is not any, use any instead of []any", idx)
 	}
 	return nil
 }
@@ -568,6 +574,10 @@ func (ip *instrumentPhase) checkHookDeclForRule(
 				i, expected, hookBase)
 		}
 		if i > 0 {
+			targetType := targetExprForCheck(trampField.Type, nil, i, false)
+			if err := validateVariadicHookParam(i, targetType, hookType, nil); err != nil {
+				return err
+			}
 			if err := ip.checkParamInterfaceMethodSets(ctx, interfaceCheckSlot{
 				hook:        hook,
 				hookIdx:     i,
@@ -614,21 +624,17 @@ func (ip *instrumentPhase) checkBeforeHookDecl(
 	}
 	for i, trampField := range beforeTrampParams.List {
 		hookType := beforeHookParams.List[i+1].Type
-		if targetParams != nil {
-			if err := validateVariadicHookParam(
-				i+1,
-				targetParams.List[i].Type,
-				hookType,
-				genericTypes,
-			); err != nil {
-				return err
-			}
-		}
 		trampBase := trampParamTypeName(trampField.Type)
 		hookBase := baseTypeName(hookType)
 		if !matchBaseType(trampBase, hookBase) {
 			return ex.Newf("hook func param %d type mismatch, expected %s, got %s",
 				i+1, trampBase, hookBase)
+		}
+		targetRaw := targetExprForCheck(trampField.Type, targetParams, i, true)
+		if targetParams != nil || (!ast.IsEllipsis(hookType) && hasAnyElement(hookType)) {
+			if err := validateVariadicHookParam(i+1, targetRaw, hookType, genericTypes); err != nil {
+				return err
+			}
 		}
 		if err := ip.checkParamInterfaceMethodSets(ctx, interfaceCheckSlot{
 			hook:        hook,
