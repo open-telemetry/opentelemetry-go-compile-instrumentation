@@ -245,6 +245,45 @@ instrumentation/development:
 			want:         "010",
 			wantSnapshot: `{"version":1,"values":{"go.sample.mode":"010"}}`,
 		},
+		{
+			name: "map default",
+			metadata: `configurations:
+  - name: go.sample.labels
+    type: map
+    default: "{region: west}"
+`,
+			option:       "go.sample.labels",
+			want:         map[string]any{"region": "west"},
+			wantSnapshot: `{"version":1,"values":{"go.sample.labels":{"region":"west"}}}`,
+		},
+		{
+			name: "list default",
+			metadata: `configurations:
+  - name: go.sample.values
+    type: list
+    default: "[first, second]"
+`,
+			option:       "go.sample.values",
+			want:         []any{"first", "second"},
+			wantSnapshot: `{"version":1,"values":{"go.sample.values":["first","second"]}}`,
+		},
+		{
+			name: "structured-list default",
+			metadata: `configurations:
+  - name: go.sample.items
+    type: structured_list
+    default: "[{id: first}]"
+    schema:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+`,
+			option:       "go.sample.items",
+			want:         []any{map[string]any{"id": "first"}},
+			wantSnapshot: `{"version":1,"values":{"go.sample.items":[{"id":"first"}]}}`,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -347,6 +386,64 @@ func TestValidateApplicationOptionsRejectsMalformedMetadataDefault(t *testing.T)
 		Default: new("["),
 	}}, nil)
 	require.ErrorContains(t, err, "decode default for go.sample.values")
+}
+
+func TestValidateApplicationOptionsRejectsWrongShapedCollectionDefaultsWithoutFile(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		typeName     string
+		defaultValue string
+	}{
+		{name: "mapping used as list", typeName: listType, defaultValue: "{}"},
+		{name: "list used as mapping", typeName: mapType, defaultValue: "[]"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := ValidateApplicationOptions(ApplicationConfiguration{}, []Entry{{
+				Name:    "go.sample.values",
+				Type:    test.typeName,
+				Default: new(test.defaultValue),
+			}}, nil)
+
+			require.ErrorContains(t, err, "decode default for go.sample.values")
+			require.ErrorContains(t, err, "default must encode a YAML value of type "+strconv.Quote(test.typeName))
+			assert.Empty(t, result.Snapshot)
+			assert.Empty(t, result.Identity)
+		})
+	}
+}
+
+func TestValidateApplicationOptionsRejectsNonJSONMetadataDefault(t *testing.T) {
+	// NaN is a valid YAML float but cannot be represented in the JSON snapshot.
+	metadata, err := ParseMetadata([]byte(`configurations:
+  - name: go.sample.labels
+    type: map
+    default: "{weight: .nan}"
+`), "metadata.yaml")
+	require.NoError(t, err)
+
+	for _, test := range []struct {
+		name            string
+		applicationFile bool
+	}{
+		{name: "metadata defaults only"},
+		{name: "with application file", applicationFile: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var application ApplicationConfiguration
+			if test.applicationFile {
+				var parseErr error
+				application, parseErr = ParseApplicationConfiguration([]byte("file_format: '1.2'\n"), "app.yaml")
+				require.NoError(t, parseErr)
+			}
+
+			result, validateErr := ValidateApplicationOptions(application, metadata.Entries, nil)
+
+			require.ErrorContains(t, validateErr, "encode resolved application configuration")
+			require.ErrorContains(t, validateErr, "unsupported value: NaN")
+			assert.Empty(t, result.Snapshot)
+			assert.Empty(t, result.Identity)
+		})
+	}
 }
 
 func TestParseApplicationConfigurationExpandsEnvironmentDuringSetup(t *testing.T) {
