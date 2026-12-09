@@ -26,6 +26,8 @@ import (
 // the stack-helper vars in otelc.runtime.go, must use the escaped form or the
 // link fails with "relocation target ... not defined".
 func TestHookPackageWithDotInLastPathElement(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

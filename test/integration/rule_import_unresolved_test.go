@@ -22,6 +22,8 @@ import (
 // message must name the rule and the import, so the author of the rule file
 // can find the line to fix.
 func TestRuleImportNotInModule(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)
@@ -70,7 +72,7 @@ func TestRuleImportNotInModule(t *testing.T) {
 			bin := filepath.Join(appDir, "app")
 			cmd := exec.CommandContext(t.Context(), otelcPath, "go", "build", "-o", bin, "./main")
 			cmd.Dir = appDir
-			cmd.Env = append(os.Environ(), "OTELC_RULES=rules.yml", "GOCACHE="+t.TempDir())
+			cmd.Env = append(os.Environ(), "OTELC_RULES=rules.yml")
 			out, buildErr := cmd.CombinedOutput()
 
 			require.Error(t, buildErr, "the build must fail:\n%s", out)

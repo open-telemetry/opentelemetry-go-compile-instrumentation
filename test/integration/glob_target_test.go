@@ -24,6 +24,8 @@ import (
 // build. otelc has no cgo file mapping for such a package, so rewriting its
 // files fails the build. No call in it matches, so it must stay unchanged.
 func TestGlobTargetCallRuleSkipsUnchangedFiles(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

@@ -46,6 +46,8 @@ const (
 // applied. Padding late rules out the fast outer build, so both failure shapes
 // turn deterministic.
 func TestAddedImportsResolveInNestedBuild(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	absoluteOtelcPath, err := filepath.Abs(otelcPath)
@@ -83,6 +85,8 @@ func TestAddedImportsResolveInNestedBuild(t *testing.T) {
 // mismatch`. -p=1 makes the outer build compile dep, and wait for its nested
 // build, before it reaches inner, so the failure does not depend on timing.
 func TestAddedImportsResolveInSecondNestedBuild(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	absoluteOtelcPath, err := filepath.Abs(otelcPath)

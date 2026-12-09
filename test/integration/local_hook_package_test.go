@@ -17,6 +17,8 @@ import (
 )
 
 func TestLocalHookPackageDoesNotImportItself(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

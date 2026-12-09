@@ -193,6 +193,8 @@ func requireNoRuntimeFile(t *testing.T, moduleDir string) {
 // TestTestOnlyPackageUsesToolFile runs otelc go test on packages that have
 // only _test.go files. The rules of the module's tool file must apply to them.
 func TestTestOnlyPackageUsesToolFile(t *testing.T) {
+	t.Parallel()
+
 	otelcPath := testOnlyOtelcPath(t)
 	repoRoot := testOnlyRepoRoot(t)
 
@@ -237,6 +239,8 @@ func TestTestOnlyPackageUsesToolFile(t *testing.T) {
 // module with packages that have only _test.go files. Like go build, they must
 // skip those packages.
 func TestTestOnlyPackageBuild(t *testing.T) {
+	t.Parallel()
+
 	otelcPath := testOnlyOtelcPath(t)
 	repoRoot := testOnlyRepoRoot(t)
 
@@ -268,6 +272,8 @@ func TestTestOnlyPackageBuild(t *testing.T) {
 // TestTestOnlyPackageBuildError runs otelc go build on a package that has
 // only _test.go files. It must fail with the error of go build.
 func TestTestOnlyPackageBuildError(t *testing.T) {
+	t.Parallel()
+
 	otelcPath := testOnlyOtelcPath(t)
 	repoRoot := testOnlyRepoRoot(t)
 

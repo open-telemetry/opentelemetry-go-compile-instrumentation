@@ -26,6 +26,8 @@ import (
 // compile of dep depends on either. A change to extra2 alone must still reach
 // the binary on a warm build.
 func TestWarmCacheSeesInjectedPackageChange(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)
@@ -143,6 +145,8 @@ replace (
 // the hook to call SetSkipCall(true) requires recompiling the dependency's
 // trampoline on a warm GOCACHE build.
 func TestWarmCacheSeesFuncRuleHookChange(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

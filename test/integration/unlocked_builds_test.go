@@ -23,6 +23,8 @@ import (
 )
 
 func TestUnlockedBuildsReuseCompilerCache(t *testing.T) {
+	t.Parallel()
+
 	otelc, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelc, err = filepath.Abs(otelc)
@@ -68,6 +70,8 @@ func TestUnlockedBuildsReuseCompilerCache(t *testing.T) {
 // The go wrapper pauses at compile, not setup. Both builds must reach the
 // barrier before release, proving the module lock does not cover compilation.
 func TestUnlockedBuildsSurviveCleanup(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("compile barrier requires a POSIX shell")
 	}
