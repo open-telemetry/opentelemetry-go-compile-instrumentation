@@ -140,9 +140,9 @@ func reportedErr(runErr, deadlineCause error) error {
 	return runErr
 }
 
-// exit ends otelc after a failed command. When `otelc go run` fails, the go
+// exit ends otelc after a failed command. When `otelc go` fails, the go
 // command has already reported why, so otelc exits with its status and prints
-// nothing more, as go run does.
+// nothing more, as the go command does.
 func exit(err error) {
 	if exitErr, ok := errors.AsType[*setup.ExitCodeError](err); ok {
 		os.Exit(exitErr.Code)
