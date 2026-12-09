@@ -104,9 +104,12 @@ var commandSetup = cli.Command{
 	Action:          helpOr(setup.Setup),
 }
 
+// nameToolexec is the name of the hidden toolexec command.
+const nameToolexec = "toolexec"
+
 //nolint:gochecknoglobals // Implementation of a CLI command
 var commandToolexec = cli.Command{
-	Name:            "toolexec",
+	Name:            nameToolexec,
 	Description:     "Wrap a command run by the go toolchain",
 	SkipFlagParsing: true,
 	Hidden:          true,

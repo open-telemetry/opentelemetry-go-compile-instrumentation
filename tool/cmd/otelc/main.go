@@ -232,8 +232,18 @@ func deadlineCauseIfExceeded(ctx context.Context) error {
 // A -json entry would make them print JSON where otelc reads text: the build
 // plan would be empty and go list -f would fail. `otelc go` re-adds -json to
 // the build it runs, recorded in the returned context.
-func initGoflags(ctx context.Context, _ *cli.Command) (context.Context, error) {
-	goflags := os.Getenv("GOFLAGS")
+//
+// The go command also reads GOFLAGS from the file that `go env -w` writes when
+// the variable is not set. The rest of otelc reads the variable only, so such a
+// value is copied into it here, which keeps the flags otelc interprets, such as
+// -tags, in step with the build. A toolexec process skips this lookup: it runs
+// once per tool of the build, and its parent has already set the variable.
+func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+	current := os.Getenv("GOFLAGS")
+	goflags := current
+	if goflags == "" && (cmd == nil || cmd.Args().First() != nameToolexec) {
+		goflags = util.GoEnvGoflags(ctx)
+	}
 	if goflags == "" {
 		return ctx, nil
 	}
@@ -241,7 +251,14 @@ func initGoflags(ctx context.Context, _ *cli.Command) (context.Context, error) {
 	if jsonOutput {
 		ctx = setup.ContextWithJSONOutput(ctx)
 	}
-	if stripped != goflags {
+	// The go command treats an empty GOFLAGS like an unset one and falls back
+	// to the go env file, so an empty value would let child go commands read
+	// -toolexec or -json from that file again. A single space overrides the
+	// file and still parses as no flags.
+	if stripped == "" {
+		stripped = " "
+	}
+	if stripped != current {
 		if err := os.Setenv("GOFLAGS", stripped); err != nil {
 			return ctx, ex.Wrapf(err, "stripping -toolexec and -json from GOFLAGS")
 		}
@@ -260,7 +277,7 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 	// read-only module cache). Discover the dir from `otelc setup` rather than
 	// trusting cwd; skip filesystem setup when none is found instead of
 	// creating .otelc-build in an arbitrary location.
-	if cmd.Args().First() == "toolexec" && !cmd.IsSet(flagWorkDir) && os.Getenv(util.EnvOtelcWorkDir) == "" {
+	if cmd.Args().First() == nameToolexec && !cmd.IsSet(flagWorkDir) && os.Getenv(util.EnvOtelcWorkDir) == "" {
 		workDir = util.DiscoverWorkDir(workDir)
 		if workDir == "" {
 			return ctx, nil
