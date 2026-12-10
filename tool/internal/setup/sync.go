@@ -7,8 +7,11 @@ import (
 	"context"
 	"fmt"
 	goversion "go/version"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
@@ -38,8 +41,234 @@ func writeGoMod(gomod string, modfile *modfile.File) error {
 	return util.WriteFileAtomic(gomod, data, perm)
 }
 
+// maxTidyRetries bounds how many times runModTidy requires inner modules and
+// runs go mod tidy again. A retry can report packages the previous run could
+// not reach, such as the imports of a package in a module it just required.
+const maxTidyRetries = 5
+
+// runModTidy runs go mod tidy in moduleDir. When tidy fails because packages
+// are found in two modules, one inside the other, it requires the inner module
+// at the version tidy reports and runs tidy again. See requireInnerModules.
+// When tidy still fails, go.mod is left as it was before the first run.
+//
+// Tidy runs as it does without this handling, printing to os.Stderr. Only
+// after it fails does runModTidy run it again to read its errors.
 func runModTidy(ctx context.Context, moduleDir string) error {
-	return util.RunCmdInDir(ctx, moduleDir, "go", "mod", "tidy")
+	goModFile := filepath.Join(moduleDir, goModFileName)
+	// original is go.mod before the first edit, nil until then.
+	var original []byte
+	// added are the modules runModTidy required, and requiredAll the
+	// path@version of each requirement it wrote.
+	added := make(map[string]bool)
+	var requiredAll []string
+	giveUp := func(err error) error {
+		if original != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "go mod tidy still fails after requiring %s; go.mod is restored\n",
+				strings.Join(requiredAll, ", "))
+		}
+		return restoreGoMod(goModFile, original, err)
+	}
+	for retry := 0; ; retry++ {
+		err := util.RunCmdInDir(ctx, moduleDir, "go", "mod", "tidy")
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil || retry == maxTidyRetries {
+			return giveUp(err)
+		}
+		output, rerunErr := tidyErrors(ctx, moduleDir)
+		if rerunErr == nil {
+			return nil
+		}
+		if ctx.Err() != nil || len(innerAmbiguousModules(output)) == 0 {
+			return giveUp(err)
+		}
+		before, readErr := os.ReadFile(goModFile)
+		if readErr != nil {
+			return giveUp(ex.Wrapf(err, "reading %s: %v", goModFile, readErr))
+		}
+		required, requireErr := requireInnerModules(goModFile, output, added)
+		if original == nil && len(required) > 0 {
+			original = before
+		}
+		requiredAll = append(requiredAll, required...)
+		if requireErr != nil {
+			return giveUp(ex.Wrapf(err, "requiring inner modules: %v", requireErr))
+		}
+		if len(required) == 0 {
+			return giveUp(err)
+		}
+		// The errors of this run are already on stderr. Say that they are
+		// handled.
+		_, _ = fmt.Fprintf(os.Stderr, "Requiring %s for the ambiguous imports above and running go mod tidy again\n",
+			strings.Join(required, ", "))
+		util.LoggerFromContext(ctx).InfoContext(ctx,
+			"go mod tidy found packages in more than one module; requiring the inner modules",
+			"modules", required)
+	}
+}
+
+// tidyErrors runs go mod tidy in moduleDir again and returns what it prints to
+// standard error, and its error. Tidy writes to a temporary file rather than
+// a pipe, so a process it leaves running cannot hold up the build.
+func tidyErrors(ctx context.Context, moduleDir string) (string, error) {
+	f, err := os.CreateTemp("", "otelc-tidy-*.log")
+	if err != nil {
+		return "", ex.Wrap(err)
+	}
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
+	runErr := util.RunCmdInDirWithStderr(ctx, moduleDir, f, "go", "mod", "tidy")
+	output, readErr := os.ReadFile(f.Name())
+	if readErr != nil {
+		return "", ex.Join(runErr, readErr)
+	}
+	return string(output), runErr
+}
+
+// restoreGoMod writes original to goModFile unless original is nil, and
+// returns err.
+func restoreGoMod(goModFile string, original []byte, err error) error {
+	if original == nil {
+		return err
+	}
+	const perm = 0o644
+	if writeErr := util.WriteFileAtomic(goModFile, original, perm); writeErr != nil {
+		return ex.Wrapf(err, "restoring %s: %v", goModFile, writeErr)
+	}
+	return err
+}
+
+// innerModule is the module with the longest path among the modules go mod
+// tidy found a package in: the module the package moved into.
+type innerModule struct {
+	version string
+	// outer are the other modules the package was found in.
+	outer []string
+}
+
+// innerAmbiguousModules reads the "ambiguous import" errors in the output of
+// go mod tidy and returns the inner module of each package, by path. It skips
+// a package when fewer than two modules are listed for it, or when a module
+// is listed without a version, as the go command lists the main module. It
+// also skips the check go mod tidy -compat makes for older Go versions, whose
+// "ambiguous import" line names no importing package.
+func innerAmbiguousModules(output string) map[string]innerModule {
+	modules := make(map[string]innerModule)
+	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		if !strings.Contains(lines[i], ": ambiguous import: found package ") ||
+			!strings.HasSuffix(lines[i], " in multiple modules:") {
+			continue
+		}
+		// The modules follow, one per line: "\t<path> <version> (<dir>)".
+		var found []string
+		versions := make(map[string]string)
+		complete := true
+		for i+1 < len(lines) && strings.HasPrefix(lines[i+1], "\t") {
+			i++
+			fields := strings.Fields(lines[i])
+			if len(fields) < 3 || !strings.HasPrefix(fields[2], "(") || !semver.IsValid(fields[1]) {
+				complete = false
+				continue
+			}
+			found = append(found, fields[0])
+			versions[fields[0]] = fields[1]
+		}
+		if !complete || len(found) < 2 {
+			continue
+		}
+		slices.SortFunc(found, func(a, b string) int { return len(b) - len(a) })
+		inner := modules[found[0]]
+		inner.version = versions[found[0]]
+		for _, outer := range found[1:] {
+			if !slices.Contains(inner.outer, outer) {
+				inner.outer = append(inner.outer, outer)
+			}
+		}
+		modules[found[0]] = inner
+	}
+	return modules
+}
+
+// requireInnerModules requires in the go.mod at goModFile each inner module
+// innerAmbiguousModules finds in tidyOutput, at the version listed, as
+// indirect when go.mod does not require it yet. It returns the modules it
+// required.
+//
+// go mod tidy looks for an imported package in the main module's requirements
+// first, and searches the whole module graph only when none of them provides
+// it. That search fails when the graph holds a module that still contains the
+// package and a module the package later moved into, such as a
+// google.golang.org/genproto from before googleapis/rpc became a module of its
+// own, required by an old dependency of the app, and the googleapis/rpc the
+// instrumentation needs. Requiring the module the package moved into, at the
+// version the module graph already selects, lets tidy find the package there.
+//
+// It changes nothing for a package when go.mod requires one of the other
+// modules, other than the modules in added: the app then gets the package from
+// that module, and requiring the inner one too would make the import
+// ambiguous. It also changes nothing when go.mod already requires the inner
+// module at the version listed or later. added holds the modules required by
+// earlier calls, and requireInnerModules adds the ones it requires.
+func requireInnerModules(goModFile, tidyOutput string, added map[string]bool) ([]string, error) {
+	inner := innerAmbiguousModules(tidyOutput)
+	if len(inner) == 0 {
+		return nil, nil
+	}
+	mf, err := parseGoMod(goModFile)
+	if err != nil {
+		return nil, err
+	}
+	requires := func(paths ...string) *modfile.Require {
+		for _, req := range mf.Require {
+			if slices.Contains(paths, req.Mod.Path) {
+				return req
+			}
+		}
+		return nil
+	}
+	// The modules the app requires itself, before this call adds any. A
+	// module required for another package is not the app's choice: with
+	// packages split over three nested modules, requiring the middle one
+	// would otherwise keep the innermost one from being required.
+	appRequires := make(map[string]bool)
+	for _, req := range mf.Require {
+		if !added[req.Mod.Path] {
+			appRequires[req.Mod.Path] = true
+		}
+	}
+	var required, newModules []string
+	for _, path := range slices.Sorted(maps.Keys(inner)) {
+		mod := inner[path]
+		if slices.ContainsFunc(mod.outer, func(outer string) bool { return appRequires[outer] }) {
+			continue
+		}
+		switch current := requires(path); {
+		case current == nil:
+			mf.AddNewRequire(path, mod.version, true)
+			newModules = append(newModules, path)
+		case semver.Compare(current.Mod.Version, mod.version) < 0:
+			if err = mf.AddRequire(path, mod.version); err != nil {
+				return nil, ex.Wrapf(err, "requiring %s@%s", path, mod.version)
+			}
+		default:
+			continue
+		}
+		required = append(required, path+"@"+mod.version)
+	}
+	if len(required) == 0 {
+		return nil, nil
+	}
+	if err = writeGoMod(goModFile, mf); err != nil {
+		return nil, err
+	}
+	for _, path := range newModules {
+		added[path] = true
+	}
+	return required, nil
 }
 
 // versionSnapshot records go directive and direct dep versions before tidy.
