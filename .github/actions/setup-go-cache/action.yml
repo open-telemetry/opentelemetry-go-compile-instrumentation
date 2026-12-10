@@ -4,6 +4,9 @@
 name: Setup Go cache
 description: Install Go and restore shared cache seeds without saving.
 inputs:
+  go-version:
+    description: Explicit Go version or alias; overrides go-version-file when set.
+    default: ''
   go-version-file:
     description: Path to the Go version file.
     default: go.mod
@@ -44,7 +47,8 @@ runs:
     - name: Install Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
       with:
-        go-version-file: ${{ inputs.go-version-file }}
+        go-version: ${{ inputs.go-version }}
+        go-version-file: ${{ inputs.go-version == '' && inputs.go-version-file || '' }}
         cache: false
     - name: Resolve Go cache metadata
       id: meta
@@ -81,6 +85,15 @@ runs:
         restore-keys: |
           ${{ steps.meta.outputs.exact-prefix }}-
           go-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.go-version }}-${{ steps.meta.outputs.policy }}-
+    - name: Report Go cache restore
+      shell: bash
+      env:
+        POLICY: ${{ steps.meta.outputs.policy }}
+        GO_VERSION: ${{ steps.meta.outputs.go-version }}
+        CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+        MATCHED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+      run: |
+        echo "go-cache: policy=${POLICY} go=${GO_VERSION} hit=${CACHE_HIT} matched_key=${MATCHED_KEY}"
     - name: Clear cached test results
       if: runner.os != 'Windows'
       shell: bash

@@ -43,6 +43,7 @@ jobs:
               - 'tool/data/instrumentation-manifest.json'
               - 'Makefile'
               - '.github/workflows/check-consistency.yaml'
+              - '.github/actions/setup-go-cache/**'
 
   check-api-sync:
     name: Check api.tmpl Sync
@@ -68,10 +69,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: "**/go.mod"
+        uses: ./.github/actions/setup-go-cache
       - name: Check golden files are up to date
         run: make check-golden-files
 
@@ -86,10 +84,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: "**/go.mod"
+        uses: ./.github/actions/setup-go-cache
       - name: Check test file naming conventions
         run: make check-test-file-naming
 
@@ -104,10 +99,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: "**/go.mod"
+        uses: ./.github/actions/setup-go-cache
       - name: Run go mod tidy
         run: make go-mod-tidy
       - name: Check for uncommitted go.mod/go.sum changes
