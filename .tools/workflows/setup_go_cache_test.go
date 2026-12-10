@@ -71,6 +71,86 @@ func TestGoCacheWorkflowCallers(t *testing.T) {
 	}
 }
 
+func TestCoreCheckGoCacheConsumers(t *testing.T) {
+	for name, jobs := range map[string][]string{
+		"check-consistency.yaml": {"check-golden-files", "check-test-file-naming", "check-mod-tidy"},
+		"codeql.yml":             {"CodeQL-Build"},
+		"govulncheck.yaml":       {"govulncheck"},
+		"lint-golang.yaml":       {"golangci-lint"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			workflow := loadWorkflow(t, name)
+			for _, jobID := range jobs {
+				job := workflow.Jobs[strings.ToLower(jobID)]
+				if job == nil {
+					t.Fatalf("missing job %s", jobID)
+				}
+				want := map[string]string{}
+				if name == "govulncheck.yaml" {
+					want["go-version"] = "stable"
+				}
+				assertActionInputs(t, job, "./.github/actions/setup-go-cache", want)
+				checkedOut := false
+				for _, step := range job.Steps {
+					action, ok := usesOf(step)
+					if !ok {
+						continue
+					}
+					if strings.HasPrefix(action.Uses.Value, "actions/checkout@") {
+						checkedOut = true
+					}
+					if action.Uses.Value == "./.github/actions/setup-go-cache" && !checkedOut {
+						t.Errorf("%s must check out before the local cache action", jobID)
+					}
+				}
+			}
+			for jobID, job := range workflow.Jobs {
+				for _, step := range job.Steps {
+					if action, ok := usesOf(step); ok && (strings.HasPrefix(action.Uses.Value, "actions/cache/save@") || strings.HasPrefix(action.Uses.Value, "actions/setup-go@")) {
+						t.Errorf("%s must use restore-only shared Go setup", jobID)
+					}
+				}
+			}
+			if name != "codeql.yml" {
+				data, err := os.ReadFile(filepath.Join("../../.github/workflows", name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(data), "- '.github/actions/setup-go-cache/**'") {
+					t.Fatal("workflow must detect cache action changes")
+				}
+			}
+		})
+	}
+}
+
+func TestTinyToolsDisableGoCache(t *testing.T) {
+	for name, jobID := range map[string]string{
+		"check-makefile.yaml":           "checkmake",
+		"check-conventional-commit.yml": "update-labels",
+	} {
+		t.Run(name, func(t *testing.T) {
+			workflow := loadWorkflow(t, name)
+			job := workflow.Jobs[jobID]
+			assertActionInputs(t, job, "actions/setup-go@", map[string]string{
+				"go-version-file": "go.mod", "cache": "false",
+			})
+			for _, step := range job.Steps {
+				if action, ok := usesOf(step); ok {
+					if action.Uses.Value == "./.github/actions/setup-go-cache" {
+						t.Fatal("tiny tools must not use the local cache action")
+					}
+					if strings.HasPrefix(action.Uses.Value, "actions/setup-go@") {
+						if _, ok := input(action, "cache-dependency-path"); ok {
+							t.Fatal("disabled cache must not set cache-dependency-path")
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
 type setupGoCacheAction struct {
 	Inputs  map[string]struct{ Default string }
 	Outputs map[string]struct{ Value string }
@@ -78,7 +158,7 @@ type setupGoCacheAction struct {
 		Using string
 		Steps []struct {
 			Name, ID, Uses, Run, Shell, If string
-			With                           map[string]string
+			With, Env                      map[string]string
 		}
 	}
 }
@@ -110,10 +190,13 @@ func TestSetupGoCacheActionStructure(t *testing.T) {
 			t.Errorf("output %s = %q, want %q", key, action.Outputs[key].Value, want)
 		}
 	}
-	if len(action.Runs.Steps) != 4 {
-		t.Fatal("expected setup-go, metadata, restore, and test cache cleanup")
+	if input, ok := action.Inputs["go-version"]; !ok || input.Default != "" {
+		t.Fatal("Go version override must default to empty")
 	}
-	setup, meta, restore, clean := action.Runs.Steps[0], action.Runs.Steps[1], action.Runs.Steps[2], action.Runs.Steps[3]
+	if len(action.Runs.Steps) != 5 {
+		t.Fatal("expected setup-go, metadata, restore, report, and test cache cleanup")
+	}
+	setup, meta, restore, report, clean := action.Runs.Steps[0], action.Runs.Steps[1], action.Runs.Steps[2], action.Runs.Steps[3], action.Runs.Steps[4]
 	for _, step := range action.Runs.Steps {
 		if step.Name == "Configure Windows cache paths" {
 			t.Fatal("Windows must use the default Go cache paths")
@@ -124,14 +207,32 @@ func TestSetupGoCacheActionStructure(t *testing.T) {
 			}
 		}
 	}
-	if !strings.HasPrefix(setup.Uses, "actions/setup-go@") || setup.With["cache"] != "false" || setup.With["go-version-file"] != "${{ inputs.go-version-file }}" {
-		t.Fatal("setup-go must disable its cache")
+	if !strings.HasPrefix(setup.Uses, "actions/setup-go@") || setup.With["cache"] != "false" || setup.With["go-version"] != "${{ inputs.go-version }}" || setup.With["go-version-file"] != "${{ inputs.go-version == '' && inputs.go-version-file || '' }}" {
+		t.Fatal("setup-go must disable its cache and prefer the explicit Go version")
 	}
 	if restore.ID != "restore" || !strings.HasPrefix(restore.Uses, "actions/cache/restore@") || restore.With["path"] != "${{ steps.meta.outputs.paths }}" || restore.With["key"] != "${{ steps.meta.outputs.key }}" {
 		t.Fatal("restore must use the cache action and computed metadata")
 	}
 	if restore.With["restore-keys"] != "${{ steps.meta.outputs.exact-prefix }}-\ngo-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.go-version }}-${{ steps.meta.outputs.policy }}-\n" {
 		t.Fatal("restore must prefer the dependency hash, then the version and policy")
+	}
+	if report.Shell != "bash" {
+		t.Fatal("cache restore report must use bash")
+	}
+	for key, want := range map[string]string{
+		"POLICY":      "${{ steps.meta.outputs.policy }}",
+		"GO_VERSION":  "${{ steps.meta.outputs.go-version }}",
+		"CACHE_HIT":   "${{ steps.restore.outputs.cache-hit }}",
+		"MATCHED_KEY": "${{ steps.restore.outputs.cache-matched-key }}",
+	} {
+		if report.Env[key] != want {
+			t.Errorf("report environment %s = %q, want %q", key, report.Env[key], want)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", report.Run)
+	cmd.Env = append(os.Environ(), "POLICY=mod-only", "GO_VERSION=go1.26.0", "CACHE_HIT=false", "MATCHED_KEY=seed-key")
+	if output, err := cmd.CombinedOutput(); err != nil || string(output) != "go-cache: policy=mod-only go=go1.26.0 hit=false matched_key=seed-key\n" {
+		t.Fatalf("cache restore report: %v, output %q", err, output)
 	}
 	if clean.If != "runner.os != 'Windows'" || clean.Shell != "bash" || strings.TrimSpace(clean.Run) != "go clean -testcache" {
 		t.Fatal("non-Windows jobs must clear restored test results")
@@ -143,8 +244,8 @@ func TestSetupGoCacheActionStructure(t *testing.T) {
 
 func TestSetupGoCacheActionMetadata(t *testing.T) {
 	action := loadSetupGoCacheAction(t)
-	if len(action.Runs.Steps) != 4 {
-		t.Fatal("expected setup-go, metadata, restore, and test cache cleanup")
+	if len(action.Runs.Steps) != 5 {
+		t.Fatal("expected setup-go, metadata, restore, report, and test cache cleanup")
 	}
 	meta, restore := action.Runs.Steps[1], action.Runs.Steps[2]
 	for _, platform := range []string{"Linux", "macOS", "Windows"} {

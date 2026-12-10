@@ -8,6 +8,7 @@ on:
       - '**/go.sum'
       - 'Makefile'
       - '.github/workflows/govulncheck.yaml'
+      - '.github/actions/setup-go-cache/**'
   schedule:
     # Weekly, so newly-disclosed CVEs in unchanged dependencies are still caught.
     - cron: '0 6 * * 1'
@@ -33,12 +34,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: ./.github/actions/setup-go-cache
         with:
           # Latest stable toolchain, not the go.mod version: govulncheck reports
           # stdlib CVEs against the Go release running it, so pinning to go.mod
           # would flag stdlib vulns already fixed in the current toolchain.
           go-version: stable
-          cache-dependency-path: "**/go.mod"
       - name: Run govulncheck
         run: make govulncheck
