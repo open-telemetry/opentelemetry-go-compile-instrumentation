@@ -1763,7 +1763,7 @@ This rule sets fields on composite (struct) literals of a given type, or wraps t
 **Modifier (`do: - set_fields:`):**
 
 - `field` (list of objects, required): The fields to set on each matched literal. Each object contains:
-  - `name` (string, required): The field name.
+  - `name` (string, required): The field name. It must be a Go identifier other than `_`.
   - `value` (string, optional): A Go expression assigned to the field. When `wrap` is also set, it applies only to literals that omit the field.
   - `wrap` (string, optional): A Go expression template applied to the value the literal already assigns to this field. `{{ . }}` is substituted with that expression.
 

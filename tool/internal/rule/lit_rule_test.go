@@ -216,6 +216,66 @@ field:
 			errContains: "field[0].wrap must contain {{ . }} placeholder",
 		},
 		{
+			name: "field name with surrounding space",
+			yaml: `
+struct_literal: net/http.Transport
+field:
+  - name: "Internal "
+    value: "true"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: `field[0].name "Internal " is not a valid Go identifier`,
+		},
+		{
+			name: "field name that is not an identifier",
+			yaml: `
+struct_literal: net/http.Transport
+field:
+  - name: Max-Idle
+    value: "true"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: `field[0].name "Max-Idle" is not a valid Go identifier`,
+		},
+		{
+			name: "field name that starts with a digit",
+			yaml: `
+struct_literal: net/http.Transport
+field:
+  - name: "1st"
+    value: "true"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: `field[0].name "1st" is not a valid Go identifier`,
+		},
+		{
+			name: "field name that is a keyword",
+			yaml: `
+struct_literal: net/http.Transport
+field:
+  - name: func
+    value: "true"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: `field[0].name "func" is not a valid Go identifier`,
+		},
+		{
+			name: "blank field name",
+			yaml: `
+struct_literal: net/http.Transport
+field:
+  - name: _
+    value: "true"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "field[0].name cannot be the blank identifier",
+		},
+		{
 			name: "duplicate field name",
 			yaml: `
 struct_literal: net/http.Transport
