@@ -5,8 +5,8 @@
 
 build: ## Build gRPC server and client
 	@rm -f server/otelc.runtime.go client/otelc.runtime.go
-	(cd server && go build -a -o server .)
-	(cd client && go build -a -o client .)
+	(cd server && go build -o server .)
+	(cd client && go build -o client .)
 
 generate: ## Generate protobuf code
 	(cd server && go generate ./...)

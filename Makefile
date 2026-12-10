@@ -102,7 +102,7 @@ COMMIT_HASH := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_TIME := $(shell date -u '+%Y-%m-%d')
 MODULE_PATH = go.opentelemetry.io/otelc
 LDFLAGS := -X $(MODULE_PATH)/tool/util.Version=$(VERSION) -X $(MODULE_PATH)/tool/util.CommitHash=$(COMMIT_HASH) -X $(MODULE_PATH)/tool/util.BuildTime=$(BUILD_TIME)
-GO_BUILD_CMD := go build -trimpath -a -ldflags "$(LDFLAGS)"
+GO_BUILD_CMD := go build -trimpath -ldflags "$(LDFLAGS)"
 ALL_GO_MOD_DIRS := $(shell find . -type f -name 'go.mod' -exec dirname {} \; | sort)
 EXT :=
 ifeq ($(GOOS),windows)
@@ -440,9 +440,10 @@ test-unit/update-golden:
 #   outputs build errors (JSON lines with ImportPath but no Package field).
 
 .ONESHELL:
-test-unit/tool: build $(GOTESTFMT) ## Run unit tests for tool modules only
+test-unit/tool: ## Run unit tests for tool modules only
 	@echo "Running tool unit tests..."
 	set -euo pipefail
+	cp $(API_SYNC_SOURCE) $(API_SYNC_TARGET)
 	go test $(RACE_FLAG) -json -v -shuffle=on -timeout=5m -count=1 ./tool/... 2>&1 | tee ./gotest-unit-tool.log
 
 .ONESHELL:
@@ -540,8 +541,8 @@ check-coverage: test-unit/tool/coverage test-unit/pkg/coverage ## Verify the uni
 	done
 
 .ONESHELL:
-test-integration: go-protobuf-plugins ## Run integration tests
-test-integration: build build-demo
+test-integration: ## Run integration tests
+test-integration: build
 	@echo "Running integration tests..."
 	set -euo pipefail
 	# 40m: linodego public-method instrumentation rewrites ~450 *Client methods per
@@ -550,7 +551,7 @@ test-integration: build build-demo
 
 .ONESHELL:
 test-integration/coverage: ## Run integration tests with coverage report
-test-integration/coverage: build build-demo
+test-integration/coverage: build
 	@echo "Running integration tests with coverage report..."
 	set -euo pipefail
 	# See test-integration: linodego builds need >20m when the suite is unsharded,
