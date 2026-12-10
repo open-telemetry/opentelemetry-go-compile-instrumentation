@@ -23,6 +23,7 @@ import (
 	"golang.org/x/mod/modfile"
 	"gotest.tools/v3/golden"
 
+	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/manifest"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -1663,6 +1664,33 @@ func TestPinBackupRestore(t *testing.T) {
 	restored, err = missing.restore()
 	require.ErrorContains(t, err, "restoring the files otelc pin changed")
 	assert.Empty(t, restored)
+}
+
+func TestPinLocked_StandaloneNoModule(t *testing.T) {
+	root := newPinRoot(t, map[string]string{
+		"main.go": "package main\n\nfunc main() {}\n",
+	})
+
+	_, err := pinLocked(t.Context(), PinOptions{Args: []string{"."}})
+	require.Error(t, err)
+	assert.NoFileExists(t, filepath.Join(root, toolFileCanonical))
+	assert.NoFileExists(t, filepath.Join(root, "go.mod"))
+}
+
+func TestPinBackupRestoreAfter(t *testing.T) {
+	dir := t.TempDir()
+	pinErr := ex.New("go mod tidy failed")
+
+	created := filepath.Join(dir, toolFileCanonical)
+	require.NoError(t, os.WriteFile(created, []byte("package tools\n"), 0o644))
+	err := pinBackup{{path: created}}.restoreAfter(pinErr)
+	require.ErrorIs(t, err, pinErr)
+	assert.NoFileExists(t, created)
+
+	missing := pinBackup{{path: filepath.Join(dir, "missing", "go.mod"), existed: true, data: []byte("module a\n")}}
+	err = missing.restoreAfter(pinErr)
+	require.ErrorIs(t, err, pinErr)
+	require.ErrorContains(t, err, "restoring the files otelc pin changed")
 }
 
 func TestBackupPinFiles(t *testing.T) {

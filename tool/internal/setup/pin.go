@@ -651,48 +651,47 @@ func Pin(ctx context.Context, opts PinOptions) (*PinResult, error) {
 
 func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
 	moduleDirs := normalizeModuleDirs(opts.ModuleDirs)
-	// moduleDirs being empty means Pin was invoked as a standalone command
-	// (not as part of a setup run), so use opts.Args to find module directories.
-	if len(moduleDirs) == 0 {
-		subcommand := opts.Subcommand
-		if subcommand == "" {
-			subcommand = subcmdBuild
-		}
-		// For same reason as Setup, we have to check vendoring state before
-		// forcing module mode and rewriting vendor/ paths to module mode.
-		args, err := prepareVendoredBuild(ctx, util.LoggerFromContext(ctx), subcommand, opts.Args)
-		if err != nil {
-			return nil, err
-		}
-		opts.Args = args
-
-		// Use opts.Args to find module directories
-		moduleDirs, err = findBuildModuleDirs(ctx, subcommand, opts.Args)
-		if err != nil {
-			return nil, err
-		}
-
-		// A standalone pin keeps its edits. When it fails partway, put the
-		// files back: a tool file whose modules are not in go.sum makes
-		// every later build fail.
-		backup, err := backupPinFiles(ctx, buildDir(subcommand, opts.Args), moduleDirs)
-		if err != nil {
-			return nil, err
-		}
-		result, err := pinModules(ctx, moduleDirs, opts)
-		if err != nil {
-			restored, restoreErr := backup.restore()
-			if len(restored) > 0 {
-				_, _ = fmt.Fprintf(os.Stderr, "otelc pin failed; restored %s\n", strings.Join(restored, ", "))
-			}
-			if restoreErr != nil {
-				return nil, ex.Join(err, restoreErr)
-			}
-			return nil, err
-		}
-		return result, nil
+	if len(moduleDirs) > 0 {
+		return pinModules(ctx, moduleDirs, opts)
 	}
-	return pinModules(ctx, moduleDirs, opts)
+	// moduleDirs being empty means Pin was invoked as a standalone command
+	// (not as part of a setup run).
+	return pinStandalone(ctx, opts)
+}
+
+// pinStandalone pins the modules that opts.Args builds and restores the
+// files it changed when it fails.
+func pinStandalone(ctx context.Context, opts PinOptions) (*PinResult, error) {
+	subcommand := opts.Subcommand
+	if subcommand == "" {
+		subcommand = subcmdBuild
+	}
+	// For same reason as Setup, we have to check vendoring state before
+	// forcing module mode and rewriting vendor/ paths to module mode.
+	args, err := prepareVendoredBuild(ctx, util.LoggerFromContext(ctx), subcommand, opts.Args)
+	if err != nil {
+		return nil, err
+	}
+	opts.Args = args
+
+	// Use opts.Args to find module directories
+	moduleDirs, err := findBuildModuleDirs(ctx, subcommand, opts.Args)
+	if err != nil {
+		return nil, err
+	}
+
+	// A standalone pin keeps its edits. When it fails partway, put the files
+	// back: a tool file whose modules are not in go.sum makes every later
+	// build fail.
+	backup, err := backupPinFiles(ctx, buildDir(subcommand, opts.Args), moduleDirs)
+	if err != nil {
+		return nil, err
+	}
+	result, err := pinModules(ctx, moduleDirs, opts)
+	if err != nil {
+		return nil, backup.restoreAfter(err)
+	}
+	return result, nil
 }
 
 // pinModules updates the tool files of moduleDirs, or generates them when
@@ -775,6 +774,20 @@ func backupPinFiles(ctx context.Context, dir string, moduleDirs []string) (pinBa
 		backup = append(backup, pinFile{path: path, existed: true, data: data, mode: info.Mode().Perm()})
 	}
 	return backup, nil
+}
+
+// restoreAfter restores the files after the pin failed with pinErr, reports
+// the restored files on stderr and returns pinErr joined with any restore
+// error.
+func (b pinBackup) restoreAfter(pinErr error) error {
+	restored, err := b.restore()
+	if len(restored) > 0 {
+		_, _ = fmt.Fprintf(os.Stderr, "otelc pin failed; restored %s\n", strings.Join(restored, ", "))
+	}
+	if err != nil {
+		return ex.Join(pinErr, err)
+	}
+	return pinErr
 }
 
 // restore puts back each file that changed: it removes a file that did not
