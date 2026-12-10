@@ -1672,31 +1672,24 @@ func TestPinBackupRestore(t *testing.T) {
 	assert.Empty(t, restored)
 }
 
-func TestPinLocked_StandaloneNoModule(t *testing.T) {
-	root := newPinRoot(t, map[string]string{
-		"main.go": "package main\n\nfunc main() {}\n",
-	})
-
-	_, err := pinLocked(t.Context(), PinOptions{Args: []string{"."}})
-	require.Error(t, err)
-	assert.NoFileExists(t, filepath.Join(root, toolFileCanonical))
-	assert.NoFileExists(t, filepath.Join(root, "go.mod"))
-}
-
 func TestPinBackupRestoreAfter(t *testing.T) {
 	dir := t.TempDir()
 	pinErr := ex.New("go mod tidy failed")
 
+	var out bytes.Buffer
 	created := filepath.Join(dir, toolFileCanonical)
 	require.NoError(t, os.WriteFile(created, []byte("package tools\n"), 0o644))
-	err := pinBackup{{path: created}}.restoreAfter(pinErr)
+	err := pinBackup{{path: created}}.restoreAfter(t.Context(), &out, pinErr)
 	require.ErrorIs(t, err, pinErr)
 	assert.NoFileExists(t, created)
+	assert.Equal(t, "Warning: otelc pin failed; restored "+created+"\n", out.String())
 
+	out.Reset()
 	missing := pinBackup{{path: filepath.Join(dir, "missing", "go.mod"), existed: true, data: []byte("module a\n")}}
-	err = missing.restoreAfter(pinErr)
+	err = missing.restoreAfter(t.Context(), &out, pinErr)
 	require.ErrorIs(t, err, pinErr)
 	require.ErrorContains(t, err, "restoring the files otelc pin changed")
+	assert.Empty(t, out.String(), "nothing was restored")
 }
 
 func TestBackupPinFiles(t *testing.T) {

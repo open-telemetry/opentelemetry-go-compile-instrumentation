@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -686,26 +687,28 @@ func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
 // pinStandalone pins the modules that opts.Args builds and restores the
 // files it changed when it fails.
 func pinStandalone(ctx context.Context, opts PinOptions) (*PinResult, error) {
+	if opts.Subcommand == "" {
+		opts.Subcommand = subcmdBuild
+	}
 	// Use opts.Args to find module directories.
 	ctx, moduleDirs, err := resolvePinModuleDirs(ctx, &opts)
 	if err != nil {
 		return nil, err
 	}
 
-	subcommand := opts.Subcommand
-	if subcommand == "" {
-		subcommand = subcmdBuild
-	}
 	// A standalone pin keeps its edits. When it fails partway, put the files
 	// back: a tool file whose modules are not in go.sum makes every later
-	// build fail.
-	backup, err := backupPinFiles(ctx, buildDir(subcommand, opts.Args), moduleDirs)
+	// build fail. The backup stays in memory: setup's stateManager persists
+	// its manifest in the work directory, and tracking files there would
+	// replace the manifest an interrupted otelc go build left for otelc
+	// cleanup.
+	backup, err := backupPinFiles(ctx, buildDir(opts.Subcommand, opts.Args), moduleDirs)
 	if err != nil {
 		return nil, err
 	}
 	result, err := pinModules(ctx, moduleDirs, opts)
 	if err != nil {
-		return nil, backup.restoreAfter(err)
+		return nil, backup.restoreAfter(ctx, os.Stderr, err)
 	}
 	return result, nil
 }
@@ -793,12 +796,13 @@ func backupPinFiles(ctx context.Context, dir string, moduleDirs []string) (pinBa
 }
 
 // restoreAfter restores the files after the pin failed with pinErr, reports
-// the restored files on stderr and returns pinErr joined with any restore
-// error.
-func (b pinBackup) restoreAfter(pinErr error) error {
+// the restored files on w and in the log, and returns pinErr joined with any
+// restore error.
+func (b pinBackup) restoreAfter(ctx context.Context, w io.Writer, pinErr error) error {
 	restored, err := b.restore()
 	if len(restored) > 0 {
-		_, _ = fmt.Fprintf(os.Stderr, "otelc pin failed; restored %s\n", strings.Join(restored, ", "))
+		_, _ = fmt.Fprintf(w, "Warning: otelc pin failed; restored %s\n", strings.Join(restored, ", "))
+		util.LoggerFromContext(ctx).WarnContext(ctx, "restored the files a failed pin changed", "files", restored)
 	}
 	if err != nil {
 		return ex.Join(pinErr, err)
