@@ -18,6 +18,8 @@ import (
 )
 
 func TestLocalHookPackageImportingSiblingDoesNotCycle(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)
@@ -100,6 +102,8 @@ func Before(ctx hook.HookContext) {
 }
 
 func TestLocalHookPackageImportingSelectedDependencyKeepsHookLinked(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

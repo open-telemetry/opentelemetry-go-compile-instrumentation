@@ -23,6 +23,8 @@ import (
 // (such as 'any' or generic calls) compile even when the target declares an older
 // Go version in its go.mod.
 func TestInjectCodeRaisesLanguageVersion(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

@@ -21,6 +21,8 @@ import (
 )
 
 func TestGOFLAGSPreparedBuild(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	absoluteOtelcPath, err := filepath.Abs(otelcPath)

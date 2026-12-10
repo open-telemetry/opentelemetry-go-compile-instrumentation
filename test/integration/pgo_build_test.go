@@ -22,6 +22,8 @@ import (
 // automatically and passes -pgo=<path> to the compiler; otelc must preserve
 // that flag when invoking the compiler for instrumented packages.
 func TestPGOBuildIsInstrumented(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

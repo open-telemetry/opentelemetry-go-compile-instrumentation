@@ -154,6 +154,8 @@ type stackLine struct {
 // and checks the file and the line that runtime.Caller reports for injected
 // code, and for original code.
 func TestLineDirectivesStackFrames(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

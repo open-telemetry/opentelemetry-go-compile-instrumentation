@@ -25,6 +25,8 @@ import (
 // debugger's all=-N -l, and must not apply an unpatterned value, from the
 // command line or from GOFLAGS: that one is meant for the build's own targets.
 func TestGcflagsBuildLinks(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)
@@ -45,13 +47,13 @@ func TestGcflagsBuildLinks(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("GOFLAGS", tt.goflags)
+			env := append(os.Environ(), "GOFLAGS="+tt.goflags)
 			binary := filepath.Join(moduleDir, tt.name)
 			if util.IsWindows() {
 				binary += ".exe"
 			}
 			args := append([]string{"go", "build", "-o", binary}, tt.args...)
-			runOtelcCommand(t, moduleDir, os.Environ(), otelcPath, append(args, ".")...)
+			runOtelcCommand(t, moduleDir, env, otelcPath, append(args, ".")...)
 
 			symbols := goOutput(t, moduleDir, "tool", "nm", binary)
 			require.Contains(t, symbols, "go.opentelemetry.io/otelc/test/apps/gcflags/hooks.Before", "hook was not linked")

@@ -19,6 +19,8 @@ import (
 // TestFileRuleRespectsBuildTags checks that an add_file rule whose file is
 // guarded by a custom build tag is applied only when the build passes that tag.
 func TestFileRuleRespectsBuildTags(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)

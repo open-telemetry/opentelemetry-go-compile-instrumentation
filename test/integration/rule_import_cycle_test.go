@@ -51,6 +51,8 @@ const wrapDoRule = `wrap_do:
 // imports, so without a check in setup the link failed with "inittask ... is
 // not schedulable", which names neither the rule nor the cycle.
 func TestRuleImportCycle(t *testing.T) {
+	t.Parallel()
+
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
 	otelcPath, err = filepath.Abs(otelcPath)
@@ -151,7 +153,7 @@ func main() { println(a.X, helper.Wrap(1)) }
 			}
 			cmd := exec.CommandContext(t.Context(), otelcPath, "go", "build", "-o", bin, ".")
 			cmd.Dir = appDir
-			cmd.Env = append(os.Environ(), "OTELC_RULES=rules.yml", "GOCACHE="+t.TempDir())
+			cmd.Env = append(os.Environ(), "OTELC_RULES=rules.yml")
 			out, err := cmd.CombinedOutput()
 
 			if tt.wantErr != "" {

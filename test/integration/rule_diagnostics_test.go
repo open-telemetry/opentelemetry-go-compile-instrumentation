@@ -17,6 +17,8 @@ import (
 )
 
 func TestRuleSignatureDiagnostics(t *testing.T) {
+	t.Parallel()
+
 	name := "otelc"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
