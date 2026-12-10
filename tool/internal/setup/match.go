@@ -490,6 +490,9 @@ func rulesFromDir(path string, skipSubmodules bool) ([]string, error) {
 // customRuleFiles returns the rule files at path. path is a rule file or a
 // directory that contains rule files.
 func customRuleFiles(path string) ([]string, error) {
+	if path == "" {
+		return nil, nil
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, ex.Wrapf(err, "failed to stat %s", path)
@@ -509,7 +512,7 @@ func loadCustomRuleFile(
 ) (map[string][]rule.InstRule, error) {
 	content, err := os.ReadFile(file)
 	if err != nil {
-		return nil, ex.Wrapf(err, "failed to read %s from -rules flag", file)
+		return nil, ex.Wrapf(err, "failed to read rule file %s", file)
 	}
 	rules, err := parseRuleFile(ctx, file, content, otelcVersion)
 	if err != nil {

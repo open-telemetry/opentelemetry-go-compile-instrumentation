@@ -425,9 +425,10 @@ func updateToolFile(ctx context.Context, toolFile string, prunedImports map[stri
 	goSumPath := filepath.Join(moduleDir, "go.sum")
 	if !toolFileChanged && !goModChanged && util.PathExists(goSumPath) {
 		util.LoggerFromContext(ctx).DebugContext(ctx, skipTidyMessage, "toolFile", toolFile)
-		// if "otelc pin" sees that the vendor/modules.txt is not in sync with the tool file
-		// run go mod vendor
-		if opts.Vendor && getVendorState(ctx, moduleDir).needsModMod() {
+		// Unlike go mod tidy above, standalone `otelc pin` refreshes a stale
+		// vendor/ even when only go.mod changed (e.g. a bumped require version):
+		// needsModMod() only checks package names, so check full manifest sync.
+		if opts.Vendor && vendorSyncNeeded(ctx, moduleDir) {
 			return syncVendor(ctx, moduleDir)
 		}
 		return nil

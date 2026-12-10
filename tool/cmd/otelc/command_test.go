@@ -37,6 +37,19 @@ func TestCommandVersion(t *testing.T) {
 	assert.Contains(t, out, "go1.")
 }
 
+func TestCommandsRejectArguments(t *testing.T) {
+	for _, c := range []*cli.Command{&commandCleanup, &commandVersion} {
+		t.Run(c.Name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			cmd := *c
+			cmd.Before = nil
+			app := &cli.Command{Name: "otelc", Writer: &bytes.Buffer{}, Commands: []*cli.Command{&cmd}}
+			err := app.Run(context.Background(), []string{"otelc", cmd.Name, "./other"})
+			require.ErrorContains(t, err, "otelc "+cmd.Name+" takes no arguments")
+		})
+	}
+}
+
 // TestCommandToolexecNestedKeepsToolexec: a nested toolexec puts otelc back in
 // GOFLAGS, which startup stripped. A compile it instruments can resolve an
 // added import with a nested build of its own, and that build must run through
@@ -155,4 +168,20 @@ replace (
 	after, err := os.ReadFile(modulesTxt)
 	require.NoError(t, err)
 	assert.Contains(t, string(after), "example.com/dep")
+}
+
+func TestCommandsSkippingFlagParsingShowHelp(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, command := range []cli.Command{commandSetup, commandGo} {
+		for _, arg := range []string{"-h", "-help", "--help"} {
+			t.Run(command.Name+" "+arg, func(t *testing.T) {
+				var buf bytes.Buffer
+				sub := command
+				sub.Before = nil
+				app := &cli.Command{Name: "otelc", Writer: &buf, Commands: []*cli.Command{&sub}}
+				require.NoError(t, app.Run(t.Context(), []string{"otelc", sub.Name, arg}))
+				assert.Contains(t, buf.String(), "otelc "+sub.Name+" "+sub.ArgsUsage)
+			})
+		}
+	}
 }

@@ -2210,6 +2210,10 @@ func TestPin_RefreshesStaleVendorAfterGoModBump(t *testing.T) {
 	writeGoMod("v1.0.0", "../dep-v1")
 	require.NoError(
 		t,
+		os.WriteFile(filepath.Join(appDir, "go.sum"), []byte(""), 0o644),
+	)
+	require.NoError(
+		t,
 		os.WriteFile(filepath.Join(appDir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644),
 	)
 	require.NoError(
@@ -2226,11 +2230,18 @@ func TestPin_RefreshesStaleVendorAfterGoModBump(t *testing.T) {
 	out, err := vendorCmd.CombinedOutput()
 	require.NoError(t, err, string(out))
 
+	t.Setenv(util.EnvOtelcWorkDir, appDir)
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+	// Steady-state with go.sum and matching vendor/modules.txt skips syncVendor.
+	readStderr := captureStderr(t)
+	_, err = Pin(t.Context(), PinOptions{Args: []string{"-C", appDir, "."}, Vendor: true})
+	require.NoError(t, err)
+	assert.NotContains(t, readStderr(), "manual edits in vendor/ will be overwritten")
+
 	// Bump require version in go.mod without re-vendoring (vendor/modules.txt is now stale).
 	writeGoMod("v1.1.0", "../dep-v2")
 
-	t.Setenv(util.EnvOtelcWorkDir, appDir)
-	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
 	_, err = Pin(t.Context(), PinOptions{Args: []string{"-C", appDir, "."}, Vendor: true})
 	require.NoError(t, err)
 

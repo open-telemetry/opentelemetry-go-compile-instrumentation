@@ -141,6 +141,7 @@ This repository contains the core compile-time instrumentation engine (`otelc`) 
 First-party library instrumentation packages (such as `net/http`, `gRPC`, `database/sql`, and various web frameworks), semantic convention telemetry schemas, and third-party compatibility test suites are maintained in [`open-telemetry/opentelemetry-go-compile-contrib`](https://github.com/open-telemetry/opentelemetry-go-compile-contrib).
 
 If you want to:
+
 - Add an instrumentation hook for a new library or framework
 - Update an existing library instrumentation or add telemetry attributes
 - Fix a compatibility issue with an external library version

@@ -192,7 +192,10 @@ replaces those below it; there is no merging.
 
 Cases to be aware of:
 
-- **Module-root tool files and `metadata.yaml`:** `go mod vendor` only copies non-Go files (`otel.instrumentation.go`, `metadata.yaml`, `*.otelc.yml`) from directories of imported packages. If an instrumentation module places `otel.instrumentation.go` or `metadata.yaml` at its module root `mod/` while applications only import a subpackage `mod/pkg`, `go mod vendor` drops the parent directory's files. Keep one module per imported instrumentation package, or ensure the package directory itself is imported.
+- **Files outside imported package directories:** `go mod vendor` only copies package files (`otel.instrumentation.go`, `metadata.yaml`, `*.otelc.yml`) from directories of **imported packages** — it neither copies parent module-root files nor unimported subdirectories. Regular module builds walk subdirectories of the module cache and find them, whereas vendored builds drop them:
+  - Placing `otel.instrumentation.go` or `metadata.yaml` at module root `mod/` while applications import `mod/pkg` drops `mod/` files in `vendor/`.
+  - Placing `*.otelc.yml` or `metadata.yaml` in an unimported subdirectory `mod/sub/` while applications import `mod/` drops `mod/sub/` in `vendor/`.
+- **Recommended vendor-safe layout:** Keep `go.mod`, `*.otelc.yml`, `metadata.yaml`, and `otel.instrumentation.go` in the **same imported package directory** (one module per instrumentation package), or blank-import any rule-bearing subpackage from a normal `.go` file. When an instrumentation depends on rules from another instrumentation module, include both `otel.instrumentation.go` (`//go:build tools`) and a regular `stub.go` blank-importing that dependency so `go mod tidy` and `go mod vendor` include it in `go.mod` and `vendor/`.
 - **`add_file` sources (`//go:build ignore`):** `go mod vendor` skips files tagged `//go:build ignore` unless matched by `//go:embed`. See [File Addition Rule](rules.md#6-file-addition-rule).
 - **Go workspaces (`go.work`):** Workspace vendoring (`go work vendor`) is not yet supported.
 

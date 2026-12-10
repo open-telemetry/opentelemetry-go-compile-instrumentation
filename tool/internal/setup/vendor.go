@@ -8,6 +8,7 @@ import (
 	"context"
 	"go/parser"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -406,4 +407,19 @@ func rewriteModVendor(subcommand string, args []string) []string {
 		}
 	}
 	return out
+}
+
+// vendorSyncNeeded reports whether vendoring is active in moduleDir and
+// vendor/modules.txt is out of sync with the tool file or go.mod.
+func vendorSyncNeeded(ctx context.Context, moduleDir string) bool {
+	vs := getVendorState(ctx, moduleDir)
+	if !vs.active() {
+		return false
+	}
+	if vs.needsModMod() {
+		return true
+	}
+	cmd := exec.CommandContext(ctx, "go", "list", "-mod=vendor", "-m")
+	cmd.Dir = moduleDir
+	return cmd.Run() != nil
 }

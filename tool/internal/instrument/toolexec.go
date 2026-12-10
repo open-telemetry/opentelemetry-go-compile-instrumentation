@@ -103,6 +103,9 @@ type instrumentPhase struct {
 	// rules (one file implementing dozens of before/after pairs), so caching
 	// by file avoids re-parsing it once per rule.
 	parsedHookFiles map[string]*dst.File
+	// hookPkgTypes caches resolved go/types packages for hook packages that
+	// use embedded interfaces in hook parameters, keyed by rule path.
+	hookPkgTypes map[string]*hookPackageTypeInfo
 	// buildUsesIgnoreDirective is true when some package in this build has a
 	// //otelc:ignore comment above a call, found during setup.
 	buildUsesIgnoreDirective bool
@@ -1343,9 +1346,9 @@ func cgoVetSourcePath(path string) string {
 // The rules hash is included so editing the config invalidates cached
 // artifacts too. For devel toolchains, Go uses only the content ID in the
 // trailing `buildID=...` field, so append the marker to that field's value.
-func toolVersionLine(line, rulesHash string) string {
+func toolVersionLine(line, rulesHash, identity string) string {
 	hasBuildID := strings.Contains(line, " buildID=")
-	marker := "otelc@" + util.Version
+	marker := "otelc@" + identity
 	if rulesHash != "" {
 		if hasBuildID {
 			marker += "+" + rulesHash
@@ -1359,13 +1362,14 @@ func toolVersionLine(line, rulesHash string) string {
 	return line + " " + marker
 }
 
-func rulesDigest(content []byte, tags []string, glsSource, injectedHash []byte) string {
+func rulesDigest(content []byte, tags []string, cgoEnabled bool, glsSource, injectedHash []byte) string {
 	content = WithoutWorkDirPaths(content)
 	// Build tags decide which add_file rule files apply, so a tagged build
 	// must not reuse artifacts compiled without those tags.
 	if len(tags) > 0 {
 		content = append(content, "\ntags="+strings.Join(tags, ",")...)
 	}
+	content = append(content, "\ncgo="+strconv.FormatBool(cgoEnabled)...)
 	// Internal file rules (runtime_gls.go) leave ResolvedPath empty so
 	// matched.json stays work-dir independent; include the embedded GLS source
 	// hash so edits to it still invalidate the build cache.
@@ -1386,14 +1390,13 @@ func rulesDigest(content []byte, tags []string, glsSource, injectedHash []byte) 
 // markedToolVersion turns a tool's raw `-V=full` output into the line otelc
 // reports in its place: the version with an otelc marker, plus the current
 // matched-rules hash when one exists.
-func markedToolVersion(rawOutput string) string {
-	return toolVersionLine(strings.TrimSpace(rawOutput), RulesDigest())
+func markedToolVersion(rawOutput, identity string) string {
+	return toolVersionLine(strings.TrimSpace(rawOutput), RulesDigest(), identity)
 }
 
 // RulesDigest returns a short hash of the matched rules setup stored plus the
-// active build tags and the hash of the packages rules inject, or "" when no
-// matched rules exist. It feeds the tool ID
-// otelc reports and the export memo's resolution scope.
+// active build tags, cgo setting and injected packages, or "" when no matched
+// rules exist. It feeds the tool ID and the export memo's resolution scope.
 func RulesDigest() string {
 	content, err := os.ReadFile(util.GetMatchedRuleFile())
 	if err != nil {
@@ -1403,7 +1406,9 @@ func RulesDigest() string {
 	if inj, injErr := os.ReadFile(util.GetInjectedHashFile()); injErr == nil {
 		injected = inj
 	}
-	return rulesDigest(content, util.ActiveBuildTags(), toolruntime.RuntimeGLSSource, injected)
+	return rulesDigest(
+		content, util.ActiveBuildTags(), build.Default.CgoEnabled, toolruntime.RuntimeGLSSource, injected,
+	)
 }
 
 // WithoutWorkDirPaths gives invocation-owned files stable names in cache
@@ -1430,8 +1435,12 @@ func interceptToolVersion(ctx context.Context, args []string) error {
 		return ex.Wrapf(err, "running %v", args)
 	}
 
+	identity, err := OtelcIdentity(executablePath)
+	if err != nil {
+		return err
+	}
 	// The line goes to stdout: it is the answer go itself is waiting for.
-	_, err = os.Stdout.WriteString(markedToolVersion(string(out)) + "\n")
+	_, err = os.Stdout.WriteString(markedToolVersion(string(out), identity) + "\n")
 	if err != nil {
 		return ex.Wrapf(err, "writing tool version")
 	}

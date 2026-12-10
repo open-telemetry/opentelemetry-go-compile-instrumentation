@@ -1460,7 +1460,7 @@ func TestBuildEllipsisIIFE_Structure(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "int", retType.Elt.(*dst.Ident).Name)
 
-	// Body: return append(v, 42)
+	// Body: return append(append([]int{}, v...), 42)
 	require.Len(t, funcLit.Body.List, 1)
 	retStmt, ok := funcLit.Body.List[0].(*dst.ReturnStmt)
 	require.True(t, ok)
@@ -1468,7 +1468,19 @@ func TestBuildEllipsisIIFE_Structure(t *testing.T) {
 	appendCall, ok := retStmt.Results[0].(*dst.CallExpr)
 	require.True(t, ok)
 	assert.Equal(t, "append", appendCall.Fun.(*dst.Ident).Name)
-	assert.Len(t, appendCall.Args, 2)
+	require.Len(t, appendCall.Args, 2)
+
+	copyCall, ok := appendCall.Args[0].(*dst.CallExpr)
+	require.True(t, ok)
+	assert.Equal(t, "append", copyCall.Fun.(*dst.Ident).Name)
+	assert.True(t, copyCall.Ellipsis)
+	require.Len(t, copyCall.Args, 2)
+	compLit, ok := copyCall.Args[0].(*dst.CompositeLit)
+	require.True(t, ok)
+	compType, ok := compLit.Type.(*dst.ArrayType)
+	require.True(t, ok)
+	assert.Equal(t, "int", compType.Elt.(*dst.Ident).Name)
+	assert.Equal(t, "v", copyCall.Args[1].(*dst.Ident).Name)
 }
 
 func TestMatchesCallRule_ImportAliasFromGopkgIn(t *testing.T) {
@@ -3471,4 +3483,76 @@ func main() {
 	// Both original calls are instrumented once; the input is evaluated once.
 	// The arguments of a deferred call are evaluated before the body continues.
 	assert.Equal(t, "[input trace trace body]\n", strings.ReplaceAll(string(output), "\r\n", "\n"))
+}
+
+func TestApplyCallRule_AppendArgsSpreadDoesNotMutateSpareCapacity(t *testing.T) {
+	root := parseFile(t, `package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	opts := make([]any, 1, 4)
+	opts[0] = "a"
+	spare := opts[:cap(opts)]
+
+	got := fmt.Sprint(opts...)
+	fmt.Printf("got=%q spare=%v\n", got, spare)
+
+	_ = append(opts, "b")
+	fmt.Printf("after_append=%v\n", opts[:2])
+
+	shared := make([]any, 1, 4)
+	shared[0] = "x"
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			_ = fmt.Sprint(shared...)
+		})
+	}
+	wg.Wait()
+	fmt.Printf("shared_spare=%v\n", shared[:cap(shared)])
+}
+`)
+	r := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "append_spread"},
+		FunctionCall: "fmt.Sprint",
+		ImportPath:   "fmt",
+		FuncName:     "Sprint",
+		AppendArgs:   []string{`"traced"`},
+		VariadicType: "any",
+	}
+
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+	require.NoError(t, err)
+	require.True(t, modified)
+
+	path := filepath.Join(t.TempDir(), "main.go")
+	require.NoError(t, os.WriteFile(path, []byte(renderFile(t, root)), 0o600))
+	cmd := exec.CommandContext(t.Context(), "go", "run", "-race", path)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	want := "got=\"atraced\" spare=[a <nil> <nil> <nil>]\nafter_append=[a b]\nshared_spare=[x <nil> <nil> <nil>]\n"
+	assert.Equal(t, want, strings.ReplaceAll(string(output), "\r\n", "\n"))
+}
+
+func TestApplyIgnoredCallSites_UnresolvableImportIsReported(t *testing.T) {
+	const missing = "go.opentelemetry.io/otelc/tool/internal/instrument/doesnotexist"
+	root := parseFile(t, `package main
+
+import "`+missing+`"
+
+func Run() {
+	//otelc:ignore
+	println("ignored")
+}
+`)
+
+	changed, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+
+	require.Error(t, err)
+	assert.False(t, changed)
+	assert.Contains(t, err.Error(), missing)
 }

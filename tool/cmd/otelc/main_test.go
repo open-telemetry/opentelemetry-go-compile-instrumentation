@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -233,14 +234,35 @@ func TestInitGoflags(t *testing.T) {
 	tests := []struct {
 		name       string
 		goflags    string
+		goenvFile  string
 		expected   string
 		jsonOutput bool
 	}{
 		{name: "unset", goflags: "", expected: ""},
+		{name: "set with go env -w", goenvFile: "GOFLAGS=-tags=foo\n", expected: "-tags=foo"},
+		{
+			name:       "set with go env -w and stripped",
+			goenvFile:  "GOFLAGS=-tags=foo -json '-toolexec=otelc toolexec'\n",
+			expected:   "-tags=foo",
+			jsonOutput: true,
+		},
+		{
+			name:      "environment wins over go env -w",
+			goflags:   "-race",
+			goenvFile: "GOFLAGS=-tags=foo\n",
+			expected:  "-race",
+		},
 		{name: "nothing to strip", goflags: "-mod=mod", expected: "-mod=mod"},
 		{name: "toolexec", goflags: "-mod=mod '-toolexec=otelc toolexec'", expected: "-mod=mod"},
 		{name: "json", goflags: "-json -mod=mod", expected: "-mod=mod", jsonOutput: true},
-		{name: "json turned off", goflags: "-json=false", expected: ""},
+		{name: "json turned off", goflags: "-json=false", expected: " "},
+		{
+			name:       "only toolexec and json set with go env -w",
+			goenvFile:  "GOFLAGS=-json '-toolexec=otelc toolexec'\n",
+			expected:   " ",
+			jsonOutput: true,
+		},
+		{name: "only toolexec set with go env -w", goenvFile: "GOFLAGS=-toolexec=otelc\n", expected: " "},
 		{
 			name:       "toolexec and json",
 			goflags:    "-toolexec=otelc -json -race",
@@ -251,6 +273,9 @@ func TestInitGoflags(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			goenv := filepath.Join(t.TempDir(), "env")
+			require.NoError(t, os.WriteFile(goenv, []byte(tt.goenvFile), 0o600))
+			t.Setenv("GOENV", goenv)
 			t.Setenv("GOFLAGS", tt.goflags)
 
 			ctx, err := initGoflags(t.Context(), nil)
@@ -263,6 +288,11 @@ func TestInitGoflags(t *testing.T) {
 			if got := setup.JSONOutputFromContext(ctx); got != tt.jsonOutput {
 				t.Errorf("JSONOutputFromContext = %v, want %v", got, tt.jsonOutput)
 			}
+			// A child go command must see the stripped flags, not fall back
+			// to the go env file.
+			out, err := exec.CommandContext(t.Context(), "go", "env", "GOFLAGS").Output()
+			require.NoError(t, err)
+			assert.Equal(t, strings.TrimSpace(tt.expected), strings.TrimSpace(string(out)))
 		})
 	}
 }
@@ -665,6 +695,13 @@ func TestRootCommandFlagNamesUnique(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRootHelpTimeoutPlaceholder(t *testing.T) {
+	var buf bytes.Buffer
+	app := &cli.Command{Name: "otelc", Writer: &buf, Flags: rootFlags()}
+	require.NoError(t, app.Run(context.Background(), []string{"otelc", "--help"}))
+	assert.Contains(t, buf.String(), "--timeout duration")
 }
 
 // TestExit runs exit in a child process of the test binary, because exit ends

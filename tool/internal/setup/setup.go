@@ -5,6 +5,7 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	gobuild "go/build"
 	"log/slog"
@@ -721,26 +722,6 @@ func (sp *setupPhase) warnIfNoInstrumentationMatched(matched []*rule.InstRuleSet
 	}
 }
 
-// setupGoCache creates a persistent GOCACHE in .otelc-build/gocache if one isn't already set.
-// This prevents cache pollution when modifying core packages via //go:linkname while
-// allowing incremental builds to work properly.
-func setupGoCache(ctx context.Context, env []string) ([]string, error) {
-	if os.Getenv("GOCACHE") != "" {
-		// User has explicitly set GOCACHE, respect it
-		return env, nil
-	}
-
-	logger := util.LoggerFromContext(ctx)
-	cacheDir := util.GetInvocationTemp("gocache")
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		return nil, ex.Wrapf(err, "failed to create persistent GOCACHE")
-	}
-
-	env = append(env, "GOCACHE="+cacheDir)
-	logger.DebugContext(ctx, "using GOCACHE", "path", cacheDir)
-	return env, nil
-}
-
 // extractBuildFlags extracts flags that affect the build context from the arguments.
 // These flags need to be forwarded to `go list` when resolving import archives.
 // Returns a slice of flag arguments preserving their original form.
@@ -1072,16 +1053,13 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 		logger.DebugContext(ctx, "forwarding build flags", "flags", buildFlags)
 	}
 
-	// Use a fresh GOCACHE to prevent cache pollution when modifying core packages
-	env, err = setupGoCache(ctx, env)
-	if err != nil {
-		return ex.Wrapf(err, "configuring go cache")
-	}
-
+	// The build uses the go command's own GOCACHE. The otelc marker in every
+	// tool ID (see instrument.markedToolVersion) keeps instrumented artifacts
+	// apart from plain ones and from other otelc configurations in that cache.
 	if subcommand == subcmdRun {
 		return runProgram(ctx, env, newArgs)
 	}
-	return runBuildCmd(ctx, env, newArgs...)
+	return wrapExitCode(runBuildCmd(ctx, env, newArgs...))
 }
 
 func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
@@ -1127,8 +1105,15 @@ func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 		compile, buildErr = runGoBuild(ctx, cmd, snapshot)
 		return buildErr
 	})
-	if err != nil || compile == nil {
+	if err != nil {
+		if bpErr, ok := errors.AsType[*buildPlanExitError](err); ok {
+			_, _ = os.Stderr.WriteString(bpErr.output)
+			return &ExitCodeError{Code: bpErr.code}
+		}
 		return err
+	}
+	if compile == nil {
+		return nil
 	}
 	return compile(ctx)
 }
@@ -1180,9 +1165,11 @@ func runGoBuildLocked(
 	// vendored instrumentation imports. forceMod is computed here too so
 	// buildWithToolexec rewrites an explicit CLI -mod=vendor only in that mode,
 	// preserving -mod=vendor when all tool-file imports are vendored.
-	vs := getVendorState(ctx, buildDir(cmd.Args().First(), cmd.Args().Tail()))
+	dir := buildDir(cmd.Args().First(), cmd.Args().Tail())
+	vs := getVendorState(ctx, dir)
 	ctx = contextWithVendorState(ctx, vs)
 	forceMod := vs.needsModMod()
+	goVersion := goVersionBeforeSetup(ctx, snapshot, dir)
 
 	setupStart := time.Now()
 	err := Setup(ctx, cmd)
@@ -1206,7 +1193,8 @@ func runGoBuildLocked(
 		return nil
 	}
 
-	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vs.active()) {
+	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vs.active()) ||
+		!keepsGoVersion(ctx, dir, goVersion, selectedGoVersion) {
 		return nil, compile(ctx)
 	}
 	state, _ := stateManagerFromContext(ctx)

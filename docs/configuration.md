@@ -16,14 +16,15 @@ may leave a temporary directory behind.
 
 This is opt-in. Tests, named-file builds, vendored projects, debug builds,
 inherited sessions, user-supplied `-overlay`/`-modfile` flags or non-`readonly`
-`-mod` flags (including quoted tokens in `GOFLAGS`), and builds tracking
-`go.work.sum` retain the lock throughout compilation.
+`-mod` flags (including quoted tokens in `GOFLAGS`), builds tracking
+`go.work.sum`, and builds where setup's `go.mod` edits make the go command
+select a different Go version (for example, setup raises the `go` line above
+the local Go) retain the lock throughout compilation.
 Restoration failure aborts the build before unlocking rather than compiling
 against an unrestored module. Concurrent compilation may not improve wall time
-on CPU-limited machines and uses additional temporary disk space. Set `GOCACHE`
-to a persistent directory outside `.otelc-build` to reuse compiler outputs between
-unlocked builds; otherwise their default caches are invocation-owned too.
-Invocation-specific overlay paths can reduce warm-cache reuse even
+on CPU-limited machines and uses additional temporary disk space. Unlocked
+builds use the same `GOCACHE` as `go build`, so they reuse compiler outputs
+between builds. Invocation-specific overlay paths can reduce warm-cache reuse even
 with a persistent `GOCACHE`. Compare both full rebuilds and incremental builds
 before enabling this in CI; releasing the lock does not guarantee a speedup.
 
@@ -75,6 +76,22 @@ wall time until **both** background commands finish, not just the time to launch
 them. Warm each mode separately, alternate run order, and report full rebuilds
 (`-a`) separately from normal cached builds. Do not compare a cold cache in one
 mode with a warm cache in the other.
+
+### Build lock scope and concurrency evaluation
+
+`otelc` uses advisory file locks to protect state during setup and build execution. Understanding what each lock coordinates helps distinguish expected contention from build failures:
+
+- **Work-directory lock:** `.otelc-build.lock` in the work directory protects the `.otelc-build` directory and generated build artifacts. When the work directory is located at the module root, this and the module lock share the same underlying path.
+- **Module lock:** `.otelc-build.lock` in the module root protects `go.mod`, `go.sum`, and temporary tool requirements during setup and teardown. Because `otelc` temporarily mutates module files, invocations targeting the same Go module contend on this lock even if distinct `--work-dir` directories are provided.
+- **Workspace lock:** In Go workspace mode, `.otelc-build.lock` in the `go.work` directory coordinates updates to `go.work.sum` across member modules.
+
+In standard mode (`OTELC_UNLOCKED_COMPILE=0`), `otelc` holds these locks across the setup phase, the invoked Go compiler subprocess, and cleanup. Note that while `otelc` serializes separate command invocations targeting the same module, Go itself compiles packages in parallel within each subprocess using its configured worker threads (`GOMAXPROCS`).
+
+When evaluating concurrency gains:
+
+- **Use representative multi-target workloads:** Synthetic single-package builds do not reflect real compilation bottlenecks.
+- **Isolate disk I/O and cache effects:** Verify that compiler outputs can be cached across invocations by keeping `GOCACHE` pointed to a persistent directory outside `.otelc-build`.
+- **Monitor lock wait logs:** If concurrent commands spend significant time waiting on locks, check whether they share a Go module root before considering decoupled build targets or opt-in unlocked compilation.
 
 ## Selecting Instrumentations
 

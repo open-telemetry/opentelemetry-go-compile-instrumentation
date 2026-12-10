@@ -182,6 +182,16 @@ func TestResolutionScopeErrors(t *testing.T) {
 	require.Error(t, writeResolutionScope(t.Context(), modDir, []string{missing}))
 	assert.NoFileExists(t, util.GetResolutionScopeFile())
 
+	t.Run("unavailable executable", func(t *testing.T) {
+		originalExe := executablePath
+		t.Cleanup(func() { executablePath = originalExe })
+		executablePath = func() (string, error) { return missing, nil }
+
+		err := writeResolutionScope(t.Context(), modDir, []string{modDir})
+		require.ErrorIs(t, err, os.ErrNotExist)
+		assert.NoFileExists(t, util.GetResolutionScopeFile())
+	})
+
 	// A scope file that cannot be written is an error, not a silent skip.
 	require.NoError(t, os.MkdirAll(util.GetResolutionScopeFile(), 0o755))
 	require.Error(t, writeResolutionScope(t.Context(), modDir, []string{modDir}))

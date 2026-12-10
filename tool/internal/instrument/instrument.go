@@ -14,6 +14,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -181,6 +182,10 @@ func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rule
 	if DiffDebugEnabled() {
 		ip.diagnosticSource = file
 	}
+	// A rule can remove the last use of an import, for example a call rule
+	// that replaces the call. Record the import names that the file uses
+	// before any rule changes it.
+	usedNames := imports.QualifierNames(root)
 	result, changes, err := ip.applyRulesCapturingDiffs(ctx, rules, root)
 	if err != nil {
 		return false, err
@@ -208,6 +213,15 @@ func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rule
 	if err = ip.optimizeTJumps(); err != nil {
 		return false, ex.Wrapf(err, "optimizing trampoline jumps for %s", file)
 	}
+	// Go rejects an unused import, so blank each import whose last use the
+	// rules removed.
+	blanked, err := imports.BlankUnused(ctx, root, usedNames, ip.importNames)
+	if err != nil {
+		return false, ex.Wrapf(err, "blanking unused imports for %s", file)
+	}
+	for _, importPath := range blanked {
+		ip.Debug("Blanked an import whose last use the rules removed", "file", file, "import", importPath)
+	}
 	// Mark the injected code, so stack traces and debuggers do not show it
 	// as lines of the original file, and restore the original positions
 	// after it.
@@ -232,13 +246,14 @@ func (ip *instrumentPhase) instrument(ctx context.Context, rset *rule.InstRuleSe
 			return ex.Wrapf(err, "applying file rule %s to package %s", rule.Name, rset.PackageName)
 		}
 	}
+	file2rules, files := groupRules(ip.workDir, rset)
 	// Run the type-check once, before any file in the package is rewritten,
 	// and only when a rule needs it.
-	if rsetHasMethodCallRule(rset) || rsetUsesImplements(rset) {
+	if rsetHasMethodCallRule(rset) || rsetUsesImplements(rset) || ip.rsetHasEmbeddedInterfaceHook(rset) ||
+		needsTypesForAppendArgs(file2rules) {
 		ip.ensureMethodCallInfo(ctx)
 	}
 
-	file2rules, files := groupRules(ip.workDir, rset)
 	for _, file := range files {
 		fileNeedsGlobals, err := ip.instrumentFile(ctx, file, file2rules[file])
 		if err != nil {

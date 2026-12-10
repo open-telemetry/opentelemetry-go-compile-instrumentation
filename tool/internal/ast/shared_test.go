@@ -1071,6 +1071,20 @@ func TestIsInterfaceType(t *testing.T) {
 	assert.False(t, IsInterfaceType(Ident("string")))
 }
 
+func TestIsEmptyInterfaceType(t *testing.T) {
+	assert.True(t, IsEmptyInterfaceType(InterfaceType()))
+	assert.True(t, IsEmptyInterfaceType(Ident("any")))
+	nonEmpty := &dst.InterfaceType{
+		Methods: &dst.FieldList{
+			List: []*dst.Field{Field("Close", &dst.FuncType{
+				Results: &dst.FieldList{List: []*dst.Field{Field("", Ident("error"))}},
+			})},
+		},
+	}
+	assert.False(t, IsEmptyInterfaceType(nonEmpty))
+	assert.False(t, IsEmptyInterfaceType(Ident("string")))
+}
+
 func TestIsEllipsis(t *testing.T) {
 	assert.True(t, IsEllipsis(Ellipsis(Ident("int"))))
 	assert.False(t, IsEllipsis(Ident("int")))
@@ -1278,7 +1292,7 @@ func (r pkg.T) Method() error { return nil }
 	// Both the function name and the receiver base name are the ones this
 	// declaration would match on if the shape were recognised, so returning nil
 	// can only come from the guard rather than from a name mismatch.
-	assert.Nil(t, findFuncDecl(file, "Method", "T", nil),
+	assert.Empty(t, findFuncDeclsNamed(file, "Method", "T", nil),
 		"an unrecognized receiver should be a no match, not a build abort")
 }
 
@@ -1400,4 +1414,77 @@ func TestFuncDeclMatchesFilters_CompositeFilters(t *testing.T) {
 			assert.Equal(t, tt.want, mustMatch(t, decl, tt.rule))
 		})
 	}
+}
+
+func TestFindFuncDeclsReportingReturnsEveryInit(t *testing.T) {
+	src := `package main
+
+func init() { println("a") }
+
+func Run() {}
+
+func init() { println("b") }
+`
+	file, err := NewAstParser().ParseSource(src)
+	require.NoError(t, err)
+
+	decls, err := FindFuncDeclsReporting(file, &rule.InstRawRule{Func: "init"}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, decls, 2)
+	assert.Same(t, decls[0], file.Decls[0])
+	assert.Same(t, decls[1], file.Decls[2])
+
+	first, ok, err := FindFuncDecl(file, &rule.InstRawRule{Func: "init"}, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Same(t, decls[0], first)
+}
+
+func TestWithoutTypeArguments(t *testing.T) {
+	base := &dst.Ident{Name: "Fn"}
+	assert.Same(t, base, WithoutTypeArguments(base))
+	assert.Same(t, base, WithoutTypeArguments(&dst.IndexExpr{X: base, Index: &dst.Ident{Name: "int"}}))
+	assert.Same(t, base, WithoutTypeArguments(&dst.IndexListExpr{
+		X:       base,
+		Indices: []dst.Expr{&dst.Ident{Name: "int"}, &dst.Ident{Name: "string"}},
+	}))
+}
+
+func TestUnwrapExpr(t *testing.T) {
+	inner := &dst.Ident{Name: "v"}
+	assert.Same(t, inner, UnwrapExpr(inner))
+	wrapped := &dst.ParenExpr{X: &dst.ParenExpr{X: inner}}
+	assert.Same(t, inner, UnwrapExpr(wrapped))
+}
+
+func TestAddressedCompositeLiterals(t *testing.T) {
+	src := `package main
+
+type cfg struct{ v int }
+
+var (
+	a = &cfg{v: 1}
+	b = &(cfg{v: 2})
+	c = cfg{v: 3}
+	x = 4
+	d = &x
+)
+`
+	file, err := NewAstParser().ParseSource(src)
+	require.NoError(t, err)
+
+	addressed := AddressedCompositeLiterals(file)
+	assert.Len(t, addressed, 2)
+
+	var literals []*dst.CompositeLit
+	dst.Inspect(file, func(n dst.Node) bool {
+		if lit, ok := n.(*dst.CompositeLit); ok {
+			literals = append(literals, lit)
+		}
+		return true
+	})
+	require.Len(t, literals, 3)
+	assert.True(t, addressed[literals[0]])
+	assert.True(t, addressed[literals[1]])
+	assert.False(t, addressed[literals[2]])
 }
