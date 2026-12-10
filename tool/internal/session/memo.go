@@ -110,7 +110,11 @@ func buildEnvVars() []string {
 func flagsDigest(buildFlags []string) string {
 	h := sha256.New()
 	for _, name := range buildEnvVars() {
-		_, _ = h.Write([]byte(name + "=" + os.Getenv(name) + "\x00"))
+		v := os.Getenv(name)
+		if name == "GOFLAGS" {
+			v = strings.TrimSpace(util.StripUnpatternedGcflagsFromGoflags(util.StripToolexecFromGoflags(v)))
+		}
+		_, _ = h.Write([]byte(name + "=" + v + "\x00"))
 	}
 	for _, flag := range buildFlags {
 		_, _ = h.Write([]byte(flag))

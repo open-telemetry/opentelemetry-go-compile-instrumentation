@@ -335,3 +335,22 @@ func TestMemoRequiresScopeFromLatestSetup(t *testing.T) {
 	require.NoError(t, os.Chtimes(scopeFile, old, old))
 	assert.NotNil(t, Open(nil), "a scope with the latest token is current even with an older mtime")
 }
+
+func TestFlagsDigestParentChildParity(t *testing.T) {
+	setupSession(t)
+	flags := []string{"-race"}
+	t.Setenv("GOFLAGS", "-tags=enterprise -gcflags=-N")
+	parentDigest := flagsDigest(flags)
+	closure := map[string]string{"example.com/a": archive(t, "a")}
+	Open(flags).Store("example.com/a", closure, nil)
+
+	t.Setenv("GOFLAGS", " -tags=enterprise -toolexec=/tmp/otelc -gcflags=-l ")
+	assert.Equal(t, parentDigest, flagsDigest(flags))
+	got, failure, hit := Open(flags).Lookup("example.com/a", nil)
+	assert.True(t, hit)
+	assert.Empty(t, failure)
+	assert.Equal(t, closure, got)
+
+	t.Setenv("GOFLAGS", "-tags=other -toolexec=/tmp/otelc")
+	assert.NotEqual(t, parentDigest, flagsDigest(flags))
+}

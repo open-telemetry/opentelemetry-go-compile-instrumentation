@@ -241,6 +241,13 @@ OTELC_RULES=ci-rules/ otelc go build .
 > configuration. For stable, versioned instrumentation, use the `otel.instrumentation.go`
 > mechanism described in [External Configuration Sources](external-configuration.md).
 
+## Build server
+
+`otelc go` starts a local build server to share build metadata and export resolution
+between compiler processes. Set `OTELC_BUILD_SERVER=off` to use disk artifacts and
+local export resolution instead. If the server fails, `otelc` uses this fallback
+and logs the error to `debug.log` when `--debug` (`OTELC_DEBUG=1`) is set.
+
 ## Limiting the Whole Build's Duration
 
 `--timeout` (or `OTELC_BUILD_TIMEOUT`) bounds the whole `otelc go` invocation: setup, the `go`
