@@ -89,3 +89,8 @@ func BuildRuleSet(runtime2File, procFile string) *rule.InstRuleSet {
 
 	return rset
 }
+
+// Rules returns the built-in GLS instrumentation rules.
+func Rules() []rule.InstRule {
+	return []rule.InstRule{StructRule(), RawRule(), FileRule()}
+}

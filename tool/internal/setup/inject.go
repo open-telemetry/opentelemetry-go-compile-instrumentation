@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -249,20 +251,12 @@ func (sp *setupPhase) matchInjectedDeps(
 		known[dep.ImportPath] = true
 	}
 
-	// The graph of the build packages does not hold the injected packages,
-	// so each load adds its packages to it for canCallMethod.
-	graphLoad := sp.graphLoader(buildFlags)
-	load := func(ctx context.Context, paths []string) ([]*packages.Package, error) {
-		pkgs, err := graphLoad(ctx, paths)
-		if err == nil && sp.imports != nil {
-			sp.imports.add(pkgs)
-		}
-		return pkgs, err
-	}
+	load := sp.injectedGraphLoader(buildFlags)
 	pass := injectionPass{
 		load: func(ctx context.Context, hookPaths []string, known map[string]bool) ([]*Dependency, error) {
 			injected, err := injectedDepsFrom(ctx, hookPaths, known, load)
 			if err != nil {
+				sp.injectedDepsIncomplete = true
 				// Completing the plan is an improvement on it, not a
 				// precondition for building, so a closure that will not resolve
 				// leaves the build running on the plan otelc already has. That
@@ -308,4 +302,25 @@ func (sp *setupPhase) matchInjectedDeps(
 		return nil, err
 	}
 	return extra, nil
+}
+
+func (sp *setupPhase) injectedGraphLoader(
+	buildFlags []string,
+) func(context.Context, []string) ([]*packages.Package, error) {
+	// The graph of the build packages does not hold the injected packages,
+	// so each load adds its packages to it for canCallMethod.
+	graphLoad := sp.graphLoader(buildFlags)
+	return func(ctx context.Context, paths []string) ([]*packages.Package, error) {
+		pkgs, err := graphLoad(ctx, paths)
+		if err == nil {
+			if sp.imports != nil {
+				sp.imports.add(pkgs)
+			}
+			if sp.resolvedNames == nil {
+				sp.resolvedNames = make(map[string]string)
+			}
+			maps.Copy(sp.resolvedNames, pkgload.CollectPackageNames(pkgs))
+		}
+		return pkgs, err
+	}
 }

@@ -231,8 +231,7 @@ func hookPackageFiles(rule *rule.InstFuncRule) ([]string, error) {
 	files := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !util.IsGoFile(name) || strings.HasSuffix(name, "_test.go") ||
-			strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+		if !util.IsHookSourceFile(name, entry.IsDir()) {
 			continue
 		}
 		files = append(files, filepath.Join(rule.ResolvedPath, name))

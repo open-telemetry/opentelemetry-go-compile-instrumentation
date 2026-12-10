@@ -4,6 +4,8 @@
 package util
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -172,6 +174,13 @@ func GetPGOProfileFile() string {
 func GetInjectedHashFile() string {
 	const injectedHashFile = "injected_hash"
 	return GetInvocationTemp(injectedHashFile)
+}
+
+// GetRulesDigestFile returns the path to the file that records the stable
+// digest of loaded rules and build inputs used in the -V=full tool ID.
+func GetRulesDigestFile() string {
+	const rulesDigestFile = "rules_digest"
+	return GetInvocationTemp(rulesDigestFile)
 }
 
 // GetAddedImportsFileForProcess returns the per-process import tracking file.
@@ -387,4 +396,20 @@ func VersionInRange(version, versionRange string) bool {
 func EscapePackagePath(s string) string {
 	s = strings.ReplaceAll(s, "/", "_")
 	return strings.ReplaceAll(s, ".", "_")
+}
+
+// IsHookSourceFile reports whether hook lookup reads the directory entry.
+func IsHookSourceFile(name string, isDir bool) bool {
+	return !isDir && IsGoFile(name) && !strings.HasSuffix(name, "_test.go") &&
+		!strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
+}
+
+// ShortSHA256 returns the first eight bytes of the SHA-256 digest as lowercase hex.
+func ShortSHA256(data []byte) string {
+	return ShortSHA256Sum(sha256.Sum256(data))
+}
+
+// ShortSHA256Sum formats the first eight bytes of a SHA-256 sum as lowercase hex.
+func ShortSHA256Sum(sum [32]byte) string {
+	return hex.EncodeToString(sum[:8])
 }

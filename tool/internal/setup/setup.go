@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/internal/instrument"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
+	toolruntime "go.opentelemetry.io/otelc/tool/internal/runtime"
 	"go.opentelemetry.io/otelc/tool/internal/session"
 	"go.opentelemetry.io/otelc/tool/util"
 	"golang.org/x/tools/go/packages"
@@ -40,8 +41,10 @@ type setupPhase struct {
 	pgo             string
 	rootModulePaths []string
 	// resolvedNames maps an import path to a package name, built from
-	// buildPackages' dependency graph.
+	// buildPackages and injected dependencies.
 	resolvedNames map[string]string
+	// injectedDepsIncomplete disables shared identity when dependency matching fails.
+	injectedDepsIncomplete bool
 
 	// fileImportsCache caches discovered source imports for add_file rules during setup.
 	fileImportsCache map[string][]string
@@ -60,6 +63,9 @@ type setupPhase struct {
 	// ruleModuleRoots keeps instrumentation rule ownership outside the rules
 	// themselves so setup can resolve module-local metadata for matched rules.
 	ruleModuleRoots map[rule.InstRule]string
+	// loadedRules holds all active rules loaded during loadRuleIndex,
+	// independent of which packages the current build target matched.
+	loadedRules []rule.InstRule
 	// graph caches the package graph loads setup shares between phases.
 	graph packageGraph
 	// vendor holds the single-module vendoring state and parsed vendor/modules.txt
@@ -688,6 +694,21 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 
 	sp.warnIfNoInstrumentationMatched(matched)
 
+	return sp.storeBuildArtifacts(ctx, buildPkgs, matched, deps, moduleDirs)
+}
+
+func (sp *setupPhase) storeBuildArtifacts(
+	ctx context.Context,
+	buildPkgs []*packages.Package,
+	matched []*rule.InstRuleSet,
+	deps []*Dependency,
+	moduleDirs []string,
+) error {
+	digestRes, err := sp.computeRulesDigest(ctx, matched, moduleDirs, toolruntime.RuntimeGLSSource)
+	if err != nil {
+		return ex.Wrapf(err, "computing rules digest")
+	}
+
 	// Generate otelc.runtime.go for all packages
 	if err = sp.generateRuntimePerPackage(ctx, buildPkgs, matched); err != nil {
 		return err
@@ -698,7 +719,7 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	if err = sp.store(mergeRuleSets(matched, deps)); err != nil {
 		return err
 	}
-	if err = sp.storeInjectedHash(ctx, matched); err != nil {
+	if err = sp.writeRulesDigest(digestRes); err != nil {
 		return err
 	}
 	sp.recordResolutionScope(ctx, moduleDirs)

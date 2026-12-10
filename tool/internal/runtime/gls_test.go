@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
 
@@ -83,6 +84,10 @@ func TestRules(t *testing.T) {
 	assert.Equal(t, GLSFileName, fr.File)
 	assert.Equal(t, util.InternalPath, fr.Path)
 	assert.Empty(t, fr.ResolvedPath)
+}
+
+func TestGLSRules(t *testing.T) {
+	assert.Equal(t, []rule.InstRule{StructRule(), RawRule(), FileRule()}, Rules())
 }
 
 func TestReadInternalFile(t *testing.T) {

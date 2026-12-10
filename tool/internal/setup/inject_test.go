@@ -148,6 +148,7 @@ func TestMatchInjectedDepsDegradesWhenLoadFails(t *testing.T) {
 	)
 	require.NoError(t, err, "an unresolvable closure must not fail an otherwise fine build")
 	assert.Empty(t, extra)
+	assert.True(t, sp.injectedDepsIncomplete)
 }
 
 // Build-flag extraction itself is covered by the existing TestExtractBuildFlags
@@ -739,4 +740,41 @@ func TestMatchInjectedDeps_ResolveRulePathsError(t *testing.T) {
 	)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "resolving injected rule paths")
+}
+
+func TestMatchInjectedDepsResolvesPackageNamesForSignatures(t *testing.T) {
+	t.Setenv("OTELC_RULES", "")
+	t.Setenv("GOWORK", "off")
+	dir := t.TempDir()
+	mustWriteFile(t, filepath.Join(dir, "go.mod"), "module example.com/injectednames\n\ngo 1.26\n")
+	mustWriteFile(t, filepath.Join(dir, "foo", "v2", "value.go"), "package bar\n\ntype Value struct{}\n")
+	mustWriteFile(t, filepath.Join(dir, "hooks", "hooks.go"), `package hooks
+
+import "example.com/injectednames/foo/v2"
+
+func Handler(v bar.Value) {}
+`)
+	ruleFile := filepath.Join(dir, "rules.yaml")
+	mustWriteFile(t, ruleFile, `injectedSignature:
+  target: example.com/injectednames/hooks
+  where:
+    func: Handler
+    signature:
+      args: [example.com/injectednames/foo/v2.Value]
+  do:
+    - inject_code:
+        raw: '_ = 1'
+`)
+	sp := newTestSetupPhase()
+	sp.ruleConfig = ruleFile
+	set := rule.NewInstRuleSet("example.com/app")
+	set.AddFuncRule(fakeSrcFile("app.go"), funcRuleWithPath("appHook", "example.com/injectednames/hooks"))
+	idx, err := sp.loadRuleIndex(t.Context(), nil)
+	require.NoError(t, err)
+	extra, err := sp.matchInjectedDeps(t.Context(), []*rule.InstRuleSet{set}, nil, idx, []string{"-C", dir})
+	require.NoError(t, err)
+	require.Len(t, extra, 1)
+	assert.Equal(t, "bar", sp.resolvedNames["example.com/injectednames/foo/v2"])
+	assert.Equal(t, "example.com/injectednames/hooks", extra[0].ModulePath)
+	require.Len(t, extra[0].RawRules, 1)
 }
