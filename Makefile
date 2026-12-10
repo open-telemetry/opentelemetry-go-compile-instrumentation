@@ -279,17 +279,17 @@ lint/markdown/fix: ## Lint Check the markdown files and fix them.
 ratchet/pin: ## Pin GitHub Actions to commit SHAs
 ratchet/pin: $(RATCHET)
 	@echo "Pinning GitHub Actions to commit SHAs..."
-	@find .github/workflows -name '*.yml' -o -name '*.yaml' | xargs $(RATCHET) pin
+	@find .github/workflows .github/actions \( -name '*.yml' -o -name '*.yaml' \) | xargs $(RATCHET) pin
 
 ratchet/update: ## Update pinned GitHub Actions to latest versions
 ratchet/update: $(RATCHET)
 	@echo "Updating pinned GitHub Actions to latest versions..."
-	@find .github/workflows -name '*.yml' -o -name '*.yaml' | xargs $(RATCHET) update
+	@find .github/workflows .github/actions \( -name '*.yml' -o -name '*.yaml' \) | xargs $(RATCHET) update
 
 ratchet/check: ## Verify all GitHub Actions are pinned
 ratchet/check: $(RATCHET)
 	@echo "Checking GitHub Actions are pinned..."
-	@find .github/workflows -name '*.yml' -o -name '*.yaml' | xargs $(RATCHET) lint
+	@find .github/workflows .github/actions \( -name '*.yml' -o -name '*.yaml' \) | xargs $(RATCHET) lint
 
 ##@ Documentation
 

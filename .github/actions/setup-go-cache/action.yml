@@ -1,0 +1,66 @@
+# Copyright The OpenTelemetry Authors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Setup Go cache
+description: Install Go and restore shared cache seeds without saving.
+inputs:
+  go-version-file:
+    description: Path to the Go version file.
+    default: go.mod
+outputs:
+  cache-hit:
+    description: Whether the primary seed key matched.
+    value: ${{ steps.restore.outputs.cache-hit }}
+  cache-key:
+    description: Seed key for a save after successful tests.
+    value: ${{ steps.meta.outputs.key }}
+  cache-paths:
+    description: Cache paths for the current platform.
+    value: ${{ steps.meta.outputs.paths }}
+runs:
+  using: composite
+  steps:
+    - name: Install Go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+      with:
+        go-version-file: ${{ inputs.go-version-file }}
+        cache: false
+    - name: Resolve Go cache metadata
+      id: meta
+      shell: bash
+      run: |
+        set -euo pipefail
+        GO_VERSION=$(go env GOVERSION)
+        GOCACHE=$(go env GOCACHE)
+        GOMODCACHE=$(go env GOMODCACHE)
+        SEED_WEEK=$(date -u +%G-W%V)
+        POLICY=full
+        PATHS=$(printf '%s\n%s' "$GOMODCACHE" "$GOCACHE")
+        if [[ '${{ runner.os }}' == 'Windows' ]]; then
+          POLICY=mod-only
+          PATHS=$GOMODCACHE
+        fi
+        HASH="${{ hashFiles('**/go.mod', '**/go.sum') }}"
+        PREFIX="go-cache-v1-${{ runner.os }}-${{ runner.arch }}-${GO_VERSION}-${POLICY}-${HASH}"
+        {
+          echo "key=${PREFIX}-${SEED_WEEK}"
+          echo "exact-prefix=$PREFIX"
+          echo "go-version=$GO_VERSION"
+          echo "policy=$POLICY"
+          echo 'paths<<EOF'
+          printf '%s\n' "$PATHS"
+          echo 'EOF'
+        } >> "$GITHUB_OUTPUT"
+    - name: Restore Go cache seed
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ steps.meta.outputs.paths }}
+        key: ${{ steps.meta.outputs.key }}
+        restore-keys: |
+          ${{ steps.meta.outputs.exact-prefix }}-
+          go-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.go-version }}-${{ steps.meta.outputs.policy }}-
+    - name: Clear cached test results
+      if: runner.os != 'Windows'
+      shell: bash
+      run: go clean -testcache

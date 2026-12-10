@@ -5,6 +5,9 @@ on:
       - main
       - 'release/v*.*.x'
   pull_request:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
 # Declare default permissions as read only.
 permissions:
   contents: read
@@ -28,12 +31,15 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      code: ${{ steps.filter.outputs.code }}
+      code: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'true' || steps.filter.outputs.code
+        }}
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
+      - if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
         with:
           persist-credentials: false
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d  # v4.0.3
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         id: filter
         with:
           filters: |
@@ -46,6 +52,7 @@ jobs:
               - 'pkg/**'
               - 'test/**'
               - '.github/workflows/test-integration.yaml'
+              - '.github/actions/setup-go-cache/**'
               - '.github/scripts/select-integration-shard.sh'
               - '.github/scripts/integration-shard-weights.txt'
 
@@ -62,10 +69,9 @@ jobs:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+      - uses: ./.github/actions/setup-go-cache
         with:
           go-version-file: go.mod
-          cache-dependency-path: "**/go.mod"
       - name: Run coverage integration tests
         shell: bash
         env:
@@ -142,10 +148,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        id: go-cache
+        uses: ./.github/actions/setup-go-cache
         with:
           go-version-file: go.mod
-          cache-dependency-path: "**/go.mod"
       # macOS has GNU Make 3.81, which does not support .ONESHELL. The
       # Makefile requires GNU Make 3.82 or later.
       - name: Install GNU Make (macOS)
@@ -167,6 +173,15 @@ jobs:
           run=$(printf '%s\n' "$names" | .github/scripts/select-integration-shard.sh "$SHARD_INDEX" "$SHARD_TOTAL" .github/scripts/integration-shard-weights.txt)
           echo "Shard $SHARD_INDEX/$SHARD_TOTAL -run: $run"
           INTEGRATION_TEST_RUN="$run" make test-integration
+
+      - name: Save Go cache seed
+        if: >-
+          github.ref == 'refs/heads/main' && matrix.shard == 0 && steps.go-cache.outputs.cache-hit != 'true' && (github.event_name
+          == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ steps.go-cache.outputs.cache-paths }}
+          key: ${{ steps.go-cache.outputs.cache-key }}
 
   done:
     name: Done (Integration Tests)

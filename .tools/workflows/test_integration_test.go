@@ -197,24 +197,46 @@ func TestIntegrationDone(t *testing.T) {
 	if !ok {
 		t.Fatal("missing result check script")
 	}
-	for _, changed := range []string{"false", "true"} {
-		for _, failed := range []string{"", "changes", "test-integration-coverage", "test-integration-coverage-merge", "test-integration"} {
-			script := run.Run.Value
-			for _, job := range []string{"changes", "test-integration-coverage", "test-integration-coverage-merge", "test-integration"} {
-				result := "success"
-				if job == failed {
-					result = "failure"
+	seen := map[[3]string]bool{}
+	for _, event := range []string{"pull_request", "push", "schedule", "workflow_dispatch"} {
+		for _, changed := range []string{"", "false", "true"} {
+			for _, failed := range []string{"", "changes", "test-integration-coverage", "test-integration-coverage-merge", "test-integration"} {
+				for _, failure := range []string{"failure", "cancelled", "skipped"} {
+					code := changed
+					if event == "schedule" || event == "workflow_dispatch" {
+						// The changes job forces true when it skips its filter steps.
+						code = "true"
+					}
+					effectiveFailure := failure
+					if failed == "" {
+						effectiveFailure = ""
+					}
+					combination := [3]string{code, failed, effectiveFailure}
+					if seen[combination] {
+						continue
+					}
+					seen[combination] = true
+					script := run.Run.Value
+					for _, job := range []string{"changes", "test-integration-coverage", "test-integration-coverage-merge", "test-integration"} {
+						result := "success"
+						if job == failed {
+							result = failure
+						}
+						script = strings.ReplaceAll(script, "${{ needs."+job+".result }}", result)
+					}
+					cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+					cmd.Env = append(os.Environ(), "NEEDS_CHANGES_OUTPUTS_CODE="+code)
+					output, err := cmd.CombinedOutput()
+					wantSuccess := (code == "true" && failed == "") || (code == "false" && failed != "changes")
+					if (err == nil) != wantSuccess {
+						t.Errorf("event=%s code=%s failed=%s result=%s: %v\n%s", event, code, failed, failure, err, output)
+					}
 				}
-				script = strings.ReplaceAll(script, "${{ needs."+job+".result }}", result)
-			}
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
-			cmd.Env = append(os.Environ(), "NEEDS_CHANGES_OUTPUTS_CODE="+changed)
-			output, err := cmd.CombinedOutput()
-			wantSuccess := failed == "" || (changed == "false" && failed != "changes")
-			if (err == nil) != wantSuccess {
-				t.Errorf("changed=%s failed=%s: %v\n%s", changed, failed, err, output)
 			}
 		}
+	}
+	if len(seen) != 39 {
+		t.Errorf("executed %d distinct result combinations, want 39", len(seen))
 	}
 }
 
