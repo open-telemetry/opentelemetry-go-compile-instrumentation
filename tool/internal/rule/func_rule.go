@@ -72,6 +72,9 @@ type InstFuncRule struct {
 	ParamImplements      string `json:"param_implements,omitempty"       yaml:"param_implements"`
 	ResultImplements     string `json:"result_implements,omitempty"      yaml:"result_implements"`
 	LastResultImplements string `json:"last_result_implements,omitempty" yaml:"last_result_implements"`
+
+	// Instance tells apart the init functions of one package that the rule instruments.
+	Instance int `json:"-" yaml:"-"`
 }
 
 // NewInstFuncRule loads and validates an InstFuncRule from YAML data.
@@ -166,6 +169,9 @@ func (r *InstFuncRule) Identity() string {
 	// the same.
 	if r.HasImplementsFilters() {
 		parts = append(parts, enc(r.ParamImplements), enc(r.ResultImplements), enc(r.LastResultImplements))
+	}
+	if r.Instance > 0 {
+		parts = append(parts, enc(strconv.Itoa(r.Instance)))
 	}
 	return util.CRC32(strings.Join(parts, ""))
 }

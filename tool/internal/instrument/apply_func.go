@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dave/dst"
@@ -465,11 +466,12 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 	}
 
 	// De-duplicate trampoline/HookContext emission for rules that resolve to the
-	// same content identity: emitting again would redeclare byte-identical
-	// declarations. Distinct do-sequence modifiers differ by content or by
-	// application index, so this only collapses genuinely duplicate rules.
+	// same content identity on the same function: emitting again would
+	// redeclare byte-identical declarations. A package can declare several
+	// init functions, so each further one gets its own instance of the rule.
 	id := rule.Identity()
-	if _, seen := ip.appliedFuncIdentities[id]; seen {
+	applied := ip.appliedFuncIdentities[id]
+	if slices.Contains(applied, funcDecl) {
 		ip.Debug("Skipping duplicate func rule trampoline (imports already applied)",
 			"rule", rule.Name, "func", rule.Func)
 		// The identical rule already inserted a trampoline for this function, so
@@ -477,13 +479,18 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 		return true, nil
 	}
 
+	if len(applied) > 0 {
+		instance := *rule
+		instance.Instance = len(applied)
+		rule = &instance
+	}
 	if err = ip.insertTJump(ctx, rule, funcDecl); err != nil {
 		return false, err
 	}
 	if ip.appliedFuncIdentities == nil {
-		ip.appliedFuncIdentities = make(map[string]struct{})
+		ip.appliedFuncIdentities = make(map[string][]*dst.FuncDecl)
 	}
-	ip.appliedFuncIdentities[id] = struct{}{}
+	ip.appliedFuncIdentities[id] = append(applied, funcDecl)
 	ip.Info("Apply func rule", "rule", rule)
 	return true, nil
 }

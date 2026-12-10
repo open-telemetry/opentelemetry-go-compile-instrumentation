@@ -615,6 +615,47 @@ func TestAddDepsRuntimeFileIsStable(t *testing.T) {
 	}
 }
 
+func TestAddDepsDoesNotKeepRuntimeFileForSnapshotAlone(t *testing.T) {
+	for _, pkg := range []runtimePackage{
+		{dir: t.TempDir(), importPath: "example.com/app", name: "app"},
+		{dir: t.TempDir(), importPath: util.ConfigurationSnapshotImportPath, name: "hook"},
+	} {
+		t.Run(pkg.importPath, func(t *testing.T) {
+			runtimePath := filepath.Join(pkg.dir, otelcRuntimeFile)
+			require.NoError(t, os.WriteFile(runtimePath, []byte("package "+pkg.name+"\n"), 0o644))
+			sp := newTestSetupPhase()
+			sp.validatedApplicationConfig.Snapshot = []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+
+			require.NoError(t, sp.addDeps(t.Context(), nil, pkg))
+
+			assert.NoFileExists(t, runtimePath,
+				"a snapshot alone must neither add a hook dependency nor keep stale runtime code")
+		})
+	}
+}
+
+func TestAddDepsSnapshotDoesNotAddHookImportAlongsideRuleImports(t *testing.T) {
+	outDir := t.TempDir()
+	sp := newTestSetupPhase()
+	sp.validatedApplicationConfig.Snapshot = []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+	rules := []*rule.InstRuleSet{
+		newTestRuleSet("example.com/app", []*rule.InstFuncRule{
+			newTestFuncRule("example.com/hooks", "example.com/app"),
+		}, nil),
+	}
+
+	require.NoError(t, sp.addDeps(t.Context(), rules, runtimePackage{
+		dir:        outDir,
+		importPath: "example.com/app",
+		name:       "app",
+	}))
+
+	data, err := os.ReadFile(filepath.Join(outDir, otelcRuntimeFile))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `_ "example.com/hooks"`)
+	assert.NotContains(t, string(data), util.ConfigurationSnapshotImportPath)
+}
+
 func TestAddDeps_FileRuleDoesNotBlankImportSourceImports(t *testing.T) {
 	fileRule := &rule.InstFileRule{
 		InstBaseRule: rule.InstBaseRule{

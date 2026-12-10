@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
+	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 )
 
@@ -32,9 +33,12 @@ func findBuildModuleDirs(ctx context.Context, subcommand string, args []string) 
 	mode := packages.NeedName | packages.NeedFiles | packages.NeedModule | packages.NeedForTest
 	// This load does not resolve imports, so import errors (such as a cycle)
 	// surface later, in findDeps or the build.
-	buildPkgs, _, err := loadBuildPackages(ctx, mode, subcommand, args)
+	buildPkgs, allPkgs, err := loadBuildPackages(ctx, mode, subcommand, args)
 	if err != nil {
 		return nil, err
+	}
+	if len(allPkgs) == 0 {
+		return nil, ex.New("no valid packages found in build targets")
 	}
 	return pkgload.FindModuleDirs(ctx, buildPkgs)
 }

@@ -11,7 +11,6 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -415,7 +414,8 @@ func updateToolFile(ctx context.Context, toolFile string, prunedImports map[stri
 		}
 	}
 
-	goModChanged, ensureErr := ensureOtelcRequire(filepath.Dir(toolFile), util.Version)
+	moduleDir := filepath.Dir(toolFile)
+	goModChanged, ensureErr := ensureOtelcRequire(moduleDir, util.Version)
 	if ensureErr != nil {
 		return ensureErr
 	}
@@ -423,13 +423,25 @@ func updateToolFile(ctx context.Context, toolFile string, prunedImports map[stri
 	// go mod tidy loads the whole module graph, so only run it when otelc
 	// changed the tool file or go.mod, or go.sum is missing. Manual go.mod
 	// edits are left for the user to tidy.
-	goSumPath := filepath.Join(filepath.Dir(toolFile), "go.sum")
+	goSumPath := filepath.Join(moduleDir, "go.sum")
 	if !toolFileChanged && !goModChanged && util.PathExists(goSumPath) {
 		util.LoggerFromContext(ctx).DebugContext(ctx, skipTidyMessage, "toolFile", toolFile)
+		// Unlike go mod tidy above, standalone `otelc pin` refreshes a stale
+		// vendor/ even when only go.mod changed (e.g. a bumped require version):
+		// needsModMod() only checks package names, so check full manifest sync.
+		if opts.Vendor && vendorSyncNeeded(ctx, moduleDir) {
+			return syncVendor(ctx, moduleDir)
+		}
 		return nil
 	}
 
-	return runModTidy(ctx, filepath.Dir(toolFile))
+	if err := runModTidy(ctx, moduleDir); err != nil {
+		return err
+	}
+	if opts.Vendor && vendoringActive(ctx, moduleDir) {
+		return syncVendor(ctx, moduleDir)
+	}
+	return nil
 }
 
 func validateRuleFiles(ctx context.Context, ruleFiles []string) error {
@@ -582,6 +594,12 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 			return nil, syncErr
 		}
 
+		if opts.Vendor && vendoringActive(ctx, moduleDir) {
+			if vendorErr := syncVendor(ctx, moduleDir); vendorErr != nil {
+				return nil, vendorErr
+			}
+		}
+
 		keepForDebug(ctx, path, "")
 	}
 
@@ -589,25 +607,6 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 	// Since we ran syncDeps, the dependencies may have been updated
 	// Therefore, we want to ensure we rerun findDeps in setup phase.
 	return &PinResult{}, nil
-}
-
-func prepareVendoredBuild(
-	ctx context.Context,
-	logger *slog.Logger,
-	subcommand string,
-	args []string,
-) ([]string, error) {
-	if !vendoringActive(ctx, buildDir(subcommand, args)) {
-		return args, nil
-	}
-
-	logger.InfoContext(ctx, "vendored project detected; building with -mod=mod")
-
-	if err := os.Setenv("GOFLAGS", forceModMod(os.Getenv("GOFLAGS"))); err != nil {
-		return nil, ex.Wrapf(err, "forcing module mode for vendored build")
-	}
-
-	return rewriteModVendor(subcommand, args), nil
 }
 
 type PinOptions struct {
@@ -625,6 +624,9 @@ type PinOptions struct {
 	// The list may hold duplicates and entries in any order; Pin normalizes it.
 	// If the list is empty, Pin finds the module directories with opts.Args.
 	ModuleDirs []string
+	// Vendor automatically runs go mod vendor after tidying when a vendor
+	// directory is active. Enabled by `otelc pin`, disabled by autoPin.
+	Vendor bool
 }
 
 type PinResult struct {
@@ -649,6 +651,28 @@ func Pin(ctx context.Context, opts PinOptions) (*PinResult, error) {
 	return result, err
 }
 
+func resolvePinModuleDirs(ctx context.Context, opts *PinOptions) (context.Context, []string, error) {
+	subcommand := opts.Subcommand
+	if subcommand == "" {
+		subcommand = subcmdBuild
+	}
+	// Force -mod=mod for standalone `otelc pin` whenever vendoring is active
+	// so it can load packages and refresh a stale vendor/ tree (e.g. after a
+	// go.mod version bump). For autoPin (Vendor == false), only force -mod=mod
+	// when a tool file is missing or has unvendored imports.
+	vs := getVendorState(ctx, buildDir(subcommand, opts.Args))
+	ctx = contextWithVendorState(ctx, vs)
+	if (opts.Vendor && vs.active()) || vs.needsModMod() {
+		args, err := forceModuleMode(ctx, subcommand, opts.Args)
+		if err != nil {
+			return ctx, nil, err
+		}
+		opts.Args = args
+	}
+	moduleDirs, err := findBuildModuleDirs(ctx, subcommand, opts.Args)
+	return ctx, moduleDirs, err
+}
+
 func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
 	moduleDirs := normalizeModuleDirs(opts.ModuleDirs)
 	if len(moduleDirs) > 0 {
@@ -662,24 +686,16 @@ func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
 // pinStandalone pins the modules that opts.Args builds and restores the
 // files it changed when it fails.
 func pinStandalone(ctx context.Context, opts PinOptions) (*PinResult, error) {
+	// Use opts.Args to find module directories.
+	ctx, moduleDirs, err := resolvePinModuleDirs(ctx, &opts)
+	if err != nil {
+		return nil, err
+	}
+
 	subcommand := opts.Subcommand
 	if subcommand == "" {
 		subcommand = subcmdBuild
 	}
-	// For same reason as Setup, we have to check vendoring state before
-	// forcing module mode and rewriting vendor/ paths to module mode.
-	args, err := prepareVendoredBuild(ctx, util.LoggerFromContext(ctx), subcommand, opts.Args)
-	if err != nil {
-		return nil, err
-	}
-	opts.Args = args
-
-	// Use opts.Args to find module directories
-	moduleDirs, err := findBuildModuleDirs(ctx, subcommand, opts.Args)
-	if err != nil {
-		return nil, err
-	}
-
 	// A standalone pin keeps its edits. When it fails partway, put the files
 	// back: a tool file whose modules are not in go.sum makes every later
 	// build fail.

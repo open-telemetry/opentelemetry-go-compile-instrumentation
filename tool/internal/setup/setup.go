@@ -45,18 +45,26 @@ type setupPhase struct {
 
 	// fileImportsCache caches discovered source imports for add_file rules during setup.
 	fileImportsCache map[string][]string
-	testMode         bool
 	// testPackages holds the test variants and test binaries of a go test
 	// build, which buildPackages leaves out.
 	testPackages []*packages.Package
+	// instrumentationConfigPath is the one explicit behavior-configuration
+	// source for this setup invocation; it is empty when the flag is omitted.
+	instrumentationConfigPath string
+	applicationConfiguration  configuration.ApplicationConfiguration
 	// configurationMetadata is the setup-time handoff to application config
 	// validation, including selected modules that have no metadata file.
-	configurationMetadata selectedConfigurationMetadata
+	configurationMetadata      selectedConfigurationMetadata
+	validatedApplicationConfig configuration.ValidatedApplicationConfiguration
+	testMode                   bool
 	// ruleModuleRoots keeps instrumentation rule ownership outside the rules
 	// themselves so setup can resolve module-local metadata for matched rules.
 	ruleModuleRoots map[rule.InstRule]string
 	// graph caches the package graph loads setup shares between phases.
 	graph packageGraph
+	// vendor holds the single-module vendoring state and parsed vendor/modules.txt
+	// metadata for this build.
+	vendor vendorState
 	// imports holds the imports of every package setup loaded. A nil graph
 	// knows no package.
 	imports *importGraph
@@ -126,6 +134,10 @@ const (
 	flagModfile   = "-modfile"
 	flagOverlay   = "-overlay"
 )
+
+// FlagInstrumentationConfig selects the application behavior configuration
+// file consumed during setup.
+const FlagInstrumentationConfig = "instrumentation-config"
 
 // Go command flags that the argument scanners treat specially.
 const (
@@ -206,7 +218,17 @@ func getBuildPackages(
 	// from the real build packages.
 	mode := packages.NeedName | packages.NeedFiles | packages.NeedModule |
 		packages.NeedImports | packages.NeedDeps | packages.NeedForTest
-	return loadBuildPackages(ctx, mode, subcommand, args)
+	buildPkgs, allPkgs, err := loadBuildPackages(ctx, mode, subcommand, args)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(allPkgs) == 0 {
+		if _, planErr := findDeps(ctx, subcommand, args); planErr != nil {
+			return nil, nil, planErr
+		}
+		return nil, nil, ex.New("no valid packages found in build targets")
+	}
+	return buildPkgs, allPkgs, nil
 }
 
 // loadBuildPackages loads the build packages of getBuildPackages with the
@@ -270,10 +292,6 @@ func loadBuildPackages(
 			continue
 		}
 		buildPkgs = append(buildPkgs, pkg)
-	}
-
-	if len(allPkgs) == 0 {
-		return nil, nil, ex.New("no valid packages found in build targets")
 	}
 
 	return buildPkgs, allPkgs, nil
@@ -500,7 +518,7 @@ func (sp *setupPhase) matchAllDeps(
 
 	// Resolve rule import paths before matching injected dependencies so add_file
 	// sources can be located and parsed for dependencies that must enter the build graph.
-	if err = resolveRulePaths(ctx, matched, moduleDirs); err != nil {
+	if err = resolveRulePaths(ctx, matched, moduleDirs, buildFlags...); err != nil {
 		return nil, ex.Wrapf(err, "resolving rule paths")
 	}
 
@@ -528,6 +546,25 @@ func (sp *setupPhase) recordRuleModuleRoot(instRule rule.InstRule, moduleRoot st
 	sp.ruleModuleRoots[instRule] = moduleRoot
 }
 
+func (sp *setupPhase) setInstrumentationConfigPath(path string) error {
+	if path == "" {
+		return nil
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return ex.Wrapf(err, "resolve application configuration path %q", path)
+	}
+	sp.instrumentationConfigPath = absolute
+	return nil
+}
+
+func (sp *setupPhase) loadConfiguredApplication(path string) error {
+	if err := sp.setInstrumentationConfigPath(path); err != nil {
+		return err
+	}
+	return sp.loadApplicationConfiguration()
+}
+
 func (sp *setupPhase) validateAndStoreSelectedConfigurationMetadata(matched []*rule.InstRuleSet) error {
 	metadata, err := sp.validateSelectedConfigurationMetadata(matched, configuration.CatalogDefinitions)
 	if err != nil {
@@ -546,7 +583,10 @@ func (sp *setupPhase) buildDeps(
 	subcommand string,
 	args []string,
 ) ([]*Dependency, error) {
-	if sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
+	// When instrumentation imports are already pinned and vendored, skip autoPin
+	// so otelc does not edit go.mod, run go mod tidy (which fails offline), or
+	// break vendor/modules.txt consistency. Rules are still loaded read-only.
+	if !sp.vendor.vendored && sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
 		pinResult, err := autoPin(ctx, moduleDirs, subcommand, args)
 		if err != nil {
 			return nil, err
@@ -559,47 +599,28 @@ func (sp *setupPhase) buildDeps(
 }
 
 func setupLocked(ctx context.Context, cmd *cli.Command) error {
-	// Since Setup can be invoked in different contexts (i.e, via `otelc setup` or as part of `otelc go build`),
-	// we need to handle the arguments accordingly. If the command is `go build` or `go install`, we should trim the first argument
-	args := cmd.Args().Slice()
-	subcommand := subcmdBuild
-	if cmd.Name == "go" {
-		subcommand, args = goSubcommand(cmd.Args().Slice())
-	} else if cleanErr := cleanupOwnedSession(); cleanErr != nil {
-		return ex.Wrapf(cleanErr, "cleaning the session directory")
-	} else if err := cleanupDebugArtifacts(); err != nil {
-		// Clean up debug artifacts from previous runs for standalone `otelc setup`,
-		// as it prepares the environment for a subsequent toolexec build.
-		// For `otelc go ...`, runGoBuild already performed this cleanup at its
-		// lifecycle boundary before invoking Setup.
-		return ex.Wrapf(err, "cleaning debug artifacts")
+	subcommand, args, err := setupCommandArgs(cmd)
+	if err != nil {
+		return err
 	}
 
 	logger := util.LoggerFromContext(ctx)
 
-	// Vendored projects fail the vendor consistency check: setup edits go.mod
-	// for the injected hook modules but not vendor/modules.txt. Force module
-	// mode so both build phases resolve dependency sources from the module cache
-	// (matching versions and paths) instead of vendor/, leaving the user's
-	// vendor directory untouched. This must run before isSetup() and
-	// getBuildPackages() below so a cached-setup `otelc go build` still sets
-	// GOFLAGS for the later buildWithToolexec, and before the findDeps dry run
-	// further down. Computed here rather than threaded in because Setup is also
-	// a standalone command action (otelc setup).
-	if vendoringActive(ctx, buildDir(subcommand, args)) {
-		logger.InfoContext(ctx, "vendored project detected; building with -mod=mod")
-		// Mutates GOFLAGS process-wide with no restore. Fine for the one-shot
-		// CLI; a second in-process GoBuild would inherit this -mod=mod.
-		if err := os.Setenv("GOFLAGS", forceModMod(os.Getenv("GOFLAGS"))); err != nil {
-			return ex.Wrapf(err, "forcing module mode for vendored build")
+	// Force -mod=mod when vendor/ exists without pinned and vendored
+	// instrumentation imports, so otelc edits to go.mod do not trip Go's vendor
+	// consistency check and vendor/ stays untouched. When tool-file imports are
+	// all vendored, preserve -mod=vendor for offline builds. Must run before
+	// isSetup() and getBuildPackages().
+	vs := getVendorState(ctx, buildDir(subcommand, args))
+	ctx = contextWithVendorState(ctx, vs)
+	if vs.needsModMod() {
+		var modErr error
+		args, modErr = forceModuleMode(ctx, subcommand, args)
+		if modErr != nil {
+			return modErr
 		}
-
-		// A CLI -mod=vendor beats the GOFLAGS=-mod=mod forced above, so the Phase-1
-		// build-plan dry run (both the auto-pin and the direct findDeps fallback
-		// below call it) would still resolve vendor/ paths without an @version;
-		// rewrite it to module mode when vendoring is active so both build phases
-		// agree on where the dependency source lives.
-		args = rewriteModVendor(subcommand, args)
+	} else if vs.vendored {
+		logger.InfoContext(ctx, "vendored project with pinned instrumentations detected; preserving -mod=vendor")
 	}
 
 	if isSetup() {
@@ -613,6 +634,10 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		buildFlags: extractBuildFlags(subcommand, args),
 		pgo:        pgoValue(subcommand, args),
 		testMode:   subcommand == subcmdTest,
+		vendor:     vs,
+	}
+	if err = sp.loadConfiguredApplication(cmd.String(FlagInstrumentationConfig)); err != nil {
+		return err
 	}
 
 	// Introduce additional hook code by generating otelc.runtime.go
@@ -636,10 +661,7 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	// Ensure a state manager is available in the context
-	if stateManager, found := stateManagerFromContext(ctx); !found {
-		// save this state manager in the context
-		ctx = contextWithStateManager(ctx, stateManager)
-	}
+	ctx = ensureStateManager(ctx)
 
 	deps, err := sp.buildDeps(ctx, moduleDirs, subcommand, args)
 	if err != nil {
@@ -660,6 +682,9 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	if err = sp.validateAndStoreSelectedConfigurationMetadata(matched); err != nil {
 		return err
 	}
+	if err = sp.validateAndStoreApplicationConfiguration(); err != nil {
+		return err
+	}
 
 	sp.warnIfNoInstrumentationMatched(matched)
 
@@ -678,6 +703,23 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	}
 	sp.recordResolutionScope(ctx, moduleDirs)
 	return nil
+}
+
+func setupCommandArgs(cmd *cli.Command) (string, []string, error) {
+	args := cmd.Args().Slice()
+	if cmd.Name == "go" {
+		goSubcommandName, goArgs := goSubcommand(args)
+		return goSubcommandName, goArgs, nil
+	}
+	if err := cleanupOwnedSession(); err != nil {
+		return "", nil, ex.Wrapf(err, "cleaning the session directory")
+	}
+	if err := cleanupDebugArtifacts(); err != nil {
+		// Clean up debug artifacts from previous runs for standalone `otelc setup`,
+		// as it prepares the environment for a subsequent toolexec build.
+		return "", nil, ex.Wrapf(err, "cleaning debug artifacts")
+	}
+	return subcmdBuild, args, nil
 }
 
 // recordResolutionScope writes the export memo's resolution scope. The memo
@@ -705,6 +747,13 @@ func (sp *setupPhase) recordResolutionScope(ctx context.Context, moduleDirs []st
 	if setErr := os.Setenv(util.EnvOtelcSessionDir, util.SessionOff); setErr != nil {
 		sp.Warn("cannot turn the session off", "error", setErr)
 	}
+}
+
+func ensureStateManager(ctx context.Context) context.Context {
+	if stateManager, found := stateManagerFromContext(ctx); !found {
+		return contextWithStateManager(ctx, stateManager)
+	}
+	return ctx
 }
 
 // warnIfNoInstrumentationMatched reports the combined result. An individual
@@ -1162,12 +1211,14 @@ func runGoBuildLocked(
 
 	statsEnabled := os.Getenv(util.EnvOtelcStats) != ""
 
-	// Setup forces GOFLAGS=-mod=mod for a vendored project (needed for both
-	// entry points, otelc setup and otelc go build). vendored is still computed
-	// here too so buildWithToolexec can rewrite an explicit CLI -mod=vendor,
-	// which beats GOFLAGS.
+	// Setup forces GOFLAGS=-mod=mod when vendor/ exists without pinned and
+	// vendored instrumentation imports. forceMod is computed here too so
+	// buildWithToolexec rewrites an explicit CLI -mod=vendor only in that mode,
+	// preserving -mod=vendor when all tool-file imports are vendored.
 	dir := buildDir(cmd.Args().First(), cmd.Args().Tail())
-	vendored := vendoringActive(ctx, dir)
+	vs := getVendorState(ctx, dir)
+	ctx = contextWithVendorState(ctx, vs)
+	forceMod := vs.needsModMod()
 	goVersion := goVersionBeforeSetup(ctx, snapshot, dir)
 
 	setupStart := time.Now()
@@ -1182,7 +1233,7 @@ func runGoBuildLocked(
 
 	compile := func(ctx context.Context, extraFlags ...string) error {
 		buildStart := time.Now()
-		if buildErr := buildWithToolexec(ctx, cmd, vendored, extraFlags...); buildErr != nil {
+		if buildErr := buildWithToolexec(ctx, cmd, forceMod, extraFlags...); buildErr != nil {
 			return buildErr
 		}
 		if statsEnabled {
@@ -1192,7 +1243,7 @@ func runGoBuildLocked(
 		return nil
 	}
 
-	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vendored) ||
+	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vs.active()) ||
 		!keepsGoVersion(ctx, dir, goVersion, selectedGoVersion) {
 		return nil, compile(ctx)
 	}

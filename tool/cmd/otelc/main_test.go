@@ -626,6 +626,113 @@ func TestCloseLoggerNoWriter(t *testing.T) {
 	}
 }
 
+func TestCreateBuildTempDir(t *testing.T) {
+	t.Run("writes a gitignore that ignores everything", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
+
+		require.NoError(t, createBuildTempDir(dir))
+
+		got, err := os.ReadFile(filepath.Join(dir, gitignoreFilename))
+		require.NoError(t, err)
+		assert.Equal(t, workDirGitignore, string(got))
+	})
+
+	t.Run("adds a gitignore to a work directory from an older otelc", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, debugLogFilename), nil, 0o644))
+
+		require.NoError(t, createBuildTempDir(dir))
+
+		got, err := os.ReadFile(filepath.Join(dir, gitignoreFilename))
+		require.NoError(t, err)
+		assert.Equal(t, workDirGitignore, string(got))
+	})
+
+	t.Run("keeps an existing gitignore", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		path := filepath.Join(dir, gitignoreFilename)
+		require.NoError(t, os.WriteFile(path, []byte("debug.log\n"), 0o644))
+
+		require.NoError(t, createBuildTempDir(dir))
+
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, "debug.log\n", string(got))
+	})
+
+	t.Run("work directory cannot be created", func(t *testing.T) {
+		parent := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(parent, nil, 0o644))
+
+		require.ErrorContains(t, createBuildTempDir(filepath.Join(parent, util.BuildTempDir)),
+			"failed to create work directory")
+	})
+
+	t.Run("gitignore cannot be created", func(t *testing.T) {
+		// Windows lets a process create files in a read-only directory, and
+		// so does root.
+		if util.IsWindows() || os.Geteuid() == 0 {
+			t.Skip("needs a directory the test cannot write to")
+		}
+		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
+		require.NoError(t, os.MkdirAll(dir, 0o555))
+
+		require.ErrorContains(t, createBuildTempDir(dir), "failed to create")
+		assert.NoFileExists(t, filepath.Join(dir, gitignoreFilename))
+	})
+}
+
+func TestInitLoggerWorkDirError(t *testing.T) {
+	t.Setenv(util.EnvOtelcDebug, "")
+	t.Setenv(util.EnvOtelcWorkDir, "")
+	workDir := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(workDir, nil, 0o644))
+
+	app := &cli.Command{
+		Flags:  rootFlags(),
+		Before: initLogger,
+		Action: func(context.Context, *cli.Command) error { return nil },
+	}
+	require.ErrorContains(t, app.Run(t.Context(), []string{"otelc", "--" + flagWorkDir, workDir}),
+		"failed to create work directory")
+}
+
+// TestInitLoggerKeepsWorkDirOutOfGit checks that the work directory otelc
+// creates in a git checkout does not show up in git status. The go command
+// stamps a binary built from a checkout with untracked files as vcs.modified.
+func TestInitLoggerKeepsWorkDirOutOfGit(t *testing.T) {
+	t.Setenv(util.EnvOtelcDebug, "")
+	t.Setenv(util.EnvOtelcWorkDir, "")
+	// A global or system excludes file that already ignores .otelc-build
+	// would hide a missing .gitignore.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	module := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", module}, args...)...)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, string(out))
+		return string(out)
+	}
+	git("init")
+
+	app := &cli.Command{
+		Flags:  rootFlags(),
+		Before: initLogger,
+		Action: func(context.Context, *cli.Command) error { return nil },
+		After: func(ctx context.Context, _ *cli.Command) error {
+			return closeLogger(ctx)
+		},
+	}
+	require.NoError(t, app.Run(t.Context(), []string{"otelc", "--" + flagWorkDir, module}))
+
+	assert.FileExists(t, filepath.Join(module, util.BuildTempDir, debugLogFilename))
+	assert.Empty(t, git("status", "--porcelain", "--untracked-files=all"))
+}
+
 func TestCleanupSubcommand(t *testing.T) {
 	t.Setenv(util.EnvOtelcWorkDir, "")
 	workDir := t.TempDir()

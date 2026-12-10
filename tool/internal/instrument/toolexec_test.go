@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
+	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -1028,6 +1029,135 @@ func writeAddedImports(t *testing.T, packages map[string]string) {
 	data, err := json.Marshal(packages)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(util.GetBuildTempDir(), "added_imports.1.json"), data, 0o644))
+}
+
+func TestAppendConfigurationSnapshotLinkerFlag(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	snapshot := []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+	require.NoError(t, os.WriteFile(util.GetApplicationConfigurationFile(), snapshot, 0o600))
+	state, err := configuration.EncodeApplicationSnapshotState(snapshot)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(util.GetApplicationConfigurationStateFile(), state, 0o600))
+
+	wantSetting := util.ConfigurationSnapshotLinkerVariable + "=" + string(snapshot)
+	got, err := appendConfigurationSnapshotLinkerFlag([]string{"/go/link", "-buildid", "id", "main.o"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/go/link", "-buildid", "id", "-X", wantSetting, "main.o"}, got)
+
+	got, err = appendConfigurationSnapshotLinkerFlag([]string{
+		"/go/link", "-X", "example.com/other.version=keep", "-X",
+		util.ConfigurationSnapshotLinkerVariable + `={"old":true}`, "main.o",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"/go/link", "-X", "example.com/other.version=keep", "-X", wantSetting, "main.o",
+	}, got)
+
+	got, err = appendConfigurationSnapshotLinkerFlag([]string{
+		"/go/link", "-buildid", "id", "-X=example.com/other.version=keep",
+		"-X=" + util.ConfigurationSnapshotLinkerVariable + `={"old":true}`, "main.o",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"/go/link", "-buildid", "id", "-X=example.com/other.version=keep",
+		"-X=" + wantSetting, "main.o",
+	}, got)
+}
+
+func TestAppendConfigurationSnapshotLinkerFlagArtifactStates(t *testing.T) {
+	snapshot := []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+	state, err := configuration.EncodeApplicationSnapshotState(snapshot)
+	require.NoError(t, err)
+	emptyState, err := configuration.EncodeApplicationSnapshotState(nil)
+	require.NoError(t, err)
+
+	args := []string{"/go/link", "-buildid", "id", "main.o"}
+	tests := []struct {
+		name         string
+		state        []byte
+		payload      []byte
+		stateIsDir   bool
+		payloadIsDir bool
+		wantError    string
+	}{
+		{name: "no artifacts"},
+		{name: "intentionally absent snapshot", state: emptyState},
+		{
+			name:      "required payload is missing",
+			state:     state,
+			wantError: "required application configuration snapshot is missing",
+		},
+		{
+			name:       "state path is not a file",
+			stateIsDir: true,
+			wantError:  "reading application configuration snapshot state",
+		},
+		{
+			name:         "payload path is not a file",
+			state:        state,
+			payloadIsDir: true,
+			wantError:    "reading application configuration snapshot",
+		},
+		{
+			name:      "payload digest does not match state",
+			state:     state,
+			payload:   []byte(`{"version":1,"values":{"go.sample.enabled":false}}`),
+			wantError: "application configuration snapshot digest mismatch",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+			statePath := util.GetApplicationConfigurationStateFile()
+			payloadPath := util.GetApplicationConfigurationFile()
+			if tt.stateIsDir {
+				require.NoError(t, os.Mkdir(statePath, 0o755))
+			} else if tt.state != nil {
+				require.NoError(t, os.WriteFile(statePath, tt.state, 0o600))
+			}
+			if tt.payloadIsDir {
+				require.NoError(t, os.Mkdir(payloadPath, 0o755))
+			} else if tt.payload != nil {
+				require.NoError(t, os.WriteFile(payloadPath, tt.payload, 0o600))
+			}
+
+			got, callErr := appendConfigurationSnapshotLinkerFlag(args)
+
+			if tt.wantError != "" {
+				require.ErrorContains(t, callErr, tt.wantError)
+				return
+			}
+			require.NoError(t, callErr)
+			assert.Equal(t, args, got)
+		})
+	}
+}
+
+func TestAppendConfigurationSnapshotLinkerFlagRejectsCorruptSnapshot(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	state, err := configuration.EncodeApplicationSnapshotState(
+		[]byte(`{"version":1,"values":{"go.sample.enabled":true}}`),
+	)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(util.GetApplicationConfigurationStateFile(), state, 0o600))
+	require.NoError(t, os.WriteFile(util.GetApplicationConfigurationFile(), []byte("not JSON"), 0o600))
+	_, err = appendConfigurationSnapshotLinkerFlag([]string{"/go/link"})
+	require.ErrorContains(t, err, "decode application configuration snapshot")
+}
+
+func TestAppendConfigurationSnapshotLinkerFlagRejectsMissingState(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	require.NoError(t, os.WriteFile(
+		util.GetApplicationConfigurationFile(),
+		[]byte(`{"version":1,"values":{"go.sample.enabled":true}}`),
+		0o600,
+	))
+	_, err := appendConfigurationSnapshotLinkerFlag([]string{"/go/link"})
+	require.ErrorContains(t, err, "snapshot state is missing")
 }
 
 func TestInterceptLinkNoImportCfg(t *testing.T) {
@@ -3163,4 +3293,17 @@ func TestDeterministicLoadFailureOnRealGoList(t *testing.T) {
 		"a compile failure must be retried: %v", failed["example.com/p/broken"])
 	assert.True(t, pkgload.IsDeterministicLoadFailure(failed["example.com/p/missing"]),
 		"a missing package must be stored: %v", failed["example.com/p/missing"])
+}
+
+func TestWrapCompileImportError(t *testing.T) {
+	vendorErr := wrapCompileImportError(
+		errors.New("import lookup disabled by -mod=vendor"),
+		"go.opentelemetry.io/otelc/pkg/hook",
+	)
+	require.ErrorContains(t, vendorErr, "otelc pin")
+	require.ErrorContains(t, vendorErr, "go mod vendor")
+
+	otherErr := wrapCompileImportError(errors.New("network timeout"), "example.com/pkg")
+	require.ErrorContains(t, otherErr, `resolving "example.com/pkg"`)
+	assert.NotContains(t, otherErr.Error(), "go mod vendor")
 }

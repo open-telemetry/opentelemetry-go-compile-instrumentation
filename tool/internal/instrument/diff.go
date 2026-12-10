@@ -78,51 +78,73 @@ func (ip *instrumentPhase) applyRulesCapturingDiffsWithRenderer(
 		changes []ruleChange
 	)
 	for _, r := range rules {
-		target, err := ip.findFuncRuleTarget(r, root, debug)
+		targets, err := ip.findFuncRuleTargets(r, root, debug)
 		if err != nil {
 			return result, changes, err
 		}
-		if target.skip {
-			continue
-		}
-		funcDecl, found := target.decl, target.found
-		if fileIgnored && ip.skipRuleForFileIgnore(r, funcDecl, found) {
-			if debug {
-				ip.reportDecision(r, "ignored")
+		for _, target := range targets {
+			res, applied, applyErr := ip.applyRuleToTarget(ctx, r, root, target, fileIgnored)
+			if applyErr != nil {
+				return result, changes, applyErr
 			}
-			continue
-		}
-		ignoredBefore := ip.ignoredCallSites
-		res, err := ip.applyOneRule(ctx, r, root, funcDecl, found)
-		if err != nil {
-			return result, changes, ex.Wrapf(err, "applying rule %s", r.GetName())
-		}
-		if debug {
-			ip.reportApplied(r, res, ip.ignoredCallSites > ignoredBefore)
-		}
-		result.modified = result.modified || res.modified
-		if res.needsGlobals {
-			result.needsGlobals = true
-			if debug {
-				ip.globalsContributors = append(ip.globalsContributors, r.GetName())
+			if !applied {
+				continue
 			}
-		}
-		if !capturing {
-			continue
-		}
+			ip.recordRuleResult(&result, r, res, debug)
+			if !capturing {
+				continue
+			}
 
-		after, err := render(root)
-		if err != nil {
-			ip.Warn("failed to snapshot AST for instrumentation diff", "rule", r.GetName(), "error", err)
-			capturing = false
-			continue
+			after, renderErr := render(root)
+			if renderErr != nil {
+				ip.Warn("failed to snapshot AST for instrumentation diff", "rule", r.GetName(), "error", renderErr)
+				capturing = false
+				continue
+			}
+			if !bytes.Equal(prev, after) {
+				changes = append(changes, ruleChange{name: r.GetName(), before: prev, after: after})
+			}
+			prev = after
 		}
-		if !bytes.Equal(prev, after) {
-			changes = append(changes, ruleChange{name: r.GetName(), before: prev, after: after})
-		}
-		prev = after
 	}
 	return result, changes, nil
+}
+
+// applyRuleToTarget applies r to one function it targets. It reports false
+// when the rule was skipped for that function.
+func (ip *instrumentPhase) applyRuleToTarget(ctx context.Context, r rule.InstRule, root *dst.File,
+	target funcRuleTarget, fileIgnored bool,
+) (ruleResult, bool, error) {
+	debug := DiffDebugEnabled()
+	if target.skip {
+		return ruleResult{}, false, nil
+	}
+	if fileIgnored && ip.skipRuleForFileIgnore(r, target.decl, target.found) {
+		if debug {
+			ip.reportDecision(r, "ignored")
+		}
+		return ruleResult{}, false, nil
+	}
+	ignoredBefore := ip.ignoredCallSites
+	res, err := ip.applyOneRule(ctx, r, root, target.decl, target.found)
+	if err != nil {
+		return res, false, ex.Wrapf(err, "applying rule %s", r.GetName())
+	}
+	if debug {
+		ip.reportApplied(r, res, ip.ignoredCallSites > ignoredBefore)
+	}
+	return res, true, nil
+}
+
+// recordRuleResult folds the result of applying r to one function into result.
+func (ip *instrumentPhase) recordRuleResult(result *ruleResult, r rule.InstRule, res ruleResult, debug bool) {
+	result.modified = result.modified || res.modified
+	if res.needsGlobals {
+		result.needsGlobals = true
+		if debug {
+			ip.globalsContributors = append(ip.globalsContributors, r.GetName())
+		}
+	}
 }
 
 // funcRuleTarget is the function a func rule targets in a file.
@@ -134,38 +156,46 @@ type funcRuleTarget struct {
 	skip bool
 }
 
-// findFuncRuleTarget finds the function r targets in root when r is a func
-// rule. It returns the zero value for other rules. Under debug, a failed
-// lookup or *_implements filter is reported as r's decision.
-func (ip *instrumentPhase) findFuncRuleTarget(r rule.InstRule, root *dst.File, debug bool) (funcRuleTarget, error) {
+// findFuncRuleTargets finds every function r targets in root when r is a func
+// rule, which is more than one only for init. It returns a single zero value
+// for other rules. Under debug, a failed lookup or *_implements filter is
+// reported as r's decision.
+func (ip *instrumentPhase) findFuncRuleTargets(r rule.InstRule, root *dst.File, debug bool) ([]funcRuleTarget, error) {
 	fr, ok := r.(*rule.InstFuncRule)
 	if !ok {
-		return funcRuleTarget{}, nil
+		return []funcRuleTarget{{}}, nil
 	}
 	reason := ""
 	var rejection *string
 	if debug {
 		rejection = &reason
 	}
-	decl, found, err := ast.FindFuncDeclReporting(root, fr, ip.importNames, rejection)
+	decls, err := ast.FindFuncDeclsReporting(root, fr, ip.importNames, rejection)
 	if err != nil {
-		return funcRuleTarget{}, ex.Wrapf(err, "finding function %s", fr.Func)
+		return nil, ex.Wrapf(err, "finding function %s", fr.Func)
 	}
-	skip, err := ip.skipFuncRuleForImplements(fr, decl, found, root)
-	if err != nil {
-		return funcRuleTarget{}, ex.Wrapf(err, "matching function %s", fr.Func)
+	if len(decls) == 0 {
+		if debug && reason != "" {
+			ip.reportDecision(r, reason)
+		}
+		return []funcRuleTarget{{}}, nil
 	}
-	if skip {
-		reason = "signature_mismatch"
+	targets := make([]funcRuleTarget, 0, len(decls))
+	for _, decl := range decls {
+		skip, skipErr := ip.skipFuncRuleForImplements(fr, decl, true, root)
+		if skipErr != nil {
+			return nil, ex.Wrapf(skipErr, "matching function %s", fr.Func)
+		}
+		if skip && debug {
+			ip.reportDecision(r, "signature_mismatch")
+		}
+		targets = append(targets, funcRuleTarget{decl: decl, found: true, skip: skip})
 	}
-	if debug && reason != "" {
-		ip.reportDecision(r, reason)
-	}
-	return funcRuleTarget{decl: decl, found: found, skip: skip}, nil
+	return targets, nil
 }
 
 // reportApplied reports the decision for a rule that was applied. A function
-// rule is reported only when it changed the file: findFuncRuleTarget already
+// rule is reported only when it changed the file: findFuncRuleTargets already
 // reported a failed lookup. ignoredSites reports that the rule skipped a
 // matching call site for //otelc:ignore.
 func (ip *instrumentPhase) reportApplied(r rule.InstRule, res ruleResult, ignoredSites bool) {

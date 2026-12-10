@@ -5,6 +5,7 @@ package rule
 
 import (
 	"encoding/json"
+	"go/token"
 	"regexp"
 	"strings"
 
@@ -106,6 +107,13 @@ func (r *InstLitRule) validate() error {
 		}
 		if strings.TrimSpace(f.Name) == "" {
 			return ex.Newf("field[%d].name cannot be empty", i)
+		}
+		if !token.IsIdentifier(f.Name) {
+			return ex.Newf("field[%d].name %q is not a valid Go identifier", i, f.Name)
+		}
+		// A composite literal cannot set a blank field.
+		if f.Name == "_" {
+			return ex.Newf("field[%d].name cannot be the blank identifier", i)
 		}
 		hasValue := strings.TrimSpace(f.Value) != ""
 		hasWrap := strings.TrimSpace(f.Wrap) != ""

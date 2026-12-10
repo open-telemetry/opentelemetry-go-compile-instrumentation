@@ -19,6 +19,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
+	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/instrument"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -26,11 +27,22 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
+const applicationConfigurationSnapshotFileMode os.FileMode = 0o600
+
 // resolveRulePaths resolves the import paths referenced by function and file rules
 // to absolute filesystem paths.
-func resolveRulePaths(ctx context.Context, matched []*rule.InstRuleSet, moduleDirs []string) error {
+func resolveRulePaths(
+	ctx context.Context,
+	matched []*rule.InstRuleSet,
+	moduleDirs []string,
+	buildFlags ...string,
+) error {
 	dirs := normalizeModuleDirs(moduleDirs)
 	pending := collectPendingRulePaths(matched)
+	forwarded, flagErr := forwardRulePathFlags(buildFlags)
+	if flagErr != nil {
+		return flagErr
+	}
 
 	resolved := make(map[string]string, len(pending))
 	var lastErr error
@@ -41,9 +53,10 @@ func resolveRulePaths(ctx context.Context, matched []*rule.InstRuleSet, moduleDi
 		}
 
 		pkgs, loadErr := packages.Load(&packages.Config{
-			Mode:    packages.NeedName | packages.NeedFiles,
-			Context: ctx,
-			Dir:     moduleDir,
+			Mode:       packages.NeedName | packages.NeedFiles,
+			Context:    ctx,
+			Dir:        moduleDir,
+			BuildFlags: forwarded,
 		}, pending...)
 		if loadErr != nil {
 			lastErr = loadErr
@@ -149,8 +162,33 @@ func (sp *setupPhase) store(matched []*rule.InstRuleSet) error {
 	if err = sp.storePGOProfile(); err != nil {
 		return err
 	}
+	if err = sp.storeApplicationConfiguration(); err != nil {
+		return err
+	}
 	if err = compileindex.Store(); err != nil {
 		sp.Warn("Could not store optional compile index", "error", err)
+	}
+	return nil
+}
+
+func (sp *setupPhase) storeApplicationConfiguration() error {
+	path := util.GetApplicationConfigurationFile()
+	snapshot := sp.validatedApplicationConfig.Snapshot
+	state, err := configuration.EncodeApplicationSnapshotState(snapshot)
+	if err != nil {
+		return err
+	}
+	if len(snapshot) == 0 {
+		if removeErr := os.Remove(path); removeErr != nil && !os.IsNotExist(removeErr) {
+			return ex.Wrapf(removeErr, "removing stale application configuration snapshot %s", path)
+		}
+	} else if writeErr := util.WriteFileAtomic(path, snapshot, applicationConfigurationSnapshotFileMode); writeErr != nil {
+		return ex.Wrapf(writeErr, "writing application configuration snapshot %s", path)
+	}
+	if stateErr := util.WriteFileAtomic(
+		util.GetApplicationConfigurationStateFile(), state, applicationConfigurationSnapshotFileMode,
+	); stateErr != nil {
+		return ex.Wrapf(stateErr, "writing application configuration snapshot state")
 	}
 	return nil
 }
@@ -162,7 +200,7 @@ func (sp *setupPhase) store(matched []*rule.InstRuleSet) error {
 func (sp *setupPhase) storePGOProfile() error {
 	profile, ambiguous := pgoProfile(sp.pgo, sp.buildPackages)
 	if ambiguous {
-		sp.Warn("cannot pick a PGO profile for nested builds: main packages have different default.pgo files")
+		sp.Warn("cannot pick a PGO profile for nested builds: main packages do not share a single default.pgo")
 	}
 	f := util.GetPGOProfileFile()
 	if err := util.WriteFileAtomic(f, []byte(profile)); err != nil {
@@ -203,6 +241,16 @@ func (sp *setupPhase) storeInjectedHash(ctx context.Context, matched []*rule.Ins
 // and the dependencies of all of them.
 func (sp *setupPhase) injectedHash(ctx context.Context, matched []*rule.InstRuleSet) (string, error) {
 	h := sha256.New()
+	if identity := sp.validatedApplicationConfig.Identity; len(identity) > 0 {
+		_, _ = h.Write([]byte("application-configuration\n"))
+		_, _ = h.Write(identity)
+		_, _ = h.Write([]byte("\n"))
+	}
+	if snapshot := sp.validatedApplicationConfig.Snapshot; len(snapshot) > 0 {
+		_, _ = h.Write([]byte("embedded-application-configuration\n"))
+		_, _ = h.Write(snapshot)
+		_, _ = h.Write([]byte("\n"))
+	}
 	paths, err := sp.collectInjectedPaths(h, matched)
 	if err != nil {
 		return "", err
