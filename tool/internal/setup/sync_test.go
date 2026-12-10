@@ -560,7 +560,7 @@ func TestSyncDeps_PackageInSplitModule(t *testing.T) {
 	}
 }
 
-// A go mod tidy that fails without an ambiguous import is not retried, and
+// A go mod tidy that fails without an ambiguous import returns its error, and
 // go.mod is left as it was.
 func TestRunModTidy_OtherFailure(t *testing.T) {
 	useFileProxy(t, t.TempDir())
