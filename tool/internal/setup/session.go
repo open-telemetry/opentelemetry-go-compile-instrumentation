@@ -65,7 +65,7 @@ func writeResolutionScope(ctx context.Context, buildDir string, moduleDirs []str
 	if identityErr != nil {
 		return identityErr
 	}
-	_, _ = h.Write([]byte("otelc=" + identity + "\x00rules=" + instrument.RulesDigest() + "\x00"))
+	_, _ = h.Write([]byte("otelc=" + identity + "\x00rules=" + instrument.RulesDigestFromDisk() + "\x00"))
 	hashWorkspace := func(label, dir string) error {
 		goWork, err := resolvedGoWork(ctx, dir)
 		if err != nil {
