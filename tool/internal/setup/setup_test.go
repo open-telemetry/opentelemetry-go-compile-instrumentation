@@ -1842,6 +1842,48 @@ func TestSetup_FindDepsErrorWithRules(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestSetup_NoValidPackages(t *testing.T) {
+	t.Run("go reports the missing package", func(t *testing.T) {
+		setupTestModule(t, nil)
+		t.Setenv("GOWORK", "off")
+		t.Setenv("GOFLAGS", "")
+		dir, err := os.Getwd()
+		require.NoError(t, err)
+		t.Setenv(util.EnvOtelcWorkDir, dir)
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+		readStderr := captureStderr(t)
+
+		cmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: GoBuild}
+		err = cmd.Run(t.Context(), []string{"go", "build", "./nonexistent"})
+
+		var codeErr *ExitCodeError
+		require.ErrorAs(t, err, &codeErr)
+		assert.Equal(t, 1, codeErr.Code)
+		assert.Contains(t, readStderr(), "nonexistent")
+	})
+
+	t.Run("the dry run succeeds", func(t *testing.T) {
+		setupTestModule(t, nil)
+		dir, err := os.Getwd()
+		require.NoError(t, err)
+		t.Setenv(util.EnvOtelcWorkDir, dir)
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+		exe, err := os.Executable()
+		require.NoError(t, err)
+		oldExec := execCommandContext
+		t.Cleanup(func() { execCommandContext = oldExec })
+		execCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestHelperProcess$")
+			cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1")
+			return cmd
+		}
+
+		cmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: Setup}
+		err = cmd.Run(t.Context(), []string{"go", "build", "./nonexistent"})
+		require.ErrorContains(t, err, "no valid packages found in build targets")
+	})
+}
+
 func TestSetup_RuleLoadError(t *testing.T) {
 	setupTestModule(t, []string{"cmd"})
 	t.Setenv(util.EnvOtelcRules, "/nonexistent/rules.yaml")
