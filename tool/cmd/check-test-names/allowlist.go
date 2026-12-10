@@ -14,4 +14,5 @@ var allowlist = []string{ //nolint:gochecknoglobals // private lookup table
 	"tool/util/assert_fatal_test.go",                    // pending fold into assert_test.go (#1189)
 	"tool/internal/configuration/configuration_test.go", // package-wide tests cover several configuration source files
 	"tool/internal/ast/directive_fuzz_test.go",          // fuzz target for directive.go
+	"tool/cmd/otelc/main_linux_test.go",                 // linux-only tests for main.go
 }

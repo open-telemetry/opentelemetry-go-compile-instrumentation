@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 	"go.yaml.in/yaml/v3"
@@ -537,6 +538,366 @@ func TestMultipleRuleFiles(t *testing.T) {
 	require.Equal(t, "h1", rules[0].GetName())
 }
 
+func TestLoadCustomRulesRecordsModuleOwnership(t *testing.T) {
+	for _, source := range []string{"rules flag", "OTELC_RULES"} {
+		t.Run(source, func(t *testing.T) {
+			moduleRoot := t.TempDir()
+			require.NoError(t, os.WriteFile(
+				filepath.Join(moduleRoot, "go.mod"),
+				[]byte("module example.com/custom\n\ngo 1.26\n"),
+				0o644,
+			))
+			ruleFile := filepath.Join(moduleRoot, "rules.otelc.yaml")
+			require.NoError(t, os.WriteFile(ruleFile, []byte(`custom:
+  target: main
+  file: hook.go
+  path: example.com/custom
+`), 0o644))
+
+			t.Setenv(util.EnvOtelcRules, "")
+			sp := newTestSetupPhase()
+			if source == "OTELC_RULES" {
+				t.Setenv(util.EnvOtelcRules, ruleFile)
+			} else {
+				sp.ruleConfig = ruleFile
+			}
+
+			rules, err := sp.loadRules(t.Context(), nil)
+			require.NoError(t, err)
+			require.Len(t, rules, 1)
+			resolvedModuleRoot := filepath.Dir(ruleFileKey(ruleFile))
+			assert.Equal(t, resolvedModuleRoot, sp.ruleModuleRoots[rules[0]])
+			matched := rule.NewInstRuleSet("example.com/app")
+			matched.AddFileRule(rules[0].(*rule.InstFileRule))
+			assert.Equal(
+				t,
+				[]string{resolvedModuleRoot},
+				sp.selectedConfigurationModuleRoots([]*rule.InstRuleSet{matched}),
+			)
+		})
+	}
+}
+
+func TestRecordCustomRuleModuleRootsSkipsEmptyRoot(t *testing.T) {
+	instRule := &rule.InstRawRule{}
+	ruleModuleRoots := make(map[rule.InstRule]string)
+	recordCustomRuleModuleRoots(ruleModuleRoots, map[string][]rule.InstRule{
+		"custom": {instRule},
+	}, "")
+	assert.Empty(t, ruleModuleRoots)
+}
+
+func TestLoadCustomRulesWithApplicationConfigurationAllowsStandaloneRules(t *testing.T) {
+	for _, source := range []string{"rules flag", "OTELC_RULES"} {
+		t.Run(source, func(t *testing.T) {
+			ruleFile := writeCustomRules(t, "rules.otelc.yaml", `custom:
+  target: main
+  file: hook.go
+  path: example.com/custom
+`)
+
+			t.Setenv(util.EnvOtelcRules, "")
+			sp := newTestSetupPhase()
+			sp.instrumentationConfigPath = filepath.Join(t.TempDir(), "instrumentation.yaml")
+			if source == "OTELC_RULES" {
+				t.Setenv(util.EnvOtelcRules, ruleFile)
+			} else {
+				sp.ruleConfig = ruleFile
+			}
+
+			rules, err := sp.loadRules(t.Context(), nil)
+			require.NoError(t, err)
+			require.Len(t, rules, 1)
+			moduleRoot := filepath.Dir(ruleFileKey(ruleFile))
+			assert.Equal(t, moduleRoot, sp.ruleModuleRoots[rules[0]])
+
+			require.NoError(t, os.WriteFile(
+				filepath.Join(moduleRoot, instrumentationMetadataFilename),
+				[]byte("configurations:\n  - ref: general.http.client.request_captured_headers\n"),
+				0o644,
+			))
+			matched := rule.NewInstRuleSet("example.com/app")
+			matched.AddFileRule(rules[0].(*rule.InstFileRule))
+			metadata, err := sp.validateSelectedConfigurationMetadata(
+				[]*rule.InstRuleSet{matched}, configuration.CatalogDefinitions,
+			)
+			require.NoError(t, err)
+			require.Len(t, metadata.Definitions, 1)
+			assert.Empty(t, metadata.ModulesWithoutMetadata)
+
+			require.NoError(t, os.Remove(filepath.Join(moduleRoot, instrumentationMetadataFilename)))
+			unmatchedMetadata, err := sp.validateSelectedConfigurationMetadata(
+				nil, configuration.CatalogDefinitions,
+			)
+			require.NoError(t, err)
+			assert.Empty(t, unmatchedMetadata.ModulesWithoutMetadata)
+
+			metadata, err = sp.validateSelectedConfigurationMetadata(
+				[]*rule.InstRuleSet{matched}, configuration.CatalogDefinitions,
+			)
+			require.NoError(t, err)
+			assert.Equal(t, []string{moduleRoot}, metadata.ModulesWithoutMetadata)
+
+			noOptions, err := configuration.ParseApplicationConfiguration(
+				[]byte("file_format: '1.2'\n"), "app.yaml",
+			)
+			require.NoError(t, err)
+			_, err = configuration.ValidateApplicationOptions(noOptions, nil, metadata.ModulesWithoutMetadata)
+			require.NoError(t, err)
+
+			withOption, err := configuration.ParseApplicationConfiguration([]byte(`file_format: "1.2"
+instrumentation/development:
+  go:
+    custom:
+      enabled: true
+`), "app.yaml")
+			require.NoError(t, err)
+			_, err = configuration.ValidateApplicationOptions(withOption, nil, metadata.ModulesWithoutMetadata)
+			require.ErrorContains(t, err, "selected instrumentation modules lack metadata.yaml")
+		})
+	}
+}
+
+func TestLoadCustomRulesFromOrdinaryVendorDirectory(t *testing.T) {
+	for _, withApplicationConfiguration := range []bool{false, true} {
+		name := "without application configuration"
+		if withApplicationConfiguration {
+			name = "with application configuration"
+		}
+		t.Run(name, func(t *testing.T) {
+			ruleDir := filepath.Join(t.TempDir(), vendorDirName)
+			require.NoError(t, os.MkdirAll(ruleDir, 0o755))
+			ruleFile := filepath.Join(ruleDir, "rules.otelc.yaml")
+			require.NoError(t, os.WriteFile(ruleFile, []byte(`custom:
+  target: main
+  func: Example
+  raw: "_ = 1"
+`), 0o644))
+
+			t.Setenv(util.EnvOtelcRules, "")
+			sp := newTestSetupPhase()
+			sp.ruleConfig = ruleFile
+			if withApplicationConfiguration {
+				sp.instrumentationConfigPath = filepath.Join(t.TempDir(), "instrumentation.yaml")
+			}
+
+			rules, err := sp.loadRules(t.Context(), nil)
+
+			require.NoError(t, err)
+			require.Len(t, rules, 1)
+			assert.Equal(t, filepath.Dir(ruleFileKey(ruleFile)), sp.ruleModuleRoots[rules[0]])
+		})
+	}
+}
+
+func TestLoadCustomRulesFromUnlistedRealVendorDirectories(t *testing.T) {
+	configurations := []struct {
+		name string
+		path string
+	}{
+		{name: "without application configuration"},
+		{name: "with application configuration", path: filepath.Join(t.TempDir(), "application.yaml")},
+	}
+	for _, source := range []string{"rules flag", util.EnvOtelcRules} {
+		for _, input := range []string{"vendor rule file", "unlisted data directory", "vendor directory"} {
+			for _, config := range configurations {
+				t.Run(source+"/"+input+"/"+config.name, func(t *testing.T) {
+					fixture := writeUnlistedVendorRuleFixture(t)
+					wantRoots := map[string]string{}
+					var ruleConfig string
+					switch input {
+					case "vendor rule file":
+						ruleConfig = fixture.vendorRuleFile
+						wantRoots["vendor_rule"] = filepath.Dir(ruleFileKey(fixture.vendorRuleFile))
+					case "unlisted data directory":
+						ruleConfig = fixture.dataDir
+						wantRoots["data_rule"] = filepath.Dir(ruleFileKey(fixture.dataRuleFile))
+					case "vendor directory":
+						ruleConfig = fixture.vendorDir
+						wantRoots["vendor_rule"] = filepath.Dir(ruleFileKey(fixture.vendorRuleFile))
+						wantRoots["data_rule"] = filepath.Dir(ruleFileKey(fixture.dataRuleFile))
+					}
+
+					t.Setenv(util.EnvOtelcRules, "")
+					sp := newTestSetupPhase()
+					sp.instrumentationConfigPath = config.path
+					if source == util.EnvOtelcRules {
+						t.Setenv(util.EnvOtelcRules, ruleConfig)
+					} else {
+						sp.ruleConfig = ruleConfig
+					}
+
+					rules, err := sp.loadRules(t.Context(), nil)
+
+					require.NoError(t, err)
+					require.Len(t, rules, len(wantRoots))
+					for _, instRule := range rules {
+						assert.Equal(t, wantRoots[instRule.GetName()], sp.ruleModuleRoots[instRule])
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestUnlistedVendorRuleMetadataIsDeferredUntilNeeded(t *testing.T) {
+	fixture := writeUnlistedVendorRuleFixture(t)
+	t.Setenv(util.EnvOtelcRules, "")
+	sp := newTestSetupPhase()
+	sp.instrumentationConfigPath = filepath.Join(t.TempDir(), "application.yaml")
+	sp.ruleConfig = fixture.vendorRuleFile
+
+	rules, err := sp.loadRules(t.Context(), nil)
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	moduleRoot := filepath.Dir(ruleFileKey(fixture.vendorRuleFile))
+	assert.Equal(t, moduleRoot, sp.ruleModuleRoots[rules[0]])
+
+	matched := rule.NewInstRuleSet("example.com/app")
+	matched.AddFileRule(rules[0].(*rule.InstFileRule))
+	metadata, err := sp.validateSelectedConfigurationMetadata(
+		[]*rule.InstRuleSet{matched}, configuration.CatalogDefinitions,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{moduleRoot}, metadata.ModulesWithoutMetadata)
+
+	noOptions, err := configuration.ParseApplicationConfiguration([]byte("file_format: '1.2'\n"), "app.yaml")
+	require.NoError(t, err)
+	_, err = configuration.ValidateApplicationOptions(noOptions, nil, metadata.ModulesWithoutMetadata)
+	require.NoError(t, err)
+	withOption, err := configuration.ParseApplicationConfiguration([]byte(`file_format: "1.2"
+instrumentation/development:
+  go:
+    custom:
+      enabled: true
+`), "app.yaml")
+	require.NoError(t, err)
+	_, err = configuration.ValidateApplicationOptions(withOption, nil, metadata.ModulesWithoutMetadata)
+	require.ErrorContains(t, err, "selected instrumentation modules lack metadata.yaml")
+
+	require.NoError(t, os.WriteFile(
+		filepath.Join(moduleRoot, instrumentationMetadataFilename),
+		[]byte("configurations:\n  - ref: general.http.client.request_captured_headers\n"),
+		0o644,
+	))
+	metadata, err = sp.validateSelectedConfigurationMetadata(
+		[]*rule.InstRuleSet{matched}, configuration.CatalogDefinitions,
+	)
+	require.NoError(t, err)
+	require.Len(t, metadata.Definitions, 1)
+	assert.Empty(t, metadata.ModulesWithoutMetadata)
+}
+
+type unlistedVendorRuleFixture struct {
+	vendorDir      string
+	dataDir        string
+	vendorRuleFile string
+	dataRuleFile   string
+}
+
+func writeUnlistedVendorRuleFixture(t *testing.T) unlistedVendorRuleFixture {
+	t.Helper()
+	moduleRoot := t.TempDir()
+	vendorDir := filepath.Join(moduleRoot, vendorDirName)
+	listedPackageDir := filepath.Join(vendorDir, "example.com", "listed")
+	dataDir := filepath.Join(listedPackageDir, "data")
+	require.NoError(t, os.MkdirAll(dataDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(moduleRoot, "go.mod"),
+		[]byte("module example.com/app\n\ngo 1.26.0\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(vendorDir, "modules.txt"),
+		[]byte("# example.com/listed v1.0.0\n## explicit; go 1.26\nexample.com/listed\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(listedPackageDir, "listed.go"), []byte("package listed\n"), 0o644,
+	))
+
+	vendorRuleFile := filepath.Join(vendorDir, "rules.otelc.yaml")
+	dataRuleFile := filepath.Join(dataDir, "rules.otelc.yaml")
+	for file, name := range map[string]string{
+		vendorRuleFile: "vendor_rule",
+		dataRuleFile:   "data_rule",
+	} {
+		content := name + `:
+  target: main
+  file: hook.go
+  path: example.com/custom
+`
+		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+	}
+	return unlistedVendorRuleFixture{
+		vendorDir:      vendorDir,
+		dataDir:        dataDir,
+		vendorRuleFile: vendorRuleFile,
+		dataRuleFile:   dataRuleFile,
+	}
+}
+
+func TestCustomRuleMetadataSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		metadata         string
+		wantDefinitions  int
+		wantMissingRoots bool
+	}{
+		{
+			name:            "resolves module metadata",
+			metadata:        "configurations:\n  - ref: general.http.client.request_captured_headers\n",
+			wantDefinitions: 1,
+		},
+		{
+			name:             "reports missing module metadata",
+			wantMissingRoots: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			moduleRoot := t.TempDir()
+			require.NoError(t, os.WriteFile(
+				filepath.Join(moduleRoot, "go.mod"),
+				[]byte("module example.com/custom\n\ngo 1.26\n"),
+				0o644,
+			))
+			if tc.metadata != "" {
+				require.NoError(t, os.WriteFile(
+					filepath.Join(moduleRoot, instrumentationMetadataFilename),
+					[]byte(tc.metadata),
+					0o644,
+				))
+			}
+			ruleFile := filepath.Join(moduleRoot, "rules.otelc.yaml")
+			require.NoError(t, os.WriteFile(ruleFile, []byte(`custom:
+  target: main
+  file: hook.go
+  path: example.com/custom
+`), 0o644))
+			moduleRoot = filepath.Dir(ruleFileKey(ruleFile))
+
+			sp := newTestSetupPhase()
+			sp.ruleConfig = ruleFile
+			rules, err := sp.loadRules(t.Context(), nil)
+			require.NoError(t, err)
+			require.Len(t, rules, 1)
+			matched := rule.NewInstRuleSet("example.com/app")
+			matched.AddFileRule(rules[0].(*rule.InstFileRule))
+
+			result, err := sp.validateSelectedConfigurationMetadata(
+				[]*rule.InstRuleSet{matched}, configuration.CatalogDefinitions,
+			)
+			require.NoError(t, err)
+			assert.Len(t, result.Definitions, tc.wantDefinitions)
+			if tc.wantMissingRoots {
+				assert.Equal(t, []string{moduleRoot}, result.ModulesWithoutMetadata)
+			} else {
+				assert.Empty(t, result.ModulesWithoutMetadata)
+			}
+		})
+	}
+}
+
 func TestLoadRules_InvalidVersionRange(t *testing.T) {
 	content := `broken:
   target: main
@@ -947,17 +1308,22 @@ func TestPreciseMatching_WhereFileAllOf(t *testing.T) {
 	require.NotContains(t, result.FuncRules, noMatchFile)
 }
 
-func TestPreciseMatching_CallRuleAddedToAllFiles(t *testing.T) {
-	matchFile := writeGoSource(
+func TestPreciseMatching_CallRuleAddedToFilesThatImportItsPackage(t *testing.T) {
+	callFile := writeGoSource(
 		t,
 		"calls.go",
 		"package main\n\nimport \"unsafe\"\n\nfunc CallSizeof() {\n\t_ = unsafe.Sizeof(42)\n}\n",
 	)
-	noMatchFile := writeGoSource(t, "other.go", "package main\n\nfunc Helper() { println(\"hi\") }\n")
+	importOnlyFile := writeGoSource(
+		t,
+		"import_only.go",
+		"package main\n\nimport \"unsafe\"\n\nvar _ unsafe.Pointer\n",
+	)
+	noImportFile := writeGoSource(t, "other.go", "package main\n\nfunc Helper() { println(\"hi\") }\n")
 
 	dep := &Dependency{
 		ImportPath: "example.com/app",
-		Sources:    []string{matchFile, noMatchFile},
+		Sources:    []string{callFile, importOnlyFile, noImportFile},
 	}
 
 	callRule := &rule.InstCallRule{
@@ -977,8 +1343,129 @@ func TestPreciseMatching_CallRuleAddedToAllFiles(t *testing.T) {
 	result, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{callRule}, set)
 	require.NoError(t, err)
 	require.Len(t, result.CallRules, 2)
-	require.Contains(t, result.CallRules, matchFile)
-	require.Contains(t, result.CallRules, noMatchFile)
+	require.Contains(t, result.CallRules, callFile)
+	require.Contains(t, result.CallRules, importOnlyFile)
+	require.NotContains(t, result.CallRules, noImportFile)
+}
+
+// A method call can be on a value whose type comes from a package that the
+// file does not import, so a method_call rule stays on every file.
+func TestPreciseMatching_MethodCallRuleAddedToAllFiles(t *testing.T) {
+	noImportFile := writeGoSource(
+		t,
+		"do.go",
+		"package main\n\nimport \"example.com/clients\"\n\nfunc Do() { clients.Default().Do(nil) }\n",
+	)
+
+	dep := &Dependency{
+		ImportPath: "example.com/app",
+		Sources:    []string{noImportFile},
+	}
+
+	callRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "wrap-client-do",
+			Target: rule.NewTarget("example.com/app"),
+		},
+		MethodCall: "(*net/http.Client).Do",
+		ImportPath: "net/http",
+		RecvType:   "*Client",
+		FuncName:   "Do",
+		Replace:    "Wrapper({{ . }})",
+	}
+
+	sp := newTestSetupPhase()
+	set := rule.NewInstRuleSet(dep.ImportPath)
+
+	result, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{callRule}, set)
+	require.NoError(t, err)
+	require.Contains(t, result.CallRules, noImportFile)
+}
+
+// A package can only call a method of a type when it depends on the package
+// of the type, so runMatch drops a method_call rule for any other package.
+// Other rules for the same package are kept.
+func TestRunMatch_MethodCallRuleNeedsReceiverPackage(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	t.Setenv(util.EnvOtelcDebug, "1")
+	userFile := writeGoSource(t, "user.go", "package user\n\nfunc Run() { client().Do(nil) }\n")
+	otherFile := writeGoSource(t, "other.go", "package other\n\nfunc Run() { client().Do(nil) }\n")
+	clientsPkg := &packages.Package{PkgPath: "example.com/clients"}
+	sp := newTestSetupPhase()
+	sp.imports = &importGraph{}
+	sp.imports.add([]*packages.Package{
+		{
+			PkgPath: "example.com/user",
+			GoFiles: []string{userFile},
+			Imports: map[string]*packages.Package{"example.com/clients": clientsPkg},
+		},
+		{PkgPath: "example.com/other", GoFiles: []string{otherFile}},
+	})
+
+	glob := rule.NewTarget("**")
+	methodRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "wrap-client-do", Target: glob},
+		MethodCall:   "example.com/clients.*Client.Do",
+		ImportPath:   "example.com/clients",
+		RecvType:     "*Client",
+		FuncName:     "Do",
+		Replace:      "{{ . }}",
+	}
+	funcRule := &rule.InstFuncRule{InstBaseRule: rule.InstBaseRule{Name: "hook-run", Target: glob}, Func: "Run"}
+	globRules := []targetRule{
+		{target: &methodRule.Target, rule: methodRule},
+		{target: &funcRule.Target, rule: funcRule},
+	}
+
+	userDep := &Dependency{ImportPath: "example.com/user", Sources: []string{userFile}}
+	userSet, err := sp.runMatch(t.Context(), userDep, nil, globRules)
+	require.NoError(t, err)
+	assert.Len(t, userSet.CallRules[userFile], 1)
+	assert.Len(t, userSet.FuncRules[userFile], 1)
+
+	otherDep := &Dependency{ImportPath: "example.com/other", Sources: []string{otherFile}}
+	otherSet, err := sp.runMatch(t.Context(), otherDep, nil, globRules)
+	require.NoError(t, err)
+	assert.Empty(t, otherSet.CallRules)
+	assert.Len(t, otherSet.FuncRules[otherFile], 1, "only the method_call rule is dropped")
+
+	data, err := os.ReadFile(filepath.Join(setupDebugDir(otherDep.ImportPath), "setup.matches.jsonl"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"rule":"wrap-client-do"`)
+	assert.Contains(t, string(data), `"reason":"receiver_not_in_deps"`)
+}
+
+func TestPreciseMatching_LitRuleAddedToFilesThatImportItsPackage(t *testing.T) {
+	litFile := writeGoSource(
+		t,
+		"transport.go",
+		"package main\n\nimport \"net/http\"\n\nvar T = &http.Transport{}\n",
+	)
+	noImportFile := writeGoSource(t, "other.go", "package main\n\nfunc Helper() { println(\"hi\") }\n")
+
+	dep := &Dependency{
+		ImportPath: "example.com/app",
+		Sources:    []string{litFile, noImportFile},
+	}
+
+	litRule := &rule.InstLitRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "transport-literal",
+			Target: rule.NewTarget("example.com/app"),
+		},
+		StructLiteral: "net/http.Transport",
+		ImportPath:    "net/http",
+		TypeName:      "Transport",
+	}
+
+	sp := newTestSetupPhase()
+	set := rule.NewInstRuleSet(dep.ImportPath)
+
+	result, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{litRule}, set)
+	require.NoError(t, err)
+	require.Len(t, result.LitRules, 1)
+	require.Contains(t, result.LitRules, litFile)
+	require.NotContains(t, result.LitRules, noImportFile)
 }
 
 func TestPreciseMatching_WhereFileOneOf(t *testing.T) {
@@ -1411,7 +1898,7 @@ mangle:
 
 	p := writeCustomRules(t, "order.yaml", content)
 
-	rules, err := loadCustomRules(t.Context(), p, util.Version)
+	rules, _, err := loadCustomRules(t.Context(), p, util.Version)
 	require.NoError(t, err)
 	require.Len(t, rules, 3)
 
@@ -1463,28 +1950,28 @@ onlysecond:
 	}
 
 	t.Run("last file in the list wins", func(t *testing.T) {
-		rules, err := loadCustomRules(t.Context(), first+","+second, util.Version)
+		rules, _, err := loadCustomRules(t.Context(), first+","+second, util.Version)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"_ = 2"}, rawOf(t, rules, "dup"))
 		assert.ElementsMatch(t, []string{"dup", "onlyfirst", "onlysecond"}, ruleNames(rules))
 	})
 
 	t.Run("order of the list decides", func(t *testing.T) {
-		rules, err := loadCustomRules(t.Context(), second+","+first, util.Version)
+		rules, _, err := loadCustomRules(t.Context(), second+","+first, util.Version)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{"_ = 1", "_ = 11"}, rawOf(t, rules, "dup"))
 		assert.ElementsMatch(t, []string{"dup", "dup", "onlyfirst", "onlysecond"}, ruleNames(rules))
 	})
 
 	t.Run("a file given again later wins", func(t *testing.T) {
-		rules, err := loadCustomRules(t.Context(), first+","+second+","+first, util.Version)
+		rules, _, err := loadCustomRules(t.Context(), first+","+second+","+first, util.Version)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{"_ = 1", "_ = 11"}, rawOf(t, rules, "dup"))
 		assert.ElementsMatch(t, []string{"dup", "dup", "onlyfirst", "onlysecond"}, ruleNames(rules))
 	})
 
 	t.Run("a file found again through a directory wins", func(t *testing.T) {
-		rules, err := loadCustomRules(t.Context(), first+","+second+","+filepath.Dir(first), util.Version)
+		rules, _, err := loadCustomRules(t.Context(), first+","+second+","+filepath.Dir(first), util.Version)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{"_ = 1", "_ = 11"}, rawOf(t, rules, "dup"))
 	})
@@ -1514,13 +2001,34 @@ func TestLoadCustomRulesLoadsEachFileOnce(t *testing.T) {
 			logger := slog.New(slog.NewTextHandler(&output, nil))
 			ctx := util.ContextWithLogger(t.Context(), logger)
 
-			rules, err := loadCustomRules(ctx, ruleConfig, util.Version)
+			rules, _, err := loadCustomRules(ctx, ruleConfig, util.Version)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"hook"}, ruleNames(rules))
 			assert.Equal(t, 1, strings.Count(output.String(), "no minimum otelc version"),
 				"the rule file must be loaded one time, log:\n%s", output.String())
 		})
 	}
+}
+
+func TestCustomRuleFilesEmptyPath(t *testing.T) {
+	files, err := customRuleFiles("")
+	require.NoError(t, err)
+	assert.Empty(t, files)
+}
+
+func TestLoadCustomRulesTrailingComma(t *testing.T) {
+	p := writeCustomRules(t, "comma.otelc.yml", `hook:
+  target: main
+  func: Example
+  raw: "_ = 1"`)
+
+	want, _, err := loadCustomRules(t.Context(), p, util.Version)
+	require.NoError(t, err)
+
+	got, _, err := loadCustomRules(t.Context(), p+",", util.Version)
+	require.NoError(t, err)
+	assert.Equal(t, ruleNames(want), ruleNames(got))
+	assert.Equal(t, []string{"hook"}, ruleNames(got))
 }
 
 func TestRunMatch_EmptyRules(t *testing.T) {
@@ -2100,6 +2608,10 @@ func TestRunMatch_WarnsOnUnresolvedVersion(t *testing.T) {
 
 const matchOneRuleSource = `package sample
 
+import "net/http"
+
+var _ = http.Get
+
 const MaxRetries = 3
 
 type Widget struct{ x int }
@@ -2172,13 +2684,39 @@ func TestMatchOneRule(t *testing.T) {
 			},
 		},
 		{
-			name: "call rule is added unconditionally",
+			name: "call rule matches a file that imports its package",
 			rule: &rule.InstCallRule{
 				InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("example.com/sample")},
 				FunctionCall: "net/http.Get",
+				ImportPath:   "net/http",
+				FuncName:     "Get",
 			},
 			verify: func(t *testing.T, set *rule.InstRuleSet) {
 				assert.Len(t, set.CallRules[source], 1)
+			},
+		},
+		{
+			name: "call rule does not match a file without its import",
+			rule: &rule.InstCallRule{
+				InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("example.com/sample")},
+				FunctionCall: "example.com/missing.Get",
+				ImportPath:   "example.com/missing",
+				FuncName:     "Get",
+			},
+			verify: func(t *testing.T, set *rule.InstRuleSet) {
+				assert.Empty(t, set.CallRules[source])
+			},
+		},
+		{
+			name: "literal rule does not match a file without its import",
+			rule: &rule.InstLitRule{
+				InstBaseRule:  rule.InstBaseRule{Target: rule.NewTarget("example.com/sample")},
+				StructLiteral: "example.com/missing.Config",
+				ImportPath:    "example.com/missing",
+				TypeName:      "Config",
+			},
+			verify: func(t *testing.T, set *rule.InstRuleSet) {
+				assert.Empty(t, set.LitRules[source])
 			},
 		},
 		{
@@ -2402,7 +2940,7 @@ func TestPreciseMatching_MatchOneRuleError(t *testing.T) {
 	badRule := &rule.InstFuncRule{
 		InstBaseRule: rule.InstBaseRule{Name: "bad", Target: rule.NewTarget("example.com/s")},
 		Func:         "Foo",
-		Signature:    &rule.FuncSignature{Args: []string{"[]invalid"}},
+		Signature:    &rule.FuncSignature{Args: []string{"[]"}},
 	}
 
 	sp := newTestSetupPhase()
@@ -2638,10 +3176,10 @@ func TestLoadCustomRulesBrokenFile(t *testing.T) {
 			tc.write(t, path)
 
 			// Give the directory, so that the walk finds a broken symbolic link.
-			_, err := loadCustomRules(t.Context(), filepath.Dir(path), otelcVersion)
+			_, _, err := loadCustomRules(t.Context(), filepath.Dir(path), otelcVersion)
 			require.Error(t, err)
 			if tc.readErr {
-				require.ErrorContains(t, err, "failed to read "+path+" from -rules flag")
+				require.ErrorContains(t, err, "failed to read rule file "+path)
 				return
 			}
 			require.ErrorContains(t, err, tc.wantErr)
@@ -2678,7 +3216,7 @@ func TestLoadRulesFromToolFilesBrokenFile(t *testing.T) {
 
 func TestLoadCustomRulesStatError(t *testing.T) {
 	t.Setenv(util.EnvOtelcRules, "")
-	_, err := loadCustomRules(t.Context(), filepath.Join(t.TempDir(), "nope.yaml"), util.Version)
+	_, _, err := loadCustomRules(t.Context(), filepath.Join(t.TempDir(), "nope.yaml"), util.Version)
 	require.Error(t, err)
 }
 

@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dave/dst"
@@ -30,6 +31,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
+	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -80,7 +82,7 @@ type instrumentPhase struct {
 	// trampoline/HookContext declarations and fail to compile. Scoped to the
 	// whole package because HookContext declarations accumulate into one globals
 	// file across all instrumented source files.
-	appliedFuncIdentities map[string]struct{}
+	appliedFuncIdentities map[string][]*dst.FuncDecl
 	// Local //go:linkname stub names already emitted in this package. Hook
 	// stubs are named from the hook path and function (see hookLinkName), so
 	// the same hook used in two files is declared once and both trampolines
@@ -103,6 +105,9 @@ type instrumentPhase struct {
 	// rules (one file implementing dozens of before/after pairs), so caching
 	// by file avoids re-parsing it once per rule.
 	parsedHookFiles map[string]*dst.File
+	// hookPkgTypes caches resolved go/types packages for hook packages that
+	// use embedded interfaces in hook parameters, keyed by rule path.
+	hookPkgTypes map[string]*hookPackageTypeInfo
 	// buildUsesIgnoreDirective is true when some package in this build has a
 	// //otelc:ignore comment above a call, found during setup.
 	buildUsesIgnoreDirective bool
@@ -374,7 +379,7 @@ func (ip *instrumentPhase) updateImportConfig(ctx context.Context, newImports ma
 			archives, err = ip.compileExportFiles(ctx, importPath, buildFlags...)
 			restore()
 			if err != nil {
-				return ex.Wrapf(err, "resolving %q", importPath)
+				return wrapCompileImportError(err, importPath)
 			}
 			memo.Store(importPath, archives, nil)
 		}
@@ -415,6 +420,17 @@ func (ip *instrumentPhase) compileExportFiles(
 		return ip.resolveAddedImport(ctx, importPath, buildFlags...)
 	}
 	return pkgload.ResolveExportFiles(ctx, importPath, buildFlags...)
+}
+
+func wrapCompileImportError(err error, importPath string) error {
+	if strings.Contains(err.Error(), "import lookup disabled by -mod=vendor") {
+		return ex.Wrapf(
+			err,
+			"resolving %q (run 'otelc pin' or 'go mod vendor' to vendor missing instrumentation packages)",
+			importPath,
+		)
+	}
+	return ex.Wrapf(err, "resolving %q", importPath)
 }
 
 // pgoBuildFlags returns the -pgo flag that makes a nested go list compile the
@@ -665,6 +681,10 @@ func loadAddedImports(ctx context.Context) (map[string]string, error) {
 // interceptLink updates the link-time importcfg with packages added during compilation.
 func interceptLink(ctx context.Context, args []string) ([]string, error) {
 	logger := util.LoggerFromContext(ctx)
+	args, err := appendConfigurationSnapshotLinkerFlag(args)
+	if err != nil {
+		return nil, err
+	}
 
 	// Extract -importcfg flag for link
 	importCfgPath := util.FindFlagValue(args, "-importcfg")
@@ -729,6 +749,73 @@ func interceptLink(ctx context.Context, args []string) ([]string, error) {
 	// Cleanup happens at the start of the next build via CleanupImportTrackingFiles.
 
 	return args, nil
+}
+
+// appendConfigurationSnapshotLinkerFlag gives the normalized configuration
+// its own link action input. The snapshot is also part of RulesDigest, which
+// invalidates instrumented compile archives when selected configuration or
+// metadata changes.
+func appendConfigurationSnapshotLinkerFlag(args []string) ([]string, error) {
+	statePath := util.GetApplicationConfigurationStateFile()
+	snapshotPath := util.GetApplicationConfigurationFile()
+	state, err := os.ReadFile(statePath)
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+		_, snapshotErr := os.Stat(snapshotPath)
+		if os.IsNotExist(snapshotErr) || errors.Is(snapshotErr, syscall.ENOTDIR) {
+			return args, nil
+		}
+		if snapshotErr != nil {
+			return nil, ex.Wrapf(snapshotErr, "checking application configuration snapshot")
+		}
+		return nil, ex.New("application configuration snapshot state is missing")
+	}
+	if err != nil {
+		return nil, ex.Wrapf(err, "reading application configuration snapshot state")
+	}
+	snapshot, snapshotErr := os.ReadFile(snapshotPath)
+	if os.IsNotExist(snapshotErr) || errors.Is(snapshotErr, syscall.ENOTDIR) {
+		snapshot = nil
+	} else if snapshotErr != nil {
+		return nil, ex.Wrapf(snapshotErr, "reading application configuration snapshot")
+	}
+	present, err := configuration.VerifyApplicationSnapshotState(state, snapshot)
+	if err != nil {
+		return nil, err
+	}
+	if !present {
+		return args, nil
+	}
+	linkerVariable := util.ConfigurationSnapshotLinkerVariable
+	value := linkerVariable + "=" + string(snapshot)
+	updated := slices.Clone(args)
+	found := false
+	for i := 1; i < len(updated); i++ {
+		if updated[i] == "-X" && i+1 < len(updated) {
+			if name, _, ok := strings.Cut(updated[i+1], "="); ok && name == linkerVariable {
+				updated[i+1] = value
+				found = true
+				continue
+			}
+		}
+		if setting, ok := strings.CutPrefix(updated[i], "-X="); ok {
+			if name, _, hasSetting := strings.Cut(setting, "="); hasSetting && name == linkerVariable {
+				updated[i] = "-X=" + value
+				found = true
+			}
+		}
+	}
+	if found {
+		return updated, nil
+	}
+	// The Go linker stops parsing options at the main package archive. Keep
+	// the injected -X before that positional argument rather than appending it
+	// to the end of the command.
+	insertAt := len(updated)
+	if insertAt > 1 {
+		insertAt--
+	}
+	updated = slices.Insert(updated, insertAt, "-X", value)
+	return updated, nil
 }
 
 // exportClosureResolver resolves the export closures of rule-added imports;
@@ -1332,9 +1419,9 @@ func cgoVetSourcePath(path string) string {
 // The rules hash is included so editing the config invalidates cached
 // artifacts too. For devel toolchains, Go uses only the content ID in the
 // trailing `buildID=...` field, so append the marker to that field's value.
-func toolVersionLine(line, rulesHash string) string {
+func toolVersionLine(line, rulesHash, identity string) string {
 	hasBuildID := strings.Contains(line, " buildID=")
-	marker := "otelc@" + util.Version
+	marker := "otelc@" + identity
 	if rulesHash != "" {
 		if hasBuildID {
 			marker += "+" + rulesHash
@@ -1348,13 +1435,14 @@ func toolVersionLine(line, rulesHash string) string {
 	return line + " " + marker
 }
 
-func rulesDigest(content []byte, tags []string, glsSource, injectedHash []byte) string {
+func rulesDigest(content []byte, tags []string, cgoEnabled bool, glsSource, injectedHash []byte) string {
 	content = WithoutWorkDirPaths(content)
 	// Build tags decide which add_file rule files apply, so a tagged build
 	// must not reuse artifacts compiled without those tags.
 	if len(tags) > 0 {
 		content = append(content, "\ntags="+strings.Join(tags, ",")...)
 	}
+	content = append(content, "\ncgo="+strconv.FormatBool(cgoEnabled)...)
 	// Internal file rules (runtime_gls.go) leave ResolvedPath empty so
 	// matched.json stays work-dir independent; include the embedded GLS source
 	// hash so edits to it still invalidate the build cache.
@@ -1375,14 +1463,13 @@ func rulesDigest(content []byte, tags []string, glsSource, injectedHash []byte) 
 // markedToolVersion turns a tool's raw `-V=full` output into the line otelc
 // reports in its place: the version with an otelc marker, plus the current
 // matched-rules hash when one exists.
-func markedToolVersion(rawOutput string) string {
-	return toolVersionLine(strings.TrimSpace(rawOutput), RulesDigest())
+func markedToolVersion(rawOutput, identity string) string {
+	return toolVersionLine(strings.TrimSpace(rawOutput), RulesDigest(), identity)
 }
 
 // RulesDigest returns a short hash of the matched rules setup stored plus the
-// active build tags and the hash of the packages rules inject, or "" when no
-// matched rules exist. It feeds the tool ID
-// otelc reports and the export memo's resolution scope.
+// active build tags, cgo setting and injected packages, or "" when no matched
+// rules exist. It feeds the tool ID and the export memo's resolution scope.
 func RulesDigest() string {
 	content, err := os.ReadFile(util.GetMatchedRuleFile())
 	if err != nil {
@@ -1392,7 +1479,9 @@ func RulesDigest() string {
 	if inj, injErr := os.ReadFile(util.GetInjectedHashFile()); injErr == nil {
 		injected = inj
 	}
-	return rulesDigest(content, util.ActiveBuildTags(), toolruntime.RuntimeGLSSource, injected)
+	return rulesDigest(
+		content, util.ActiveBuildTags(), build.Default.CgoEnabled, toolruntime.RuntimeGLSSource, injected,
+	)
 }
 
 // WithoutWorkDirPaths gives invocation-owned files stable names in cache
@@ -1419,8 +1508,12 @@ func interceptToolVersion(ctx context.Context, args []string) error {
 		return ex.Wrapf(err, "running %v", args)
 	}
 
+	identity, err := OtelcIdentity(executablePath)
+	if err != nil {
+		return err
+	}
 	// The line goes to stdout: it is the answer go itself is waiting for.
-	_, err = os.Stdout.WriteString(markedToolVersion(string(out)) + "\n")
+	_, err = os.Stdout.WriteString(markedToolVersion(string(out), identity) + "\n")
 	if err != nil {
 		return ex.Wrapf(err, "writing tool version")
 	}

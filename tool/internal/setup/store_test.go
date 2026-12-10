@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
+	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -38,6 +40,97 @@ func TestSetupPhaseStore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "[]", string(data))
 	assert.True(t, compileindex.Excludes("example.com/unmatched"))
+}
+
+func TestSetupPhaseStoreApplicationSnapshotAndClearsStaleSnapshot(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	sp := newTestSetupPhase()
+	sp.validatedApplicationConfig.Snapshot = []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+	require.NoError(t, sp.store([]*rule.InstRuleSet{}))
+
+	stored, err := os.ReadFile(util.GetApplicationConfigurationFile())
+	require.NoError(t, err)
+	assert.Equal(t, sp.validatedApplicationConfig.Snapshot, stored)
+	state, err := os.ReadFile(util.GetApplicationConfigurationStateFile())
+	require.NoError(t, err)
+	present, err := configuration.VerifyApplicationSnapshotState(state, stored)
+	require.NoError(t, err)
+	assert.True(t, present)
+	info, err := os.Stat(util.GetApplicationConfigurationFile())
+	require.NoError(t, err)
+	if !util.IsWindows() {
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+
+	sp.validatedApplicationConfig.Snapshot = nil
+	require.NoError(t, sp.store([]*rule.InstRuleSet{}))
+	assert.NoFileExists(t, util.GetApplicationConfigurationFile())
+	state, err = os.ReadFile(util.GetApplicationConfigurationStateFile())
+	require.NoError(t, err)
+	present, err = configuration.VerifyApplicationSnapshotState(state, nil)
+	require.NoError(t, err)
+	assert.False(t, present)
+}
+
+func TestSetupPhaseStoreRejectsInvalidApplicationSnapshot(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	sp := newTestSetupPhase()
+	sp.validatedApplicationConfig.Snapshot = []byte("not JSON")
+	require.ErrorContains(t, sp.store([]*rule.InstRuleSet{}), "decode application configuration snapshot")
+}
+
+func TestStoreApplicationConfigurationWriteErrors(t *testing.T) {
+	newStore := func(t *testing.T) *setupPhase {
+		t.Helper()
+		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+		return newTestSetupPhase()
+	}
+
+	t.Run("stale snapshot cannot be removed", func(t *testing.T) {
+		sp := newStore(t)
+		stalePath := util.GetApplicationConfigurationFile()
+		require.NoError(t, os.Mkdir(stalePath, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(stalePath, "keep"), nil, 0o600))
+
+		err := sp.storeApplicationConfiguration()
+
+		require.ErrorContains(t, err, "removing stale application configuration snapshot")
+		assert.FileExists(t, filepath.Join(stalePath, "keep"))
+		assert.NoFileExists(t, util.GetApplicationConfigurationStateFile())
+	})
+
+	t.Run("snapshot cannot be written", func(t *testing.T) {
+		sp := newStore(t)
+		sp.validatedApplicationConfig.Snapshot = []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+		snapshotPath := util.GetApplicationConfigurationFile()
+		require.NoError(t, os.Mkdir(snapshotPath, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(snapshotPath, "keep"), nil, 0o600))
+
+		err := sp.storeApplicationConfiguration()
+
+		require.ErrorContains(t, err, "writing application configuration snapshot")
+		assert.FileExists(t, filepath.Join(snapshotPath, "keep"))
+		assert.NoFileExists(t, util.GetApplicationConfigurationStateFile())
+	})
+
+	t.Run("state cannot be written after snapshot", func(t *testing.T) {
+		sp := newStore(t)
+		sp.validatedApplicationConfig.Snapshot = []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+		statePath := util.GetApplicationConfigurationStateFile()
+		require.NoError(t, os.Mkdir(statePath, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(statePath, "keep"), nil, 0o600))
+
+		err := sp.storeApplicationConfiguration()
+
+		require.ErrorContains(t, err, "writing application configuration snapshot state")
+		stored, readErr := os.ReadFile(util.GetApplicationConfigurationFile())
+		require.NoError(t, readErr)
+		assert.Equal(t, sp.validatedApplicationConfig.Snapshot, stored)
+		assert.FileExists(t, filepath.Join(statePath, "keep"))
+	})
 }
 
 func TestSetupPhaseStoreIndexErrorIsNonfatal(t *testing.T) {
@@ -106,6 +199,27 @@ func TestSetupPhaseStorePGOProfileAmbiguous(t *testing.T) {
 			Name:    "main",
 			GoFiles: []string{filepath.Join(dir, "main.go")},
 		})
+	}
+
+	require.NoError(t, sp.store([]*rule.InstRuleSet{}))
+	data, err := os.ReadFile(util.GetPGOProfileFile())
+	require.NoError(t, err)
+	assert.Empty(t, string(data))
+}
+
+func TestSetupPhaseStorePGOProfileMixedMainPackages(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	sp := newTestSetupPhase()
+	sp.pgo = "auto"
+
+	withProfile := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(withProfile, "default.pgo"), nil, 0o644))
+	withoutProfile := t.TempDir()
+
+	sp.buildPackages = []*packages.Package{
+		{Name: "main", GoFiles: []string{filepath.Join(withProfile, "main.go")}},
+		{Name: "main", GoFiles: []string{filepath.Join(withoutProfile, "main.go")}},
 	}
 
 	require.NoError(t, sp.store([]*rule.InstRuleSet{}))
@@ -361,6 +475,63 @@ func TestSetupPhaseInjectedHash(t *testing.T) {
 	require.ErrorContains(t, err, "added.go", "a missing add_file source must fail the hash")
 }
 
+func TestSetupPhaseInjectedHashFuncRulePath(t *testing.T) {
+	modDir := t.TempDir()
+	writeFile := func(name, content string) {
+		t.Helper()
+		path := filepath.Join(modDir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	}
+	writeFile("go.mod", "module example.com/m\n\ngo 1.25.0\n")
+	writeFile("hooks/hook.go",
+		"package hooks\n\nimport \"example.com/m/helper\"\n\nfunc Before() string { return helper.Tag }\n")
+	writeFile("hooks/ignored.go", "//go:build otelc_hash_probe\n\npackage hooks\n\nfunc IgnoredBefore() {}\n")
+	writeFile("hooks/default.go", "//go:build !otelc_hash_probe\n\npackage hooks\n\nconst defaultMode = true\n")
+	writeFile("helper/helper.go", "package helper\n\nconst Tag = \"v1\"\n")
+	t.Chdir(modDir)
+
+	set := rule.NewInstRuleSet("example.com/m/dep")
+	set.AddFuncRule(fakeSrcFile("dep.go"), &rule.InstFuncRule{
+		Func:   "Work",
+		Before: "Before",
+		Path:   "example.com/m/hooks",
+	})
+	set.AddFuncRule(fakeSrcFile("dep.go"), &rule.InstFuncRule{
+		Func:   "InternalWork",
+		Before: "InternalBefore",
+		Path:   util.InternalPath,
+	})
+	matched := []*rule.InstRuleSet{set}
+
+	sp := newTestSetupPhase()
+	hash := func() string {
+		t.Helper()
+		h, err := sp.injectedHash(t.Context(), matched)
+		require.NoError(t, err)
+		return h
+	}
+
+	first := hash()
+	writeFile(
+		"hooks/hook.go",
+		"package hooks\n\nimport \"example.com/m/helper\"\n\nfunc Before() string { return helper.Tag + \"-edited\" }\n",
+	)
+	second := hash()
+	assert.NotEqual(t, first, second, "editing a func_rule hook package must change the injected hash")
+
+	writeFile("helper/helper.go", "package helper\n\nconst Tag = \"v2\"\n")
+	third := hash()
+	assert.NotEqual(t, second, third, "editing a dependency of a func_rule hook package must change the injected hash")
+
+	writeFile("hooks/ignored.go", "//go:build otelc_hash_probe\n\npackage hooks\n\nfunc IgnoredBefore(_ any) {}\n")
+	assert.NotEqual(t, third, hash(), "editing an excluded hook file must change the hash")
+
+	untagged := hash()
+	sp.buildFlags = []string{"-tags=otelc_hash_probe"}
+	assert.NotEqual(t, untagged, hash(), "selecting a previously ignored file must change the injected hash")
+}
+
 // TestStoreInjectedHashSkipsUnloadableImports covers rule imports that do not
 // load from the main module: a package that does not exist, a package that
 // imports one that does not exist, and a package of a module that is in the
@@ -425,6 +596,23 @@ func TestStoreInjectedHashSkipsUnloadableImports(t *testing.T) {
 
 	writeFile("m/gone/gone.go", "package gone\n")
 	assert.NotEqual(t, third, hash(), "an import whose dependency starts to load must change the hash")
+}
+
+func TestInjectedHashIncludesApplicationConfigurationIdentity(t *testing.T) {
+	sp := newTestSetupPhase()
+
+	first, err := sp.injectedHash(t.Context(), nil)
+	require.NoError(t, err)
+
+	sp.validatedApplicationConfig.Identity = []byte(`{"values":{"go.sample.enabled":true}}`)
+	second, err := sp.injectedHash(t.Context(), nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, first, second)
+
+	sp.validatedApplicationConfig.Identity = []byte(`{"values":{"go.sample.enabled":false}}`)
+	third, err := sp.injectedHash(t.Context(), nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, second, third)
 }
 
 // TestLoadInjectedPackagesReturnsOtherErrors covers a load that fails for a
@@ -582,4 +770,68 @@ func TestHashPackages(t *testing.T) {
 	// A file hashed by content must be readable.
 	gone := &packages.Package{PkgPath: "example.com/gone", GoFiles: []string{filepath.Join(t.TempDir(), "gone.go")}}
 	require.ErrorContains(t, hashPackages(io.Discard, goroot, []*packages.Package{gone}), "gone.go")
+}
+
+func TestResolveRulePaths_RelativeOverlayAndModfileWithChangeDir(t *testing.T) {
+	root := resolveAbsDir(t.TempDir())
+	appDir := filepath.Join(root, "app")
+	cmdDir := filepath.Join(appDir, "cmd")
+	hooksDir := filepath.Join(appDir, "hooks")
+	require.NoError(t, os.MkdirAll(cmdDir, 0o755))
+	require.NoError(t, os.MkdirAll(hooksDir, 0o755))
+
+	// Put a mismatched module name in app/go.mod so resolution succeeds only
+	// when -modfile=alt.mod resolves relative to app/cmd.
+	require.NoError(t, os.WriteFile(
+		filepath.Join(appDir, "go.mod"),
+		[]byte("module example.com/wrong\n\ngo 1.25.0\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(cmdDir, "alt.mod"),
+		[]byte("module example.com/app\n\ngo 1.25.0\n"),
+		0o644,
+	))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(cmdDir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644),
+	)
+	// Supply hooks/hook.go solely through the overlay relative to app/cmd.
+	require.NoError(t, os.WriteFile(filepath.Join(cmdDir, "overlay_hook.go"), []byte("package hooks\n"), 0o644))
+	overlayJSON := `{"Replace":{` +
+		strconv.Quote(filepath.Join(hooksDir, "hook.go")) + `:` +
+		strconv.Quote(filepath.Join(cmdDir, "overlay_hook.go")) + `}}`
+	require.NoError(t, os.WriteFile(filepath.Join(cmdDir, "overlay.json"), []byte(overlayJSON), 0o644))
+
+	rs := &rule.InstRuleSet{
+		FuncRules: map[string][]*rule.InstFuncRule{
+			"f": {{Path: "example.com/app/hooks"}},
+		},
+	}
+
+	t.Chdir(root)
+	err := resolveRulePaths(
+		t.Context(),
+		[]*rule.InstRuleSet{rs},
+		[]string{appDir},
+		"-C",
+		filepath.Join("app", "cmd"),
+		"-overlay",
+		"overlay.json",
+		"-modfile=alt.mod",
+	)
+	require.NoError(t, err)
+	assert.Equal(t, hooksDir, rs.AllFuncRules()[0].ResolvedPath)
+}
+
+func TestResolveRulePaths_MissingWorkingDir(t *testing.T) {
+	chdirRemovedDir(t)
+
+	rs := &rule.InstRuleSet{
+		FuncRules: map[string][]*rule.InstFuncRule{
+			"f": {{Path: "example.com/app/hooks"}},
+		},
+	}
+	err := resolveRulePaths(t.Context(), []*rule.InstRuleSet{rs}, []string{t.TempDir()}, "-overlay", "overlay.json")
+	require.Error(t, err)
 }

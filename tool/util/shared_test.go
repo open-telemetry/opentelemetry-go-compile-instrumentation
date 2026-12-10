@@ -41,6 +41,44 @@ func TestEscapePackagePathKeepsPackagesWithSameBasenameSeparate(t *testing.T) {
 	assert.Equal(t, "example_com_app_internal_client", EscapePackagePath("example.com/app/internal/client"))
 }
 
+// TestLinknameSymbolPrefix uses the cases of the toolchain's own
+// cmd/internal/objabi escapeTests, plus the instrumentation paths that
+// motivated the escaping.
+func TestLinknameSymbolPrefix(t *testing.T) {
+	tests := []struct {
+		path string
+		want string
+	}{
+		// Unchanged: no dot in the last element and nothing else to escape.
+		{"", ""},
+		{"runtime", "runtime"},
+		{"foo/bar/v1", "foo/bar/v1"},
+		{"f.o.o/b.a.r/v1", "f.o.o/b.a.r/v1"},
+		{"golang.org/x/tools/godoc", "golang.org/x/tools/godoc"},
+		{
+			"go.opentelemetry.io/otelc/instrumentation/github.com/IBM/sarama",
+			"go.opentelemetry.io/otelc/instrumentation/github.com/IBM/sarama",
+		},
+		// '.' is escaped only in the last element.
+		{"foo/bar/v.1", "foo/bar/v%2e1"},
+		{"f.o.o/b.a.r/v..1.", "f.o.o/b.a.r/v%2e%2e1%2e"},
+		{"foo.bar/baz.quux", "foo.bar/baz%2equux"},
+		{
+			"go.opentelemetry.io/otelc/instrumentation/github.com/nats-io/nats.go",
+			"go.opentelemetry.io/otelc/instrumentation/github.com/nats-io/nats%2ego",
+		},
+		// '%', control and non-ASCII bytes are escaped in every element.
+		{"f.o.o/b.a.r/v%1", "f.o.o/b.a.r/v%251"},
+		{"%foo%bar", "%25foo%25bar"},
+		{"\x01\x00\x7F\u263a", "%01%00%7f%e2%98%ba"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			assert.Equal(t, tt.want, LinknameSymbolPrefix(tt.path))
+		})
+	}
+}
+
 func TestVersionInRange(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -221,6 +259,16 @@ func TestGetBuildTempPaths(t *testing.T) {
 	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "foo.txt"), GetBuildTemp("foo.txt"))
 	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "matched.json"), GetMatchedRuleFile())
 	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "import_names.json"), GetImportNamesFile())
+	assert.Equal(
+		t,
+		filepath.Join(workDir, BuildTempDir, "application_configuration.json"),
+		GetApplicationConfigurationFile(),
+	)
+	assert.Equal(
+		t,
+		filepath.Join(workDir, BuildTempDir, "application_configuration_state.json"),
+		GetApplicationConfigurationStateFile(),
+	)
 	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "pgo_profile"), GetPGOProfileFile())
 	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "injected_hash"), GetInjectedHashFile())
 
@@ -242,13 +290,15 @@ func TestInvocationPaths(t *testing.T) {
 		assert.Equal(t, base, GetInvocationDir())
 		assert.Equal(t, filepath.Join(base, "file.go"), GetInvocationTemp("file.go"))
 		for name, getter := range map[string]func() string{
-			"matched.json":      GetMatchedRuleFile,
-			"import_names.json": GetImportNamesFile,
-			"pgo_profile":       GetPGOProfileFile,
-			"injected_hash":     GetInjectedHashFile,
-			"resolution_scope":  GetResolutionScopeFile,
-			"setup_generation":  GetSetupGenerationFile,
-			SessionTempDir:      GetSessionDir,
+			"matched.json":                         GetMatchedRuleFile,
+			"import_names.json":                    GetImportNamesFile,
+			"application_configuration.json":       GetApplicationConfigurationFile,
+			"application_configuration_state.json": GetApplicationConfigurationStateFile,
+			"pgo_profile":                          GetPGOProfileFile,
+			"injected_hash":                        GetInjectedHashFile,
+			"resolution_scope":                     GetResolutionScopeFile,
+			"setup_generation":                     GetSetupGenerationFile,
+			SessionTempDir:                         GetSessionDir,
 			fmt.Sprintf("added_imports.%d.json", os.Getpid()): GetAddedImportsFileForProcess,
 		} {
 			assert.Equal(t, filepath.Join(base, name), getter())

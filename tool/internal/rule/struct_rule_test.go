@@ -125,6 +125,58 @@ new_field:
 			errContains: "new_field[0].type cannot be empty",
 		},
 		{
+			name:   "name with trailing space is rejected",
+			ruleID: "struct_name_space",
+			yaml: `
+target: main
+struct: MyStruct
+new_field:
+  - name: "Existing "
+    type: bool
+`,
+			wantErr:     true,
+			errContains: `new_field[0].name "Existing " is not a valid Go identifier`,
+		},
+		{
+			name:   "name with a hyphen is rejected",
+			ruleID: "struct_name_hyphen",
+			yaml: `
+target: main
+struct: MyStruct
+new_field:
+  - name: my-field
+    type: bool
+`,
+			wantErr:     true,
+			errContains: `new_field[0].name "my-field" is not a valid Go identifier`,
+		},
+		{
+			name:   "keyword name is rejected",
+			ruleID: "struct_name_keyword",
+			yaml: `
+target: main
+struct: MyStruct
+new_field:
+  - name: type
+    type: bool
+`,
+			wantErr:     true,
+			errContains: `new_field[0].name "type" is not a valid Go identifier`,
+		},
+		{
+			name:   "name starting with a digit is rejected",
+			ruleID: "struct_name_digit",
+			yaml: `
+target: main
+struct: MyStruct
+new_field:
+  - name: "1st"
+    type: bool
+`,
+			wantErr:     true,
+			errContains: `new_field[0].name "1st" is not a valid Go identifier`,
+		},
+		{
 			name:   "duplicate new_field is rejected",
 			ruleID: "struct_dup",
 			yaml: `

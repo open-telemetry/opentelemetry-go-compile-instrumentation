@@ -94,6 +94,9 @@ checkmake: $(CHECKMAKE) ## Build checkmake from .tools
 
 # Dynamic variables
 GOOS ?= $(shell go env GOOS)
+# Newest release or pre-release tag reachable from HEAD (e.g. v1.3.0 or
+# v1.3.0-rc1), excluding pkg/* module tags. Falls back to v0.0.0 when no
+# matching tag exists.
 VERSION := $(shell git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0")
 COMMIT_HASH := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_TIME := $(shell date -u '+%Y-%m-%d')
@@ -256,13 +259,20 @@ lint/typos: ## Check for typos using crate-ci/typos
 
 ##@ Markdown
 
+# The Markdown files git tracks or would add, at any depth, outside dot
+# directories such as .github. Asking git applies every ignore rule (nested
+# .gitignore files, .git/info/exclude), so build output and local notes are
+# neither linted nor rewritten. An unquoted **/*.md would only match files one
+# directory deep, because bash runs without globstar.
+MARKDOWN_FILES = git ls-files -z --cached --others --exclude-standard -- '*.md' ':(exclude,glob)**/.*/**'
+
 .PHONY: lint/markdown
 lint/markdown: ## Lint Check the markdown files.
-	npx markdownlint-cli -c .tools/markdownlint.yaml **/*.md
+	set -o pipefail; $(MARKDOWN_FILES) | xargs -0 npx markdownlint-cli -c .tools/markdownlint.yaml
 
 .PHONY: lint/markdown/fix
 lint/markdown/fix: ## Lint Check the markdown files and fix them.
-	npx markdownlint-cli -c .tools/markdownlint.yaml --fix **/*.md
+	set -o pipefail; $(MARKDOWN_FILES) | xargs -0 npx markdownlint-cli -c .tools/markdownlint.yaml --fix
 
 # Ratchet targets for GitHub Actions pinning
 
@@ -407,8 +417,12 @@ benchmark/threshold: build ## Enforce absolute otelc overhead ceiling (fails if 
 
 ##@ Testing
 
-test: ## Run all tests (unit + integration)
-test: test-unit test-integration
+test: ## Run all tests (workflows + unit + integration)
+test: test-workflows test-unit test-integration
+
+.PHONY: test-workflows
+test-workflows: ## Test GitHub Actions workflow definitions
+	@GOWORK=off go -C .tools test -count=1 ./workflows
 
 test-unit: test-unit/tool test-unit/pkg test-unit/demo test-unit/helper ## Run all unit tests (tool + pkg + demo + test helpers)
 

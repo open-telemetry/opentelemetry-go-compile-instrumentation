@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dave/dst"
@@ -58,29 +59,82 @@ func (ip *instrumentPhase) applyCallRule(ctx context.Context, r *rule.InstCallRu
 	return true, nil
 }
 
+// callEnclosure says which declaration and which function literal contain a
+// call.
+type callEnclosure struct {
+	// funcDecl is the top-level function declaration that contains the call.
+	// It is nil for a call in a package-level declaration, e.g. a variable
+	// initializer.
+	funcDecl *dst.FuncDecl
+	// decl is the top-level declaration that contains the call.
+	decl dst.Decl
+	// lit is the innermost function literal around the call, or nil when the
+	// call is not inside one. It can sit in funcDecl or in a package-level
+	// declaration.
+	lit *dst.FuncLit
+}
+
 // walkCallsWithEnclosingFunc visits every *dst.CallExpr in root and invokes fn
-// with the call and the top-level *dst.FuncDecl that contains it. Returns nil for
-// calls outside any function body, e.g. a package-level variable
-// initializer.
-func walkCallsWithEnclosingFunc(root *dst.File, fn func(call *dst.CallExpr, enclosing *dst.FuncDecl) bool) {
+// with the call and the declaration and function literal that contain it. A
+// call in a package-level variable initializer has no function declaration.
+func walkCallsWithEnclosingFunc(root *dst.File, fn func(call *dst.CallExpr, enclosing callEnclosure) bool) {
 	stopped := false
 	for _, decl := range root.Decls {
 		if stopped {
 			return
 		}
-		enclosing, _ := decl.(*dst.FuncDecl)
+		funcDecl, _ := decl.(*dst.FuncDecl)
+		var path []dst.Node
 		dst.Inspect(decl, func(node dst.Node) bool {
 			if stopped {
 				return false
 			}
-			call, ok := node.(*dst.CallExpr)
-			if ok && !fn(call, enclosing) {
-				stopped = true
+			if node == nil {
+				// dst.Inspect calls f(nil) after the children of a node
+				// for which f returned true.
+				path = path[:len(path)-1]
 				return false
 			}
+			if call, ok := node.(*dst.CallExpr); ok {
+				enclosing := callEnclosure{funcDecl: funcDecl, decl: decl, lit: innermostFuncLit(path)}
+				if !fn(call, enclosing) {
+					stopped = true
+					return false
+				}
+			}
+			path = append(path, node)
 			return true
 		})
 	}
+}
+
+// innermostFuncLit returns the last function literal on path, or nil.
+func innermostFuncLit(path []dst.Node) *dst.FuncLit {
+	for _, node := range slices.Backward(path) {
+		if lit, ok := node.(*dst.FuncLit); ok {
+			return lit
+		}
+	}
+	return nil
+}
+
+// checkShadowing reports an error when a local between the top of the
+// declaration and call shadows one of aliases, the rule aliases that the
+// code injected at call uses.
+func (e callEnclosure) checkShadowing(aliases map[string]bool, call dst.Node) error {
+	if e.funcDecl != nil {
+		return checkRuleAliasShadowingAt(aliases, e.funcDecl, call)
+	}
+	if genDecl, ok := e.decl.(*dst.GenDecl); ok {
+		return checkRuleAliasShadowingInDecl(aliases, genDecl, call)
+	}
+	return nil
+}
+
+// matchedCall is a call that a rule matches, with what contains it.
+type matchedCall struct {
+	call      *dst.CallExpr
+	enclosing callEnclosure
 }
 
 // applyCallReplace applies replacement wrapping to all matching calls in root using a
@@ -106,12 +160,12 @@ func (ip *instrumentPhase) applyCallReplace(
 	// Match only original calls. Template-generated calls must not be matched
 	// again, even when a wrapper calls the same function as the target.
 	type candidate struct {
-		enclosing *dst.FuncDecl
+		enclosing callEnclosure
 		site      callSite
 	}
 	candidates := make(map[*dst.CallExpr]candidate)
 	var wrapError error
-	walkCallsWithEnclosingFunc(root, func(call *dst.CallExpr, enclosing *dst.FuncDecl) bool {
+	walkCallsWithEnclosingFunc(root, func(call *dst.CallExpr, enclosing callEnclosure) bool {
 		if !ip.matchesRule(ctx, call, r, importAliases) {
 			return true
 		}
@@ -124,6 +178,7 @@ func (ip *instrumentPhase) applyCallReplace(
 			methodCall: r.MethodCall != "",
 			deferred:   isGoOrDeferCall(stmts[call], call),
 			clone:      ip.cloneWithPositions,
+			lit:        enclosing.lit,
 		}}
 		return true
 	})
@@ -150,14 +205,14 @@ func (ip *instrumentPhase) applyCallReplace(
 		wrapped, usedAliases, wrapErr := tmpl.compileExpression(
 			call,
 			match.site,
-			match.enclosing,
+			match.enclosing.funcDecl,
 			importAliases,
 			r.Imports,
 		)
 		if wrapErr == nil {
 			// The wrapper is injected at the call, so a local bound around
 			// the call would shadow the rule's imports in it.
-			wrapErr = checkRuleAliasShadowingAt(usedAliases, match.enclosing, call)
+			wrapErr = match.enclosing.checkShadowing(usedAliases, call)
 		}
 		if wrapErr == nil && match.site.deferred {
 			if _, isCall := wrapped.(*dst.CallExpr); !isCall {
@@ -239,9 +294,9 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	usedAliases := appendArgsRuleAliases(r, newArgs)
 
 	stmts := ast.CallEnclosingStmts(root)
-	var matchingCalls []*dst.CallExpr
+	var matchingCalls []matchedCall
 	var shadowErr error
-	walkCallsWithEnclosingFunc(root, func(call *dst.CallExpr, enclosing *dst.FuncDecl) bool {
+	walkCallsWithEnclosingFunc(root, func(call *dst.CallExpr, enclosing callEnclosure) bool {
 		if !ip.matchesRule(ctx, call, r, importAliases) {
 			return true
 		}
@@ -250,22 +305,30 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 			ip.Debug("Skip call site due to //otelc:ignore", "rule", r.Name)
 			return true
 		}
-		if shadowErr = checkRuleAliasShadowingAt(usedAliases, enclosing, call); shadowErr != nil {
+		if shadowErr = enclosing.checkShadowing(usedAliases, call); shadowErr != nil {
 			return false
 		}
-		matchingCalls = append(matchingCalls, call)
+		matchingCalls = append(matchingCalls, matchedCall{call: call, enclosing: enclosing})
 		return true
 	})
 	if shadowErr != nil {
 		return false, shadowErr
 	}
 	modified := false
-	for _, call := range matchingCalls {
+	for _, match := range matchingCalls {
 		callArgs := make([]dst.Expr, len(newArgs))
 		for i, arg := range newArgs {
 			callArgs[i] = util.AssertType[dst.Expr](dst.Clone(arg))
 		}
-		ok, appendErr := appendParsedCallArgs(call, r, callArgs)
+		wrapped, wrapErr := ip.appendArgsAfterMultiValue(ctx, r, root, match, callArgs)
+		if wrapErr != nil {
+			return false, wrapErr
+		}
+		if wrapped {
+			modified = true
+			continue
+		}
+		ok, appendErr := appendParsedCallArgs(match.call, r, callArgs)
 		if appendErr != nil {
 			return false, appendErr
 		}
@@ -373,7 +436,7 @@ func matchesCallRule(call *dst.CallExpr, r *rule.InstCallRule, importAliases map
 
 	// Only match qualified calls: pkg.Function(), or pkg.Function[T]() when the
 	// type arguments are written out.
-	sel, ok := withoutTypeArguments(call.Fun).(*dst.SelectorExpr)
+	sel, ok := ast.WithoutTypeArguments(call.Fun).(*dst.SelectorExpr)
 	if !ok {
 		return false
 	}
@@ -405,20 +468,6 @@ func matchesCallRule(call *dst.CallExpr, r *rule.InstCallRule, importAliases map
 
 	resolvedPath, ok := importAliases[ident.Name]
 	return ok && resolvedPath == importPath
-}
-
-// withoutTypeArguments returns the generic function or type that expr
-// instantiates, so pkg.Name[int] gives pkg.Name. Any other expression is
-// returned unchanged.
-func withoutTypeArguments(expr dst.Expr) dst.Expr {
-	switch e := expr.(type) {
-	case *dst.IndexExpr:
-		return e.X
-	case *dst.IndexListExpr:
-		return e.X
-	default:
-		return expr
-	}
 }
 
 // matchesRule dispatches by selector: function_call or method_call.
@@ -499,7 +548,8 @@ func (ip *instrumentPhase) ensureMethodCallInfo(ctx context.Context) *methodCall
 	}
 	if err != nil {
 		ip.Warn("type-checking failed; method_call rules will not match in this package, "+
-			"and *_implements selectors and ThatImplements helpers will match the type name only",
+			"*_implements selectors and ThatImplements helpers will match the type name only, "+
+			"and append_args cannot add arguments after an only argument that returns several values",
 			"package", pkgPath, "error", err)
 		return nil
 	}
@@ -549,6 +599,7 @@ type methodCallPosition struct {
 type methodCallPackageInfo struct {
 	selByPos       map[methodCallPosition]*types.Selection
 	sigByPos       map[methodCallPosition]*types.Signature // keyed by the position of the func keyword
+	soleCallArgs   map[methodCallPosition]soleCallArg      // keyed by the position of the opening parenthesis
 	pkg            *types.Package
 	importer       *exportImporter
 	firstTypeError error
@@ -595,6 +646,7 @@ func checkPackageForMethodCalls(
 	pi := &methodCallPackageInfo{
 		selByPos:       make(map[methodCallPosition]*types.Selection, len(info.Selections)),
 		sigByPos:       make(map[methodCallPosition]*types.Signature),
+		soleCallArgs:   make(map[methodCallPosition]soleCallArg),
 		pkg:            pkg,
 		importer:       importer,
 		firstTypeError: firstTypeError,
@@ -608,6 +660,9 @@ func checkPackageForMethodCalls(
 			if typ, sig := funcSignature(node, info); sig != nil {
 				pos := fset.Position(typ.Pos())
 				pi.sigByPos[methodCallPosition{file: pos.Filename, line: pos.Line, col: pos.Column}] = sig
+			}
+			if call, ok := node.(*goast.CallExpr); ok {
+				pi.recordSoleCallArg(fset, call, info)
 			}
 			return true
 		})
@@ -781,9 +836,10 @@ func (imp *exportImporter) ImportFrom(path, _ string, _ types.ImportMode) (*type
 	return pkg, nil
 }
 
-// buildEllipsisIIFE constructs the IIFE that appends new args to a spread argument:
+// buildEllipsisIIFE constructs the IIFE that appends new args to a copy of a
+// spread argument so it never writes into the caller's spare slice capacity:
 //
-//	func(v ...VariadicType) []VariadicType { return append(v, newArgs...) }(spreadArg...)
+//	func(v ...VariadicType) []VariadicType { return append(append([]VariadicType{}, v...), newArgs...) }(spreadArg...)
 func buildEllipsisIIFE(spreadArg, varType dst.Expr, newArgs []dst.Expr) *dst.CallExpr {
 	param := &dst.Field{
 		Names: []*dst.Ident{{Name: "v"}},
@@ -792,8 +848,22 @@ func buildEllipsisIIFE(spreadArg, varType dst.Expr, newArgs []dst.Expr) *dst.Cal
 
 	returnType := &dst.ArrayType{Elt: util.AssertType[dst.Expr](dst.Clone(varType))}
 
+	// Copy into a fresh slice via append([]T{}, v...) instead of v[:len(v):len(v)]
+	// so we never write into the caller's spare capacity and avoid referencing
+	// len, which user code can shadow.
+	copySlice := &dst.CallExpr{
+		Fun: &dst.Ident{Name: "append"},
+		Args: []dst.Expr{
+			&dst.CompositeLit{
+				Type: &dst.ArrayType{Elt: util.AssertType[dst.Expr](dst.Clone(varType))},
+			},
+			&dst.Ident{Name: "v"},
+		},
+		Ellipsis: true,
+	}
+
 	appendArgs := make([]dst.Expr, 0, 1+len(newArgs))
-	appendArgs = append(appendArgs, &dst.Ident{Name: "v"})
+	appendArgs = append(appendArgs, copySlice)
 	appendArgs = append(appendArgs, newArgs...)
 
 	appendCall := &dst.CallExpr{
@@ -831,7 +901,10 @@ func (ip *instrumentPhase) applyIgnoredCallSites(ctx context.Context, root *dst.
 	// Calls in package runtime itself stay unqualified.
 	qualifier := ""
 	if !ip.isSuppressHooksPackage() {
-		qualifier = suppressHooksAlias(ctx, root)
+		var err error
+		if qualifier, err = suppressHooksAlias(ctx, root); err != nil {
+			return false, ex.Wrapf(err, "choosing the runtime import for //otelc:ignore")
+		}
 	}
 
 	bracketed := 0

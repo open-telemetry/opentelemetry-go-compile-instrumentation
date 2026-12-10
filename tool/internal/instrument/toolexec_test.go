@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
+	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -1030,6 +1031,135 @@ func writeAddedImports(t *testing.T, packages map[string]string) {
 	require.NoError(t, os.WriteFile(filepath.Join(util.GetBuildTempDir(), "added_imports.1.json"), data, 0o644))
 }
 
+func TestAppendConfigurationSnapshotLinkerFlag(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	snapshot := []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+	require.NoError(t, os.WriteFile(util.GetApplicationConfigurationFile(), snapshot, 0o600))
+	state, err := configuration.EncodeApplicationSnapshotState(snapshot)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(util.GetApplicationConfigurationStateFile(), state, 0o600))
+
+	wantSetting := util.ConfigurationSnapshotLinkerVariable + "=" + string(snapshot)
+	got, err := appendConfigurationSnapshotLinkerFlag([]string{"/go/link", "-buildid", "id", "main.o"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/go/link", "-buildid", "id", "-X", wantSetting, "main.o"}, got)
+
+	got, err = appendConfigurationSnapshotLinkerFlag([]string{
+		"/go/link", "-X", "example.com/other.version=keep", "-X",
+		util.ConfigurationSnapshotLinkerVariable + `={"old":true}`, "main.o",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"/go/link", "-X", "example.com/other.version=keep", "-X", wantSetting, "main.o",
+	}, got)
+
+	got, err = appendConfigurationSnapshotLinkerFlag([]string{
+		"/go/link", "-buildid", "id", "-X=example.com/other.version=keep",
+		"-X=" + util.ConfigurationSnapshotLinkerVariable + `={"old":true}`, "main.o",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"/go/link", "-buildid", "id", "-X=example.com/other.version=keep",
+		"-X=" + wantSetting, "main.o",
+	}, got)
+}
+
+func TestAppendConfigurationSnapshotLinkerFlagArtifactStates(t *testing.T) {
+	snapshot := []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+	state, err := configuration.EncodeApplicationSnapshotState(snapshot)
+	require.NoError(t, err)
+	emptyState, err := configuration.EncodeApplicationSnapshotState(nil)
+	require.NoError(t, err)
+
+	args := []string{"/go/link", "-buildid", "id", "main.o"}
+	tests := []struct {
+		name         string
+		state        []byte
+		payload      []byte
+		stateIsDir   bool
+		payloadIsDir bool
+		wantError    string
+	}{
+		{name: "no artifacts"},
+		{name: "intentionally absent snapshot", state: emptyState},
+		{
+			name:      "required payload is missing",
+			state:     state,
+			wantError: "required application configuration snapshot is missing",
+		},
+		{
+			name:       "state path is not a file",
+			stateIsDir: true,
+			wantError:  "reading application configuration snapshot state",
+		},
+		{
+			name:         "payload path is not a file",
+			state:        state,
+			payloadIsDir: true,
+			wantError:    "reading application configuration snapshot",
+		},
+		{
+			name:      "payload digest does not match state",
+			state:     state,
+			payload:   []byte(`{"version":1,"values":{"go.sample.enabled":false}}`),
+			wantError: "application configuration snapshot digest mismatch",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+			statePath := util.GetApplicationConfigurationStateFile()
+			payloadPath := util.GetApplicationConfigurationFile()
+			if tt.stateIsDir {
+				require.NoError(t, os.Mkdir(statePath, 0o755))
+			} else if tt.state != nil {
+				require.NoError(t, os.WriteFile(statePath, tt.state, 0o600))
+			}
+			if tt.payloadIsDir {
+				require.NoError(t, os.Mkdir(payloadPath, 0o755))
+			} else if tt.payload != nil {
+				require.NoError(t, os.WriteFile(payloadPath, tt.payload, 0o600))
+			}
+
+			got, callErr := appendConfigurationSnapshotLinkerFlag(args)
+
+			if tt.wantError != "" {
+				require.ErrorContains(t, callErr, tt.wantError)
+				return
+			}
+			require.NoError(t, callErr)
+			assert.Equal(t, args, got)
+		})
+	}
+}
+
+func TestAppendConfigurationSnapshotLinkerFlagRejectsCorruptSnapshot(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	state, err := configuration.EncodeApplicationSnapshotState(
+		[]byte(`{"version":1,"values":{"go.sample.enabled":true}}`),
+	)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(util.GetApplicationConfigurationStateFile(), state, 0o600))
+	require.NoError(t, os.WriteFile(util.GetApplicationConfigurationFile(), []byte("not JSON"), 0o600))
+	_, err = appendConfigurationSnapshotLinkerFlag([]string{"/go/link"})
+	require.ErrorContains(t, err, "decode application configuration snapshot")
+}
+
+func TestAppendConfigurationSnapshotLinkerFlagRejectsMissingState(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	require.NoError(t, os.WriteFile(
+		util.GetApplicationConfigurationFile(),
+		[]byte(`{"version":1,"values":{"go.sample.enabled":true}}`),
+		0o600,
+	))
+	_, err := appendConfigurationSnapshotLinkerFlag([]string{"/go/link"})
+	require.ErrorContains(t, err, "snapshot state is missing")
+}
+
 func TestInterceptLinkNoImportCfg(t *testing.T) {
 	ctx := util.ContextWithLogger(t.Context(), slog.Default())
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
@@ -1320,35 +1450,74 @@ func TestInterceptToolVersionWriteError(t *testing.T) {
 }
 
 func TestToolVersionLine(t *testing.T) {
-	marker := "otelc@" + util.Version
+	const identity = "v1.2.1-0123abc-bin.0123456789abcdef0123456789abcdef"
+	marker := "otelc@" + identity
 
 	t.Run("release toolchain without rules hash", func(t *testing.T) {
-		got := toolVersionLine("compile version go1.26.5", "")
+		got := toolVersionLine("compile version go1.26.5", "", identity)
 		assert.Equal(t, "compile version go1.26.5 "+marker, got)
 	})
 
 	t.Run("release toolchain with rules hash", func(t *testing.T) {
-		got := toolVersionLine("compile version go1.26.5", "abcd1234")
+		got := toolVersionLine("compile version go1.26.5", "abcd1234", identity)
 		assert.Equal(t, "compile version go1.26.5 "+marker+"/abcd1234", got)
 	})
 
 	t.Run("devel toolchain changes the content ID used by Go", func(t *testing.T) {
 		line := "compile version devel go1.27-abc123 buildID=x/y/z"
-		got := toolVersionLine(line, "abcd1234")
+		got := toolVersionLine(line, "abcd1234", identity)
 		assert.Equal(t, "compile version devel go1.27-abc123 buildID=x/y/z+"+marker+"+abcd1234", got)
 		contentID := got[strings.LastIndex(got, "/")+1:]
 		assert.Equal(t, "z+"+marker+"+abcd1234", contentID)
 	})
 }
 
+func TestToolexecRejectsUnknownExecutable(t *testing.T) {
+	originalExe := executablePath
+	t.Cleanup(func() { executablePath = originalExe })
+	executablePath = func() (string, error) { return "", os.ErrNotExist }
+
+	err := Toolexec(t.Context(), []string{goCompileToolPath(t), "-V=full"}, false)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorContains(t, err, "finding the otelc executable")
+}
+
+func TestOtelcIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "otelc")
+	require.NoError(t, os.WriteFile(path, []byte("first"), 0o600))
+	first, err := executableIdentity(path, "v1.2.1", "0123abc")
+	require.NoError(t, err)
+	assert.Regexp(t, "^v1[.]2[.]1-0123abc-bin[.][0-9a-f]{32}$", first)
+
+	copyPath := filepath.Join(t.TempDir(), "otelc-copy")
+	require.NoError(t, os.WriteFile(copyPath, []byte("first"), 0o600))
+	copied, err := executableIdentity(copyPath, "v1.2.1", "0123abc")
+	require.NoError(t, err)
+	assert.Equal(t, first, copied)
+
+	require.NoError(t, os.WriteFile(path, []byte("other"), 0o600))
+	changed, err := executableIdentity(path, "v1.2.1", "0123abc")
+	require.NoError(t, err)
+	assert.NotEqual(t, first, changed)
+	unknown, err := executableIdentity(path, "v1.2.1", "unknown")
+	require.NoError(t, err)
+	assert.Regexp(t, "^v1[.]2[.]1-bin[.][0-9a-f]{32}$", unknown)
+	_, err = executableIdentity(filepath.Join(t.TempDir(), "missing"), "v1.2.1", "")
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = executableIdentity(t.TempDir(), "v1.2.1", "")
+	require.ErrorContains(t, err, "hashing the otelc executable")
+}
+
 func TestMarkedToolVersion(t *testing.T) {
 	const raw = "compile version go1.26.5\n"
+	identity, err := OtelcIdentity(executablePath)
+	require.NoError(t, err)
 
 	t.Run("no rules hash when matched.json is absent", func(t *testing.T) {
 		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 
-		got := markedToolVersion(raw)
-		assert.Equal(t, "compile version go1.26.5 otelc@"+util.Version, got)
+		got := markedToolVersion(raw, identity)
+		assert.Equal(t, "compile version go1.26.5 otelc@"+identity, got)
 	})
 
 	t.Run("appends a 16-hex-digit rules hash when matched.json is present", func(t *testing.T) {
@@ -1357,7 +1526,7 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(workDir, util.BuildTempDir), 0o755))
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
-		got := markedToolVersion(raw)
+		got := markedToolVersion(raw, identity)
 		assert.Regexp(t, `^compile version go1\.26\.5 otelc@\S+/[0-9a-f]{16}$`, got)
 	})
 
@@ -1369,11 +1538,11 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags(nil))
-		untagged := markedToolVersion(raw)
+		untagged := markedToolVersion(raw, identity)
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags([]string{"-tags=enterprise"}))
-		tagged := markedToolVersion(raw)
+		tagged := markedToolVersion(raw, identity)
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags([]string{"-tags=beta"}))
-		otherTag := markedToolVersion(raw)
+		otherTag := markedToolVersion(raw, identity)
 
 		assert.NotEqual(t, untagged, tagged)
 		assert.NotEqual(t, tagged, otherTag)
@@ -1382,10 +1551,17 @@ func TestMarkedToolVersion(t *testing.T) {
 	t.Run("embedded GLS change invalidates the rules hash", func(t *testing.T) {
 		content := []byte(`[{"module_path":"main"}]`)
 
-		base := rulesDigest(content, nil, []byte("gls-v1"), nil)
-		diffGLS := rulesDigest(content, nil, []byte("gls-v2"), nil)
+		base := rulesDigest(content, nil, false, []byte("gls-v1"), nil)
+		diffGLS := rulesDigest(content, nil, false, []byte("gls-v2"), nil)
 
 		assert.NotEqual(t, base, diffGLS)
+	})
+
+	t.Run("cgo setting changes the rules hash", func(t *testing.T) {
+		content := []byte("[{}]")
+		assert.NotEqual(t,
+			rulesDigest(content, nil, false, []byte("gls"), nil),
+			rulesDigest(content, nil, true, []byte("gls"), nil))
 	})
 
 	t.Run("injected package hash changes the rules hash", func(t *testing.T) {
@@ -1394,16 +1570,16 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(workDir, util.BuildTempDir), 0o755))
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
-		without := markedToolVersion(raw)
+		without := markedToolVersion(raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), []byte("0011223344556677"), 0o644))
-		first := markedToolVersion(raw)
+		first := markedToolVersion(raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), []byte("8899aabbccddeeff"), 0o644))
-		second := markedToolVersion(raw)
+		second := markedToolVersion(raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), nil, 0o644))
 
 		assert.NotEqual(t, without, first)
 		assert.NotEqual(t, first, second)
-		assert.Equal(t, without, markedToolVersion(raw), "an empty hash file must not change the rules hash")
+		assert.Equal(t, without, markedToolVersion(raw, identity), "an empty hash file must not change the rules hash")
 	})
 }
 
@@ -1433,7 +1609,7 @@ func TestRulesDigestIgnoresInvocationPaths(t *testing.T) {
 			"file":          file,
 		})
 		require.NoError(t, err)
-		return rulesDigest(content, nil, []byte("gls"), []byte("injected"))
+		return rulesDigest(content, nil, false, []byte("gls"), []byte("injected"))
 	}
 	first := digestIn(t.TempDir(), "hook.go")
 	assert.Equal(t, first, digestIn(t.TempDir(), "hook.go"))
@@ -1598,8 +1774,10 @@ func parseToolexecFromGoflags(t *testing.T, goflags string) []string {
 var versionMarkerPattern = regexp.MustCompile(`otelc@[^\s/]+(/[0-9a-f]{16})?`)
 
 func TestToolVersionLineMatchesCachePattern(t *testing.T) {
-	assert.Regexp(t, versionMarkerPattern, toolVersionLine("compile version go1.26.5", ""))
-	assert.Regexp(t, versionMarkerPattern, toolVersionLine("compile version go1.26.5", "0123456789abcdef"))
+	const line = "compile version go1.26.5"
+	const identity = "v1.2.1-0123abc-bin.0123456789abcdef0123456789abcdef"
+	assert.Regexp(t, versionMarkerPattern, toolVersionLine(line, "", identity))
+	assert.Regexp(t, versionMarkerPattern, toolVersionLine(line, "0123456789abcdef", identity))
 }
 
 func TestUpdateImportConfigStopsAddedImportCycle(t *testing.T) {
@@ -3115,4 +3293,17 @@ func TestDeterministicLoadFailureOnRealGoList(t *testing.T) {
 		"a compile failure must be retried: %v", failed["example.com/p/broken"])
 	assert.True(t, pkgload.IsDeterministicLoadFailure(failed["example.com/p/missing"]),
 		"a missing package must be stored: %v", failed["example.com/p/missing"])
+}
+
+func TestWrapCompileImportError(t *testing.T) {
+	vendorErr := wrapCompileImportError(
+		errors.New("import lookup disabled by -mod=vendor"),
+		"go.opentelemetry.io/otelc/pkg/hook",
+	)
+	require.ErrorContains(t, vendorErr, "otelc pin")
+	require.ErrorContains(t, vendorErr, "go mod vendor")
+
+	otherErr := wrapCompileImportError(errors.New("network timeout"), "example.com/pkg")
+	require.ErrorContains(t, otherErr, `resolving "example.com/pkg"`)
+	assert.NotContains(t, otherErr.Error(), "go mod vendor")
 }

@@ -1,0 +1,43 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+//line /golden/work/main.go:6
+import (
+	"go.opentelemetry.io/otelc/tool/internal/instrument/testdata/golden/call-rule-append-args-multi-value/helpers/lib"
+
+	otelcContext "context"
+)
+
+//line /golden/work/main.go:8
+type Msg struct{}
+
+func main() {
+	// The only argument returns several values.
+	_ = func(otelcArg0 lib.Option, otelcArg1 lib.Option) *lib.Client {
+		return lib.New(otelcArg0, otelcArg1, lib.Option("traced"))
+	}(defaults())
+	// One value: the argument is appended as written.
+	/*line /golden/work/main.go:13*/
+	_ = lib.New(lib.Option("a"), lib.Option("traced"))
+	// Explicit type arguments stay, and the parameter types need the
+	// context package, which this file does not import.
+	/*line /golden/work/main.go:16*/
+	_ = func(otelcArg0 string, otelcArg1 func(otelcContext.Context, *lib.Request[Msg]) (*lib.Response[Msg], error)) *lib.Handler {
+		return lib.NewHandler[Msg, Msg](otelcArg0, otelcArg1, lib.Option("traced"))
+	}(handlerArgs())
+	// The type arguments are inferred.
+	/*line /golden/work/main.go:18*/
+	_ = func(otelcArg0 string, otelcArg1 func(otelcContext.Context, *lib.Request[Msg]) (*lib.Response[Msg], error)) *lib.Handler {
+		return lib.NewHandler(otelcArg0, otelcArg1, lib.Option("traced"))
+	}(handlerArgs())
+	// No result, in a defer statement.
+	/*line /golden/work/main.go:20*/
+	defer func(otelcArg0 string, otelcArg1 lib.Option) { lib.Register(otelcArg0, otelcArg1, lib.Option("traced")) }(registerArgs())
+	// Two results.
+	/*line /golden/work/main.go:22*/
+	_, _ = func(otelcArg0 string, otelcArg1 lib.Option, otelcArg2 lib.Option) (*lib.Client, error) {
+		return lib.Dial(otelcArg0, otelcArg1, otelcArg2, lib.Option("traced"))
+	}(dialArgs()) /*line /golden/work/main.go:23*/
+}

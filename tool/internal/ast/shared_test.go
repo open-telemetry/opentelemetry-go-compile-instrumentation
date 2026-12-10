@@ -192,7 +192,7 @@ func TestFindFuncDeclForRule(t *testing.T) {
 	t.Run("returns error for invalid filter type", func(t *testing.T) {
 		r := &rule.InstFuncRule{
 			Func:  "TopLevel",
-			Param: "[]invalid",
+			Param: "[]",
 		}
 
 		fn, ok, err := FindFuncDecl(file, r, nil)
@@ -808,13 +808,13 @@ func TestFuncDeclMatchesFilters_InvalidTypeReturnsError(t *testing.T) {
 		[]*dst.Field{field(ident("error"))},
 	)
 
-	_, err := funcDeclMatchesFilters(decl, &rule.InstFuncRule{Result: "[]invalid"}, nil, nil)
+	_, err := funcDeclMatchesFilters(decl, &rule.InstFuncRule{Result: "[]"}, nil, nil)
 	require.Error(t, err)
 
-	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{LastResult: "[]invalid"}, nil, nil)
+	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{LastResult: "[]"}, nil, nil)
 	require.Error(t, err)
 
-	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{Param: "[]invalid"}, nil, nil)
+	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{Param: "[]"}, nil, nil)
 	require.Error(t, err)
 }
 
@@ -1018,17 +1018,17 @@ func TestFuncDeclMatchesFilters_SignatureParseError(t *testing.T) {
 	)
 
 	_, err := funcDeclMatchesFilters(decl, &rule.InstFuncRule{
-		Signature: &rule.FuncSignature{Args: []string{"[]invalid"}},
+		Signature: &rule.FuncSignature{Args: []string{"[]"}},
 	}, nil, nil)
 	require.Error(t, err)
 
 	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{
-		SignatureContains: &rule.FuncSignature{Args: []string{"[]invalid"}},
+		SignatureContains: &rule.FuncSignature{Args: []string{"[]"}},
 	}, nil, nil)
 	require.Error(t, err)
 
 	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{
-		SignatureContains: &rule.FuncSignature{Returns: []string{"[]invalid"}},
+		SignatureContains: &rule.FuncSignature{Returns: []string{"[]"}},
 	}, nil, nil)
 	require.Error(t, err)
 }
@@ -1069,6 +1069,20 @@ func TestIsInterfaceType(t *testing.T) {
 	assert.True(t, IsInterfaceType(Ident("any")))
 	// Other identifiers are not interface types.
 	assert.False(t, IsInterfaceType(Ident("string")))
+}
+
+func TestIsEmptyInterfaceType(t *testing.T) {
+	assert.True(t, IsEmptyInterfaceType(InterfaceType()))
+	assert.True(t, IsEmptyInterfaceType(Ident("any")))
+	nonEmpty := &dst.InterfaceType{
+		Methods: &dst.FieldList{
+			List: []*dst.Field{Field("Close", &dst.FuncType{
+				Results: &dst.FieldList{List: []*dst.Field{Field("", Ident("error"))}},
+			})},
+		},
+	}
+	assert.False(t, IsEmptyInterfaceType(nonEmpty))
+	assert.False(t, IsEmptyInterfaceType(Ident("string")))
 }
 
 func TestIsEllipsis(t *testing.T) {
@@ -1278,7 +1292,7 @@ func (r pkg.T) Method() error { return nil }
 	// Both the function name and the receiver base name are the ones this
 	// declaration would match on if the shape were recognised, so returning nil
 	// can only come from the guard rather than from a name mismatch.
-	assert.Nil(t, findFuncDecl(file, "Method", "T", nil),
+	assert.Empty(t, findFuncDeclsNamed(file, "Method", "T", nil),
 		"an unrecognized receiver should be a no match, not a build abort")
 }
 
@@ -1336,4 +1350,141 @@ func (T) M() {}
 			assert.Equal(t, tt.reason == "", decl != nil)
 		})
 	}
+}
+
+// TestFuncDeclMatchesFilters_CompositeFilters checks that a filter can name a
+// composite type itself, as in param: []byte, and that it still tells such
+// types apart from each other and from their element types.
+func TestFuncDeclMatchesFilters_CompositeFilters(t *testing.T) {
+	decl := makeFuncDecl(
+		[]*dst.Field{
+			field(&dst.ArrayType{Elt: ident("byte")}),
+			field(&dst.MapType{Key: ident("string"), Value: ident("any")}),
+			field(&dst.ChanType{Dir: dst.SEND | dst.RECV, Value: &dst.StructType{Fields: &dst.FieldList{}}}),
+			field(&dst.Ellipsis{Elt: ident("string")}),
+		},
+		[]*dst.Field{field(&dst.StarExpr{X: &dst.ArrayType{Elt: ident("error")}})},
+	)
+
+	tests := []struct {
+		name string
+		rule *rule.InstFuncRule
+		want bool
+	}{
+		{"param slice", &rule.InstFuncRule{Param: "[]byte"}, true},
+		{"param other slice", &rule.InstFuncRule{Param: "[]int"}, false},
+		{"param map", &rule.InstFuncRule{Param: "map[string]any"}, true},
+		{"param map with other value", &rule.InstFuncRule{Param: "map[string]int"}, false},
+		{"param chan of empty struct", &rule.InstFuncRule{Param: "chan struct{}"}, true},
+		{"param receive-only chan", &rule.InstFuncRule{Param: "<-chan struct{}"}, false},
+		{"param variadic", &rule.InstFuncRule{Param: "...string"}, true},
+		{"param slice of the variadic element", &rule.InstFuncRule{Param: "[]string"}, false},
+		{"result pointer to slice", &rule.InstFuncRule{Result: "*[]error"}, true},
+		{"last result pointer to slice", &rule.InstFuncRule{LastResult: "*[]error"}, true},
+		{"last result slice", &rule.InstFuncRule{LastResult: "[]error"}, false},
+		{
+			"signature_contains slice",
+			&rule.InstFuncRule{SignatureContains: &rule.FuncSignature{Args: []string{"int", "[]byte"}}},
+			true,
+		},
+		{
+			"signature_contains none present",
+			&rule.InstFuncRule{SignatureContains: &rule.FuncSignature{Args: []string{"[]int"}}},
+			false,
+		},
+		{
+			"exact signature",
+			&rule.InstFuncRule{Signature: &rule.FuncSignature{
+				Args:    []string{"[]byte", "map[string]any", "chan struct{}", "...string"},
+				Returns: []string{"*[]error"},
+			}},
+			true,
+		},
+		{
+			"exact signature with a different slice",
+			&rule.InstFuncRule{Signature: &rule.FuncSignature{
+				Args:    []string{"[]string", "map[string]any", "chan struct{}", "...string"},
+				Returns: []string{"*[]error"},
+			}},
+			false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, mustMatch(t, decl, tt.rule))
+		})
+	}
+}
+
+func TestFindFuncDeclsReportingReturnsEveryInit(t *testing.T) {
+	src := `package main
+
+func init() { println("a") }
+
+func Run() {}
+
+func init() { println("b") }
+`
+	file, err := NewAstParser().ParseSource(src)
+	require.NoError(t, err)
+
+	decls, err := FindFuncDeclsReporting(file, &rule.InstRawRule{Func: "init"}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, decls, 2)
+	assert.Same(t, decls[0], file.Decls[0])
+	assert.Same(t, decls[1], file.Decls[2])
+
+	first, ok, err := FindFuncDecl(file, &rule.InstRawRule{Func: "init"}, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Same(t, decls[0], first)
+}
+
+func TestWithoutTypeArguments(t *testing.T) {
+	base := &dst.Ident{Name: "Fn"}
+	assert.Same(t, base, WithoutTypeArguments(base))
+	assert.Same(t, base, WithoutTypeArguments(&dst.IndexExpr{X: base, Index: &dst.Ident{Name: "int"}}))
+	assert.Same(t, base, WithoutTypeArguments(&dst.IndexListExpr{
+		X:       base,
+		Indices: []dst.Expr{&dst.Ident{Name: "int"}, &dst.Ident{Name: "string"}},
+	}))
+}
+
+func TestUnwrapExpr(t *testing.T) {
+	inner := &dst.Ident{Name: "v"}
+	assert.Same(t, inner, UnwrapExpr(inner))
+	wrapped := &dst.ParenExpr{X: &dst.ParenExpr{X: inner}}
+	assert.Same(t, inner, UnwrapExpr(wrapped))
+}
+
+func TestAddressedCompositeLiterals(t *testing.T) {
+	src := `package main
+
+type cfg struct{ v int }
+
+var (
+	a = &cfg{v: 1}
+	b = &(cfg{v: 2})
+	c = cfg{v: 3}
+	x = 4
+	d = &x
+)
+`
+	file, err := NewAstParser().ParseSource(src)
+	require.NoError(t, err)
+
+	addressed := AddressedCompositeLiterals(file)
+	assert.Len(t, addressed, 2)
+
+	var literals []*dst.CompositeLit
+	dst.Inspect(file, func(n dst.Node) bool {
+		if lit, ok := n.(*dst.CompositeLit); ok {
+			literals = append(literals, lit)
+		}
+		return true
+	})
+	require.Len(t, literals, 3)
+	assert.True(t, addressed[literals[0]])
+	assert.True(t, addressed[literals[1]])
+	assert.False(t, addressed[literals[2]])
 }

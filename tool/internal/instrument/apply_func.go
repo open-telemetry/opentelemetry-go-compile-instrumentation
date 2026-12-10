@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dave/dst"
@@ -244,7 +245,7 @@ func insertToFunc(funcDecl *dst.FuncDecl, tjump *dst.IfStmt) {
 	}
 }
 
-func (ip *instrumentPhase) insertTJump(t *rule.InstFuncRule, funcDecl *dst.FuncDecl) error {
+func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule, funcDecl *dst.FuncDecl) error {
 	util.Assert(funcDecl.Name.Name == t.Func, "sanity check")
 
 	// Record the target function for the whole trampoline creation process
@@ -298,7 +299,7 @@ func (ip *instrumentPhase) insertTJump(t *rule.InstFuncRule, funcDecl *dst.FuncD
 	// hook context for the real hook code. Once all preparations are done, it
 	// jumps to the real hook code. Note that each trampoline has its own hook
 	// context implementation, which is generated dynamically.
-	return ip.createTrampoline(t)
+	return ip.createTrampoline(ctx, t)
 }
 
 func (ip *instrumentPhase) addCompileArg(newArg string) {
@@ -409,6 +410,18 @@ func (ip *instrumentPhase) parseFile(file string) (*dst.File, error) {
 	return root, nil
 }
 
+// requireFuncBody returns an error when funcDecl has no body. A function
+// declared without one, such as an assembly routine or a stub that is bound
+// with //go:linkname, has no statements to put a trampoline jump or injected
+// code into.
+func requireFuncBody(ruleName string, funcDecl *dst.FuncDecl) error {
+	if funcDecl.Body != nil {
+		return nil
+	}
+	return ex.Newf("rule %q cannot instrument function %s: it is declared without a body",
+		ruleName, funcDecl.Name.Name)
+}
+
 // applyFuncRule instruments the function targeted by rule and reports whether a
 // trampoline was actually inserted (true) or the rule was skipped (false). The
 // bool lets the caller avoid writing an otelc.globals.go file for a package
@@ -430,6 +443,9 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 		ip.Debug("Skip func rule due to //otelc:ignore", "func", rule.Func, "rule", rule.Name)
 		return false, nil
 	}
+	if err = requireFuncBody(rule.Name, funcDecl); err != nil {
+		return false, err
+	}
 
 	// Apply imports for every matching rule, including ones de-duplicated below:
 	// two rules with the same content identity may still declare different
@@ -440,7 +456,9 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 
 	// Skip package runtime itself to avoid a self-import.
 	if ip.buildUsesIgnoreDirective && !ip.isSuppressHooksPackage() {
-		ip.suppressHooksQualifier = suppressHooksAlias(ctx, root)
+		if ip.suppressHooksQualifier, err = suppressHooksAlias(ctx, root); err != nil {
+			return false, ex.Wrapf(err, "choosing the runtime import for rule %s", rule.Name)
+		}
 		suppressImport := map[string]string{ip.suppressHooksQualifier: suppressHooksPackage}
 		if err = ip.addRuleImports(ctx, root, suppressImport, rule.Name); err != nil {
 			return false, err
@@ -448,11 +466,12 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 	}
 
 	// De-duplicate trampoline/HookContext emission for rules that resolve to the
-	// same content identity: emitting again would redeclare byte-identical
-	// declarations. Distinct do-sequence modifiers differ by content or by
-	// application index, so this only collapses genuinely duplicate rules.
+	// same content identity on the same function: emitting again would
+	// redeclare byte-identical declarations. A package can declare several
+	// init functions, so each further one gets its own instance of the rule.
 	id := rule.Identity()
-	if _, seen := ip.appliedFuncIdentities[id]; seen {
+	applied := ip.appliedFuncIdentities[id]
+	if slices.Contains(applied, funcDecl) {
 		ip.Debug("Skipping duplicate func rule trampoline (imports already applied)",
 			"rule", rule.Name, "func", rule.Func)
 		// The identical rule already inserted a trampoline for this function, so
@@ -460,13 +479,18 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 		return true, nil
 	}
 
-	if err = ip.insertTJump(rule, funcDecl); err != nil {
+	if len(applied) > 0 {
+		instance := *rule
+		instance.Instance = len(applied)
+		rule = &instance
+	}
+	if err = ip.insertTJump(ctx, rule, funcDecl); err != nil {
 		return false, err
 	}
 	if ip.appliedFuncIdentities == nil {
-		ip.appliedFuncIdentities = make(map[string]struct{})
+		ip.appliedFuncIdentities = make(map[string][]*dst.FuncDecl)
 	}
-	ip.appliedFuncIdentities[id] = struct{}{}
+	ip.appliedFuncIdentities[id] = append(applied, funcDecl)
 	ip.Info("Apply func rule", "rule", rule)
 	return true, nil
 }

@@ -162,6 +162,32 @@ func TestBuildWithToolexec_Run(t *testing.T) {
 		require.ErrorAs(t, err, &codeErr)
 		assert.Equal(t, 2, codeErr.Code)
 	})
+
+	for _, subcmd := range []string{subcmdBuild, subcmdTest, subcmdInstall} {
+		t.Run("reports the exit status of go "+subcmd, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			t.Setenv(util.EnvOtelcWorkDir, dir)
+			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+			exitErr := exitStatus2(t)
+			stubRunBuildCmd(t, func(context.Context, []string, ...string) error {
+				return ex.Wrapf(exitErr, "failed to run command")
+			})
+
+			cmd := &cli.Command{
+				Name:            "go",
+				SkipFlagParsing: true,
+				Action: func(ctx context.Context, c *cli.Command) error {
+					return buildWithToolexec(ctx, c, false)
+				},
+			}
+			err := cmd.Run(t.Context(), []string{"go", subcmd, "./..."})
+
+			var codeErr *ExitCodeError
+			require.ErrorAs(t, err, &codeErr)
+			assert.Equal(t, 2, codeErr.Code)
+		})
+	}
 }
 
 // TestSetup_RunPlansEquivalentBuild checks the build plan dry run of

@@ -12,6 +12,7 @@ import (
 	"github.com/dave/dst/dstutil"
 
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -194,15 +195,7 @@ func wrapLiterals(
 	}
 	// Literals whose address is taken, as in &T{...} or &(T{...}). The value
 	// template must not wrap these: &f(T{...}) does not compile.
-	addressed := make(map[*dst.CompositeLit]bool)
-	dst.Inspect(root, func(node dst.Node) bool {
-		if u, ok := node.(*dst.UnaryExpr); ok && u.Op == token.AND {
-			if lit, isLit := unwrap(u.X).(*dst.CompositeLit); isLit {
-				addressed[lit] = true
-			}
-		}
-		return true
-	})
+	addressed := ast.AddressedCompositeLiterals(root)
 
 	changed := false
 	var wrapErr error
@@ -217,7 +210,7 @@ func wrapLiterals(
 		switch node := cursor.Node().(type) {
 		case *dst.UnaryExpr:
 			if node.Op == token.AND {
-				lit, _ = unwrap(node.X).(*dst.CompositeLit)
+				lit, _ = ast.UnwrapExpr(node.X).(*dst.CompositeLit)
 				expr, tmpl = node, pointer
 			}
 		case *dst.CompositeLit:
@@ -254,7 +247,7 @@ func wrapLiterals(
 // type (an element of a slice or map literal) has no type to match and is
 // skipped.
 func matchesLitRule(lit *dst.CompositeLit, r *rule.InstLitRule, importAliases map[string]string) bool {
-	sel, ok := withoutTypeArguments(lit.Type).(*dst.SelectorExpr)
+	sel, ok := ast.WithoutTypeArguments(lit.Type).(*dst.SelectorExpr)
 	if !ok {
 		return false
 	}

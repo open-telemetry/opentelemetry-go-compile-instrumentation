@@ -103,6 +103,24 @@ func TestAddDeps(t *testing.T) {
 			goldenFile:  "non_main_package_name.otelc.runtime.go.golden",
 		},
 		{
+			// The import keeps the real path; the linkname targets use the
+			// symbol prefix the compiler emits, with the dot in the last path
+			// element escaped.
+			name: "dotted_last_path_element",
+			matched: []*rule.InstRuleSet{
+				newTestRuleSet(
+					"github.com/nats-io/nats.go",
+					[]*rule.InstFuncRule{newTestFuncRule(
+						"go.opentelemetry.io/otelc/instrumentation/github.com/nats-io/nats.go",
+						"github.com/nats-io/nats.go",
+					)},
+					nil,
+				),
+			},
+			packageName: "nats",
+			goldenFile:  "dotted_last_path_element.otelc.runtime.go.golden",
+		},
+		{
 			name: "self_only_rules",
 			matched: []*rule.InstRuleSet{
 				newTestRuleSet(
@@ -595,6 +613,47 @@ func TestAddDepsRuntimeFileIsStable(t *testing.T) {
 		require.Equal(t, want, render(t),
 			"otelc.runtime.go must not change between setups of identical input")
 	}
+}
+
+func TestAddDepsDoesNotKeepRuntimeFileForSnapshotAlone(t *testing.T) {
+	for _, pkg := range []runtimePackage{
+		{dir: t.TempDir(), importPath: "example.com/app", name: "app"},
+		{dir: t.TempDir(), importPath: util.ConfigurationSnapshotImportPath, name: "hook"},
+	} {
+		t.Run(pkg.importPath, func(t *testing.T) {
+			runtimePath := filepath.Join(pkg.dir, otelcRuntimeFile)
+			require.NoError(t, os.WriteFile(runtimePath, []byte("package "+pkg.name+"\n"), 0o644))
+			sp := newTestSetupPhase()
+			sp.validatedApplicationConfig.Snapshot = []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+
+			require.NoError(t, sp.addDeps(t.Context(), nil, pkg))
+
+			assert.NoFileExists(t, runtimePath,
+				"a snapshot alone must neither add a hook dependency nor keep stale runtime code")
+		})
+	}
+}
+
+func TestAddDepsSnapshotDoesNotAddHookImportAlongsideRuleImports(t *testing.T) {
+	outDir := t.TempDir()
+	sp := newTestSetupPhase()
+	sp.validatedApplicationConfig.Snapshot = []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+	rules := []*rule.InstRuleSet{
+		newTestRuleSet("example.com/app", []*rule.InstFuncRule{
+			newTestFuncRule("example.com/hooks", "example.com/app"),
+		}, nil),
+	}
+
+	require.NoError(t, sp.addDeps(t.Context(), rules, runtimePackage{
+		dir:        outDir,
+		importPath: "example.com/app",
+		name:       "app",
+	}))
+
+	data, err := os.ReadFile(filepath.Join(outDir, otelcRuntimeFile))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `_ "example.com/hooks"`)
+	assert.NotContains(t, string(data), util.ConfigurationSnapshotImportPath)
 }
 
 func TestAddDeps_FileRuleDoesNotBlankImportSourceImports(t *testing.T) {

@@ -6,6 +6,7 @@ package setup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -97,6 +98,15 @@ func disableJSONOutput(subcommand string, args []string) []string {
 	return out
 }
 
+type buildPlanExitError struct {
+	code   int
+	output string
+	err    error
+}
+
+func (e *buildPlanExitError) Error() string { return e.err.Error() }
+func (e *buildPlanExitError) Unwrap() error { return e.err }
+
 // listBuildPlan lists the build plan by running `go build -a -x -n`
 // and then filtering the commands (cd, cgo, compile) from the build plan log.
 func listBuildPlan(ctx context.Context, subcommand string, cmdArgs []string) ([]string, error) {
@@ -141,7 +151,16 @@ func listBuildPlan(ctx context.Context, subcommand string, cmdArgs []string) ([]
 	if err != nil {
 		// Read the build plan log to see what went wrong
 		logContent, _ := os.ReadFile(util.GetBuildTemp(buildPlanLogName))
-		return nil, ex.Wrapf(err, "failed to run build plan: \n%s%s", string(logContent), stdout.String())
+		output := string(logContent) + stdout.String()
+		wrapped := ex.Wrapf(err, "failed to run build plan: \n%s", output)
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() > 0 {
+			return nil, &buildPlanExitError{
+				code:   exitErr.ExitCode(),
+				output: output,
+				err:    wrapped,
+			}
+		}
+		return nil, wrapped
 	}
 
 	// Find compile commands from build plan log
@@ -270,6 +289,8 @@ func findDeps(ctx context.Context, subcommand string, cmdArgs []string) ([]*Depe
 		seen = make(map[string]bool)
 	)
 
+	vs := getVendorState(ctx, buildDir(subcommand, cmdArgs))
+
 	for _, cmd := range buildPlan {
 		if dir, ok := parseCdDir(cmd); ok {
 			currentDir = dir
@@ -281,6 +302,9 @@ func findDeps(ctx context.Context, subcommand string, cmdArgs []string) ([]*Depe
 			dep, err1 := findGoSources(ctx, args, currentDir, cgoObjDirs)
 			if err1 != nil {
 				return nil, err1
+			}
+			if dep.Version == "" && len(dep.Sources) > 0 {
+				dep.Version = vs.packageVersion(dep.ImportPath, dep.Sources[0])
 			}
 			key := dep.ImportPath + "\x00" + strings.Join(dep.Sources, "\x00")
 			if seen[key] {

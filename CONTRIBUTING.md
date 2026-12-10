@@ -141,6 +141,7 @@ This repository contains the core compile-time instrumentation engine (`otelc`) 
 First-party library instrumentation packages (such as `net/http`, `gRPC`, `database/sql`, and various web frameworks), semantic convention telemetry schemas, and third-party compatibility test suites are maintained in [`open-telemetry/opentelemetry-go-compile-contrib`](https://github.com/open-telemetry/opentelemetry-go-compile-contrib).
 
 If you want to:
+
 - Add an instrumentation hook for a new library or framework
 - Update an existing library instrumentation or add telemetry attributes
 - Fix a compatibility issue with an external library version
@@ -211,6 +212,7 @@ This repository requires using one of the following commit types:
 - `doc` or `docs` for documentation changes
 - `feat` for introduction of new features
 - `fix` for bug fixes
+- `perf` for performance improvements
 - `release` when cutting a new release
 - `refactor` for code changes that do not add new features or fix bugs
 - `test` for changes to tests or test infrastructure
@@ -243,6 +245,10 @@ Here are some examples for the various supported commit types:
     this.
   - :white_check_mark: `fix: SEGFAULT on when cross-compiling on linux/arm64 platforms`
   - :x: `fix: check pointer for nil before dereferencing it`
+- `perf`:
+  - :information_source: What performance improvement is being made?
+  - :white_check_mark: `perf(tool): cache parsed ASTs across instrumentation phases`
+  - :x: `perf: make code faster`
 - `release`:
   - :information_source: What version is this commit preparing for?
   - :white_check_mark: `release: v1.2.3`

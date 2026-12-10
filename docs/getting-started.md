@@ -63,7 +63,9 @@ you don't want to change.
 
    `otelc setup` analyzes the module, generates the instrumentation sources
    (`otel.instrumentation.go`, `otelc.runtime.go`) and writes the matched
-   rules to `.otelc-build/`, which the build phase below reads.
+   rules to `.otelc-build/`, which the build phase below reads. Re-run
+   `otelc setup` after changing rules, hook packages, or `add_file` sources,
+   because the build reuses what setup recorded.
 
 2. **Build with the standard toolchain**:
 

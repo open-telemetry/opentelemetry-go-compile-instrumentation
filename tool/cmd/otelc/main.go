@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -22,9 +23,11 @@ import (
 )
 
 const (
-	debugLogFilename = "debug.log"
-	flagWorkDir      = "work-dir"
-	flagTimeout      = "timeout"
+	debugLogFilename  = "debug.log"
+	gitignoreFilename = ".gitignore"
+	workDirGitignore  = "# Created by otelc.\n*\n"
+	flagWorkDir       = "work-dir"
+	flagTimeout       = "timeout"
 	// envBuildTimeout is the user-facing env var for --timeout. It is
 	// distinct from util.EnvOtelcBuildDeadline, which carries the absolute
 	// deadline --timeout computes once resolved, not the duration itself.
@@ -54,6 +57,12 @@ func rootFlags() []cli.Flag {
 			Value:     "",
 		},
 		&cli.StringFlag{
+			Name:      setup.FlagInstrumentationConfig,
+			Usage:     "The path to the application instrumentation configuration file",
+			TakesFile: true,
+			OnlyOnce:  true,
+		},
+		&cli.StringFlag{
 			Name:    "profile-path",
 			Sources: cli.EnvVars(envProfilePath),
 			Usage:   "Directory for profiling output",
@@ -81,7 +90,7 @@ func rootFlags() []cli.Flag {
 			Name:    flagTimeout,
 			Sources: cli.EnvVars(envBuildTimeout),
 			Usage: "Limit the whole build (setup, the go command, and every toolexec " +
-				"it spawns) to this duration; 0 disables it. For `otelc go test`, " +
+				"it spawns) to this duration; 0 disables it. For otelc go test, " +
 				"this also bounds running the tests, which overlaps with -timeout " +
 				"passed to go test itself.",
 			Value: 0,
@@ -140,9 +149,9 @@ func reportedErr(runErr, deadlineCause error) error {
 	return runErr
 }
 
-// exit ends otelc after a failed command. When `otelc go run` fails, the go
+// exit ends otelc after a failed command. When `otelc go` fails, the go
 // command has already reported why, so otelc exits with its status and prints
-// nothing more, as go run does.
+// nothing more, as the go command does.
 func exit(err error) {
 	if exitErr, ok := errors.AsType[*setup.ExitCodeError](err); ok {
 		os.Exit(exitErr.Code)
@@ -232,8 +241,18 @@ func deadlineCauseIfExceeded(ctx context.Context) error {
 // A -json entry would make them print JSON where otelc reads text: the build
 // plan would be empty and go list -f would fail. `otelc go` re-adds -json to
 // the build it runs, recorded in the returned context.
-func initGoflags(ctx context.Context, _ *cli.Command) (context.Context, error) {
-	goflags := os.Getenv("GOFLAGS")
+//
+// The go command also reads GOFLAGS from the file that `go env -w` writes when
+// the variable is not set. The rest of otelc reads the variable only, so such a
+// value is copied into it here, which keeps the flags otelc interprets, such as
+// -tags, in step with the build. A toolexec process skips this lookup: it runs
+// once per tool of the build, and its parent has already set the variable.
+func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+	current := os.Getenv("GOFLAGS")
+	goflags := current
+	if goflags == "" && (cmd == nil || cmd.Args().First() != nameToolexec) {
+		goflags = util.GoEnvGoflags(ctx)
+	}
 	if goflags == "" {
 		return ctx, nil
 	}
@@ -241,7 +260,14 @@ func initGoflags(ctx context.Context, _ *cli.Command) (context.Context, error) {
 	if jsonOutput {
 		ctx = setup.ContextWithJSONOutput(ctx)
 	}
-	if stripped != goflags {
+	// The go command treats an empty GOFLAGS like an unset one and falls back
+	// to the go env file, so an empty value would let child go commands read
+	// -toolexec or -json from that file again. A single space overrides the
+	// file and still parses as no flags.
+	if stripped == "" {
+		stripped = " "
+	}
+	if stripped != current {
 		if err := os.Setenv("GOFLAGS", stripped); err != nil {
 			return ctx, ex.Wrapf(err, "stripping -toolexec and -json from GOFLAGS")
 		}
@@ -260,7 +286,7 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 	// read-only module cache). Discover the dir from `otelc setup` rather than
 	// trusting cwd; skip filesystem setup when none is found instead of
 	// creating .otelc-build in an arbitrary location.
-	if cmd.Args().First() == "toolexec" && !cmd.IsSet(flagWorkDir) && os.Getenv(util.EnvOtelcWorkDir) == "" {
+	if cmd.Args().First() == nameToolexec && !cmd.IsSet(flagWorkDir) && os.Getenv(util.EnvOtelcWorkDir) == "" {
 		workDir = util.DiscoverWorkDir(workDir)
 		if workDir == "" {
 			return ctx, nil
@@ -279,9 +305,8 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 	}
 
 	buildTempDir := util.GetBuildTempDir()
-	err = os.MkdirAll(buildTempDir, 0o755)
-	if err != nil {
-		return ctx, ex.Wrapf(err, "failed to create work directory %q", buildTempDir)
+	if err = createBuildTempDir(buildTempDir); err != nil {
+		return ctx, err
 	}
 
 	logFilename := filepath.Join(buildTempDir, debugLogFilename)
@@ -318,6 +343,34 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 	ctx = util.ContextWithLogWriter(ctx, logFile)
 
 	return ctx, nil
+}
+
+// createBuildTempDir creates the work directory with a .gitignore that ignores
+// everything in it. The directory is usually inside the user's git checkout and
+// stays after the build. Without the .gitignore, git lists it as untracked, and
+// the go command stamps binaries built from the checkout afterwards with
+// vcs.modified=true. A .gitignore that already exists is left as it is.
+func createBuildTempDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return ex.Wrapf(err, "failed to create work directory %q", dir)
+	}
+
+	// O_EXCL lets exactly one of several concurrent otelc processes write the
+	// file. The others see it exists and leave it alone.
+	path := filepath.Join(dir, gitignoreFilename)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return ex.Wrapf(err, "failed to create %q", path)
+	}
+	_, err = f.WriteString(workDirGitignore)
+	if err = ex.Join(err, f.Close()); err != nil {
+		// A partly written file would be kept by every later run.
+		return ex.Wrapf(ex.Join(err, os.Remove(path)), "failed to write %q", path)
+	}
+	return nil
 }
 
 func closeLogger(ctx context.Context) error {

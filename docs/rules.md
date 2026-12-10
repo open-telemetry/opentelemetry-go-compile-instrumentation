@@ -108,6 +108,8 @@ Field notes:
 
   The injected code uses the aliases as written. When the instrumented file already imports a path under another alias, otelc imports the path again under the rule's alias. If the file no longer uses its own import of that path after the rule is applied, otelc renames that import to the rule's alias instead. The build fails when a parameter, result, or local variable at the place where the code is injected has the same name as an alias that the code uses, or when a declaration in the file does. A dot import is the exception: the file must dot-import the path itself.
 
+  When the rules remove the last use of another import of the file, for example a `wrap_call` template that drops the matched call, otelc blanks that import (`_ "path"`), so the package stays in the build. An import that the file did not use before the rules ran is left as it is. A dot import is never blanked, so the build still fails when the rules remove its last use.
+
 #### Added-import cycles
 
 otelc resolves a rule-added import with a nested build. That build sees each package's original imports only, so Go cannot detect a cycle that the added imports form: when the rule for `p` adds an import of `q` and the rule for `q` adds an import of `p`, each nested build starts another one and the build never ends. otelc stops this and fails the build:
@@ -616,7 +618,7 @@ Type names follow the form `[*][pkg.]Name`, for example `error`, `context.Contex
 
 > **Note on scalar filter semantics:** `result`, `last_result`, and `param` perform an exact type-name match. For example, `result: error` matches functions that literally return the `error` type, but not functions that return a concrete type (e.g. `*MyError`) that happens to implement `error`. Use `result_implements`, `last_result_implements`, and `param_implements` to also match such types; see [Matching by interface](#matching-by-interface).
 >
-> **Unsupported type expressions:** Complex type expressions — `chan`, `func`, `map`, slice (`[]T`), and non-empty interface literals — cannot be matched by type-name filters. If a parameter or return value uses one of these forms, the filter will never match it (it is skipped, not a fatal error). `signature_contains` applies to the list of parameter and result types, not to types nested inside composites: `args: [string]` matches a `string` argument, not `[]string` or `chan string`.
+> **Composite types:** A type name can be a slice, array, map, channel, variadic or function type, written as in Go: `[]byte`, `[4]byte`, `map[string]any`, `chan struct{}`, `<-chan error`, `...string`, `*[]byte`, or `func(context.Context) error`. Package-qualified names inside them use the import path, as in `[]*net/http.Request`. A composite name matches only that shape: `[]byte` does not match `[]string`, `[4]byte`, or `...byte`, and the element type alone does not match either, so `args: [string]` matches a `string` argument, not `[]string` or `chan string`. A `func` type is compared by its parameter and result types, without names. `struct{}` matches only the empty struct, and `interface{}` is the same as `any`. A named generic type such as `Seq[T]` and an interface with methods cannot be written, and a filter that is not valid fails the build with an error.
 
 **Example — match only functions with a specific signature:**
 
@@ -716,7 +718,7 @@ This rule adds one or more new fields to a specified struct type.
 **Modifier (`do: - add_struct_fields:`):**
 
 - `new_field` (list of objects, required): A list of new fields to add to the struct. Each object in the list must contain:
-  - `name` (string, required): The name of the new field.
+  - `name` (string, required): The name of the new field. It must be a valid Go identifier.
   - `type` (string, required): The Go type of the new field.
 
 **Example:**
@@ -976,9 +978,11 @@ Currently supported replace string features:
 | `{{.CallArgumentCount}}`                | The number of arguments in the wrapped call expression itself                                                    |
 | `{{.CallArguments}}`                    | The source text of all arguments of the wrapped call expression itself, as written, including a final `...`      |
 
-These resolve against two different things: `Func*`/`Receiver` placeholders describe the **enclosing function** (the named top-level function whose body contains the matched call site), while `Call*` placeholders describe **the matched call expression itself** — e.g. for `fmt.Println("hello", name)`, `{{.CallArgument 0}}` is the literal `"hello"`, not one of the enclosing function's parameters. In the same way, in `func (s *Server) Handle(log *Logger) { log.Info("x") }`, `{{.Receiver}}` is `s` and `{{.CallReceiver}}` is `log`.
+These resolve against two different things: `Func*`/`Receiver` placeholders describe the **enclosing function** (the innermost function declaration or function literal that contains the matched call site), while `Call*` placeholders describe **the matched call expression itself** — e.g. for `fmt.Println("hello", name)`, `{{.CallArgument 0}}` is the literal `"hello"`, not one of the enclosing function's parameters. In the same way, in `func (s *Server) Handle(log *Logger) { log.Info("x") }`, `{{.Receiver}}` is `s` and `{{.CallReceiver}}` is `log`.
 
-A call site with no enclosing function (e.g. a package-level variable initializer) has none of the `Func*`/`Receiver` placeholders available, so using one there fails the build with a descriptive error. `{{.Receiver}}` additionally fails the build if the enclosing function is not a method (has no receiver). `Call*` placeholders don't need an enclosing function, but only work when the wrapped expression is itself a function call — using one on a non-call expression (e.g. a decl rule's `wrap` applied to `var x = 5`) also fails the build with a descriptive error. `{{.CallReceiver}}` additionally requires a call matched by `method_call`: a `function_call` rule that uses it fails to load, and a decl or literal `wrap`, which has no `method_call`, fails the build.
+When the call is inside a function literal, the `Func*` placeholders describe that literal, not the function declaration around it. A literal has no name, so `{{.FuncName}}` is `""` there, and `{{.Receiver}}` is the receiver of the method that contains the literal. A literal can also sit outside every function declaration, e.g. `var handler = func(ctx context.Context) { ... }`, and its parameters are available the same way.
+
+A call site with no enclosing function or function literal (e.g. a package-level variable initializer such as `var resp, _ = http.Get(url)`) gives `""` for `{{.FuncArgumentOfType}}`, `{{.FuncReturnOfType}}`, `{{.FuncArgumentThatImplements}}` and `{{.FuncReturnThatImplements}}`, as when nothing matches, so a template can test the result and fall back to `{{ . }}`. The other `Func*` placeholders and `{{.Receiver}}` fail the build there with a descriptive error. `{{.Receiver}}` additionally fails the build if the enclosing function is not a method (has no receiver). `Call*` placeholders don't need an enclosing function, but only work when the wrapped expression is itself a function call — using one on a non-call expression (e.g. a decl rule's `wrap` applied to `var x = 5`) also fails the build with a descriptive error. `{{.CallReceiver}}` additionally requires a call matched by `method_call`: a `function_call` rule that uses it fails to load, and a decl or literal `wrap`, which has no `method_call`, fails the build.
 
 `{{.CallReceiver}}` renders the receiver as written at the call site. It does not add the `&` or `*` that Go adds for a method call, and it names the outer value for a method promoted from an embedded field. `{{.CallArguments}}` renders an empty string for a call without arguments, so a template that puts another argument after it breaks on such calls (`info({{.CallArguments}}, extra)` becomes `info(, extra)`). Guard it with `{{ if .CallArgumentCount }}`…`{{ end }}`. When the call spreads its last argument (`log.Info(msg, fields...)`), the rendered list ends with `...`, so it must be the last argument of the call in the template.
 
@@ -1142,11 +1146,25 @@ grpc.Dial(addr, opts...)
 
 // After (variadic_type: "grpc.DialOption"):
 grpc.Dial(addr, func(v ...grpc.DialOption) []grpc.DialOption {
-    return append(v, grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
+    return append(append([]grpc.DialOption{}, v...), grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
 }(opts...)...)
 ```
 
 If a matched call uses `...` and `variadic_type` is not set, the call is **skipped** with a logged warning.
+
+- **A call whose only argument returns several values** (e.g. `lib.New(defaults())` with `func defaults() (lib.Option, lib.Option)`): Go accepts such an argument only on its own, so the call is changed into a call of a function literal. The literal takes the values, calls the function with them and the new arguments, and returns its results. `variadic_type` is not needed:
+
+```go
+// Before:
+lib.New(defaults())
+
+// After:
+func(otelcArg0 lib.Option, otelcArg1 lib.Option) *lib.Client {
+    return lib.New(otelcArg0, otelcArg1, lib.Option("traced"))
+}(defaults())
+```
+
+`defaults()` is still evaluated where it was, also in a `go` or `defer` statement. Explicit type arguments such as `lib.NewHandler[Req, Res](args())` are kept. The literal uses the parameter and result types of the called function. When the file does not import the package of one of these types, otelc adds an import with a name that starts with `otelc`. otelc needs type information about the package to find such a call. If type-checking the package fails, the arguments are appended as written, and the compiler reports the call. The build fails with an error that names the rule and the call when a type cannot be written in the file, such as an unexported type of another package, and for a `method_call` rule.
 
 **Understanding function_call Matching:**
 
@@ -1193,6 +1211,10 @@ For example, suppose variable `w` has the static type `io.Writer` and holds a `*
 - The rule `bytes.*Buffer.Write` also does not match the call `w.Write(p)`. The type checker cannot see the concrete type behind an interface value.
 
 To instrument a method, write the rule against the concrete type, and call that method through a variable of the concrete type, not through an interface.
+
+**Packages that get the rule:**
+
+A package can only hold a value of a type when it depends on the package of that type, or is that package. otelc adds a `method_call` rule only to those packages, even when the target is `"**"`. A package reaches the type through any chain of imports, for example a function of another package that returns the type, a type alias, or a struct that embeds the type.
 
 **Examples:**
 
@@ -1348,7 +1370,7 @@ This transforms `grpc.Dial(addr, opts...)` into:
 
 ```go
 grpc.Dial(addr, func(v ...grpc.DialOption) []grpc.DialOption {
-    return append(v, grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
+    return append(append([]grpc.DialOption{}, v...), grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
 }(opts...)...)
 ```
 
@@ -1619,10 +1641,10 @@ A rule targeting `main` also applies to the `main` package that `go test` genera
 
 **Modifier (`do: - add_file:`):**
 
-- `file` (string, required): The name of the new file to be added (e.g., `newfile.go`).
+- `file` (string, required): The name of the new file to be added (e.g., `newfile.go`). It must be a relative path inside the directory of the package given by `path`. Absolute paths, `..` segments, and symlinks that are absolute or point outside that directory are rejected.
 - `path` (string, required): The import path of the package where the content of the new file is located. The instrumentation tool will find the file within this package.
 
-  The package referenced by `path` must be importable by `go/packages`. If the implementation files are marked with `//go:build ignore` (for example because they rely on otelc compile-time transformations), include a small buildable stub file so the package remains importable during rule resolution.
+  The package referenced by `path` must be importable by `go/packages`. If the implementation files are marked with `//go:build ignore` (for example because they rely on otelc compile-time transformations), include a small buildable stub file so the package remains importable during rule resolution. To ensure `go mod vendor` also copies `//go:build ignore` files into `vendor/`, reference them with `//go:embed <file>` inside a `//go:build tools` file (so `go mod vendor` retains them without embedding their bytes in normal builds).
 
   The package must also be available in the user's module at build time. When using
   `otel.instrumentation.go` (whether written manually or generated automatically), the imported
@@ -1745,7 +1767,7 @@ This rule sets fields on composite (struct) literals of a given type, or wraps t
 **Modifier (`do: - set_fields:`):**
 
 - `field` (list of objects, required): The fields to set on each matched literal. Each object contains:
-  - `name` (string, required): The field name.
+  - `name` (string, required): The field name. It must be a Go identifier other than `_`.
   - `value` (string, optional): A Go expression assigned to the field. When `wrap` is also set, it applies only to literals that omit the field.
   - `wrap` (string, optional): A Go expression template applied to the value the literal already assigns to this field. `{{ . }}` is substituted with that expression.
 

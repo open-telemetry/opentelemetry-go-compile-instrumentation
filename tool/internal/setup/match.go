@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"maps"
 	"os"
@@ -171,7 +172,7 @@ func (sp *setupPhase) runMatch(
 		return set, nil
 	}
 
-	filteredRules := sp.filterVersionMatchedRules(dep, relevantRules)
+	filteredRules := sp.filterCandidateRules(dep, relevantRules)
 	if len(filteredRules) == 0 {
 		return set, nil
 	}
@@ -179,7 +180,7 @@ func (sp *setupPhase) runMatch(
 	return sp.matchFilteredRules(ctx, dep, filteredRules, set)
 }
 
-func (sp *setupPhase) filterVersionMatchedRules(
+func (sp *setupPhase) filterCandidateRules(
 	dep *Dependency,
 	rules []rule.InstRule,
 ) []rule.InstRule {
@@ -188,10 +189,15 @@ func (sp *setupPhase) filterVersionMatchedRules(
 		if !matchVersion(dep, r) {
 			sp.reportDecision("", r, "version_mismatch")
 			if unresolvedVersionSkip(dep.Version, r.GetVersion()) {
+				// Per-rule: setup drops individual rules, so each skip is actionable.
 				warnUnresolvedVersionSkip(sp.Warn, dep.ImportPath, r.GetVersion(),
 					"rule", r.GetName(),
 				)
 			}
+			continue
+		}
+		if !sp.canCallMethod(dep, r) {
+			sp.reportDecision("", r, "receiver_not_in_deps")
 			continue
 		}
 		filtered = append(filtered, r)
@@ -482,18 +488,9 @@ func (sp *setupPhase) matchOneRule(
 			sp.Info("Match raw rule", "rule", rt, "dep", dep)
 		}
 	case *rule.InstCallRule:
-		// Call rules are added unconditionally to all source files in the
-		// target package. Unlike func/struct/raw rules, there is no cheap
-		// AST predicate to pre-filter files (the matching requires import
-		// alias resolution which happens during the instrument phase).
-		// Files without matching calls are a no-op in applyCallRule.
-		set.AddCallRule(source, rt)
-		sp.Info("Match call rule", "rule", rt, "dep", dep)
+		reason = sp.matchCallRule(tree, source, rt, set, dep)
 	case *rule.InstLitRule:
-		// Added unconditionally for the same reason as call rules above:
-		// resolving the literal's type needs the file's import aliases.
-		set.AddLitRule(source, rt)
-		sp.Info("Match literal rule", "rule", rt, "dep", dep)
+		reason = sp.matchLitRule(tree, source, rt, set, dep)
 	case *rule.InstDirectiveRule:
 		reason = "directive_not_found"
 		if ast.FileHasDirective(tree, rt.Directive) {
@@ -515,6 +512,60 @@ func (sp *setupPhase) matchOneRule(
 	}
 	sp.reportDecision(source, r, reason)
 	return nil
+}
+
+// canCallMethod reports whether dep can call the method of r, when r is a
+// method_call rule. A package can only hold a value of the receiver type when
+// it depends on the package of that type, or is that package. Any other rule
+// can apply to dep.
+func (sp *setupPhase) canCallMethod(dep *Dependency, r rule.InstRule) bool {
+	cr, ok := r.(*rule.InstCallRule)
+	if !ok || cr.MethodCall == "" {
+		return true
+	}
+	return sp.imports.reaches(dep, cr.ImportPath)
+}
+
+// matchCallRule adds the call rule r to source in set. It returns the reason
+// when r cannot change source, and "" otherwise.
+//
+// A function_call rule changes only a call written as pkg.Func(), where pkg is
+// an import of the rule's package, so a file without that import has nothing
+// to change. A method_call rule can match a value whose type comes from a
+// package the file does not import, so it is added to every file of a package
+// that canCallMethod accepts. The calls themselves are found during the
+// instrument phase.
+func (sp *setupPhase) matchCallRule(
+	tree *dst.File,
+	source string,
+	r *rule.InstCallRule,
+	set *rule.InstRuleSet,
+	dep *Dependency,
+) string {
+	if r.MethodCall == "" && !ast.FileImports(tree, r.ImportPath) {
+		return "import_not_found"
+	}
+	set.AddCallRule(source, r)
+	sp.Info("Match call rule", "rule", r, "dep", dep)
+	return ""
+}
+
+// matchLitRule adds the literal rule r to source in set. It returns the reason
+// when r cannot change source, and "" otherwise. A literal rule changes only a
+// literal written as pkg.Type{}, where pkg is an import of the rule's package.
+func (sp *setupPhase) matchLitRule(
+	tree *dst.File,
+	source string,
+	r *rule.InstLitRule,
+	set *rule.InstRuleSet,
+	dep *Dependency,
+) string {
+	if !ast.FileImports(tree, r.ImportPath) {
+		return "import_not_found"
+	}
+	set.AddLitRule(source, r)
+	sp.Info("Match literal rule", "rule", r, "dep", dep)
+	return ""
 }
 
 func rulesFromDir(path string, skipSubmodules bool) ([]string, error) {
@@ -546,6 +597,9 @@ func rulesFromDir(path string, skipSubmodules bool) ([]string, error) {
 // customRuleFiles returns the rule files at path. path is a rule file or a
 // directory that contains rule files.
 func customRuleFiles(path string) ([]string, error) {
+	if path == "" {
+		return nil, nil
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, ex.Wrapf(err, "failed to stat %s", path)
@@ -565,7 +619,7 @@ func loadCustomRuleFile(
 ) (map[string][]rule.InstRule, error) {
 	content, err := os.ReadFile(file)
 	if err != nil {
-		return nil, ex.Wrapf(err, "failed to read %s from -rules flag", file)
+		return nil, ex.Wrapf(err, "failed to read rule file %s", file)
 	}
 	rules, err := parseRuleFile(ctx, file, content, otelcVersion)
 	if err != nil {
@@ -579,34 +633,46 @@ func loadCustomRuleFile(
 	return grouped, nil
 }
 
-func loadCustomRules(ctx context.Context, ruleConfig, otelcVersion string) ([]rule.InstRule, error) {
+func loadCustomRules(
+	ctx context.Context,
+	ruleConfig, otelcVersion string,
+) ([]rule.InstRule, map[rule.InstRule]string, error) {
 	// Deduplicate by YAML-entry name. A single entry can expand into several
 	// rules (e.g. a do: sequence with multiple modifiers), all sharing that
 	// name, so each name maps to the full slice of rules it produced. When two
 	// files define the same name, the last file in the list wins, and its
 	// group replaces the earlier group as a unit.
 	ruleSet := make(map[string][]rule.InstRule)
+	ruleModuleRoots := make(map[rule.InstRule]string)
 	// A file can be in the list more than one time, directly or through a
 	// directory. Load each rule file only one time, and keep its rules. Each
 	// time the file is in the list again, apply its rules again, so that the
 	// result is the same as when the file is loaded again.
 	loadedFiles := make(map[string]map[string][]rule.InstRule)
+	fileModuleRoots := make(map[string]string)
 	for path := range strings.SplitSeq(ruleConfig, ",") {
 		files, err := customRuleFiles(strings.TrimSpace(path))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, file := range files {
 			key := ruleFileKey(file)
+			if _, known := fileModuleRoots[key]; !known {
+				fileModuleRoots[key], err = customRuleModuleRoot(file)
+				if err != nil {
+					return nil, nil, ex.Wrapf(err, "locating module root for custom rule %s", file)
+				}
+			}
 			grouped, loaded := loadedFiles[key]
 			if !loaded {
 				grouped, err = loadCustomRuleFile(ctx, file, otelcVersion)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				loadedFiles[key] = grouped
 			}
 			maps.Copy(ruleSet, grouped)
+			recordCustomRuleModuleRoots(ruleModuleRoots, grouped, fileModuleRoots[key])
 		}
 	}
 
@@ -618,7 +684,37 @@ func loadCustomRules(ctx context.Context, ruleConfig, otelcVersion string) ([]ru
 	for _, name := range slices.Sorted(maps.Keys(ruleSet)) {
 		result = append(result, ruleSet[name]...)
 	}
-	return result, nil
+	return result, ruleModuleRoots, nil
+}
+
+func customRuleModuleRoot(file string) (string, error) {
+	ruleDirectory := filepath.Dir(ruleFileKey(file))
+	moduleRoot, err := moduleRootForPackage(ruleDirectory)
+	if errors.Is(err, errNoParentGoMod) || errors.Is(err, errNoVendoredOwner) {
+		moduleRoot = ruleDirectory
+	} else if err != nil {
+		return "", err
+	}
+	absolute, err := filepath.Abs(moduleRoot)
+	if err != nil {
+		return "", err
+	}
+	return absolute, nil
+}
+
+func recordCustomRuleModuleRoots(
+	ruleModuleRoots map[rule.InstRule]string,
+	grouped map[string][]rule.InstRule,
+	moduleRoot string,
+) {
+	if moduleRoot == "" {
+		return
+	}
+	for _, rules := range grouped {
+		for _, r := range rules {
+			ruleModuleRoots[r] = moduleRoot
+		}
+	}
 }
 
 func loadRulesFromToolFiles(
@@ -702,13 +798,13 @@ func (sp *setupPhase) loadRules(ctx context.Context, moduleDirs []string) ([]rul
 	rulePath := os.Getenv(util.EnvOtelcRules)
 	if rulePath != "" {
 		sp.Debug("rules source: environment variable", "name", util.EnvOtelcRules, "path", rulePath)
-		return loadCustomRules(ctx, rulePath, util.Version)
+		return sp.loadCustomRules(ctx, rulePath)
 	}
 
 	// Load custom rule(s) from config file if specified
 	if sp.ruleConfig != "" {
 		sp.Debug("rules source: ruleConfig", "path", sp.ruleConfig)
-		return loadCustomRules(ctx, sp.ruleConfig, util.Version)
+		return sp.loadCustomRules(ctx, sp.ruleConfig)
 	}
 
 	// Load rules from tool files if available
@@ -731,6 +827,17 @@ func (sp *setupPhase) loadRules(ctx context.Context, moduleDirs []string) ([]rul
 	// No tool files generated? Currently this part is un-reachable because
 	// auto-pinning always generates tool files.
 	return nil, nil
+}
+
+func (sp *setupPhase) loadCustomRules(ctx context.Context, ruleConfig string) ([]rule.InstRule, error) {
+	rules, moduleRoots, err := loadCustomRules(ctx, ruleConfig, util.Version)
+	if err != nil {
+		return nil, err
+	}
+	for instRule, moduleRoot := range moduleRoots {
+		sp.recordRuleModuleRoot(instRule, moduleRoot)
+	}
+	return rules, nil
 }
 
 type ruleIndex struct {

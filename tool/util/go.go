@@ -5,7 +5,10 @@ package util
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -124,6 +127,28 @@ func SplitGoflags(goflags string) []string {
 		tokens = append(tokens, goflags[start:i])
 	}
 	return tokens
+}
+
+// GoEnvGoflags returns the GOFLAGS value that the go command reads from its
+// environment file, the one `go env -w GOFLAGS=...` writes. It returns the
+// empty string when GOFLAGS is not set there or the go command fails.
+//
+// The go command uses this value only when the GOFLAGS variable is empty, so
+// the variable alone does not show the flags of a build. The -json flag is
+// passed on purpose: a -json entry in GOFLAGS applies to go env as well and
+// would change the output format.
+func GoEnvGoflags(ctx context.Context) string {
+	out, err := exec.CommandContext(ctx, "go", "env", "-json", "GOFLAGS").Output()
+	if err != nil {
+		return ""
+	}
+	var env struct {
+		GOFLAGS string `json:"GOFLAGS"`
+	}
+	if err = json.Unmarshal(out, &env); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(env.GOFLAGS)
 }
 
 // StripToolexecFromGoflags returns goflags without any -toolexec entry. In

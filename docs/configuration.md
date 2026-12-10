@@ -16,14 +16,15 @@ may leave a temporary directory behind.
 
 This is opt-in. Tests, named-file builds, vendored projects, debug builds,
 inherited sessions, user-supplied `-overlay`/`-modfile` flags or non-`readonly`
-`-mod` flags (including quoted tokens in `GOFLAGS`), and builds tracking
-`go.work.sum` retain the lock throughout compilation.
+`-mod` flags (including quoted tokens in `GOFLAGS`), builds tracking
+`go.work.sum`, and builds where setup's `go.mod` edits make the go command
+select a different Go version (for example, setup raises the `go` line above
+the local Go) retain the lock throughout compilation.
 Restoration failure aborts the build before unlocking rather than compiling
 against an unrestored module. Concurrent compilation may not improve wall time
-on CPU-limited machines and uses additional temporary disk space. Set `GOCACHE`
-to a persistent directory outside `.otelc-build` to reuse compiler outputs between
-unlocked builds; otherwise their default caches are invocation-owned too.
-Invocation-specific overlay paths can reduce warm-cache reuse even
+on CPU-limited machines and uses additional temporary disk space. Unlocked
+builds use the same `GOCACHE` as `go build`, so they reuse compiler outputs
+between builds. Invocation-specific overlay paths can reduce warm-cache reuse even
 with a persistent `GOCACHE`. Compare both full rebuilds and incremental builds
 before enabling this in CI; releasing the lock does not guarantee a speedup.
 
@@ -76,6 +77,22 @@ them. Warm each mode separately, alternate run order, and report full rebuilds
 (`-a`) separately from normal cached builds. Do not compare a cold cache in one
 mode with a warm cache in the other.
 
+### Build lock scope and concurrency evaluation
+
+`otelc` uses advisory file locks to protect state during setup and build execution. Understanding what each lock coordinates helps distinguish expected contention from build failures:
+
+- **Work-directory lock:** `.otelc-build.lock` in the work directory protects the `.otelc-build` directory and generated build artifacts. When the work directory is located at the module root, this and the module lock share the same underlying path.
+- **Module lock:** `.otelc-build.lock` in the module root protects `go.mod`, `go.sum`, and temporary tool requirements during setup and teardown. Because `otelc` temporarily mutates module files, invocations targeting the same Go module contend on this lock even if distinct `--work-dir` directories are provided.
+- **Workspace lock:** In Go workspace mode, `.otelc-build.lock` in the `go.work` directory coordinates updates to `go.work.sum` across member modules.
+
+In standard mode (`OTELC_UNLOCKED_COMPILE=0`), `otelc` holds these locks across the setup phase, the invoked Go compiler subprocess, and cleanup. Note that while `otelc` serializes separate command invocations targeting the same module, Go itself compiles packages in parallel within each subprocess using its configured worker threads (`GOMAXPROCS`).
+
+When evaluating concurrency gains:
+
+- **Use representative multi-target workloads:** Synthetic single-package builds do not reflect real compilation bottlenecks.
+- **Isolate disk I/O and cache effects:** Verify that compiler outputs can be cached across invocations by keeping `GOCACHE` pointed to a persistent directory outside `.otelc-build`.
+- **Monitor lock wait logs:** If concurrent commands spend significant time waiting on locks, check whether they share a Go module root before considering decoupled build targets or opt-in unlocked compilation.
+
 ## Selecting Instrumentations
 
 By default, `otelc` discovers applicable instrumentation rules from the manifest for every
@@ -117,6 +134,54 @@ OTEL_GO_DISABLED_INSTRUMENTATIONS=nethttp ./myapp
 > These variables only gate instrumentations already compiled into the binary. To control what is
 > compiled in, use `otel.instrumentation.go` (see
 > [External Configuration Sources](external-configuration.md)).
+
+## Application behavior configuration
+
+`--instrumentation-config` selects one application configuration file for
+build-time validation. It must appear before the `go` subcommand:
+
+```sh
+otelc --instrumentation-config ./instrumentation.yaml go build .
+```
+
+The file uses the OpenTelemetry `instrumentation/development` configuration
+model and `file_format` 1.x supported by otelc's pinned schema. `otelc` parses
+the SDK model with pinned `otelconf/x` and validates selected instrumentation
+options against the upstream schema and module metadata. `${ENV}` substitutions
+in the file resolve during setup; declared process-start overrides remain a
+separate runtime concern. Selected fields not represented by the pinned parser
+are rejected rather than silently discarded; unselected blocks are warned
+about and ignored.
+
+Setup normalizes the selected option values and metadata defaults into a
+versioned JSON snapshot embedded in the application. Hooks can read the
+immutable snapshot through `hook.ConfigurationSnapshot()`; the application does
+not need the configuration file or a YAML parser at runtime. Selected metadata
+and resolved values participate in the Go build-cache identity, while source
+paths and process-start environment overrides do not. Changing a selected
+configuration value or behavioral metadata therefore rebuilds the affected
+instrumented output. Declared process-start overrides and typed rule accessors
+are handled by the follow-up configuration issues.
+
+The snapshot has a versioned shape, for example:
+
+```json
+{"version":1,"values":{"go.kafka.enabled":true}}
+```
+
+The file does not select or enable instrumentation. Configuration for
+unselected instrumentation is warned about and ignored. Selected modules
+without `metadata.yaml` are reported when the supplied configuration cannot be
+validated without their metadata.
+
+Represent option paths with nested YAML mappings rather than literal dotted
+keys. Dotted keys at an option-path level are rejected to avoid ambiguity;
+dots remain valid as data inside a declared map-valued option.
+
+There is no implicit configuration-file discovery. Supplying the flag more than
+once is an error; conflicting file sources are never resolved by precedence.
+See the [configuration metadata reference](../tool/internal/configuration/README.md)
+for the supported metadata fields and shared catalog.
 
 ## Rule Sources and Precedence
 
@@ -358,6 +423,8 @@ For a structured diagnosis workflow, see [Troubleshooting](troubleshooting.md).
 The `.otelc-build/` directory is retained after every build and removed only when you run
 `otelc cleanup`. It also contains `debug.log`, `debug/main/otelc.runtime.go`, and other
 artifacts described in [Inspecting Build Artifacts](troubleshooting.md#inspecting-build-artifacts).
+`otelc` writes a `.gitignore` into it that ignores everything, so git does not list the directory
+as untracked, and `git clean -fd` keeps it. Use `otelc cleanup` or `git clean -fdx` to remove it.
 
 ## See Also
 

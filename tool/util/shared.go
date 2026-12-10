@@ -71,14 +71,20 @@ const (
 	SessionOff = "off"
 	// SessionTempDir is the build temp entry an owning build uses as its
 	// session directory.
-	SessionTempDir   = "session"
-	BuildTempDir     = ".otelc-build"
-	BuildLockFile    = BuildTempDir + ".lock"
-	OtelcRoot        = "go.opentelemetry.io/otelc"
-	OtelcPkgRoot     = OtelcRoot + "/pkg"
-	OtelcInstRoot    = OtelcRoot + "/instrumentation"
-	OtelcToolCmdRoot = OtelcRoot + "/tool/cmd/otelc"
-	OtelcToolExe     = "otelc"
+	SessionTempDir = "session"
+	BuildTempDir   = ".otelc-build"
+	BuildLockFile  = BuildTempDir + ".lock"
+	// ConfigurationSnapshotImportPath is the hook package that exposes the
+	// normalized configuration snapshot embedded into an application.
+	ConfigurationSnapshotImportPath = "go.opentelemetry.io/otelc/pkg/hook"
+	// ConfigurationSnapshotLinkerVariable is populated by the linker's -X
+	// option when the build has a non-empty configuration snapshot.
+	ConfigurationSnapshotLinkerVariable = ConfigurationSnapshotImportPath + ".embeddedConfigurationSnapshot"
+	OtelcRoot                           = "go.opentelemetry.io/otelc"
+	OtelcPkgRoot                        = OtelcRoot + "/pkg"
+	OtelcInstRoot                       = OtelcRoot + "/instrumentation"
+	OtelcToolCmdRoot                    = OtelcRoot + "/tool/cmd/otelc"
+	OtelcToolExe                        = "otelc"
 	// InternalPath is a sentinel Path value for compiler-internal rules and
 	// synthetic files (e.g. runtime GLS context propagation) injected directly
 	// by otelc rather than loaded from an external Go package.
@@ -107,6 +113,28 @@ func IsRuleFile(name string) bool {
 		strings.HasSuffix(name, ".otelc.yaml")
 }
 
+// LinknameSymbolPrefix returns the symbol prefix the Go toolchain uses for the
+// package at importPath, i.e. the part before the final "." of a //go:linkname
+// target. It mirrors cmd/internal/objabi.PathToPrefix: control characters,
+// space, '%', '"', DEL and non-ASCII bytes become %xx, and '.' becomes %2e only in
+// the last path element. A linkname target built from the raw import path of a
+// package such as ".../nats.go" names a symbol the compiler never emits (it
+// emits ".../nats%2ego.F"), so the link fails with "relocation target not
+// defined".
+func LinknameSymbolPrefix(importPath string) string {
+	lastSlash := strings.LastIndex(importPath, "/")
+	var sb strings.Builder
+	for i := range len(importPath) {
+		c := importPath[i]
+		if c <= ' ' || c >= 0x7f || c == '%' || c == '"' || (c == '.' && i > lastSlash) {
+			_, _ = fmt.Fprintf(&sb, "%%%02x", c)
+			continue
+		}
+		_ = sb.WriteByte(c)
+	}
+	return sb.String()
+}
+
 func GetMatchedRuleFile() string {
 	const matchedRuleFile = "matched.json"
 	return GetInvocationTemp(matchedRuleFile)
@@ -116,6 +144,20 @@ func GetMatchedRuleFile() string {
 func GetImportNamesFile() string {
 	const importNamesFile = "import_names.json"
 	return GetInvocationTemp(importNamesFile)
+}
+
+// GetApplicationConfigurationFile returns the invocation-local normalized
+// application configuration snapshot consumed by the link to embed it.
+func GetApplicationConfigurationFile() string {
+	const applicationConfigurationFile = "application_configuration.json"
+	return GetInvocationTemp(applicationConfigurationFile)
+}
+
+// GetApplicationConfigurationStateFile returns the invocation-local state that
+// tells toolexec whether an application snapshot is required and validates it.
+func GetApplicationConfigurationStateFile() string {
+	const applicationConfigurationStateFile = "application_configuration_state.json"
+	return GetInvocationTemp(applicationConfigurationStateFile)
 }
 
 // GetPGOProfileFile returns the path to the file that records the build's PGO

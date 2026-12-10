@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v3"
+
 	"go.opentelemetry.io/otelc/tool/util"
 )
 
@@ -1128,6 +1130,39 @@ func TestListBuildPlan_KeepsTestOutputOffStdout(t *testing.T) {
 	assert.Empty(t, readStdout())
 }
 
+func TestListBuildPlan_PreservesGoExitCodeAndOutput(t *testing.T) {
+	setupTestModule(t, []string{"a"})
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	dir, err := os.Getwd()
+	require.NoError(t, err)
+	t.Setenv(util.EnvOtelcWorkDir, dir)
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join("a", "main.go"), []byte("package a\n"), 0o644))
+
+	_, planErr := listBuildPlan(t.Context(), subcmdTest, []string{"-count=abc", "./a"})
+	var bpErr *buildPlanExitError
+	require.ErrorAs(t, planErr, &bpErr)
+	assert.Equal(t, 2, bpErr.code)
+	assert.Contains(t, bpErr.output, "invalid value \"abc\" for flag -count")
+	var execExitErr *exec.ExitError
+	require.ErrorAs(t, planErr, &execExitErr)
+
+	readStderr := captureStderr(t)
+	cmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: GoBuild}
+	goErr := cmd.Run(t.Context(), []string{"go", "test", "-count=abc", "./a"})
+	var codeErr *ExitCodeError
+	require.ErrorAs(t, goErr, &codeErr)
+	assert.Equal(t, 2, codeErr.Code)
+	assert.Contains(t, readStderr(), "invalid value \"abc\" for flag -count")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, cancelErr := listBuildPlan(ctx, subcmdTest, []string{"./a"})
+	require.ErrorContains(t, cancelErr, "failed to run build plan")
+	assert.NotErrorAs(t, cancelErr, &bpErr)
+}
+
 // captureStdout points os.Stdout at a file for the rest of the test and returns
 // a function that reads what was written to it.
 func captureStdout(t *testing.T) func() string {
@@ -1156,4 +1191,53 @@ func captureOutput(t *testing.T, out **os.File) func() string {
 		require.NoError(t, readErr)
 		return string(data)
 	}
+}
+
+func TestFindDeps_VendoredModuleVersion(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "-mod=vendor")
+
+	root := t.TempDir()
+	depDir := filepath.Join(root, "dep")
+	appDir := filepath.Join(root, "app")
+	require.NoError(t, os.MkdirAll(depDir, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(appDir, util.BuildTempDir), 0o755))
+	t.Setenv(util.EnvOtelcWorkDir, appDir)
+
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(depDir, "go.mod"), []byte("module example.com/dep\n\ngo 1.25.0\n"), 0o644),
+	)
+	require.NoError(t, os.WriteFile(filepath.Join(depDir, "dep.go"), []byte("package dep\n\nfunc Hello() {}\n"), 0o644))
+
+	require.NoError(t, os.WriteFile(
+		filepath.Join(appDir, "go.mod"),
+		[]byte(
+			"module example.com/app\n\ngo 1.25.0\n\nrequire example.com/dep v1.2.3\n\nreplace example.com/dep v1.2.3 => ../dep\n",
+		),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(appDir, "main.go"),
+		[]byte("package main\n\nimport \"example.com/dep\"\n\nfunc main() { dep.Hello() }\n"),
+		0o644,
+	))
+
+	cmd := exec.CommandContext(t.Context(), "go", "mod", "vendor")
+	cmd.Dir = appDir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	deps, err := findDeps(t.Context(), subcmdBuild, []string{"-C", appDir, "."})
+	require.NoError(t, err)
+
+	var found *Dependency
+	for _, dep := range deps {
+		if dep.ImportPath == "example.com/dep" {
+			found = dep
+			break
+		}
+	}
+	require.NotNil(t, found)
+	assert.Equal(t, "v1.2.3", found.Version)
 }

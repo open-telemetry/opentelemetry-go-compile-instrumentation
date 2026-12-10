@@ -30,8 +30,9 @@ func TestParseTypeName(t *testing.T) {
 		{input: "*T", wantName: "T", wantPtr: true},
 		{input: "example.com/pkg.Type", wantImport: "example.com/pkg", wantName: "Type"},
 		{input: "", wantErr: true},
-		{input: "[]string", wantErr: true},
-		{input: "map[string]int", wantErr: true},
+		{input: "[]", wantErr: true},
+		{input: "map", wantErr: true},
+		{input: "chan", wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -359,6 +360,42 @@ func firstParamType(t *testing.T, file *dst.File) dst.Expr {
 	}
 	t.Fatal("no function with parameters in file")
 	return nil
+}
+
+func TestFileImports(t *testing.T) {
+	t.Run("nil file imports nothing", func(t *testing.T) {
+		assert.False(t, FileImports(nil, "net/http"))
+	})
+
+	t.Run("finds an import with any import name", func(t *testing.T) {
+		file, err := NewAstParser().ParseSource(`package main
+
+import (
+	"net/http"
+	tpl "text/template"
+	_ "unsafe"
+	. "fmt"
+)
+`)
+		require.NoError(t, err)
+
+		for _, path := range []string{"net/http", "text/template", "unsafe", "fmt"} {
+			assert.True(t, FileImports(file, path), path)
+		}
+		assert.False(t, FileImports(file, "net"))
+		assert.False(t, FileImports(file, "html/template"))
+	})
+
+	t.Run("reads the import declarations of a file without file.Imports", func(t *testing.T) {
+		file := &dst.File{
+			Name: dst.NewIdent("main"),
+			Decls: []dst.Decl{
+				ImportDecl("", "net/http"),
+			},
+		}
+		assert.True(t, FileImports(file, "net/http"))
+		assert.False(t, FileImports(file, "fmt"))
+	})
 }
 
 func TestImportAliasMap(t *testing.T) {
@@ -725,7 +762,7 @@ func TestFieldListContainsType(t *testing.T) {
 	assert.False(t, mustContains(t, nil, "error"))
 	assert.False(t, mustContains(t, &dst.FieldList{}, "error"))
 
-	_, err := fieldListContainsType(fields, "[]invalid", nil)
+	_, err := fieldListContainsType(fields, "[]", nil)
 	assert.Error(t, err)
 }
 
@@ -743,7 +780,7 @@ func TestMatchesTypeName(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, matched)
 
-	_, err = MatchesTypeName(ctxType, "[]invalid", nil)
+	_, err = MatchesTypeName(ctxType, "[]", nil)
 	assert.Error(t, err)
 }
 

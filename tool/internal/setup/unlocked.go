@@ -9,8 +9,10 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/urfave/cli/v3"
 
@@ -66,6 +68,63 @@ func canBuildUnlocked(ctx context.Context, cmd *cli.Command, vendored bool) bool
 		if filepath.Base(path) == "go.work.sum" {
 			return false
 		}
+	}
+	return true
+}
+
+// goVersionFunc reports the Go version the go command selects in dir.
+type goVersionFunc func(ctx context.Context, dir string) (string, error)
+
+// selectedGoVersion runs go env GOVERSION in dir. The go command selects its
+// toolchain from GOTOOLCHAIN and the go and toolchain lines of the go.mod or
+// go.work it finds there, and switches to it before printing the version.
+// -json=false keeps the output a bare version when GOFLAGS sets -json.
+func selectedGoVersion(ctx context.Context, dir string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", "env", "-json=false", "GOVERSION")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return "", ex.Wrapf(err, "running go env GOVERSION in %q", dir)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// goVersionBeforeSetup returns the Go version the go command selects in dir
+// before setup edits the module. It returns "" when the build has no snapshot
+// to compile from or the version cannot be read, which keeps the compile
+// under the lock.
+func goVersionBeforeSetup(ctx context.Context, snapshot *setupSnapshot, dir string) string {
+	if snapshot == nil {
+		return ""
+	}
+	version, err := selectedGoVersion(ctx, dir)
+	if err != nil {
+		util.LoggerFromContext(ctx).DebugContext(ctx, "reading the Go version before setup", "error", err)
+		return ""
+	}
+	return version
+}
+
+// keepsGoVersion reports whether the go command in dir, with setup's edits on
+// disk, still selects before, the Go version it selected before setup. An
+// unlocked compile restores the original go.mod first, and the go command
+// selects its toolchain from that file before it reads -overlay. When setup's
+// edits select another Go, for example by raising the go line above the
+// local Go, only the locked compile runs the Go the edited go.mod asks for.
+func keepsGoVersion(ctx context.Context, dir, before string, goVersion goVersionFunc) bool {
+	if before == "" {
+		return false
+	}
+	after, err := goVersion(ctx, dir)
+	if err != nil {
+		util.LoggerFromContext(ctx).DebugContext(ctx, "reading the Go version after setup", "error", err)
+		return false
+	}
+	if after != before {
+		util.LoggerFromContext(ctx).InfoContext(ctx,
+			"compiling under the build lock: setup changed the selected Go version",
+			"before", before, "after", after)
+		return false
 	}
 	return true
 }

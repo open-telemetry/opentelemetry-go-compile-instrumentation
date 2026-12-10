@@ -6,14 +6,21 @@ package setup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
+	modzip "golang.org/x/mod/zip"
 
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -194,6 +201,708 @@ go 1.21
 
 	err := syncDeps(t.Context(), tempDir)
 	require.NoError(t, err)
+}
+
+// writeProxyModule adds mod with goMod and files to the file module proxy in
+// proxyDir.
+func writeProxyModule(t *testing.T, proxyDir string, mod module.Version, goMod string, files map[string]string) {
+	t.Helper()
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "go.mod"), []byte(goMod), 0o644))
+	for name, content := range files {
+		file := filepath.Join(src, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+	}
+	escaped, err := module.EscapePath(mod.Path)
+	require.NoError(t, err)
+	dir := filepath.Join(proxyDir, filepath.FromSlash(escaped), "@v")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	list, err := os.OpenFile(filepath.Join(dir, "list"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	_, err = list.WriteString(mod.Version + "\n")
+	require.NoError(t, err)
+	require.NoError(t, list.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(dir, mod.Version+".info"),
+		[]byte(`{"Version":"`+mod.Version+`","Time":"2023-01-01T00:00:00Z"}`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, mod.Version+".mod"), []byte(goMod), 0o644))
+	zipFile, err := os.Create(filepath.Join(dir, mod.Version+".zip"))
+	require.NoError(t, err)
+	defer zipFile.Close()
+	require.NoError(t, modzip.CreateFromDir(zipFile, mod, src))
+}
+
+// goModFile returns a go.mod for path with the go line goVersion and a require
+// for each "<path> <version>" in requires.
+func goModFile(path, goVersion string, requires ...string) string {
+	var content strings.Builder
+	content.WriteString("module " + path + "\n\ngo " + goVersion + "\n")
+	for _, req := range requires {
+		content.WriteString("\nrequire " + req + "\n")
+	}
+	return content.String()
+}
+
+// goModRequiring returns a go.mod for path that requires each of requires at
+// v1.0.0.
+func goModRequiring(path string, requires ...string) string {
+	versioned := make([]string, len(requires))
+	for i, req := range requires {
+		versioned[i] = req + " v1.0.0"
+	}
+	return goModFile(path, "1.21", versioned...)
+}
+
+// useFileProxy makes the go command download modules only from the file
+// module proxy in proxyDir, into a new module cache.
+func useFileProxy(t *testing.T, proxyDir string) {
+	t.Helper()
+	proxyPath := filepath.ToSlash(proxyDir)
+	if !strings.HasPrefix(proxyPath, "/") {
+		proxyPath = "/" + proxyPath
+	}
+	t.Setenv("GOPROXY", (&url.URL{Scheme: "file", Path: proxyPath}).String())
+	t.Setenv("GOSUMDB", "off")
+	t.Setenv("GOFLAGS", "-modcacherw")
+	t.Setenv("GOMODCACHE", t.TempDir())
+	t.Setenv("GOTOOLCHAIN", "local")
+	t.Setenv("GOWORK", "off")
+}
+
+// writeApp writes an app with goMod and mainGo to a new directory, adds the
+// instrumentation module example.com/inst v1.0.0 to it as setup does, and
+// returns the directory.
+func writeApp(t *testing.T, goMod, mainGo string) string {
+	t.Helper()
+	appDir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod":          goMod,
+		"main.go":         mainGo,
+		toolFileCanonical: "//go:build tools\n\npackage main\n\nimport _ \"example.com/inst\"\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(appDir, name), []byte(content), 0o644))
+	}
+	require.NoError(t, ensureInstrumentationRequires(appDir,
+		map[string]bool{"example.com/inst": true}, map[string]string{"example.com/inst": "v1.0.0"}))
+	return appDir
+}
+
+// requiredVersions returns the version go.mod in appDir requires for each
+// module.
+func requiredVersions(t *testing.T, appDir string) map[string]string {
+	t.Helper()
+	mf, err := parseGoMod(filepath.Join(appDir, "go.mod"))
+	require.NoError(t, err)
+	required := make(map[string]string, len(mf.Require))
+	for _, req := range mf.Require {
+		required[req.Mod.Path] = req.Mod.Version
+	}
+	return required
+}
+
+// proxyModule is a module version in a file module proxy.
+type proxyModule struct {
+	path, version, goMod string
+	files                map[string]string
+}
+
+// splitModules returns, with go lines goVersion: example.com/mono, an old
+// module that holds the package example.com/mono/rpc; example.com/mono/rpc,
+// the module the package moved into, at v1.0.0 and v1.1.0; example.com/old,
+// which requires the old module; and example.com/inst, which imports the
+// package and requires the new module.
+func splitModules(goVersion string) []proxyModule {
+	return []proxyModule{
+		{
+			"example.com/mono", "v1.0.0", goModFile("example.com/mono", goVersion),
+			map[string]string{"rpc/rpc.go": "package rpc\n"},
+		},
+		{
+			"example.com/mono/rpc", "v1.0.0", goModFile("example.com/mono/rpc", goVersion),
+			map[string]string{"rpc.go": "package rpc\n"},
+		},
+		{
+			"example.com/mono/rpc", "v1.1.0", goModFile("example.com/mono/rpc", goVersion),
+			map[string]string{"rpc.go": "package rpc\n"},
+		},
+		{
+			"example.com/old", "v1.0.0", goModFile("example.com/old", goVersion, "example.com/mono v1.0.0"),
+			map[string]string{"old.go": "package old\n"},
+		},
+		{
+			"example.com/inst", "v1.0.0", goModFile("example.com/inst", goVersion, "example.com/mono/rpc v1.0.0"),
+			map[string]string{"inst.go": "package inst\n\nimport _ \"example.com/mono/rpc\"\n"},
+		},
+	}
+}
+
+// An instrumentation module imports a package that has moved from an old
+// module into a module of its own, like googleapis/rpc out of
+// google.golang.org/genproto. go mod tidy reports an ambiguous import when
+// another dependency of the app still requires the old module.
+func TestSyncDeps_PackageInSplitModule(t *testing.T) {
+	const (
+		importOld       = "package main\n\nimport _ \"example.com/old\"\n\nfunc main() {}\n"
+		importOldAndRPC = "package main\n\nimport (\n\t_ \"example.com/mono/rpc\"\n\t_ \"example.com/old\"\n)\n\nfunc main() {}\n"
+		importP1AndP2   = "package inst\n\nimport (\n\t_ \"example.com/a/b/c/p2\"\n\t_ \"example.com/a/b/p1\"\n)\n"
+		notRequired     = ""
+	)
+	for _, tt := range []struct {
+		name    string
+		modules []proxyModule
+		// goMod and mainGo are the app's files.
+		goMod, mainGo string
+		// wantReqs maps modules to the version go.mod must require, or ""
+		// when it must not require them.
+		wantReqs map[string]string
+		// wantErr says setup must fail. go.mod must then be as it was
+		// before go mod tidy.
+		wantErr bool
+	}{
+		{
+			name:    "old module only in the module graph",
+			modules: splitModules("1.21"),
+			goMod:   goModRequiring("example.com/app", "example.com/old"),
+			mainGo:  importOld,
+			// The version the module graph selects, not the latest.
+			wantReqs: map[string]string{"example.com/inst": "v1.0.0", "example.com/mono/rpc": "v1.0.0"},
+		},
+		{
+			name:    "app requires the old module",
+			modules: splitModules("1.21"),
+			goMod:   goModRequiring("example.com/app", "example.com/old", "example.com/mono"),
+			mainGo:  importOldAndRPC,
+			// The packages keep resolving to the old module the app requires.
+			wantReqs: map[string]string{"example.com/mono": "v1.0.0", "example.com/mono/rpc": notRequired},
+		},
+		{
+			name:    "app requires both modules",
+			modules: splitModules("1.21"),
+			goMod:   goModRequiring("example.com/app", "example.com/old", "example.com/mono", "example.com/mono/rpc"),
+			mainGo:  importOldAndRPC,
+			// Already ambiguous without the instrumentation.
+			wantErr: true,
+		},
+		{
+			name: "app requires an older version of the new module",
+			modules: []proxyModule{
+				{
+					"example.com/mono", "v1.0.0", goModFile("example.com/mono", "1.21"),
+					map[string]string{"rpc/rpc.go": "package rpc\n", "rpc/sub/sub.go": "package sub\n"},
+				},
+				{
+					"example.com/mono/rpc", "v1.0.0", goModFile("example.com/mono/rpc", "1.21"),
+					map[string]string{"rpc.go": "package rpc\n"},
+				},
+				// v1.1.0 adds a package the old module also holds.
+				{
+					"example.com/mono/rpc", "v1.1.0", goModFile("example.com/mono/rpc", "1.21"),
+					map[string]string{"rpc.go": "package rpc\n", "sub/sub.go": "package sub\n"},
+				},
+				{
+					"example.com/old", "v1.0.0", goModRequiring("example.com/old", "example.com/mono"),
+					map[string]string{"old.go": "package old\n"},
+				},
+				{
+					"example.com/mid", "v1.0.0", goModFile("example.com/mid", "1.21", "example.com/mono/rpc v1.1.0"),
+					map[string]string{"mid.go": "package mid\n\nimport _ \"example.com/mono/rpc/sub\"\n"},
+				},
+				{
+					"example.com/inst", "v1.0.0", goModRequiring("example.com/inst", "example.com/mid"),
+					map[string]string{"inst.go": "package inst\n\nimport _ \"example.com/mid\"\n"},
+				},
+			},
+			goMod:    goModRequiring("example.com/app", "example.com/mono/rpc", "example.com/old"),
+			mainGo:   importOldAndRPC,
+			wantReqs: map[string]string{"example.com/mono/rpc": "v1.1.0"},
+		},
+		{
+			name: "packages split over three nested modules",
+			modules: []proxyModule{
+				{
+					"example.com/a", "v1.0.0", goModFile("example.com/a", "1.21"),
+					map[string]string{"b/p1/p1.go": "package p1\n", "b/c/p2/p2.go": "package p2\n"},
+				},
+				{
+					"example.com/a/b", "v1.1.0", goModFile("example.com/a/b", "1.21"),
+					map[string]string{"p1/p1.go": "package p1\n"},
+				},
+				{
+					"example.com/a/b/c", "v1.0.0", goModFile("example.com/a/b/c", "1.21"),
+					map[string]string{"p2/p2.go": "package p2\n"},
+				},
+				{
+					"example.com/old", "v1.0.0", goModRequiring("example.com/old", "example.com/a"),
+					map[string]string{"old.go": "package old\n"},
+				},
+				{
+					"example.com/inst", "v1.0.0",
+					goModFile("example.com/inst", "1.21", "example.com/a/b v1.1.0", "example.com/a/b/c v1.0.0"),
+					map[string]string{"inst.go": importP1AndP2},
+				},
+			},
+			goMod:    goModRequiring("example.com/app", "example.com/old"),
+			mainGo:   importOld,
+			wantReqs: map[string]string{"example.com/a/b": "v1.1.0", "example.com/a/b/c": "v1.0.0"},
+		},
+		{
+			name: "middle of three nested modules still holds a package of the innermost",
+			modules: []proxyModule{
+				{
+					"example.com/a", "v1.0.0", goModFile("example.com/a", "1.21"),
+					map[string]string{"b/p1/p1.go": "package p1\n", "b/c/p2/p2.go": "package p2\n"},
+				},
+				{
+					"example.com/a/b", "v1.0.0", goModFile("example.com/a/b", "1.21"),
+					map[string]string{"p1/p1.go": "package p1\n", "c/p2/p2.go": "package p2\n"},
+				},
+				{
+					"example.com/a/b/c", "v1.0.0", goModFile("example.com/a/b/c", "1.21"),
+					map[string]string{"p2/p2.go": "package p2\n"},
+				},
+				{
+					"example.com/old", "v1.0.0", goModRequiring("example.com/old", "example.com/a"),
+					map[string]string{"old.go": "package old\n"},
+				},
+				{
+					"example.com/inst", "v1.0.0",
+					goModRequiring("example.com/inst", "example.com/a/b", "example.com/a/b/c"),
+					map[string]string{"inst.go": importP1AndP2},
+				},
+			},
+			goMod:  goModRequiring("example.com/app", "example.com/old"),
+			mainGo: importOld,
+			// Requiring only the middle module would make tidy take p2 from
+			// it, and requiring both leaves p2 in two of the app's modules.
+			wantErr: true,
+		},
+		{
+			name: "package of a new module imports a package of another",
+			modules: []proxyModule{
+				{
+					"example.com/mono1", "v1.0.0", goModFile("example.com/mono1", "1.21"),
+					map[string]string{"a/a.go": "package a\n"},
+				},
+				{
+					"example.com/mono1/a", "v1.0.0", goModRequiring("example.com/mono1/a", "example.com/mono2/b"),
+					map[string]string{"a.go": "package a\n\nimport _ \"example.com/mono2/b\"\n"},
+				},
+				{
+					"example.com/mono2", "v1.0.0", goModFile("example.com/mono2", "1.21"),
+					map[string]string{"b/b.go": "package b\n"},
+				},
+				{
+					"example.com/mono2/b", "v1.0.0", goModFile("example.com/mono2/b", "1.21"),
+					map[string]string{"b.go": "package b\n"},
+				},
+				{
+					"example.com/old", "v1.0.0", goModRequiring("example.com/old", "example.com/mono1", "example.com/mono2"),
+					map[string]string{"old.go": "package old\n"},
+				},
+				{
+					"example.com/inst", "v1.0.0", goModRequiring("example.com/inst", "example.com/mono1/a"),
+					map[string]string{"inst.go": "package inst\n\nimport _ \"example.com/mono1/a\"\n"},
+				},
+			},
+			goMod:    goModRequiring("example.com/app", "example.com/old"),
+			mainGo:   importOld,
+			wantReqs: map[string]string{"example.com/mono1/a": "v1.0.0", "example.com/mono2/b": "v1.0.0"},
+		},
+		{
+			// go mod tidy -compat=1.16 reports that Go 1.16 would find the
+			// package in both modules. The app requires the old module, so
+			// requiring the new one would make the import ambiguous.
+			name:    "go 1.17 app requires the old module",
+			modules: splitModules("1.17"),
+			goMod:   goModFile("example.com/app", "1.17", "example.com/mono v1.0.0", "example.com/old v1.0.0"),
+			mainGo:  importOldAndRPC,
+			wantErr: true,
+		},
+		{
+			// Without graph pruning, a requirement does not change where
+			// go mod tidy finds the package.
+			name:    "go 1.16 modules",
+			modules: splitModules("1.16"),
+			goMod:   goModFile("example.com/app", "1.16", "example.com/old v1.0.0"),
+			mainGo:  importOld,
+			wantErr: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			proxyDir := t.TempDir()
+			for _, mod := range tt.modules {
+				version := module.Version{Path: mod.path, Version: mod.version}
+				writeProxyModule(t, proxyDir, version, mod.goMod, mod.files)
+			}
+			useFileProxy(t, proxyDir)
+			appDir := writeApp(t, tt.goMod, tt.mainGo)
+			before, readErr := os.ReadFile(filepath.Join(appDir, "go.mod"))
+			require.NoError(t, readErr)
+
+			err := syncDeps(t.Context(), appDir)
+			if tt.wantErr {
+				// The error of go mod tidy, once, as on main.
+				require.ErrorContains(t, err, "failed to run command")
+				assert.Equal(t, 1, strings.Count(err.Error(), "running go mod tidy in"), err.Error())
+				var joined interface{ Unwrap() []error }
+				assert.NotErrorAs(t, err, &joined, "error must not be a joined error")
+				after, afterErr := os.ReadFile(filepath.Join(appDir, "go.mod"))
+				require.NoError(t, afterErr)
+				assert.Equal(t, string(before), string(after), "go.mod must be as it was")
+				return
+			}
+			require.NoError(t, err)
+			required := requiredVersions(t, appDir)
+			for path, version := range tt.wantReqs {
+				assert.Equal(t, version, required[path], path)
+			}
+		})
+	}
+}
+
+// A canceled go mod tidy is not retried, and go.mod is left as it was.
+func TestRunModTidy_OtherFailure(t *testing.T) {
+	useFileProxy(t, t.TempDir())
+	const goMod = "module example.com/app\n\ngo 1.21\n"
+	const mainGo = "package main\n\nimport _ \"example.com/missing\"\n\nfunc main() {}\n"
+
+	t.Run("go.mod is not written", func(t *testing.T) {
+		dir := t.TempDir()
+		goModPath := filepath.Join(dir, "go.mod")
+		require.NoError(t, os.WriteFile(goModPath, []byte(goMod), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte(mainGo), 0o644))
+		past := time.Now().Add(-time.Hour).Truncate(time.Second)
+		require.NoError(t, os.Chtimes(goModPath, past, past))
+
+		err := runModTidy(t.Context(), dir)
+		require.ErrorContains(t, err, "failed to run command")
+		info, statErr := os.Stat(goModPath)
+		require.NoError(t, statErr)
+		assert.Equal(t, past, info.ModTime())
+	})
+
+	t.Run("no go.mod", func(t *testing.T) {
+		err := runModTidy(t.Context(), t.TempDir())
+		require.ErrorContains(t, err, "failed to run command")
+		assert.NotContains(t, err.Error(), "reading")
+	})
+}
+
+// ambiguousBlock is an ambiguous import error that requireInnerModules acts on.
+const ambiguousBlock = "go: example.com/app imports\n" +
+	"\texample.com/mono/rpc: ambiguous import: found package example.com/mono/rpc in multiple modules:\n" +
+	"\texample.com/mono v1.0.0 (/mod/mono/rpc)\n" +
+	"\texample.com/mono/rpc v1.1.0 (/mod/rpc)\n"
+
+// useFakeGo puts first on PATH a go command that creates a file named ran,
+// removes go.mod if removeGoMod is set, prints ambiguousBlock to stderr, waits
+// about 3 seconds if wait is set, and fails.
+func useFakeGo(t *testing.T, removeGoMod, wait bool) {
+	t.Helper()
+	binDir := t.TempDir()
+	name, script := "go", fakeGoShell(removeGoMod, wait)
+	if util.IsWindows() {
+		name, script = "go.bat", fakeGoBatch(removeGoMod, wait)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// fakeGoShell is the useFakeGo command as a shell script.
+func fakeGoShell(removeGoMod, wait bool) string {
+	script := "#!/bin/sh\n: > ran\n"
+	if removeGoMod {
+		script += "rm -f go.mod\n"
+	}
+	script += "printf '%s' '" + ambiguousBlock + "' >&2\n"
+	if wait {
+		script += "sleep 3\n"
+	}
+	return script + "exit 1\n"
+}
+
+// fakeGoBatch is the useFakeGo command as a Windows batch file.
+func fakeGoBatch(removeGoMod, wait bool) string {
+	var script strings.Builder
+	script.WriteString("@echo off\r\ntype nul > ran\r\n")
+	if removeGoMod {
+		script.WriteString("del go.mod\r\n")
+	}
+	for line := range strings.Lines(ambiguousBlock) {
+		// The redirection goes first: echo would keep a space before it.
+		script.WriteString(">&2 echo " + strings.TrimSuffix(line, "\n") + "\r\n")
+	}
+	if wait {
+		script.WriteString("ping -n 4 127.0.0.1 >nul\r\n")
+	}
+	script.WriteString("exit /b 1\r\n")
+	return script.String()
+}
+
+func TestRunModTidy_SecondRunSucceeds(t *testing.T) {
+	// The go command fails the first time, as on a network error, and succeeds
+	// when runModTidy runs it again to read its errors.
+	binDir := t.TempDir()
+	name, script := "go", "#!/bin/sh\nif [ -e ran ]; then exit 0; fi\n: > ran\necho 'go: network error' >&2\nexit 1\n"
+	if util.IsWindows() {
+		name, script = "go.bat", "@echo off\r\nif exist ran exit /b 0\r\ntype nul > ran\r\n>&2 echo go: network error\r\nexit /b 1\r\n"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	appDir := t.TempDir()
+	goMod := goModRequiring("example.com/app", "example.com/old")
+	require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(goMod), 0o644))
+
+	require.NoError(t, runModTidy(t.Context(), appDir))
+	after, err := os.ReadFile(filepath.Join(appDir, "go.mod"))
+	require.NoError(t, err)
+	assert.Equal(t, goMod, string(after))
+}
+
+func TestRunModTidy_GoModErrors(t *testing.T) {
+	t.Run("go.mod removed by tidy", func(t *testing.T) {
+		useFakeGo(t, true, false)
+		appDir := t.TempDir()
+		goMod := goModRequiring("example.com/app", "example.com/old")
+		require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(goMod), 0o644))
+
+		err := runModTidy(t.Context(), appDir)
+		require.ErrorContains(t, err, "failed to run command")
+		require.ErrorContains(t, err, "reading ")
+		assert.NoFileExists(t, filepath.Join(appDir, "go.mod"), "go.mod is not written back")
+	})
+
+	t.Run("invalid go.mod", func(t *testing.T) {
+		useFakeGo(t, false, false)
+		appDir := t.TempDir()
+		const goMod = "require (\n"
+		require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(goMod), 0o644))
+
+		err := runModTidy(t.Context(), appDir)
+		require.ErrorContains(t, err, "failed to run command")
+		require.ErrorContains(t, err, "requiring inner modules")
+		after, readErr := os.ReadFile(filepath.Join(appDir, "go.mod"))
+		require.NoError(t, readErr)
+		assert.Equal(t, goMod, string(after))
+	})
+}
+
+func TestRestoreGoMod(t *testing.T) {
+	tidyErr := errors.New("tidy failed")
+
+	t.Run("nothing to restore", func(t *testing.T) {
+		goModFile := filepath.Join(t.TempDir(), "go.mod")
+		require.ErrorIs(t, restoreGoMod(goModFile, nil, tidyErr), tidyErr)
+		assert.NoFileExists(t, goModFile)
+	})
+
+	t.Run("restores the original", func(t *testing.T) {
+		goModFile := filepath.Join(t.TempDir(), "go.mod")
+		require.NoError(t, os.WriteFile(goModFile, []byte("edited\n"), 0o644))
+		require.ErrorIs(t, restoreGoMod(goModFile, []byte("original\n"), tidyErr), tidyErr)
+		after, err := os.ReadFile(goModFile)
+		require.NoError(t, err)
+		assert.Equal(t, "original\n", string(after))
+	})
+
+	t.Run("write fails", func(t *testing.T) {
+		goModFile := filepath.Join(t.TempDir(), "missing", "go.mod")
+		err := restoreGoMod(goModFile, []byte("original\n"), tidyErr)
+		require.ErrorContains(t, err, "restoring "+goModFile)
+		assert.ErrorContains(t, err, "tidy failed")
+	})
+}
+
+func TestRunModTidy_Canceled(t *testing.T) {
+	useFakeGo(t, false, true)
+
+	appDir := t.TempDir()
+	// On Windows the fake go command's wait outlives the canceled command and
+	// keeps appDir open, and t.TempDir cannot remove it until the wait ends.
+	t.Cleanup(func() {
+		deadline := time.Now().Add(15 * time.Second)
+		for os.RemoveAll(appDir) != nil && time.Now().Before(deadline) {
+			time.Sleep(200 * time.Millisecond)
+		}
+	})
+	goMod := goModRequiring("example.com/app", "example.com/old")
+	require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(goMod), 0o644))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	require.Error(t, runModTidy(ctx, appDir))
+	assert.FileExists(t, filepath.Join(appDir, "ran"), "the fake go command ran")
+	after, err := os.ReadFile(filepath.Join(appDir, "go.mod"))
+	require.NoError(t, err)
+	assert.Equal(t, goMod, string(after))
+}
+
+func TestInnerAmbiguousModules(t *testing.T) {
+	const rpcError = "go: example.com/gpapp imports\n" +
+		"\tgo.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc imports\n" +
+		"\tgoogle.golang.org/genproto/googleapis/rpc/status: ambiguous import: " +
+		"found package google.golang.org/genproto/googleapis/rpc/status in multiple modules:\n" +
+		"\tgoogle.golang.org/genproto v0.0.0-20220519153652-3a47de7e79bd " +
+		"(D:\\go\\pkg\\mod\\google.golang.org\\genproto@v0.0.0-20220519153652-3a47de7e79bd\\googleapis\\rpc\\status)\n" +
+		"\tgoogle.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc " +
+		"(/go/pkg/mod/google.golang.org/genproto/googleapis/rpc@v0.0.0-20260928230214-8a89bd6388cc/status)\n"
+	const apiError = "go: example.com/gpapp imports\n" +
+		"\tgoogle.golang.org/genproto/googleapis/api/httpbody: ambiguous import: " +
+		"found package google.golang.org/genproto/googleapis/api/httpbody in multiple modules:\n" +
+		"\tgoogle.golang.org/genproto/googleapis/api v0.0.0-20260928230214-8a89bd6388cc (/mod/api/httpbody)\n" +
+		"\tgoogle.golang.org/genproto v0.0.0-20220519153652-3a47de7e79bd (/mod/genproto/googleapis/api/httpbody)\n"
+	const genprotoVersion = "v0.0.0-20260928230214-8a89bd6388cc"
+	const replacedError = "go: example.com/app imports\n" +
+		"\texample.com/mono/rpc: ambiguous import: found package example.com/mono/rpc in multiple modules:\n" +
+		"\texample.com/mono v1.0.0 (/mod/mono/rpc)\n" +
+		"\texample.com/mono/rpc (/local/rpc)\n"
+
+	const directoriesError = "go: example.com/app imports\n" +
+		"\texample.com/pkg: ambiguous import: found package example.com/pkg in multiple directories:\n" +
+		"\t/src/app v1.0.0 (main)/pkg\n" +
+		"\t/src/app-vendor v2.0.0 (vendor)/pkg\n"
+
+	for _, tt := range []struct {
+		name, output string
+		want         map[string]innerModule
+	}{
+		{
+			name:   "package in multiple directories",
+			output: directoriesError,
+			want:   map[string]innerModule{},
+		},
+		{
+			name:   "inner module of each package",
+			output: rpcError + apiError + "go: other error\n",
+			want: map[string]innerModule{
+				"google.golang.org/genproto/googleapis/rpc": {genprotoVersion, []string{"google.golang.org/genproto"}},
+				"google.golang.org/genproto/googleapis/api": {genprotoVersion, []string{"google.golang.org/genproto"}},
+			},
+		},
+		{
+			name:   "CRLF line endings",
+			output: strings.ReplaceAll(rpcError, "\n", "\r\n"),
+			want: map[string]innerModule{
+				"google.golang.org/genproto/googleapis/rpc": {genprotoVersion, []string{"google.golang.org/genproto"}},
+			},
+		},
+		{
+			name:   "module without a version",
+			output: replacedError,
+			want:   map[string]innerModule{},
+		},
+		{
+			name:   "only one module listed",
+			output: strings.Join(strings.SplitAfter(rpcError, "\n")[:4], ""),
+			want:   map[string]innerModule{},
+		},
+		{
+			name: "go 1.16 compatibility check",
+			output: "go: example.com/app imports\n" +
+				"\texample.com/mono/rpc loaded from example.com/mono@v1.0.0,\n" +
+				"\tbut go 1.16 would fail to locate it:\n" +
+				"\tambiguous import: found package example.com/mono/rpc in multiple modules:\n" +
+				"\texample.com/mono v1.0.0 (/mod/mono/rpc)\n" +
+				"\texample.com/mono/rpc v1.0.0 (/mod/rpc)\n",
+			want: map[string]innerModule{},
+		},
+		{
+			name:   "no ambiguous import",
+			output: "go: example.com/app imports\n\texample.com/missing: cannot find module providing package\n",
+			want:   map[string]innerModule{},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, innerAmbiguousModules(tt.output))
+		})
+	}
+}
+
+func TestRequireInnerModules(t *testing.T) {
+	const output = "\texample.com/mono/rpc: ambiguous import: found package example.com/mono/rpc in multiple modules:\n" +
+		"\texample.com/mono v1.0.0 (/mod/mono/rpc)\n" +
+		"\texample.com/mono/rpc v1.1.0 (/mod/rpc)\n"
+	for _, tt := range []struct {
+		name, goMod, output string
+		// added are the modules earlier calls required.
+		added     []string
+		wantAdded []string
+		wantErr   bool
+	}{
+		{
+			name:      "adds the inner module",
+			goMod:     goModRequiring("example.com/app", "example.com/old"),
+			output:    output,
+			wantAdded: []string{"example.com/mono/rpc@v1.1.0"},
+		},
+		{
+			name:      "inner module required at an older version",
+			goMod:     goModRequiring("example.com/app", "example.com/mono/rpc"),
+			output:    output,
+			wantAdded: []string{"example.com/mono/rpc@v1.1.0"},
+		},
+		{
+			name:   "inner module already required",
+			goMod:  goModFile("example.com/app", "1.21", "example.com/mono/rpc v1.1.0"),
+			output: output,
+		},
+		{
+			name:   "outer module required",
+			goMod:  goModRequiring("example.com/app", "example.com/mono"),
+			output: output,
+		},
+		{
+			name:      "outer module required by an earlier call",
+			goMod:     goModRequiring("example.com/app", "example.com/mono"),
+			output:    output,
+			added:     []string{"example.com/mono"},
+			wantAdded: []string{"example.com/mono/rpc@v1.1.0"},
+		},
+		{
+			name:   "no ambiguous import",
+			goMod:  goModRequiring("example.com/app"),
+			output: "go: something else failed\n",
+		},
+		{
+			name:    "invalid go.mod",
+			goMod:   "require (\n",
+			output:  output,
+			wantErr: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			goModPath := filepath.Join(t.TempDir(), "go.mod")
+			require.NoError(t, os.WriteFile(goModPath, []byte(tt.goMod), 0o644))
+			addedModules := make(map[string]bool)
+			for _, path := range tt.added {
+				addedModules[path] = true
+			}
+			added, err := requireInnerModules(goModPath, tt.output, addedModules)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantAdded, added)
+			for _, want := range tt.wantAdded {
+				path, _, _ := strings.Cut(want, "@")
+				// A raised requirement stays the app's own.
+				wasRequired := strings.Contains(tt.goMod, "require "+path+" ")
+				assert.Equal(t, !wasRequired, addedModules[path], "%s recorded as required by otelc", path)
+			}
+			mf, err := parseGoMod(goModPath)
+			require.NoError(t, err)
+			for _, want := range tt.wantAdded {
+				path, version, _ := strings.Cut(want, "@")
+				// A new requirement is indirect; a raised one keeps its comment.
+				wasRequired := strings.Contains(tt.goMod, "require "+path+" ")
+				assert.True(t, slices.ContainsFunc(mf.Require, func(req *modfile.Require) bool {
+					return req.Mod.Path == path && req.Mod.Version == version && req.Indirect != wasRequired
+				}), "go.mod requires %s", want)
+			}
+		})
+	}
 }
 
 func warnCapture(ctx context.Context) (context.Context, *bytes.Buffer) {
