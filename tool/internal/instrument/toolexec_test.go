@@ -48,6 +48,46 @@ func indexedCompile(t *testing.T) []string {
 	return []string{"compile", "-o", filepath.Join(t.TempDir(), "out.a"), "-p", "main"}
 }
 
+func TestInterceptCompileLoggingLevels(t *testing.T) {
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
+		t.Run(level.String(), func(t *testing.T) {
+			indexedCompile(t)
+			dir := t.TempDir()
+			source := filepath.Join(dir, "lib.go")
+			require.NoError(t, os.WriteFile(source, []byte("package lib\nfunc Run() {}\n"), 0o644))
+			set := rule.NewInstRuleSet("example.com/lib")
+			set.PackageName = "lib"
+			for _, name := range []string{"first", "second"} {
+				r := &rule.InstRawRule{Func: "Run", Raw: fmt.Sprintf("println(%q)", name)}
+				r.Name = name
+				set.AddRawRule(source, r)
+			}
+			data, err := json.Marshal([]*rule.InstRuleSet{set})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), data, 0o644))
+			require.NoError(t, compileindex.Store())
+			var logs bytes.Buffer
+			ctx := util.ContextWithLogger(
+				t.Context(),
+				slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: level})),
+			)
+			_, err = interceptCompile(ctx, []string{
+				"compile", "-o", filepath.Join(t.TempDir(), "out.a"), "-p", "example.com/lib", source,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, 1, strings.Count(logs.String(), `level=INFO msg="Instrumented package"`))
+			assert.Contains(t, logs.String(), `msg="Instrumented package" package=example.com/lib rules=2`)
+			if level == slog.LevelInfo {
+				assert.NotContains(t, logs.String(), "Apply raw rule")
+				assert.NotContains(t, logs.String(), "Write instrumented AST")
+			} else {
+				assert.Contains(t, logs.String(), `level=DEBUG msg="Apply raw rule"`)
+				assert.Contains(t, logs.String(), `level=DEBUG msg="Write instrumented AST"`)
+			}
+		})
+	}
+}
+
 func TestIndexedCandidatesKeepExactMatching(t *testing.T) {
 	indexedCompile(t)
 	dir := t.TempDir()

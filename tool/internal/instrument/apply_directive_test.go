@@ -841,7 +841,7 @@ func TestRenderDirective_FuncLit(t *testing.T) {
 func TestApplyDirectiveRule_WarnsOnStrayDirective(t *testing.T) {
 	ip := newTestPhase()
 	var logs bytes.Buffer
-	ip.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	ip.logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ip.parser = ast.NewAstParser()
 	root, err := ip.parser.ParseSource(`package main
 

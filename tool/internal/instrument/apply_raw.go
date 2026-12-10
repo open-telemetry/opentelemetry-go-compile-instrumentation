@@ -297,7 +297,7 @@ func (ip *instrumentPhase) applyRawRule(ctx context.Context, rule *rule.InstRawR
 	if !applied {
 		return patternErr
 	}
-	ip.Info("Apply raw rule", "rule", rule)
+	ip.Debug("Apply raw rule", "rule", rule)
 	return nil
 }
 

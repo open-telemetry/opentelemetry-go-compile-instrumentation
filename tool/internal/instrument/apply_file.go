@@ -63,7 +63,7 @@ func (ip *instrumentPhase) applyFileRule(ctx context.Context, fileRule *rule.Ins
 	if err != nil {
 		return ex.Wrapf(err, "writing instrumented file %s", newFile)
 	}
-	ip.Info("Apply file rule", "rule", fileRule)
+	ip.Debug("Apply file rule", "rule", fileRule)
 
 	// Add the new file as part of the source files to be compiled
 	ip.addCompileArg(newFile)

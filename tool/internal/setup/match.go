@@ -281,7 +281,7 @@ func (sp *setupPhase) runMatch(
 		if fr, ok := r.(*rule.InstFileRule); ok {
 			set.AddFileRule(fr)
 			sp.reportDecision("", r, "")
-			sp.Info("Match file rule", "rule", fr, "dep", dep)
+			sp.Debug("Match file rule", "rule", fr, "dep", dep)
 			continue
 		}
 		// We can't decide whether the rule is applicable yet, add it to the
@@ -629,7 +629,7 @@ func (sp *setupPhase) applyCallLitMatches(
 			_, ok := found.calls[qualifiedName{importPath: rt.ImportPath, name: rt.FuncName}]
 			if ok || injected {
 				env.set.AddCallRule(source, rt)
-				sp.Info("Match call rule", "rule", rt, "dep", env.dep)
+				sp.Debug("Match call rule", "rule", rt, "dep", env.dep)
 				sp.reportDecision(source, rt, "")
 				if callLitRuleCanInjectCode(rt) {
 					injected = true
@@ -641,7 +641,7 @@ func (sp *setupPhase) applyCallLitMatches(
 			_, ok := found.literals[qualifiedName{importPath: rt.ImportPath, name: rt.TypeName}]
 			if ok || injected {
 				env.set.AddLitRule(source, rt)
-				sp.Info("Match literal rule", "rule", rt, "dep", env.dep)
+				sp.Debug("Match literal rule", "rule", rt, "dep", env.dep)
 				sp.reportDecision(source, rt, "")
 				if callLitRuleCanInjectCode(rt) {
 					injected = true
@@ -870,7 +870,7 @@ func (sp *setupPhase) matchOneRule(
 		}
 		if ok {
 			set.AddFuncRule(source, rt)
-			sp.Info("Match func rule", "rule", rt, "dep", dep)
+			sp.Debug("Match func rule", "rule", rt, "dep", dep)
 		}
 	case *rule.InstStructRule:
 		structType := ast.FindStructType(tree, rt.Struct)
@@ -878,7 +878,7 @@ func (sp *setupPhase) matchOneRule(
 		if structType != nil {
 			reason = ""
 			set.AddStructRule(source, rt)
-			sp.Info("Match struct rule", "rule", rt, "dep", dep)
+			sp.Debug("Match struct rule", "rule", rt, "dep", dep)
 		}
 	case *rule.InstRawRule:
 		_, ok, err := ast.FindFuncDeclReporting(tree, rt, sp.resolvedNames, rejection)
@@ -887,7 +887,7 @@ func (sp *setupPhase) matchOneRule(
 		}
 		if ok {
 			set.AddRawRule(source, rt)
-			sp.Info("Match raw rule", "rule", rt, "dep", dep)
+			sp.Debug("Match raw rule", "rule", rt, "dep", dep)
 		}
 	case *rule.InstCallRule:
 		reason = sp.matchCallRule(tree, source, rt, set, dep)
@@ -898,14 +898,14 @@ func (sp *setupPhase) matchOneRule(
 		if ast.FileHasDirective(tree, rt.Directive) {
 			reason = ""
 			set.AddDirectiveRule(source, rt)
-			sp.Info("Match directive rule", "rule", rt, "dep", dep)
+			sp.Debug("Match directive rule", "rule", rt, "dep", dep)
 		}
 	case *rule.InstDeclRule:
 		reason = "declaration_not_found"
 		if ast.FindNamedDecl(tree, rt.Identifier, rt.Kind) != nil {
 			reason = ""
 			set.AddDeclRule(source, rt)
-			sp.Info("Match decl rule", "rule", rt, "dep", dep)
+			sp.Debug("Match decl rule", "rule", rt, "dep", dep)
 		}
 	case *rule.InstFileRule:
 		// Skip as it's already processed
@@ -948,7 +948,7 @@ func (sp *setupPhase) matchCallRule(
 		return "import_not_found"
 	}
 	set.AddCallRule(source, r)
-	sp.Info("Match call rule", "rule", r, "dep", dep)
+	sp.Debug("Match call rule", "rule", r, "dep", dep)
 	return ""
 }
 
@@ -966,7 +966,7 @@ func (sp *setupPhase) matchLitRule(
 		return "import_not_found"
 	}
 	set.AddLitRule(source, r)
-	sp.Info("Match literal rule", "rule", r, "dep", dep)
+	sp.Debug("Match literal rule", "rule", r, "dep", dep)
 	return ""
 }
 
@@ -1258,7 +1258,7 @@ func (sp *setupPhase) loadRuleIndex(ctx context.Context, moduleDirs []string) (*
 		return nil, err
 	}
 	sp.loadedRules = allRules
-	sp.Info("Found available rules", "rules", allRules)
+	sp.Debug("Found available rules", "rules", allRules)
 	if len(allRules) == 0 {
 		return &ruleIndex{moduleDirs: moduleDirs}, nil
 	}

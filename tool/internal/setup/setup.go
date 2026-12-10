@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	gobuild "go/build"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -102,6 +103,20 @@ func cleanupDebugArtifacts() error {
 		return nil
 	}
 	return instrument.CleanupDebugArtifacts()
+}
+
+func truncateDebugLog(ctx context.Context) error {
+	if writer, ok := util.LogWriterFromContext(ctx).(*util.BufferedLogWriter); ok {
+		return writer.Flush(!unlockedCompileEnabled())
+	}
+	if unlockedCompileEnabled() {
+		return nil
+	}
+	err := os.Truncate(util.GetDebugLogFile(), 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // keepForDebug copies the file to the build temp directory for debugging.
@@ -544,6 +559,11 @@ func (sp *setupPhase) matchAllDeps(
 	matched = append(matched, injected...)
 
 	matched = append(matched, matchRuntimeGLS(deps)...)
+
+	// Compact Info summary for the per-(file, rule) Debug matching records:
+	// one line to gauge the setup shape without the full per-item log.
+	sp.Info("Matched rules to dependencies",
+		"dependencies", len(deps), "availableRules", len(sp.loadedRules), "ruleSets", len(matched))
 	return matched, nil
 }
 
@@ -607,7 +627,7 @@ func (sp *setupPhase) buildDeps(
 }
 
 func setupLocked(ctx context.Context, cmd *cli.Command) error {
-	subcommand, args, err := setupCommandArgs(cmd)
+	subcommand, args, err := setupCommandArgs(ctx, cmd)
 	if err != nil {
 		return err
 	}
@@ -729,11 +749,14 @@ func (sp *setupPhase) storeBuildArtifacts(
 	return nil
 }
 
-func setupCommandArgs(cmd *cli.Command) (string, []string, error) {
+func setupCommandArgs(ctx context.Context, cmd *cli.Command) (string, []string, error) {
 	args := cmd.Args().Slice()
 	if cmd.Name == "go" {
 		goSubcommandName, goArgs := goSubcommand(args)
 		return goSubcommandName, goArgs, nil
+	}
+	if err := truncateDebugLog(ctx); err != nil {
+		util.LoggerFromContext(ctx).WarnContext(ctx, "failed to truncate debug log", "error", err)
 	}
 	if err := cleanupOwnedSession(); err != nil {
 		return "", nil, ex.Wrapf(err, "cleaning the session directory")
@@ -1204,6 +1227,9 @@ func runGoBuildLocked(
 	snapshot *setupSnapshot,
 	cleanErr *error,
 ) (func(context.Context) error, error) {
+	if err := truncateDebugLog(ctx); err != nil {
+		util.LoggerFromContext(ctx).WarnContext(ctx, "failed to truncate debug log", "error", err)
+	}
 	if err := restoreInterruptedBuild(ctx); err != nil {
 		return nil, err
 	}
