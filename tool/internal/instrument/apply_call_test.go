@@ -1111,7 +1111,7 @@ func parseFile(t *testing.T, source string) *dst.File {
 	return root
 }
 
-// --- matchesCallRule tests ---
+// --- MatchesCallRule tests ---
 
 func TestMatchesCallRule_QualifiedCallMatches(t *testing.T) {
 	r := &rule.InstCallRule{
@@ -1129,7 +1129,7 @@ func TestMatchesCallRule_QualifiedCallMatches(t *testing.T) {
 		},
 	}
 
-	matches := matchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil)
 
 	assert.True(t, matches)
 }
@@ -1145,7 +1145,7 @@ func TestMatchesCallRule_UnqualifiedCallDoesNotMatch(t *testing.T) {
 		Fun: &dst.Ident{Name: "Get"},
 	}
 
-	matches := matchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil)
 
 	assert.False(t, matches)
 }
@@ -1163,11 +1163,11 @@ func TestMatchesCallRule_ShadowedPackageDoesNotMatch(t *testing.T) {
 			Sel: &dst.Ident{Name: "Get"},
 		},
 	}
-	assert.True(t, matchesCallRule(call, r, aliases))
+	assert.True(t, MatchesCallRule(call, r, aliases))
 
 	// A local declaration of the same name is in scope, so http is not the package.
 	call.Fun.(*dst.SelectorExpr).X.(*dst.Ident).Obj = &dst.Object{Kind: dst.Var, Name: "http"}
-	assert.False(t, matchesCallRule(call, r, aliases))
+	assert.False(t, MatchesCallRule(call, r, aliases))
 }
 
 func TestMatchesCallRule_WrongPackage(t *testing.T) {
@@ -1186,7 +1186,7 @@ func TestMatchesCallRule_WrongPackage(t *testing.T) {
 		},
 	}
 
-	matches := matchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil)
 
 	assert.False(t, matches)
 }
@@ -1207,7 +1207,7 @@ func TestMatchesCallRule_WrongFunctionName(t *testing.T) {
 		},
 	}
 
-	matches := matchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil)
 
 	assert.False(t, matches)
 }
@@ -1230,7 +1230,7 @@ func TestMatchesCallRule_ChainedSelectorDoesNotMatch(t *testing.T) {
 		},
 	}
 
-	matches := matchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil)
 
 	assert.False(t, matches)
 }
@@ -1246,7 +1246,7 @@ func TestMatchesCallRule_NonSelectorExpression(t *testing.T) {
 		Fun: &dst.FuncLit{},
 	}
 
-	matches := matchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil)
 
 	assert.False(t, matches)
 }
@@ -1278,7 +1278,7 @@ func TestMatchesCallRule_ImportAliasFromVersionSuffix(t *testing.T) {
 	}
 
 	importAliases := ast.ImportAliasMap(file, nil)
-	matches := matchesCallRule(call, r, importAliases)
+	matches := MatchesCallRule(call, r, importAliases)
 
 	assert.True(t, matches)
 }
@@ -1510,7 +1510,7 @@ func TestMatchesCallRule_ImportAliasFromGopkgIn(t *testing.T) {
 	}
 
 	importAliases := ast.ImportAliasMap(file, nil)
-	matches := matchesCallRule(call, r, importAliases)
+	matches := MatchesCallRule(call, r, importAliases)
 
 	assert.True(t, matches)
 }
