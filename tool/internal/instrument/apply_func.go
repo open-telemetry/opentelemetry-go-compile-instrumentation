@@ -456,7 +456,7 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 
 	// Skip package runtime itself to avoid a self-import.
 	if ip.buildUsesIgnoreDirective && !ip.isSuppressHooksPackage() {
-		if ip.suppressHooksQualifier, err = suppressHooksAlias(ctx, root); err != nil {
+		if ip.suppressHooksQualifier, err = suppressHooksAlias(ctx, root, ip.importNames); err != nil {
 			return false, ex.Wrapf(err, "choosing the runtime import for rule %s", rule.Name)
 		}
 		suppressImport := map[string]string{ip.suppressHooksQualifier: suppressHooksPackage}

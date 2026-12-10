@@ -798,8 +798,8 @@ func suppressHooksCall(funcName, qualifier string) *dst.CallExpr {
 // under its own alias, which is reused, or import a different package whose
 // name is runtime (k8s.io/apimachinery/pkg/runtime, for example), in which
 // case runtime is imported under a reserved alias instead.
-func suppressHooksAlias(ctx context.Context, root *dst.File) (string, error) {
-	existing, err := imports.Existing(ctx, root)
+func suppressHooksAlias(ctx context.Context, root *dst.File, resolvedNames map[string]string) (string, error) {
+	existing, err := imports.Existing(ctx, root, resolvedNames)
 	if err != nil {
 		return "", err
 	}

@@ -919,9 +919,24 @@ import "`+missing+`"
 func run() {}
 `)
 
-	alias, err := suppressHooksAlias(t.Context(), root)
+	alias, err := suppressHooksAlias(t.Context(), root, nil)
 
 	require.Error(t, err)
 	assert.Empty(t, alias)
 	assert.Contains(t, err.Error(), missing)
+}
+
+func TestSuppressHooksAlias_ResolvedNamesSkipLookup(t *testing.T) {
+	const missing = "go.opentelemetry.io/otelc/tool/internal/instrument/doesnotexist"
+	root := parseFile(t, `package main
+
+import "`+missing+`"
+
+func run() {}
+`)
+
+	alias, err := suppressHooksAlias(t.Context(), root, map[string]string{missing: "runtime"})
+
+	require.NoError(t, err)
+	assert.Equal(t, suppressHooksReservedAlias, alias)
 }

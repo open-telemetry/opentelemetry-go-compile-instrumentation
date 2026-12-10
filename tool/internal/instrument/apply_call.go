@@ -902,7 +902,7 @@ func (ip *instrumentPhase) applyIgnoredCallSites(ctx context.Context, root *dst.
 	qualifier := ""
 	if !ip.isSuppressHooksPackage() {
 		var err error
-		if qualifier, err = suppressHooksAlias(ctx, root); err != nil {
+		if qualifier, err = suppressHooksAlias(ctx, root, ip.importNames); err != nil {
 			return false, ex.Wrapf(err, "choosing the runtime import for //otelc:ignore")
 		}
 	}
