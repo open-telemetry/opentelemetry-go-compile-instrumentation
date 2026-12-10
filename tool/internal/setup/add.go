@@ -52,7 +52,10 @@ var requiredImports = map[string]string{
 	"unsafe":        "_",           // The golinkname tag depends on unsafe
 }
 
-func genImportDecl(funcRules []*rule.InstFuncRule, fileRules []*rule.InstFileRule) []dst.Decl {
+func genImportDecl(
+	funcRules []*rule.InstFuncRule,
+	fileRules []*rule.InstFileRule,
+) []dst.Decl {
 	var imports map[string]string
 	if len(funcRules) > 0 {
 		imports = maps.Clone(requiredImports) // clone required imports to avoid mutating the global map
