@@ -62,6 +62,9 @@ type setupPhase struct {
 	ruleModuleRoots map[rule.InstRule]string
 	// graph caches the package graph loads setup shares between phases.
 	graph packageGraph
+	// vendor holds the single-module vendoring state and parsed vendor/modules.txt
+	// metadata for this build.
+	vendor vendorState
 	// imports holds the imports of every package setup loaded. A nil graph
 	// knows no package.
 	imports *importGraph
@@ -509,7 +512,7 @@ func (sp *setupPhase) matchAllDeps(
 
 	// Resolve rule import paths before matching injected dependencies so add_file
 	// sources can be located and parsed for dependencies that must enter the build graph.
-	if err = resolveRulePaths(ctx, matched, moduleDirs); err != nil {
+	if err = resolveRulePaths(ctx, matched, moduleDirs, buildFlags...); err != nil {
 		return nil, ex.Wrapf(err, "resolving rule paths")
 	}
 
@@ -574,7 +577,10 @@ func (sp *setupPhase) buildDeps(
 	subcommand string,
 	args []string,
 ) ([]*Dependency, error) {
-	if sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
+	// When instrumentation imports are already pinned and vendored, skip autoPin
+	// so otelc does not edit go.mod, run go mod tidy (which fails offline), or
+	// break vendor/modules.txt consistency. Rules are still loaded read-only.
+	if !sp.vendor.vendored && sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
 		pinResult, err := autoPin(ctx, moduleDirs, subcommand, args)
 		if err != nil {
 			return nil, err
@@ -594,9 +600,21 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 
 	logger := util.LoggerFromContext(ctx)
 
-	args, err = prepareVendoredBuild(ctx, logger, subcommand, args)
-	if err != nil {
-		return err
+	// Force -mod=mod when vendor/ exists without pinned and vendored
+	// instrumentation imports, so otelc edits to go.mod do not trip Go's vendor
+	// consistency check and vendor/ stays untouched. When tool-file imports are
+	// all vendored, preserve -mod=vendor for offline builds. Must run before
+	// isSetup() and getBuildPackages().
+	vs := getVendorState(ctx, buildDir(subcommand, args))
+	ctx = contextWithVendorState(ctx, vs)
+	if vs.needsModMod() {
+		var modErr error
+		args, modErr = forceModuleMode(ctx, subcommand, args)
+		if modErr != nil {
+			return modErr
+		}
+	} else if vs.vendored {
+		logger.InfoContext(ctx, "vendored project with pinned instrumentations detected; preserving -mod=vendor")
 	}
 
 	if isSetup() {
@@ -610,6 +628,7 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		buildFlags: extractBuildFlags(subcommand, args),
 		pgo:        pgoValue(subcommand, args),
 		testMode:   subcommand == subcmdTest,
+		vendor:     vs,
 	}
 	if err = sp.loadConfiguredApplication(cmd.String(FlagInstrumentationConfig)); err != nil {
 		return err
@@ -1186,12 +1205,14 @@ func runGoBuildLocked(
 
 	statsEnabled := os.Getenv(util.EnvOtelcStats) != ""
 
-	// Setup forces GOFLAGS=-mod=mod for a vendored project (needed for both
-	// entry points, otelc setup and otelc go build). vendored is still computed
-	// here too so buildWithToolexec can rewrite an explicit CLI -mod=vendor,
-	// which beats GOFLAGS.
+	// Setup forces GOFLAGS=-mod=mod when vendor/ exists without pinned and
+	// vendored instrumentation imports. forceMod is computed here too so
+	// buildWithToolexec rewrites an explicit CLI -mod=vendor only in that mode,
+	// preserving -mod=vendor when all tool-file imports are vendored.
 	dir := buildDir(cmd.Args().First(), cmd.Args().Tail())
-	vendored := vendoringActive(ctx, dir)
+	vs := getVendorState(ctx, dir)
+	ctx = contextWithVendorState(ctx, vs)
+	forceMod := vs.needsModMod()
 	goVersion := goVersionBeforeSetup(ctx, snapshot, dir)
 
 	setupStart := time.Now()
@@ -1206,7 +1227,7 @@ func runGoBuildLocked(
 
 	compile := func(ctx context.Context, extraFlags ...string) error {
 		buildStart := time.Now()
-		if buildErr := buildWithToolexec(ctx, cmd, vendored, extraFlags...); buildErr != nil {
+		if buildErr := buildWithToolexec(ctx, cmd, forceMod, extraFlags...); buildErr != nil {
 			return buildErr
 		}
 		if statsEnabled {
@@ -1216,7 +1237,7 @@ func runGoBuildLocked(
 		return nil
 	}
 
-	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vendored) ||
+	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vs.active()) ||
 		!keepsGoVersion(ctx, dir, goVersion, selectedGoVersion) {
 		return nil, compile(ctx)
 	}
