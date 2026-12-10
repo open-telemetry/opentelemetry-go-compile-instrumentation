@@ -2022,10 +2022,10 @@ func TestLoadCustomRulesTrailingComma(t *testing.T) {
   func: Example
   raw: "_ = 1"`)
 
-	want, err := loadCustomRules(t.Context(), p, util.Version)
+	want, _, err := loadCustomRules(t.Context(), p, util.Version)
 	require.NoError(t, err)
 
-	got, err := loadCustomRules(t.Context(), p+",", util.Version)
+	got, _, err := loadCustomRules(t.Context(), p+",", util.Version)
 	require.NoError(t, err)
 	assert.Equal(t, ruleNames(want), ruleNames(got))
 	assert.Equal(t, []string{"hook"}, ruleNames(got))
