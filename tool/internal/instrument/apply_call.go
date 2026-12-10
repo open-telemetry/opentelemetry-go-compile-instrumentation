@@ -415,6 +415,8 @@ func appendParsedCallArgs(
 }
 
 // MatchesCallRule checks if a call expression matches the rule's criteria.
+// Fast skip is sound because this matcher requires the literal FuncName
+// identifier in the source bytes.
 //
 // Only qualified calls are supported: pkg.Function()
 // The function_call rule must specify the full import path: "package/path.FunctionName"

@@ -240,6 +240,8 @@ func wrapLiterals(
 }
 
 // MatchesLitRule reports whether a composite literal builds the rule's type.
+// Fast skip is sound because this matcher requires the literal TypeName
+// identifier in the source bytes.
 //
 // Only qualified literals are matched: pkg.Type{...}, including the &pkg.Type{...}
 // form, whose composite literal node is the same. A generic type matches with

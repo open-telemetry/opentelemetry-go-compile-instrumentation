@@ -505,7 +505,7 @@ func (sp *setupPhase) matchCallLitFile(env *preciseMatchEnv, source string) erro
 	}
 	env.set.SetPackageName(impFile.Name.Name)
 
-	if bytes.Contains(src, []byte("otelc:")) {
+	if bytes.Contains(src, []byte(util.DirectivePrefix)) {
 		dstTree, parseErr := ast.ParseBytesFast(source, src)
 		if parseErr != nil {
 			return parseErr
@@ -734,7 +734,7 @@ func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string) erro
 	// this is idempotent across iterations; SetPackageName asserts non-empty.
 	env.set.SetPackageName(tree.Name.Name)
 
-	if bytes.Contains(src, []byte("otelc:")) {
+	if bytes.Contains(src, []byte(util.DirectivePrefix)) {
 		sp.warnUnknownDirectives(source, tree, env.known)
 		if bytes.Contains(src, []byte("//"+util.DirectiveIgnore)) &&
 			ast.FileHasIgnoredCall(tree, util.DirectiveIgnore) {
