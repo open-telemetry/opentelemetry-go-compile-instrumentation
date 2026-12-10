@@ -423,6 +423,8 @@ For a structured diagnosis workflow, see [Troubleshooting](troubleshooting.md).
 The `.otelc-build/` directory is retained after every build and removed only when you run
 `otelc cleanup`. It also contains `debug.log`, `debug/main/otelc.runtime.go`, and other
 artifacts described in [Inspecting Build Artifacts](troubleshooting.md#inspecting-build-artifacts).
+`otelc` writes a `.gitignore` into it that ignores everything, so git does not list the directory
+as untracked, and `git clean -fd` keeps it. Use `otelc cleanup` or `git clean -fdx` to remove it.
 
 ## See Also
 
