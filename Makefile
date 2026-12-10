@@ -556,9 +556,8 @@ test-integration/coverage: build
 	set -euo pipefail
 	# See test-integration: linodego builds need >20m when the suite is unsharded,
 	# and the unsharded suite can take more than 35m.
-	# Coverage is unsharded: queued parallel tests share the suite timeout.
 	# Leave headroom for late-starting cold-cache builds.
-	go -C "test" test -json -v -shuffle=on -timeout=60m -count=1 -tags integration ./integration/... -coverprofile=../coverage-integration.txt -covermode=atomic 2>&1 | tee ./gotest-integration.log
+	go -C "test" test -json -v -shuffle=on -timeout=60m -count=1 -tags integration -run '$(value INTEGRATION_TEST_RUN)' ./integration/... -coverprofile=../coverage-integration.txt -covermode=atomic 2>&1 | tee ./gotest-integration.log
 
 .PHONY: crosslink
 crosslink: $(CROSSLINK) ## Update intra-repository dependencies in all go modules
