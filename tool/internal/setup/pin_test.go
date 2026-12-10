@@ -1676,13 +1676,15 @@ func TestPinBackupRestoreAfter(t *testing.T) {
 	dir := t.TempDir()
 	pinErr := ex.New("go mod tidy failed")
 
-	var out bytes.Buffer
+	var out, logs bytes.Buffer
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)))
 	created := filepath.Join(dir, toolFileCanonical)
 	require.NoError(t, os.WriteFile(created, []byte("package tools\n"), 0o644))
-	err := pinBackup{{path: created}}.restoreAfter(t.Context(), &out, pinErr)
+	err := pinBackup{{path: created}}.restoreAfter(ctx, &out, pinErr)
 	require.ErrorIs(t, err, pinErr)
 	assert.NoFileExists(t, created)
 	assert.Equal(t, "Warning: otelc pin failed; restored "+created+"\n", out.String())
+	assert.Contains(t, logs.String(), `level=WARN msg="restored the files a failed pin changed" files=`)
 
 	out.Reset()
 	missing := pinBackup{{path: filepath.Join(dir, "missing", "go.mod"), existed: true, data: []byte("module a\n")}}
