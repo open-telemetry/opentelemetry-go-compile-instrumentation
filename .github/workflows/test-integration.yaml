@@ -47,23 +47,6 @@ jobs:
               - 'test/**'
               - '.github/workflows/test-integration.yaml'
 
-  test-integration-coverage:
-    name: Coverage Integration Tests
-    runs-on: ubuntu-latest
-    needs: [changes]
-    if: needs.changes.outputs.code == 'true'
-    steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8  # v6.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: "**/go.mod"
-      - name: Run coverage integration tests
-        run: make test-integration/coverage
-      - uses: codecov/codecov-action@5a1091511ad55cbe89839c7260b706298ca349f7  # v5.5.1
-
   test-integration:
     name: Integration Tests (go ${{ matrix.platform.os }} ${{ matrix.platform.arch }} shard ${{ matrix.shard }})
     needs: [changes]
@@ -72,6 +55,10 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2]
+        exclude:
+          - platform:
+              os: macos-latest
+            shard: 2
         platform:
           - os: ubuntu-latest
             arch: amd64
@@ -103,7 +90,7 @@ jobs:
         env:
           GOARCH: ${{ matrix.platform.arch }}
           SHARD_INDEX: ${{ matrix.shard }}
-          SHARD_TOTAL: "3"
+          SHARD_TOTAL: ${{ matrix.platform.os == 'macos-latest' && 2 || 3 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -124,18 +111,16 @@ jobs:
   done:
     name: Done (Integration Tests)
     runs-on: ubuntu-latest
-    needs: [changes, test-integration-coverage, test-integration]
+    needs: [changes, test-integration]
     if: always()
     steps:
       - name: Check result
         run: |
           changes_result="${{ needs.changes.result }}"
           code_changed="${NEEDS_CHANGES_OUTPUTS_CODE}"
-          coverage_result="${{ needs.test-integration-coverage.result }}"
           integration_result="${{ needs.test-integration.result }}"
           echo "Changes result: $changes_result"
           echo "Code changed: $code_changed"
-          echo "Coverage result: $coverage_result"
           echo "Integration result: $integration_result"
           if [[ "$changes_result" != "success" ]]; then
             echo "❌ Change detection failed"
@@ -149,7 +134,7 @@ jobs:
             echo "❌ Unexpected change detection output: $code_changed"
             exit 1
           fi
-          if [[ "$coverage_result" == "success" && "$integration_result" == "success" ]]; then
+          if [[ "$integration_result" == "success" ]]; then
             echo "✅ Tests passed"
             exit 0
           fi
