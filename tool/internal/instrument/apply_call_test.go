@@ -527,7 +527,7 @@ func TestApplyCallReplace_DoesNotRewriteOriginalCallArguments(t *testing.T) {
 	r := httpGetRule(`traced.Wrap({{ . }})`)
 	importAliases := map[string]string{"http": "net/http"}
 
-	modified, _, err := newTestPhase().applyCallReplace(t.Context(), r, root, importAliases)
+	modified, _, err := newTestPhase().applyCallReplace(t.Context(), r, root, importAliases, nil)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -3691,5 +3691,80 @@ func run(traced string) {
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "rule import alias conflict")
+	})
+
+	t.Run("append_args alias skipped when replace drops appended argument", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import (
+	"net/http"
+	"strings"
+)
+
+func run() {
+	_, _ = http.Get("url")
+	_ = strings.Clone("x")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "append_then_drop",
+				Imports: map[string]string{"extra": "io"},
+			},
+			FunctionCall: "net/http.Get",
+			ImportPath:   "net/http",
+			FuncName:     "Get",
+			AppendArgs:   []string{"extra.EOF"},
+			Replace:      `strings.Clone({{ .CallArgument 0 }})`,
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 2, countImportSpecs(root))
+		assert.Contains(t, renderFile(t, root), `strings.Clone("url")`)
+	})
+
+	t.Run("append_args alias kept when replace preserves call or appended argument", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			replace string
+		}{
+			{name: "full call", replace: `wrapper({{ . }})`},
+			{name: "call arguments", replace: `wrapper({{ .CallArguments }})`},
+			{name: "appended arg by index", replace: `wrapper({{ .CallArgument 1 }})`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := parseFile(t, `package main
+
+import "net/http"
+
+func wrapper(...any) (*http.Response, error) { return nil, nil }
+
+func run() {
+	_, _ = http.Get("url")
+}
+`)
+				r := &rule.InstCallRule{
+					InstBaseRule: rule.InstBaseRule{
+						Name:    "append_then_keep",
+						Imports: map[string]string{"extra": "io"},
+					},
+					FunctionCall: "net/http.Get",
+					ImportPath:   "net/http",
+					FuncName:     "Get",
+					AppendArgs:   []string{"extra.EOF"},
+					Replace:      tc.replace,
+				}
+
+				modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+				require.NoError(t, err)
+				require.True(t, modified)
+				assert.Equal(t, 2, countImportSpecs(root))
+				assert.Contains(t, renderFile(t, root), "extra.EOF")
+			})
+		}
 	})
 }

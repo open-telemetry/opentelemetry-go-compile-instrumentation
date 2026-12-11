@@ -488,9 +488,27 @@ func (t *callTemplate) renderCallExpr(renderData renderingCallTemplateData) (str
 	return userResult, exprStmt, nil
 }
 
+type compiledCallExpr struct {
+	expr        dst.Expr
+	usedAliases map[string]bool
+	keptCall    bool
+	keptAllArgs bool
+	keptArgs    map[int]bool
+}
+
 func (t *callTemplate) compileExpression(
 	node dst.Expr, site callSite, enclosing *dst.FuncDecl, imports, ruleImports map[string]string,
 ) (dst.Expr, map[string]bool, error) {
+	compiled, err := t.compileExpressionWithParts(node, site, enclosing, imports, ruleImports)
+	if err != nil {
+		return nil, nil, err
+	}
+	return compiled.expr, compiled.usedAliases, nil
+}
+
+func (t *callTemplate) compileExpressionWithParts(
+	node dst.Expr, site callSite, enclosing *dst.FuncDecl, imports, ruleImports map[string]string,
+) (compiledCallExpr, error) {
 	data := t.newCallTemplateData(node, site, enclosing, imports)
 	renderData := renderingCallTemplateData{
 		callTemplateData: data,
@@ -498,13 +516,13 @@ func (t *callTemplate) compileExpression(
 	}
 	userResult, exprStmt, err := t.renderCallExpr(renderData)
 	if err != nil {
-		return nil, nil, err
+		return compiledCallExpr{}, err
 	}
 
 	placeholderRendered := strings.Contains(userResult, placeholderIdent)
 	rendered := renderData.rendered
 	if !placeholderRendered && len(rendered.args) == 0 && !rendered.receiver && !rendered.argumentList {
-		return nil, nil, ex.Newf(
+		return compiledCallExpr{}, ex.Newf(
 			"template output did not use {{ . }}, {{ .CallReceiver }}, {{ .CallArguments }} "+
 				"or {{ .CallArgument N }}\nGenerated code:\n%s", userResult,
 		)
@@ -523,7 +541,7 @@ func (t *callTemplate) compileExpression(
 
 	if rendered.receiver || rendered.argumentList || len(rendered.args) > 0 {
 		if err = checkCallPartsEvaluation(exprStmt.X, data, site.deferred); err != nil {
-			return nil, nil, err
+			return compiledCallExpr{}, err
 		}
 	}
 
@@ -532,25 +550,31 @@ func (t *callTemplate) compileExpression(
 	var swapped map[int]bool
 	exprStmt.X, swapped = data.replaceCallPartPlaceholders(exprStmt.X)
 	if err = checkSwappedCallParts(rendered, swapped, len(data.callArgs)); err != nil {
-		return nil, nil, err
+		return compiledCallExpr{}, err
 	}
 
 	result, replaced := replacePlaceholder(exprStmt.X, node)
 	if placeholderRendered && !replaced {
-		return nil, nil, ex.New(
+		return compiledCallExpr{}, ex.New(
 			"template output did not contain expected placeholder expression for {{ . }}",
 		)
 	}
 
 	resultExpr, ok := result.(dst.Expr)
 	if !ok {
-		return nil, nil, ex.New("placeholder replacement didn't produce an expression")
+		return compiledCallExpr{}, ex.New("placeholder replacement didn't produce an expression")
 	}
 	if name, found := findPlaceholder(resultExpr); found {
-		return nil, nil, ex.Newf("template output uses _.%s, a name reserved for otelc placeholders", name)
+		return compiledCallExpr{}, ex.Newf("template output uses _.%s, a name reserved for otelc placeholders", name)
 	}
 
-	return resultExpr, usedAliases, nil
+	return compiledCallExpr{
+		expr:        resultExpr,
+		usedAliases: usedAliases,
+		keptCall:    replaced,
+		keptAllArgs: rendered.argumentList,
+		keptArgs:    rendered.args,
+	}, nil
 }
 
 // findPlaceholder returns the selector name of a placeholder left in expr,

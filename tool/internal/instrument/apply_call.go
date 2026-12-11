@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,27 +35,26 @@ import (
 func (ip *instrumentPhase) applyCallRule(ctx context.Context, r *rule.InstCallRule, root *dst.File) (bool, error) {
 	importAliases := ip.importAliasMap(root)
 
-	appendModified, appendAliases, err := ip.applyCallAppendArgs(ctx, r, root, importAliases)
+	appendModified, appendedCalls, err := ip.applyCallAppendArgs(ctx, r, root, importAliases)
 	if err != nil {
 		return false, err
 	}
 
+	var usedAliases map[string]bool
 	replaceModified := false
-	var replaceAliases map[string]bool
 	if r.Replace != "" {
-		replaceModified, replaceAliases, err = ip.applyCallReplace(ctx, r, root, importAliases)
+		replaceModified, usedAliases, err = ip.applyCallReplace(ctx, r, root, importAliases, appendedCalls)
 		if err != nil {
 			return false, err
 		}
+	} else {
+		usedAliases = flattenAppendedCallAliases(appendedCalls)
 	}
 
 	if !appendModified && !replaceModified {
 		return false, nil
 	}
 
-	usedAliases := make(map[string]bool, len(appendAliases)+len(replaceAliases))
-	mergeNamesInto(usedAliases, appendAliases)
-	mergeNamesInto(usedAliases, replaceAliases)
 	if err = ip.addRuleImports(ctx, root, selectedRuleImports(r.Imports, usedAliases), r.Name); err != nil {
 		return false, err
 	}
@@ -152,6 +152,7 @@ func (ip *instrumentPhase) applyCallReplace(
 	r *rule.InstCallRule,
 	root *dst.File,
 	importAliases map[string]string,
+	appendedCalls map[*dst.CallExpr]appendedCallArgs,
 ) (bool, map[string]bool, error) {
 	tmpl, err := newCallTemplate(r.Replace)
 	if err != nil {
@@ -190,10 +191,11 @@ func (ip *instrumentPhase) applyCallReplace(
 		return false, nil, wrapError
 	}
 	if len(candidates) == 0 {
-		return false, nil, nil
+		return false, flattenAppendedCallAliases(appendedCalls), nil
 	}
 
 	emittedAliases := make(map[string]bool)
+	remainingAppended := maps.Clone(appendedCalls)
 	// Wrap children before their parents. Compiling a template clones the
 	// original call (or its arguments/receiver), so precomputing an outer
 	// replacement would retain stale, uninstrumented copies of nested calls.
@@ -207,7 +209,7 @@ func (ip *instrumentPhase) applyCallReplace(
 		if !found {
 			return true
 		}
-		wrapped, usedAliases, wrapErr := tmpl.compileExpression(
+		compiled, wrapErr := tmpl.compileExpressionWithParts(
 			call,
 			match.site,
 			match.enclosing.funcDecl,
@@ -217,26 +219,31 @@ func (ip *instrumentPhase) applyCallReplace(
 		if wrapErr == nil {
 			// The wrapper is injected at the call, so a local bound around
 			// the call would shadow the rule's imports in it.
-			wrapErr = match.enclosing.checkShadowing(usedAliases, call)
+			wrapErr = match.enclosing.checkShadowing(compiled.usedAliases, call)
 		}
 		if wrapErr == nil && match.site.deferred {
-			if _, isCall := wrapped.(*dst.CallExpr); !isCall {
+			if _, isCall := compiled.expr.(*dst.CallExpr); !isCall {
 				wrapErr = ex.Newf("the template output is a %T, but the matched call is the call of a defer "+
-					"or go statement, which must be replaced with a call expression", wrapped)
+					"or go statement, which must be replaced with a call expression", compiled.expr)
 			}
 		}
 		if wrapErr != nil {
 			wrapError = ip.withCallPosition(wrapErr, r, call)
 			return false
 		}
-		mergeNamesInto(emittedAliases, usedAliases)
-		cursor.Replace(ip.cloneWithPositions(wrapped))
+		mergeNamesInto(emittedAliases, compiled.usedAliases)
+		if appended, hasAppended := appendedCalls[call]; hasAppended {
+			mergeSurvivingAppendedAliases(emittedAliases, appended, compiled)
+			delete(remainingAppended, call)
+		}
+		cursor.Replace(ip.cloneWithPositions(compiled.expr))
 		return true
 	})
 
 	if wrapError != nil {
 		return false, nil, wrapError
 	}
+	mergeNamesInto(emittedAliases, flattenAppendedCallAliases(remainingAppended))
 
 	return true, emittedAliases, nil
 }
@@ -279,6 +286,39 @@ func isGoOrDeferCall(stmt dst.Stmt, call *dst.CallExpr) bool {
 	}
 }
 
+// appendedCallArgs maps each CallExpr.Args index populated by append_args to
+// the rule import aliases used at that argument position.
+type appendedCallArgs struct {
+	argAliases map[int]map[string]bool
+}
+
+func flattenAppendedCallAliases(appended map[*dst.CallExpr]appendedCallArgs) map[string]bool {
+	if len(appended) == 0 {
+		return nil
+	}
+	out := make(map[string]bool)
+	for _, info := range appended {
+		for _, aliases := range info.argAliases {
+			mergeNamesInto(out, aliases)
+		}
+	}
+	return out
+}
+
+func mergeSurvivingAppendedAliases(dstAliases map[string]bool, info appendedCallArgs, compiled compiledCallExpr) {
+	if compiled.keptCall || compiled.keptAllArgs {
+		for _, aliases := range info.argAliases {
+			mergeNamesInto(dstAliases, aliases)
+		}
+		return
+	}
+	for idx := range compiled.keptArgs {
+		if aliases, ok := info.argAliases[idx]; ok {
+			mergeNamesInto(dstAliases, aliases)
+		}
+	}
+}
+
 // applyCallAppendArgs appends r's extra arguments to every call site that
 // matches r. A //otelc:ignore comment above a matching call's enclosing
 // statement opts that one call site out and leaves every other matching call
@@ -288,7 +328,7 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	r *rule.InstCallRule,
 	root *dst.File,
 	importAliases map[string]string,
-) (bool, map[string]bool, error) {
+) (bool, map[*dst.CallExpr]appendedCallArgs, error) {
 	if len(r.AppendArgs) == 0 {
 		return false, nil, nil
 	}
@@ -299,6 +339,10 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	}
 	argAliases := appendArgsRuleAliases(r, newArgs, false)
 	ellipsisAliases := appendArgsRuleAliases(r, newArgs, true)
+	perArgAliases := make([]map[string]bool, len(newArgs))
+	for i, arg := range newArgs {
+		perArgAliases[i] = injectedRuleAliases(r.Imports, arg)
+	}
 
 	stmts := ast.CallEnclosingStmts(root)
 	var matchingCalls []matchedCall
@@ -325,36 +369,51 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	if shadowErr != nil {
 		return false, nil, shadowErr
 	}
-	modified := false
-	hasEllipsis := false
+	appendedCalls := make(map[*dst.CallExpr]appendedCallArgs)
 	for _, match := range matchingCalls {
 		callArgs := make([]dst.Expr, len(newArgs))
 		for i, arg := range newArgs {
 			callArgs[i] = util.AssertType[dst.Expr](dst.Clone(arg))
 		}
-		wrapped, wrapErr := ip.appendArgsAfterMultiValue(ctx, r, root, match, callArgs)
+		wrappedCall, wrapErr := ip.appendArgsAfterMultiValue(ctx, r, root, match, callArgs)
 		if wrapErr != nil {
 			return false, nil, wrapErr
 		}
-		if wrapped {
-			modified = true
+		if wrappedCall != nil {
+			origLen := len(wrappedCall.Args) - len(newArgs)
+			posAliases := make(map[int]map[string]bool, len(newArgs))
+			for i, a := range perArgAliases {
+				posAliases[origLen+i] = a
+			}
+			appendedCalls[wrappedCall] = appendedCallArgs{argAliases: posAliases}
 			continue
 		}
 		isEllipsis := match.call.Ellipsis
+		origLen := len(match.call.Args)
 		ok, appendErr := appendParsedCallArgs(match.call, r, callArgs)
 		if appendErr != nil {
 			return false, nil, appendErr
 		}
-		if ok {
-			modified = true
-			hasEllipsis = hasEllipsis || isEllipsis
+		if !ok {
+			continue
+		}
+		if isEllipsis {
+			appendedCalls[match.call] = appendedCallArgs{
+				argAliases: map[int]map[string]bool{origLen - 1: ellipsisAliases},
+			}
+		} else {
+			posAliases := make(map[int]map[string]bool, len(newArgs))
+			for i, a := range perArgAliases {
+				posAliases[origLen+i] = a
+			}
+			appendedCalls[match.call] = appendedCallArgs{argAliases: posAliases}
 		}
 	}
-	if !modified {
+	if len(appendedCalls) == 0 {
 		return false, nil, nil
 	}
 
-	return true, appendArgsRuleAliases(r, newArgs, hasEllipsis), nil
+	return true, appendedCalls, nil
 }
 
 // appendCallArgs appends the expressions from r.AppendArgs to the call's argument list.

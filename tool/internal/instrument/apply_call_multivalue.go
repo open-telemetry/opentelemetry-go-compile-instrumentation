@@ -189,23 +189,23 @@ func (ip *instrumentPhase) appendArgsAfterMultiValue(
 	root *dst.File,
 	match matchedCall,
 	newArgs []dst.Expr,
-) (bool, error) {
+) (*dst.CallExpr, error) {
 	call := match.call
 	if !hasSoleCallArg(call) {
-		return false, nil
+		return nil, nil
 	}
 	ft := ip.fileTypes()
 	arg, found := ft.soleCallArg(call)
 	if !found {
 		ip.Debug("append_args: no type information for the only argument of the call, "+
 			"appending as if it returns one value", "rule", r.Name)
-		return false, nil
+		return nil, nil
 	}
 	if arg.results == nil {
-		return false, nil
+		return nil, nil
 	}
 	if r.MethodCall != "" {
-		return false, ip.withCallPosition(ex.Newf(
+		return nil, ip.withCallPosition(ex.Newf(
 			"append_args cannot add arguments to a method call whose only argument returns %d values; "+
 				"use replace with {{ .CallReceiver }} instead", arg.results.Len()), r, call)
 	}
@@ -213,17 +213,16 @@ func (ip *instrumentPhase) appendArgsAfterMultiValue(
 	namer := newTypeNamer(ft, root, ip.importConfig.ImportMap)
 	params, results, err := multiValueWrapperTypes(arg, namer)
 	if err != nil {
-		return false, ip.withCallPosition(err, r, call)
+		return nil, ip.withCallPosition(err, r, call)
 	}
 	if err = match.enclosing.checkShadowing(namer.used, call); err != nil {
-		return false, ip.withCallPosition(err, r, call)
+		return nil, ip.withCallPosition(err, r, call)
 	}
 	if err = ip.addRuleImports(ctx, root, namer.newImports, r.Name); err != nil {
-		return false, err
+		return nil, err
 	}
 
-	wrapMultiValueCall(call, params, results, newArgs)
-	return true, nil
+	return wrapMultiValueCall(call, params, results, newArgs), nil
 }
 
 // multiValueWrapperTypes returns the parameter and result types of the
@@ -287,7 +286,7 @@ func multiValueWrapperTypes(arg soleCallArg, namer *typeNamer) ([]dst.Expr, []ds
 // with the parameters params and the results results. The literal calls f
 // with its parameters followed by newArgs. call keeps its argument g(), and
 // the literal takes over call.Fun, with any type arguments written in it.
-func wrapMultiValueCall(call *dst.CallExpr, params, results, newArgs []dst.Expr) {
+func wrapMultiValueCall(call *dst.CallExpr, params, results, newArgs []dst.Expr) *dst.CallExpr {
 	fields := make([]*dst.Field, len(params))
 	innerArgs := make([]dst.Expr, 0, len(params)+len(newArgs))
 	for i, typ := range params {
@@ -310,6 +309,7 @@ func wrapMultiValueCall(call *dst.CallExpr, params, results, newArgs []dst.Expr)
 	}
 
 	call.Fun = &dst.FuncLit{Type: funcType, Body: &dst.BlockStmt{List: []dst.Stmt{body}}}
+	return inner
 }
 
 // typeNamer writes go/types types as type expressions of the file being
