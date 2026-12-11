@@ -369,9 +369,14 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	if shadowErr != nil {
 		return false, nil, shadowErr
 	}
+	spec := appendArgsSpec{
+		newArgs:         newArgs,
+		perArgAliases:   perArgAliases,
+		ellipsisAliases: ellipsisAliases,
+	}
 	appendedCalls := make(map[*dst.CallExpr]appendedCallArgs)
 	for _, match := range matchingCalls {
-		site, siteErr := ip.appendArgsAtSite(ctx, r, root, match, newArgs, perArgAliases, ellipsisAliases)
+		site, siteErr := ip.appendArgsAtSite(ctx, r, root, match, spec)
 		if siteErr != nil {
 			return false, nil, siteErr
 		}
@@ -384,6 +389,12 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 	}
 
 	return true, appendedCalls, nil
+}
+
+type appendArgsSpec struct {
+	newArgs         []dst.Expr
+	perArgAliases   []map[string]bool
+	ellipsisAliases map[string]bool
 }
 
 type appendedCallSite struct {
@@ -404,12 +415,10 @@ func (ip *instrumentPhase) appendArgsAtSite(
 	r *rule.InstCallRule,
 	root *dst.File,
 	match matchedCall,
-	newArgs []dst.Expr,
-	perArgAliases []map[string]bool,
-	ellipsisAliases map[string]bool,
+	spec appendArgsSpec,
 ) (appendedCallSite, error) {
-	callArgs := make([]dst.Expr, len(newArgs))
-	for i, arg := range newArgs {
+	callArgs := make([]dst.Expr, len(spec.newArgs))
+	for i, arg := range spec.newArgs {
 		callArgs[i] = util.AssertType[dst.Expr](dst.Clone(arg))
 	}
 	mv, wrapErr := ip.appendArgsAfterMultiValue(ctx, r, root, match, callArgs)
@@ -417,10 +426,10 @@ func (ip *instrumentPhase) appendArgsAtSite(
 		return appendedCallSite{}, wrapErr
 	}
 	if mv.wrapped {
-		origLen := len(mv.inner.Args) - len(newArgs)
+		origLen := len(mv.inner.Args) - len(spec.newArgs)
 		return appendedCallSite{
 			target: mv.inner,
-			args:   buildAppendedPosAliases(origLen, perArgAliases),
+			args:   buildAppendedPosAliases(origLen, spec.perArgAliases),
 		}, nil
 	}
 	isEllipsis := match.call.Ellipsis
@@ -435,12 +444,12 @@ func (ip *instrumentPhase) appendArgsAtSite(
 	if isEllipsis {
 		return appendedCallSite{
 			target: match.call,
-			args:   appendedCallArgs{argAliases: map[int]map[string]bool{origLen - 1: ellipsisAliases}},
+			args:   appendedCallArgs{argAliases: map[int]map[string]bool{origLen - 1: spec.ellipsisAliases}},
 		}, nil
 	}
 	return appendedCallSite{
 		target: match.call,
-		args:   buildAppendedPosAliases(origLen, perArgAliases),
+		args:   buildAppendedPosAliases(origLen, spec.perArgAliases),
 	}, nil
 }
 
