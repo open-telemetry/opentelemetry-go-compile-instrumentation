@@ -527,7 +527,7 @@ func TestApplyCallReplace_DoesNotRewriteOriginalCallArguments(t *testing.T) {
 	r := httpGetRule(`traced.Wrap({{ . }})`)
 	importAliases := map[string]string{"http": "net/http"}
 
-	modified, err := newTestPhase().applyCallReplace(t.Context(), r, root, importAliases)
+	modified, _, err := newTestPhase().applyCallReplace(t.Context(), r, root, importAliases, nil)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -1559,7 +1559,7 @@ func TestApplyCallAppendArgs_NoMatchReturnsFalse(t *testing.T) {
 
 	ip := newTestPhase()
 	importAliases := ast.ImportAliasMap(file, nil)
-	result, err := ip.applyCallAppendArgs(t.Context(), r, file, importAliases)
+	result, _, err := ip.applyCallAppendArgs(t.Context(), r, file, importAliases)
 
 	require.NoError(t, err)
 	assert.False(t, result, "applyCallAppendArgs must return false when no calls match")
@@ -3555,4 +3555,216 @@ func Run() {
 	require.Error(t, err)
 	assert.False(t, changed)
 	assert.Contains(t, err.Error(), missing)
+}
+
+func TestApplyCallRule_UnrelatedFileAliasesAndTargetNamesExcluded(t *testing.T) {
+	t.Run("unused rule alias ignored despite matching import or local in file", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import (
+	"net/http"
+	traced "strings"
+)
+
+func helper() string {
+	local := traced.TrimSpace("a")
+	return local
+}
+
+func run() {
+	_, _ = http.Get("url")
+}
+`)
+		r := httpGetRule(`wrapper({{ . }})`)
+		r.Imports = map[string]string{"traced": "fmt"}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 2, countImportSpecs(root))
+	})
+
+	t.Run("enclosing FuncArgument naming rule alias does not trigger conflict or import", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+type sink struct{}
+
+func (sink) Wrap(v any) any { return v }
+
+func Run(traced sink) {
+	_, _ = http.Get("url")
+}
+`)
+		r := httpGetRule(`{{ .FuncArgument 0 }}.Wrap({{ . }})`)
+		r.Imports = map[string]string{"traced": "fmt"}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 1, countImportSpecs(root))
+		assert.Contains(t, renderFile(t, root), `traced.Wrap(http.Get("url"))`)
+	})
+
+	t.Run("append_args variadic_type alias skipped when no ellipsis call matches", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+func run() {
+	_, _ = http.Get("url")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "append_plain",
+				Imports: map[string]string{"traced": "fmt"},
+			},
+			FunctionCall: "net/http.Get",
+			ImportPath:   "net/http",
+			FuncName:     "Get",
+			AppendArgs:   []string{"extra"},
+			VariadicType: "traced.Stringer",
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 1, countImportSpecs(root))
+	})
+
+	t.Run("append_args variadic_type alias shadow does not block non-ellipsis call", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+func run(traced string) {
+	_, _ = http.Get("url")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "append_plain_shadow",
+				Imports: map[string]string{"traced": "fmt"},
+			},
+			FunctionCall: "net/http.Get",
+			ImportPath:   "net/http",
+			FuncName:     "Get",
+			AppendArgs:   []string{"extra"},
+			VariadicType: "traced.Stringer",
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 1, countImportSpecs(root))
+	})
+
+	t.Run("append_args variadic_type alias shadow blocks ellipsis call", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "fmt"
+
+func run(traced string) {
+	slice := []any{"hello"}
+	fmt.Println(slice...)
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "append_ellipsis_shadow",
+				Imports: map[string]string{"traced": "example.com/traced"},
+			},
+			FunctionCall: "fmt.Println",
+			ImportPath:   "fmt",
+			FuncName:     "Println",
+			AppendArgs:   []string{"extra"},
+			VariadicType: "traced.Stringer",
+		}
+
+		_, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "rule import alias conflict")
+	})
+
+	t.Run("append_args alias skipped when replace drops appended argument", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import (
+	"net/http"
+	"strings"
+)
+
+func run() {
+	_, _ = http.Get("url")
+	_ = strings.Clone("x")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "append_then_drop",
+				Imports: map[string]string{"extra": "io"},
+			},
+			FunctionCall: "net/http.Get",
+			ImportPath:   "net/http",
+			FuncName:     "Get",
+			AppendArgs:   []string{"extra.EOF"},
+			Replace:      `strings.Clone({{ .CallArgument 0 }})`,
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 2, countImportSpecs(root))
+		assert.Contains(t, renderFile(t, root), `strings.Clone("url")`)
+	})
+
+	t.Run("append_args alias kept when replace preserves call or appended argument", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			replace string
+		}{
+			{name: "full call", replace: `wrapper({{ . }})`},
+			{name: "call arguments", replace: `wrapper({{ .CallArguments }})`},
+			{name: "appended arg by index", replace: `wrapper({{ .CallArgument 1 }})`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := parseFile(t, `package main
+
+import "net/http"
+
+func wrapper(...any) (*http.Response, error) { return nil, nil }
+
+func run() {
+	_, _ = http.Get("url")
+}
+`)
+				r := &rule.InstCallRule{
+					InstBaseRule: rule.InstBaseRule{
+						Name:    "append_then_keep",
+						Imports: map[string]string{"extra": "io"},
+					},
+					FunctionCall: "net/http.Get",
+					ImportPath:   "net/http",
+					FuncName:     "Get",
+					AppendArgs:   []string{"extra.EOF"},
+					Replace:      tc.replace,
+				}
+
+				modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+				require.NoError(t, err)
+				require.True(t, modified)
+				assert.Equal(t, 2, countImportSpecs(root))
+				assert.Contains(t, renderFile(t, root), "extra.EOF")
+			})
+		}
+	})
 }
