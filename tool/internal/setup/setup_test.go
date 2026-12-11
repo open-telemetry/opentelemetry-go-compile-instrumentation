@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
+	"go.opentelemetry.io/otelc/tool/internal/buildserver"
+	"go.opentelemetry.io/otelc/tool/internal/instrument"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
@@ -2746,4 +2748,126 @@ func TestSplitBuildTargets_DebugFlagValue(t *testing.T) {
 			require.ErrorContains(t, err, "requires a value")
 		})
 	}
+}
+
+func TestBuildWithToolexecStripsInheritedBuildFlags(t *testing.T) {
+	t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags([]string{"-tags=outer"}))
+	t.Setenv("GOFLAGS", "")
+	got := runBuildWithToolexec(t, []string{"go", "build", "."}, false)
+	for _, kv := range got.env {
+		assert.False(t, strings.HasPrefix(kv, util.EnvOtelcBuildFlags+"="), kv)
+	}
+}
+
+func TestStartBuildServerForBuild(t *testing.T) {
+	for _, mode := range []string{"off", "missing artifacts", "canceled", "invalid executable", "success"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+			t.Setenv(util.EnvOtelcInvocationDir, "")
+			t.Setenv("GOFLAGS", "")
+			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+			if mode != "missing artifacts" {
+				mustWriteFile(t, util.GetMatchedRuleFile(), "[]")
+			}
+			env := []string{
+				"KEEP=value",
+				util.EnvOtelcBuildServer + "=tcp:outer:1",
+				util.EnvOtelcBuildServerAuth + "=outer-token",
+				util.EnvOtelcBuildServerDir + "=/outer",
+			}
+			if mode == "off" {
+				env = append(env, util.EnvOtelcBuildServer+"=off")
+			}
+			execPath, err := os.Executable()
+			require.NoError(t, err)
+			if mode == "invalid executable" {
+				execPath = `/tmp/otelc'"`
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if mode == "canceled" {
+				cancel()
+			}
+			var logs bytes.Buffer
+			ctx = util.ContextWithLogger(
+				ctx,
+				slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			)
+			flags := []string{"-tags=inner"}
+			got, closeServer := startBuildServerForBuild(ctx, slices.Clone(env), execPath, flags)
+			defer closeServer()
+			assert.Contains(t, got, "KEEP=value")
+			if mode != "success" {
+				if mode == "off" {
+					assert.Equal(
+						t,
+						[]string{"KEEP=value", util.EnvOtelcBuildServer + "=" + util.OtelcBuildServerOff},
+						got,
+					)
+					assert.Empty(t, logs.String(), "off must bypass startup")
+				} else {
+					assert.Equal(t, []string{"KEEP=value"}, got)
+					messages := map[string]string{
+						"missing artifacts":  "skipping build server startup",
+						"canceled":           "failed to start build server; falling back to disk",
+						"invalid executable": "failed to configure build server nested env; falling back to disk",
+					}
+					assert.Contains(t, logs.String(), `level=DEBUG msg="`+messages[mode]+`"`)
+				}
+				return
+			}
+			assert.Contains(t, logs.String(), `level=DEBUG msg="started build server"`)
+			client := assertBuildServerStarted(t, got, flags)
+			closeServer()
+			_, err = client.ToolID(t.Context())
+			assert.ErrorIs(t, err, buildserver.ErrUnavailable)
+		})
+	}
+}
+
+func TestNestedResolveEnv(t *testing.T) {
+	env := []string{"KEEP=value", "GOFLAGS=-tags=inner -gcflags=-N", util.EnvOtelcNestedToolexec + "=outer"}
+	execPath, err := os.Executable()
+	require.NoError(t, err)
+	got, err := nestedResolveEnv(env, execPath)
+	require.NoError(t, err)
+	assert.Equal(t, "GOFLAGS=-tags=inner -gcflags=-N", env[1], "input environment stays unchanged")
+	assert.Contains(t, got, "KEEP=value")
+	assert.Contains(t, got, util.EnvOtelcNestedToolexec+"=1")
+	assert.NotContains(t, got, util.EnvOtelcNestedToolexec+"=outer")
+	var count int
+	for _, kv := range got {
+		if value, ok := strings.CutPrefix(kv, "GOFLAGS="); ok {
+			count++
+			assert.Contains(t, value, "-tags=inner")
+			assert.Contains(t, value, "-toolexec=")
+			assert.NotContains(t, value, "-gcflags=")
+		}
+	}
+	assert.Equal(t, 1, count)
+	_, err = nestedResolveEnv(env, `/tmp/otelc'"`)
+	assert.Error(t, err)
+}
+
+func assertBuildServerStarted(t *testing.T, got, flags []string) *buildserver.Client {
+	t.Helper()
+	var addr, token string
+	for _, kv := range got {
+		if value, ok := strings.CutPrefix(kv, util.EnvOtelcBuildServer+"="); ok {
+			assert.Empty(t, addr, "only one server address")
+			addr = value
+		}
+		if value, ok := strings.CutPrefix(kv, util.EnvOtelcBuildServerAuth+"="); ok {
+			token = value
+		}
+	}
+	assert.NotContains(t, got, util.EnvOtelcBuildServerAuth+"=outer-token")
+	assert.NotContains(t, got, util.EnvOtelcBuildServerDir+"=/outer")
+	assert.Contains(t, got, util.EnvOtelcBuildServerDir+"="+util.GetInvocationDir())
+	client, err := buildserver.NewClient(addr, token)
+	require.NoError(t, err)
+	id, err := client.ToolID(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, instrument.RulesDigestFromDiskForFlags(flags), id)
+	return client
 }

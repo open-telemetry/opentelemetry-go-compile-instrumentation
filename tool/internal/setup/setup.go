@@ -21,6 +21,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/internal/buildserver"
 	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/instrument"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
@@ -1144,6 +1145,10 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 	}
 	buildFlags = append(buildFlags, nestedCoverFlags(util.SplitGoflags(os.Getenv("GOFLAGS")), buildFlags)...)
 	buildFlags = append(buildFlags, extraFlags...)
+	buildFlagsPrefix := util.EnvOtelcBuildFlags + "="
+	env = slices.DeleteFunc(env, func(kv string) bool {
+		return strings.HasPrefix(kv, buildFlagsPrefix)
+	})
 	if len(buildFlags) > 0 {
 		encoded := util.EncodeBuildFlags(buildFlags)
 		env = append(env, fmt.Sprintf("%s=%s", util.EnvOtelcBuildFlags, encoded))
@@ -1153,10 +1158,91 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 	// The build uses the go command's own GOCACHE. The otelc marker in every
 	// tool ID (see instrument.markedToolVersion) keeps instrumented artifacts
 	// apart from plain ones and from other otelc configurations in that cache.
+	// Programs started by go run and go test inherit the build server environment.
+	env, closeBuildServer := startBuildServerForBuild(ctx, env, execPath, buildFlags)
+	defer closeBuildServer()
+
 	if subcommand == subcmdRun {
 		return runProgram(ctx, env, newArgs)
 	}
 	return wrapExitCode(runBuildCmd(ctx, env, newArgs...))
+}
+
+// startBuildServerForBuild starts a per-build in-memory server serving this
+// invocation's setup artifacts and coalescing `go list -export` calls. Always
+// starts a fresh server so nested `otelc go` invocations with their own
+// work-dir never query an outer build's server. Logs errors at debug level.
+func startBuildServerForBuild(
+	ctx context.Context,
+	env []string,
+	execPath string,
+	buildFlags []string,
+) ([]string, func()) {
+	logger := util.LoggerFromContext(ctx)
+	if slices.Contains(env, util.EnvOtelcBuildServer+"="+util.OtelcBuildServerOff) {
+		return append(stripBuildServerEnv(env), util.EnvOtelcBuildServer+"="+util.OtelcBuildServerOff), func() {}
+	}
+	env = stripBuildServerEnv(env)
+
+	cfg, err := buildserver.LoadConfigFromDisk(instrument.RulesDigestFromDiskForFlags(buildFlags))
+	if err != nil {
+		logger.DebugContext(ctx, "skipping build server startup", "error", err)
+		return env, func() {}
+	}
+	cfg.InvocationDir = filepath.Clean(util.GetInvocationDir())
+	cfg.BaseBuildFlags = buildFlags
+	srv, err := buildserver.Start(ctx, cfg)
+	if err != nil {
+		logger.DebugContext(ctx, "failed to start build server; falling back to disk", "error", err)
+		return env, func() {}
+	}
+
+	serverEnv := append(slices.Clone(env), srv.Env()...)
+	resolveEnv, err := nestedResolveEnv(serverEnv, execPath)
+	if err != nil {
+		logger.DebugContext(ctx, "failed to configure build server nested env; falling back to disk", "error", err)
+		if closeErr := srv.Close(ctx); closeErr != nil {
+			logger.DebugContext(ctx, "failed to close build server", "error", closeErr)
+		}
+		return env, func() {}
+	}
+	srv.SetResolveEnv(resolveEnv)
+	logger.DebugContext(ctx, "started build server", "addr", srv.Addr())
+	return serverEnv, func() {
+		if closeErr := srv.Close(ctx); closeErr != nil {
+			logger.DebugContext(ctx, "failed to close build server", "error", closeErr)
+		}
+	}
+}
+
+// nestedResolveEnv constructs the environment for `go list -export` spawned by
+// the build server: the build's env plus -toolexec in GOFLAGS and
+// OTELC_NESTED_TOOLEXEC=1, matching EnableNestedToolexec.
+func nestedResolveEnv(buildEnv []string, execPath string) ([]string, error) {
+	resolveEnv := slices.Clone(buildEnv)
+	var currentGoflags string
+	for _, kv := range resolveEnv {
+		if v, ok := strings.CutPrefix(kv, "GOFLAGS="); ok {
+			currentGoflags = v
+		}
+	}
+	goflags, err := instrument.NestedToolexecGoflags(execPath, currentGoflags)
+	if err != nil {
+		return nil, err
+	}
+	resolveEnv = slices.DeleteFunc(resolveEnv, func(kv string) bool {
+		return strings.HasPrefix(kv, "GOFLAGS=") || strings.HasPrefix(kv, util.EnvOtelcNestedToolexec+"=")
+	})
+	resolveEnv = append(resolveEnv, "GOFLAGS="+goflags, util.EnvOtelcNestedToolexec+"=1")
+	return resolveEnv, nil
+}
+
+func stripBuildServerEnv(env []string) []string {
+	return slices.DeleteFunc(env, func(kv string) bool {
+		return strings.HasPrefix(kv, util.EnvOtelcBuildServer+"=") ||
+			strings.HasPrefix(kv, util.EnvOtelcBuildServerAuth+"=") ||
+			strings.HasPrefix(kv, util.EnvOtelcBuildServerDir+"=")
+	})
 }
 
 func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
