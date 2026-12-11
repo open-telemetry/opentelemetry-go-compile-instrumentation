@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	goversion "go/version"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -62,11 +63,7 @@ func runModTidy(ctx context.Context, moduleDir string) error {
 	added := make(map[string]bool)
 	var requiredAll []string
 	giveUp := func(err error) error {
-		if original != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "go mod tidy still fails after requiring %s; go.mod is restored\n",
-				strings.Join(requiredAll, ", "))
-		}
-		return restoreGoMod(goModFile, original, err)
+		return restoreGoMod(os.Stderr, goModFile, original, requiredAll, err)
 	}
 	for retry := 0; ; retry++ {
 		err := util.RunCmdInDir(ctx, moduleDir, "go", "mod", "tidy")
@@ -128,9 +125,10 @@ func tidyErrors(ctx context.Context, moduleDir string) (string, error) {
 	return string(output), runErr
 }
 
-// restoreGoMod writes original to goModFile unless original is nil, and
-// returns err.
-func restoreGoMod(goModFile string, original []byte, err error) error {
+// restoreGoMod writes original back to goModFile when runModTidy edited it,
+// and then tells w which requirements it took out. It returns err, with the
+// write error added when the write fails.
+func restoreGoMod(w io.Writer, goModFile string, original []byte, required []string, err error) error {
 	if original == nil {
 		return err
 	}
@@ -138,6 +136,8 @@ func restoreGoMod(goModFile string, original []byte, err error) error {
 	if writeErr := util.WriteFileAtomic(goModFile, original, perm); writeErr != nil {
 		return ex.Wrapf(err, "restoring %s: %v", goModFile, writeErr)
 	}
+	_, _ = fmt.Fprintf(w, "go mod tidy still fails after requiring %s; go.mod is restored\n",
+		strings.Join(required, ", "))
 	return err
 }
 
