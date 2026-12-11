@@ -414,62 +414,10 @@ func appendParsedCallArgs(
 	return true, nil
 }
 
-// MatchesCallRule checks if a call expression matches the rule's criteria.
-// Fast skip is sound because this matcher requires the literal FuncName
-// identifier in the source bytes.
-//
-// Only qualified calls are supported: pkg.Function()
-// The function_call rule must specify the full import path: "package/path.FunctionName"
-//
-// Examples in source code:
-//   - http.Get() after "import 'net/http'" matches "net/http.Get"
-//   - redis.Get() after "import redis 'github.com/redis/go-redis/v9'" matches "github.com/redis/go-redis/v9.Get"
-//   - sql.Open() after "import 'database/sql'" matches "database/sql.Open"
-//
-// An explicit instantiation such as pkg.Function[int]() matches like pkg.Function().
-//
-// What does NOT match:
-//   - Get() without package qualifier (unqualified calls not supported)
-//   - other.Get() where other is from a different package
+// MatchesCallRule compares the qualified target from [ast.CallTarget] with the rule.
 func MatchesCallRule(call *dst.CallExpr, r *rule.InstCallRule, importAliases map[string]string) bool {
-	// Use pre-parsed fields - no parsing needed!
-	importPath := r.ImportPath
-	funcName := r.FuncName
-
-	// Only match qualified calls: pkg.Function(), or pkg.Function[T]() when the
-	// type arguments are written out.
-	sel, ok := ast.WithoutTypeArguments(call.Fun).(*dst.SelectorExpr)
-	if !ok {
-		return false
-	}
-
-	// Check function name matches
-	if sel.Sel.Name != funcName {
-		return false
-	}
-
-	// Check that the package identifier is a simple identifier (not a chained selector)
-	ident, ok := sel.X.(*dst.Ident)
-	if !ok {
-		return false
-	}
-
-	// A local variable, parameter or receiver that has the name of an imported
-	// package shadows the import: its methods are not the package's functions.
-	// The parser resolves such a name to the declaration in scope, and leaves
-	// the name of a package unresolved.
-	if ident.Obj != nil {
-		return false
-	}
-
-	// Check that the package's import path matches the rule's import path.
-	pkgPath := ident.Path
-	if pkgPath != "" {
-		return pkgPath == importPath
-	}
-
-	resolvedPath, ok := importAliases[ident.Name]
-	return ok && resolvedPath == importPath
+	target, ok := ast.CallTarget(call, importAliases)
+	return ok && target.ImportPath == r.ImportPath && target.Name == r.FuncName
 }
 
 // matchesRule dispatches by selector: function_call or method_call.
