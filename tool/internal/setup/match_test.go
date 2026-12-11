@@ -29,271 +29,6 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-func TestNormalizeRule(t *testing.T) {
-	tests := []struct {
-		name      string
-		input     map[string]any
-		expect    []map[string]any
-		expectErr string
-	}{
-		{
-			name: "flat format passthrough",
-			input: map[string]any{
-				"target": "net/http",
-				"func":   "ServeHTTP",
-				"before": "BeforeHook",
-				"path":   "github.com/example/pkg",
-			},
-			expect: []map[string]any{{
-				"target": "net/http",
-				"func":   "ServeHTTP",
-				"before": "BeforeHook",
-				"path":   "github.com/example/pkg",
-			}},
-		},
-		{
-			name: "top-level target version with where selectors and where.file",
-			input: map[string]any{
-				"target":  "database/sql",
-				"version": "v1.0.0,v2.0.0",
-				"where": map[string]any{
-					"func": "Open",
-					"file": map[string]any{
-						"has_func": "init",
-					},
-				},
-				"do": []any{
-					map[string]any{"inject_hooks": map[string]any{
-						"before": "BeforeServeHTTP",
-						"after":  "AfterServeHTTP",
-						"path":   "github.com/example/pkg",
-					}},
-				},
-			},
-			expect: []map[string]any{{
-				"target":  "database/sql",
-				"version": "v1.0.0,v2.0.0",
-				"func":    "Open",
-				"before":  "BeforeServeHTTP",
-				"after":   "AfterServeHTTP",
-				"path":    "github.com/example/pkg",
-				"where": map[string]any{
-					"file": map[string]any{
-						"has_func": "init",
-					},
-				},
-			}},
-		},
-		{
-			name: "multiple do items preserve declaration order",
-			input: map[string]any{
-				"target": "main",
-				"where": map[string]any{
-					"func": "Example",
-				},
-				"do": []any{
-					map[string]any{"inject_hooks": map[string]any{
-						"before": "BeforeHook",
-						"path":   "example.com/hooks",
-					}},
-					map[string]any{"inject_code": map[string]any{
-						"raw": "defer func(){}()",
-					}},
-				},
-			},
-			expect: []map[string]any{
-				{
-					"target": "main",
-					"func":   "Example",
-					"before": "BeforeHook",
-					"path":   "example.com/hooks",
-				},
-				{
-					"target": "main",
-					"func":   "Example",
-					"raw":    "defer func(){}()",
-				},
-			},
-		},
-		{
-			name: "where one-of and not are preserved for later phases",
-			input: map[string]any{
-				"target": "main",
-				"where": map[string]any{
-					"func": "Open",
-					"one-of": []any{
-						map[string]any{"file": map[string]any{"has_func": "init"}},
-						map[string]any{"not": map[string]any{"directive": "otelc:ignore"}},
-					},
-				},
-				"do": []any{
-					map[string]any{"inject_hooks": map[string]any{
-						"before": "BeforeOpen",
-						"path":   "example.com/hooks",
-					}},
-				},
-			},
-			expect: []map[string]any{{
-				"target": "main",
-				"func":   "Open",
-				"before": "BeforeOpen",
-				"path":   "example.com/hooks",
-				"where": map[string]any{
-					"one-of": []any{
-						map[string]any{"file": map[string]any{"has_func": "init"}},
-						map[string]any{"not": map[string]any{"directive": "otelc:ignore"}},
-					},
-				},
-			}},
-		},
-		{
-			name: "repeated modifier kinds are allowed",
-			input: map[string]any{
-				"target": "main",
-				"where": map[string]any{
-					"func": "Example",
-				},
-				"do": []any{
-					map[string]any{"inject_hooks": map[string]any{
-						"before": "BeforeOne",
-						"path":   "example.com/hooks",
-					}},
-					map[string]any{"inject_hooks": map[string]any{
-						"before": "BeforeTwo",
-						"path":   "example.com/hooks",
-					}},
-				},
-			},
-			expect: []map[string]any{
-				{
-					"target": "main",
-					"func":   "Example",
-					"before": "BeforeOne",
-					"path":   "example.com/hooks",
-				},
-				{
-					"target": "main",
-					"func":   "Example",
-					"before": "BeforeTwo",
-					"path":   "example.com/hooks",
-				},
-			},
-		},
-		{
-			name: "do map form is sugar for one-element list",
-			input: map[string]any{
-				"target": "main",
-				"where": map[string]any{
-					"func": "Example",
-				},
-				"do": map[string]any{
-					"inject_hooks": map[string]any{
-						"before": "BeforeHook",
-						"path":   "example.com/hooks",
-					},
-				},
-			},
-			expect: []map[string]any{{
-				"target": "main",
-				"func":   "Example",
-				"before": "BeforeHook",
-				"path":   "example.com/hooks",
-			}},
-		},
-		{
-			name: "do map form with multiple keys rejected",
-			input: map[string]any{
-				"target": "main",
-				"where":  map[string]any{"func": "Example"},
-				"do": map[string]any{
-					"inject_hooks": map[string]any{"before": "BeforeHook"},
-					"inject_code":  map[string]any{"raw": "_ = 0"},
-				},
-			},
-			expectErr: "exactly one modifier key when written as a map",
-		},
-		{
-			name: "target in where rejected",
-			input: map[string]any{
-				"target": "main",
-				"where": map[string]any{
-					"target": "net/http",
-					"func":   "ServeHTTP",
-				},
-				"do": []any{
-					map[string]any{"inject_hooks": map[string]any{
-						"before": "BeforeHook",
-						"path":   "example.com/hooks",
-					}},
-				},
-			},
-			expectErr: "target must be top-level",
-		},
-		{
-			name: "missing do rejected",
-			input: map[string]any{
-				"target": "main",
-				"where":  map[string]any{"func": "Fn"},
-			},
-			expectErr: "missing do",
-		},
-		{
-			name: "empty do rejected",
-			input: map[string]any{
-				"target": "main",
-				"where":  map[string]any{"func": "Fn"},
-				"do":     []any{},
-			},
-			expectErr: "do must not be empty",
-		},
-		{
-			name: "invalid do item with multiple keys rejected",
-			input: map[string]any{
-				"target": "main",
-				"where":  map[string]any{"func": "Fn"},
-				"do": []any{
-					map[string]any{
-						"inject_hooks": map[string]any{"before": "BeforeHook"},
-						"inject_code":  map[string]any{"raw": "_ = 0"},
-					},
-				},
-			},
-			expectErr: "exactly one modifier key",
-		},
-		{
-			name: "malformed where.file rejected",
-			input: map[string]any{
-				"target": "main",
-				"where": map[string]any{
-					"func": "Fn",
-					"file": "not-a-map",
-				},
-				"do": []any{
-					map[string]any{"inject_hooks": map[string]any{
-						"before": "BeforeHook",
-						"path":   "example.com/hooks",
-					}},
-				},
-			},
-			expectErr: "where.file must be a map",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := rule.Normalize(tt.input)
-			if tt.expectErr != "" {
-				require.ErrorContains(t, err, tt.expectErr)
-				return
-			}
-			require.NoError(t, err)
-			wantYAML, _ := yaml.Marshal(tt.expect)
-			gotYAML, _ := yaml.Marshal(got)
-			require.YAMLEq(t, string(wantYAML), string(gotYAML))
-		})
-	}
-}
-
 func TestCreateRuleFromFields(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -305,8 +40,14 @@ func TestCreateRuleFromFields(t *testing.T) {
 		{
 			name: "struct rule creation",
 			yamlContent: `
-struct: TestStruct
 target: github.com/example/lib
+where:
+  struct: TestStruct
+do:
+  - add_struct_fields:
+      new_field:
+        - name: TraceID
+          type: string
 `,
 			ruleName:     "test-struct-rule",
 			expectError:  false,
@@ -315,10 +56,13 @@ target: github.com/example/lib
 		{
 			name: "func rule creation",
 			yamlContent: `
-func: TestFunc
 target: github.com/example/lib
-before: MyHook1Before
-path: github.com/example/lib
+where:
+  func: TestFunc
+do:
+  - inject_hooks:
+      before: MyHook1Before
+      path: github.com/example/lib
 `,
 			ruleName:     "test-func-rule",
 			expectError:  false,
@@ -327,9 +71,11 @@ path: github.com/example/lib
 		{
 			name: "file rule creation",
 			yamlContent: `
-file: test.go
 target: github.com/example/lib
-path: github.com/example/lib
+do:
+  - add_file:
+      file: test.go
+      path: github.com/example/lib
 `,
 			ruleName:     "test-file-rule",
 			expectError:  false,
@@ -338,9 +84,12 @@ path: github.com/example/lib
 		{
 			name: "raw rule creation",
 			yamlContent: `
-func: Foo
-raw: test
 target: github.com/example/lib
+where:
+  func: Foo
+do:
+  - inject_code:
+      raw: test
 `,
 			ruleName:     "test-raw-rule",
 			expectError:  false,
@@ -349,9 +98,15 @@ target: github.com/example/lib
 		{
 			name: "rule with version",
 			yamlContent: `
-struct: TestStruct
 target: github.com/example/lib
 version: v1.0.0,v2.0.0
+where:
+  struct: TestStruct
+do:
+  - add_struct_fields:
+      new_field:
+        - name: TraceID
+          type: string
 `,
 			ruleName:     "test-versioned-rule",
 			expectError:  false,
@@ -360,9 +115,12 @@ version: v1.0.0,v2.0.0
 		{
 			name: "directive rule creation",
 			yamlContent: `
-directive: "otelc:span"
 target: github.com/example/lib
-template: "_ = 0"
+where:
+  directive: "otelc:span"
+do:
+  - expand_directive:
+      template: "_ = 0"
 `,
 			ruleName:     "test-directive-rule",
 			expectError:  false,
@@ -371,8 +129,12 @@ template: "_ = 0"
 		{
 			name: "directive rule missing field",
 			yamlContent: `
-directive: ""
 target: github.com/example/lib
+where:
+  directive: ""
+do:
+  - expand_directive:
+      template: "_ = 0"
 `,
 			ruleName:    "test-invalid-directive-rule",
 			expectError: true,
@@ -381,8 +143,11 @@ target: github.com/example/lib
 			name: "decl rule creation",
 			yamlContent: `
 target: github.com/example/lib
-identifier: GlobalVar
-replace: "replaced"
+where:
+  identifier: GlobalVar
+do:
+  - assign_value:
+      replace: "replaced"
 `,
 			ruleName:     "test-decl-rule",
 			expectError:  false,
@@ -473,12 +238,18 @@ func writeCustomRules(t *testing.T, name, content string) string {
 func TestRuleFilesFromDir(t *testing.T) {
 	content1 := `h1:
   target: main
-  func: Example
-  raw: "_ = 1"`
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`
 	content2 := `h2:
   target: main
-  func: Example
-  raw: "_ = 1"`
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`
 
 	// Manually make a temporary and sub temporary Directories
 	dir := t.TempDir()
@@ -506,12 +277,18 @@ func TestRuleFilesFromDir(t *testing.T) {
 func TestMultipleRuleFiles(t *testing.T) {
 	content1 := `h1:
   target: main
-  func: Example
-  raw: "_ = 1"`
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`
 	content2 := `h2:
   target: main
-  func: Example
-  raw: "_ = 1"`
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`
 
 	p1 := writeCustomRules(t, "r1.yaml", content1)
 	p2 := writeCustomRules(t, "r2.yaml", content2)
@@ -905,8 +682,11 @@ func TestLoadRules_InvalidVersionRange(t *testing.T) {
 	content := `broken:
   target: main
   version: "v1.0.0,"
-  func: Example
-  raw: "_ = 1"`
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`
 
 	p := writeCustomRules(t, "broken.yaml", content)
 	t.Setenv(util.EnvOtelcRules, "")
@@ -1188,12 +968,18 @@ func TestLoadDefaultRules(t *testing.T) {
 	// Write custom rules to temporary files
 	content1 := `h1:
   target: main
-  func: Example
-  raw: "_ = 1"`
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`
 	content2 := `h2:
   target: main
-  func: Example
-  raw: "_ = 1"`
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`
 	p1 := writeCustomRules(t, "r1.yaml", content1)
 	p2 := writeCustomRules(t, "r2.yaml", content2)
 	writeInstrumentationModule(t, tmp, "example.com/root", false, map[string]string{
@@ -1718,12 +1504,18 @@ func TestRunMatch_FileRuleOnlySetsPackageName(t *testing.T) {
 
 	const importPath = "example.com/mypkg"
 
-	yamlContent := []byte(`
-file: hook.go
-target: example.com/mypkg
-path: example.com/mypkg
-`)
-	fileRule, err := rule.NewInstFileRule(yamlContent, "test-file-rule")
+	doc, parseErr := rule.ParseFile([]byte(`
+test-file-rule:
+  target: example.com/mypkg
+  do:
+    - add_file:
+        file: hook.go
+        path: example.com/mypkg
+`))
+	require.NoError(t, parseErr)
+	fileRules, err := doc.Rules()
+	require.NoError(t, err)
+	fileRule := fileRules[0]
 	require.NoError(t, err)
 
 	dep := &Dependency{
@@ -1793,16 +1585,25 @@ func TestParseRuleFromYamlDeterministicOrder(t *testing.T) {
 	yamlContent := []byte(`
 zebra:
   target: main
-  func: Example
-  raw: "_ = 1"
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"
 alpha:
   target: main
-  func: Example
-  raw: "_ = 1"
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"
 mangle:
   target: main
-  func: Example
-  raw: "_ = 1"
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"
 `)
 
 	doc, err := rule.ParseFile(yamlContent)
@@ -1822,8 +1623,11 @@ func TestParseRuleFromYamlMinimumVersion(t *testing.T) {
 	doc, err := rule.ParseFile([]byte(`version: "v1.0.0"
 hook:
   target: main
-  func: Example
-  raw: "_ = 1"
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"
 `))
 	require.NoError(t, err)
 	rules, err := doc.Rules()
@@ -1876,8 +1680,11 @@ func TestParseRuleFile(t *testing.T) {
 	t.Run("valid file returns its rules", func(t *testing.T) {
 		content := []byte(`my_rule:
   target: main
-  func: Example
-  raw: "_ = 1"`)
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`)
 		rules, err := parseRuleFile(t.Context(), "rules.yaml", content, util.Version)
 		require.NoError(t, err)
 		require.Len(t, rules, 1)
@@ -1888,16 +1695,25 @@ func TestParseRuleFile(t *testing.T) {
 func TestLoadCustomRulesDeterministicOrder(t *testing.T) {
 	content := `zebra:
   target: main
-  func: Example
-  raw: "_ = 1"
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"
 alpha:
   target: main
-  func: Example
-  raw: "_ = 1"
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"
 mangle:
   target: main
-  func: Example
-  raw: "_ = 1"`
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`
 
 	p := writeCustomRules(t, "order.yaml", content)
 
@@ -1927,16 +1743,25 @@ func TestLoadCustomRulesLastRuleNameWins(t *testing.T) {
         raw: "_ = 11"
 onlyfirst:
   target: main
-  func: Example
-  raw: "_ = 3"`)
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 3"`)
 	second := writeCustomRules(t, "second.otelc.yml", `dup:
   target: main
-  func: Example
-  raw: "_ = 2"
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 2"
 onlysecond:
   target: main
-  func: Example
-  raw: "_ = 4"`)
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 4"`)
 
 	rawOf := func(t *testing.T, rules []rule.InstRule, name string) []string {
 		t.Helper()
@@ -1986,8 +1811,11 @@ func TestLoadCustomRulesLoadsEachFileOnce(t *testing.T) {
 	// No "version" key: each load of the file logs a legacy-version warning.
 	require.NoError(t, os.WriteFile(file, []byte(`hook:
   target: main
-  func: Example
-  raw: "_ = 1"`), 0o644))
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`), 0o644))
 
 	// Not cleaned on purpose: this is a different string for the same file.
 	otherPath := dir + string(os.PathSeparator) + "." + string(os.PathSeparator) + "a.otelc.yml"
@@ -2022,8 +1850,11 @@ func TestCustomRuleFilesEmptyPath(t *testing.T) {
 func TestLoadCustomRulesTrailingComma(t *testing.T) {
 	p := writeCustomRules(t, "comma.otelc.yml", `hook:
   target: main
-  func: Example
-  raw: "_ = 1"`)
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`)
 
 	want, _, err := loadCustomRules(t.Context(), p, util.Version)
 	require.NoError(t, err)
@@ -2066,12 +1897,18 @@ func TestRunMatch_FileRuleInvalidSource(t *testing.T) {
 
 	const importPath = "example.com/mypkg"
 
-	yamlContent := []byte(`
-file: hook.go
-target: example.com/mypkg
-path: example.com/mypkg
-`)
-	fileRule, err := rule.NewInstFileRule(yamlContent, "test-file-rule")
+	doc, parseErr := rule.ParseFile([]byte(`
+test-file-rule:
+  target: example.com/mypkg
+  do:
+    - add_file:
+        file: hook.go
+        path: example.com/mypkg
+`))
+	require.NoError(t, parseErr)
+	fileRules, err := doc.Rules()
+	require.NoError(t, err)
+	fileRule := fileRules[0]
 	require.NoError(t, err)
 
 	dep := &Dependency{
@@ -2092,12 +1929,18 @@ path: example.com/mypkg
 func TestRunMatch_FileRuleNoSources(t *testing.T) {
 	const importPath = "example.com/mypkg"
 
-	yamlContent := []byte(`
-file: hook.go
-target: example.com/mypkg
-path: example.com/mypkg
-`)
-	fileRule, err := rule.NewInstFileRule(yamlContent, "test-file-rule")
+	doc, parseErr := rule.ParseFile([]byte(`
+test-file-rule:
+  target: example.com/mypkg
+  do:
+    - add_file:
+        file: hook.go
+        path: example.com/mypkg
+`))
+	require.NoError(t, parseErr)
+	fileRules, err := doc.Rules()
+	require.NoError(t, err)
+	fileRule := fileRules[0]
 	require.NoError(t, err)
 
 	dep := &Dependency{
@@ -2232,12 +2075,16 @@ func TestMatchDeps_DeterministicOrder(t *testing.T) {
 	sp := newTestSetupPhase()
 	sp.ruleConfig = writeCustomRules(t, "order.yaml", `first:
   target: example.com/svc/**
-  file: z.go
-  path: example.com/hooks
+  do:
+    - add_file:
+        file: z.go
+        path: example.com/hooks
 second:
   target: example.com/svc/**
-  file: a.go
-  path: example.com/hooks
+  do:
+    - add_file:
+        file: a.go
+        path: example.com/hooks
 `)
 	deps := []*Dependency{
 		{ImportPath: "example.com/svc/zeta"},
@@ -2282,13 +2129,17 @@ func TestMatchDeps_DeterministicOrderSameModulePath(t *testing.T) {
 	sp.ruleConfig = writeCustomRules(t, "same-module.yaml", `first:
   target: example.com/svc
   version: v1.0.0,v2.0.0
-  file: z.go
-  path: example.com/hooks
+  do:
+    - add_file:
+        file: z.go
+        path: example.com/hooks
 second:
   target: example.com/svc
   version: v2.0.0,v3.0.0
-  file: a.go
-  path: example.com/hooks
+  do:
+    - add_file:
+        file: a.go
+        path: example.com/hooks
 `)
 
 	deps := []*Dependency{
@@ -2330,9 +2181,12 @@ func TestMatchDeps_GlobTargetSplit(t *testing.T) {
 	ruleFile := filepath.Join(dir, "glob.yaml")
 	err := os.WriteFile(ruleFile, []byte(`glob_hook:
   target: example.com/svc/**
-  func: Handler
-  before: BeforeHandler
-  path: "example.com/hooks"
+  where:
+    func: Handler
+  do:
+    - inject_hooks:
+        before: BeforeHandler
+        path: "example.com/hooks"
 `), 0o644)
 	require.NoError(t, err)
 
@@ -2368,9 +2222,12 @@ func TestMatchDeps_RootTargetExpandsToRootModuleGlob(t *testing.T) {
 	ruleFile := filepath.Join(dir, "root.yaml")
 	err := os.WriteFile(ruleFile, []byte(`root_hook:
   target: $root
-  func: Handler
-  before: BeforeHandler
-  path: "example.com/hooks"
+  where:
+    func: Handler
+  do:
+    - inject_hooks:
+        before: BeforeHandler
+        path: "example.com/hooks"
 `), 0o644)
 	require.NoError(t, err)
 
@@ -2468,9 +2325,12 @@ func TestLoadRuleIndex_RootTargetRequiresRootModule(t *testing.T) {
 	ruleFile := filepath.Join(dir, "root.yaml")
 	err := os.WriteFile(ruleFile, []byte(`root_hook:
   target: $root
-  func: Handler
-  before: BeforeHandler
-  path: "example.com/hooks"
+  where:
+    func: Handler
+  do:
+    - inject_hooks:
+        before: BeforeHandler
+        path: "example.com/hooks"
 `), 0o644)
 	require.NoError(t, err)
 
@@ -2490,9 +2350,12 @@ func TestLoadRuleIndex_InvalidGlobTargetRejected(t *testing.T) {
 	ruleFile := filepath.Join(dir, "bad.yaml")
 	err := os.WriteFile(ruleFile, []byte(`bad_hook:
   target: example.com/[svc
-  func: Handler
-  before: BeforeHandler
-  path: "example.com/hooks"
+  where:
+    func: Handler
+  do:
+    - inject_hooks:
+        before: BeforeHandler
+        path: "example.com/hooks"
 `), 0o644)
 	require.NoError(t, err)
 
@@ -2513,9 +2376,12 @@ func TestLoadRuleIndex_EmptyTargetRejected(t *testing.T) {
 	ruleFile := filepath.Join(dir, "empty.yaml")
 	err := os.WriteFile(ruleFile, []byte(`empty_hook:
   target: "  "
-  func: Handler
-  before: BeforeHandler
-  path: "example.com/hooks"
+  where:
+    func: Handler
+  do:
+    - inject_hooks:
+        before: BeforeHandler
+        path: "example.com/hooks"
 `), 0o644)
 	require.NoError(t, err)
 
@@ -2534,11 +2400,14 @@ func TestMatchDeps_NoMatchesWarning(t *testing.T) {
 	ruleFile := filepath.Join(dir, "nomatch.yaml")
 	err := os.WriteFile(ruleFile, []byte(`fake_hook:
   target: github.com/fake/nonexistent
-  func: DoesNotExist
-  recv: ""
-  before: BeforeFake
-  after: AfterFake
-  path: "github.com/fake/nonexistent/hook"
+  where:
+    func: DoesNotExist
+    recv: ""
+  do:
+    - inject_hooks:
+        before: BeforeFake
+        after: AfterFake
+        path: "github.com/fake/nonexistent/hook"
 `), 0o644)
 	require.NoError(t, err)
 
@@ -2799,7 +2668,9 @@ raw_with_signature:
 
 func TestCreateRuleFromFields_CallRule(t *testing.T) {
 	doc, err := rule.ParseFile(
-		[]byte("call-rule:\n  target: example.com/x\n  function_call: net/http.Get\n  replace: tracedGet({{ . }})\n"),
+		[]byte(
+			"call-rule:\n  target: example.com/x\n  where:\n    function_call: net/http.Get\n  do:\n    - wrap_call:\n        replace: tracedGet({{ . }})\n",
+		),
 	)
 	require.NoError(t, err)
 	rules, err := doc.Rules()
@@ -2812,7 +2683,7 @@ func TestCreateRuleFromFields_UnrecognizedSelector(t *testing.T) {
 	require.NoError(t, err)
 	_, err = doc.Rules()
 	require.Error(t, err)
-	require.ErrorContains(t, err, "no recognised selector")
+	require.ErrorContains(t, err, "missing do")
 }
 
 func TestParseRuleFromYaml_NormalizeError(t *testing.T) {
@@ -3123,8 +2994,11 @@ func brokenRuleFileCases() []brokenRuleFileCase {
 			write: writeRuleFileContent(`version: "v99.0.0"
 hook:
   target: main
-  func: Example
-  raw: "_ = 1"`),
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`),
 			wantErr:      "requires otelc >= v99.0.0, current version is v1.0.0",
 			otelcVersion: "v1.0.0",
 		},
@@ -3133,8 +3007,11 @@ hook:
 			write: writeRuleFileContent(`hook:
   target: main
   version: "v1.0.0,"
-  func: Example
-  raw: "_ = 1"`),
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`),
 			wantErr: `version "v1.0.0,"`,
 		},
 	}
@@ -3208,9 +3085,12 @@ func TestMatchDeps_RunMatchError(t *testing.T) {
 	ruleFile := filepath.Join(t.TempDir(), "r.yaml")
 	err := os.WriteFile(ruleFile, []byte(`h:
   target: example.com/bad
-  func: Handler
-  before: BeforeHandler
-  path: "example.com/hooks"
+  where:
+    func: Handler
+  do:
+    - inject_hooks:
+        before: BeforeHandler
+        path: "example.com/hooks"
 `), 0o644)
 	require.NoError(t, err)
 
@@ -3256,13 +3136,19 @@ func TestMatchDeps_ReusesRuleIndexAcrossCalls(t *testing.T) {
 
 rule1:
   target: example.com/pkg1
-  func: Func1
-  raw: "_ = 1"
+  where:
+    func: Func1
+  do:
+    - inject_code:
+        raw: "_ = 1"
 
 rule2:
   target: example.com/pkg2
-  func: Func2
-  raw: "_ = 2"
+  where:
+    func: Func2
+  do:
+    - inject_code:
+        raw: "_ = 2"
 `), 0o644)
 	require.NoError(t, err)
 
@@ -3327,8 +3213,11 @@ func TestLoadRuleIndex_LoadErrorCanRetry(t *testing.T) {
 
 r1:
   target: example.com/pkg
-  func: Run
-  raw: "_ = 1"
+  where:
+    func: Run
+  do:
+    - inject_code:
+        raw: "_ = 1"
 `), 0o644))
 	idx, err = sp.loadRuleIndex(t.Context(), nil)
 	require.NoError(t, err)
@@ -3352,13 +3241,19 @@ func TestMatchDeps_ConcurrentMatching(t *testing.T) {
 
 r1:
   target: example.com/pkg1
-  func: Fn1
-  raw: "_ = 1"
+  where:
+    func: Fn1
+  do:
+    - inject_code:
+        raw: "_ = 1"
 
 r2:
   target: example.com/pkg2
-  func: Fn2
-  raw: "_ = 2"
+  where:
+    func: Fn2
+  do:
+    - inject_code:
+        raw: "_ = 2"
 `), 0o644)
 	require.NoError(t, err)
 
@@ -3399,8 +3294,11 @@ func BenchmarkMatchDeps_ReusedRuleIndex(b *testing.B) {
 
 r1:
   target: example.com/pkg
-  func: Run
-  raw: "_ = 1"
+  where:
+    func: Run
+  do:
+    - inject_code:
+        raw: "_ = 1"
 `), 0o644)
 	if err != nil {
 		b.Fatal(err)
@@ -3514,8 +3412,11 @@ func BenchmarkSortMatchedRuleSets(b *testing.B) {
 func TestLoadRules_LogsSource(t *testing.T) {
 	rules := writeCustomRules(t, "r.yaml", `h1:
   target: main
-  func: Example
-  raw: "_ = 1"`)
+  where:
+    func: Example
+  do:
+    - inject_code:
+        raw: "_ = 1"`)
 
 	tests := []struct {
 		name       string

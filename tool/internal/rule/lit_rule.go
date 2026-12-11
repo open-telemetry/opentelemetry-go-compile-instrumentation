@@ -60,14 +60,34 @@ type InstLitRule struct {
 // mirroring funcNamePattern. Group 1 is the import path, group 2 the type name.
 var typeNamePattern = regexp.MustCompile(`^(.+)\.([^\d\W]\w*)$`)
 
-// NewInstLitRule loads and validates an InstLitRule from YAML data.
-func NewInstLitRule(data []byte, name string) (*InstLitRule, error) {
-	var r InstLitRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+// NewInstLitRule constructs and validates an InstLitRule from its base fields,
+// where selectors, and typed set_fields payload.
+func NewInstLitRule(base InstBaseRule, where *yaml.Node, action *SetFieldsAction) (*InstLitRule, error) {
+	if action == nil {
+		return nil, ex.Newf("invalid literal rule %q: nil set_fields payload", base.Name)
 	}
-	if r.Name == "" {
-		r.Name = name
+	return newInstLitRule(InstLitRule{
+		InstBaseRule: base,
+		Field:        action.Field,
+	}, where)
+}
+
+// NewInstWrapLiteralRule constructs and validates an InstLitRule from its base
+// fields, where selectors, and typed wrap_literal payload.
+func NewInstWrapLiteralRule(base InstBaseRule, where *yaml.Node, action *WrapLiteralAction) (*InstLitRule, error) {
+	if action == nil {
+		return nil, ex.Newf("invalid literal rule %q: nil wrap_literal payload", base.Name)
+	}
+	return newInstLitRule(InstLitRule{
+		InstBaseRule: base,
+		Pointer:      action.Pointer,
+		Value:        action.Value,
+	}, where)
+}
+
+func newInstLitRule(r InstLitRule, where *yaml.Node) (*InstLitRule, error) {
+	if err := decodeWhereSelectors(where, &r); err != nil {
+		return nil, ex.Wrapf(err, "invalid literal rule %q", r.Name)
 	}
 
 	// Parse the qualified type name once at creation.
@@ -79,7 +99,7 @@ func NewInstLitRule(data []byte, name string) (*InstLitRule, error) {
 	r.TypeName = matches[2]
 
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid literal rule %q", name)
+		return nil, ex.Wrapf(err, "invalid literal rule %q", r.Name)
 	}
 	return &r, nil
 }

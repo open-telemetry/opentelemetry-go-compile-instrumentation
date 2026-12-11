@@ -44,17 +44,22 @@ type InstDeclRule struct {
 	Wrap       string `json:"wrap,omitempty" yaml:"wrap,omitempty"`
 }
 
-// NewInstDeclRule loads and validates an InstDeclRule from YAML data.
-func NewInstDeclRule(data []byte, name string) (*InstDeclRule, error) {
-	var r InstDeclRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+// NewInstDeclRule constructs and validates an InstDeclRule from its base
+// fields, where selectors, and typed assign_value payload.
+func NewInstDeclRule(base InstBaseRule, where *yaml.Node, action *DeclAction) (*InstDeclRule, error) {
+	if action == nil {
+		return nil, ex.Newf("invalid decl rule %q: nil assign_value payload", base.Name)
 	}
-	if r.Name == "" {
-		r.Name = name
+	r := InstDeclRule{
+		InstBaseRule: base,
+		Replace:      action.Replace,
+		Wrap:         action.Wrap,
+	}
+	if err := decodeWhereSelectors(where, &r); err != nil {
+		return nil, ex.Wrapf(err, "invalid decl rule %q", base.Name)
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid decl rule %q", name)
+		return nil, ex.Wrapf(err, "invalid decl rule %q", base.Name)
 	}
 	return &r, nil
 }

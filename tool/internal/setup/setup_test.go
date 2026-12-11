@@ -2050,9 +2050,12 @@ func TestSetup_ResolveRulePathsError(t *testing.T) {
 	ruleFile := filepath.Join(dir, "rules.yaml")
 	mustWriteFile(t, ruleFile, `brokenRule:
   target: main
-  func: main
-  path: example.com/nonexistent/package
-  after: SomeHook
+  where:
+    func: main
+  do:
+    - inject_hooks:
+        path: example.com/nonexistent/package
+        after: SomeHook
 `)
 
 	cmd := &cli.Command{
@@ -2434,24 +2437,36 @@ func matchAllDepsTestModule(t *testing.T) matchAllDepsFixture {
 	ruleFile := filepath.Join(dir, "rules.yaml")
 	mustWriteFile(t, ruleFile, `aaaRule:
   target: example.com/maddeps/aaa
-  func: AAA
-  before: OtelBeforeAAA
-  path: example.com/maddeps/hook
+  where:
+    func: AAA
+  do:
+    - inject_hooks:
+        before: OtelBeforeAAA
+        path: example.com/maddeps/hook
 zzzRule:
   target: example.com/maddeps/zzz
-  func: ZZZ
-  before: OtelBeforeZZZ
-  path: example.com/maddeps/hook
+  where:
+    func: ZZZ
+  do:
+    - inject_hooks:
+        before: OtelBeforeZZZ
+        path: example.com/maddeps/hook
 mmmRule:
   target: example.com/maddeps/mmm
-  func: MMM
-  before: OtelBeforeMMM
-  path: example.com/maddeps/hook2
+  where:
+    func: MMM
+  do:
+    - inject_hooks:
+        before: OtelBeforeMMM
+        path: example.com/maddeps/hook2
 nnnRule:
   target: example.com/maddeps/nnn
-  func: NNN
-  before: OtelBeforeNNN
-  path: example.com/maddeps/hook2
+  where:
+    func: NNN
+  do:
+    - inject_hooks:
+        before: OtelBeforeNNN
+        path: example.com/maddeps/hook2
 `)
 
 	deps := []*Dependency{
@@ -2548,9 +2563,12 @@ func TestMatchAllDeps_ResolveRulePathsError(t *testing.T) {
 	ruleFile := filepath.Join(dir, "rules.yaml")
 	mustWriteFile(t, ruleFile, `aaaRule:
   target: example.com/maddeps/aaa
-  func: AAA
-  before: OtelBeforeAAA
-  path: example.com/unresolvable/nonexistent
+  where:
+    func: AAA
+  do:
+    - inject_hooks:
+        before: OtelBeforeAAA
+        path: example.com/unresolvable/nonexistent
 `)
 
 	sp := newTestSetupPhase()
@@ -2585,14 +2603,20 @@ func TestMatchAllDeps_ResolveInjectedRulePathsError(t *testing.T) {
 	ruleFile := filepath.Join(dir, "rules.yaml")
 	mustWriteFile(t, ruleFile, `aaaRule:
   target: example.com/maddeps2/orig
-  func: AAA
-  before: OtelBeforeAAA
-  path: example.com/maddeps2/hook
+  where:
+    func: AAA
+  do:
+    - inject_hooks:
+        before: OtelBeforeAAA
+        path: example.com/maddeps2/hook
 mmmRule:
   target: example.com/maddeps2/mmm
-  func: MMM
-  before: OtelBeforeMMM
-  path: example.com/unresolvable/nonexistent
+  where:
+    func: MMM
+  do:
+    - inject_hooks:
+        before: OtelBeforeMMM
+        path: example.com/unresolvable/nonexistent
 `)
 
 	sp := newTestSetupPhase()

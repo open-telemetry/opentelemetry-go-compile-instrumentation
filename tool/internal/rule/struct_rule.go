@@ -33,17 +33,21 @@ type InstStructRule struct {
 	NewField []*InstStructField `json:"new_field" yaml:"new_field"`
 }
 
-// NewInstStructRule loads and validates an InstStructRule from YAML data.
-func NewInstStructRule(data []byte, name string) (*InstStructRule, error) {
-	var r InstStructRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+// NewInstStructRule constructs and validates an InstStructRule from its base
+// fields, where selectors, and typed add_struct_fields payload.
+func NewInstStructRule(base InstBaseRule, where *yaml.Node, action *StructAction) (*InstStructRule, error) {
+	if action == nil {
+		return nil, ex.Newf("invalid struct rule %q: nil add_struct_fields payload", base.Name)
 	}
-	if r.Name == "" {
-		r.Name = name
+	r := InstStructRule{
+		InstBaseRule: base,
+		NewField:     action.NewField,
+	}
+	if err := decodeWhereSelectors(where, &r); err != nil {
+		return nil, ex.Wrapf(err, "invalid struct rule %q", base.Name)
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid struct rule %q", name)
+		return nil, ex.Wrapf(err, "invalid struct rule %q", base.Name)
 	}
 	return &r, nil
 }

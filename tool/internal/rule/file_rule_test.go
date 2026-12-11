@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
 )
 
 func TestNewInstFileRule(t *testing.T) {
@@ -113,11 +112,11 @@ path: github.com/example/pkg
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var fields map[string]any
-			_ = yaml.Unmarshal([]byte(tt.yaml), &fields)
-			data, _ := yaml.Marshal(fields)
-
-			r, err := NewInstFileRule(data, tt.name)
+			base, _, action, err := splitFlatRule[FileAction](tt.yaml, tt.name, "file", "path")
+			var r *InstFileRule
+			if err == nil {
+				r, err = NewInstFileRule(base, action)
+			}
 			if tt.wantErr {
 				require.Error(t, err)
 				return

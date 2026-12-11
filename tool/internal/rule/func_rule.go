@@ -77,17 +77,23 @@ type InstFuncRule struct {
 	Instance int `json:"-" yaml:"-"`
 }
 
-// NewInstFuncRule loads and validates an InstFuncRule from YAML data.
-func NewInstFuncRule(data []byte, name string) (*InstFuncRule, error) {
-	var r InstFuncRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+// NewInstFuncRule constructs and validates an InstFuncRule from its base
+// fields, where selectors, and typed inject_hooks payload.
+func NewInstFuncRule(base InstBaseRule, where *yaml.Node, action *HookAction) (*InstFuncRule, error) {
+	if action == nil {
+		return nil, ex.Newf("invalid func rule %q: nil inject_hooks payload", base.Name)
 	}
-	if r.Name == "" {
-		r.Name = name
+	r := InstFuncRule{
+		InstBaseRule: base,
+		Before:       action.Before,
+		After:        action.After,
+		Path:         action.Path,
+	}
+	if err := decodeWhereSelectors(where, &r); err != nil {
+		return nil, ex.Wrapf(err, "invalid func rule %q", base.Name)
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid func rule %q", name)
+		return nil, ex.Wrapf(err, "invalid func rule %q", base.Name)
 	}
 	return &r, nil
 }

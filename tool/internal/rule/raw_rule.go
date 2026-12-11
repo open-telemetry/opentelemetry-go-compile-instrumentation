@@ -54,17 +54,23 @@ type InstRawRule struct {
 	Lang              string         `json:"lang,omitempty"               yaml:"lang,omitempty"`
 }
 
-// NewInstRawRule loads and validates an InstRawRule from YAML data.
-func NewInstRawRule(data []byte, name string) (*InstRawRule, error) {
-	var r InstRawRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+// NewInstRawRule constructs and validates an InstRawRule from its base fields,
+// where selectors, and typed inject_code payload.
+func NewInstRawRule(base InstBaseRule, where *yaml.Node, action *CodeAction) (*InstRawRule, error) {
+	if action == nil {
+		return nil, ex.Newf("invalid raw rule %q: nil inject_code payload", base.Name)
 	}
-	if r.Name == "" {
-		r.Name = name
+	base.Order = action.Order
+	r := InstRawRule{
+		InstBaseRule: base,
+		Raw:          action.Raw,
+		Lang:         action.Lang,
+	}
+	if err := decodeWhereSelectors(where, &r); err != nil {
+		return nil, ex.Wrapf(err, "invalid raw rule %q", base.Name)
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid raw rule %q", name)
+		return nil, ex.Wrapf(err, "invalid raw rule %q", base.Name)
 	}
 	return &r, nil
 }

@@ -23,17 +23,22 @@ type InstDirectiveRule struct {
 	Template  string `json:"template"  yaml:"template"`
 }
 
-// NewInstDirectiveRule loads and validates an InstDirectiveRule from YAML data.
-func NewInstDirectiveRule(data []byte, name string) (*InstDirectiveRule, error) {
-	var r InstDirectiveRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+// NewInstDirectiveRule constructs and validates an InstDirectiveRule from its
+// base fields, where selectors, and typed expand_directive payload.
+func NewInstDirectiveRule(base InstBaseRule, where *yaml.Node, action *DirectiveAction) (*InstDirectiveRule, error) {
+	if action == nil {
+		return nil, ex.Newf("invalid directive rule %q: nil expand_directive payload", base.Name)
 	}
-	if r.Name == "" {
-		r.Name = name
+	base.Order = action.Order
+	r := InstDirectiveRule{
+		InstBaseRule: base,
+		Template:     action.Template,
+	}
+	if err := decodeWhereSelectors(where, &r); err != nil {
+		return nil, ex.Wrapf(err, "invalid directive rule %q", base.Name)
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid directive rule %q", name)
+		return nil, ex.Wrapf(err, "invalid directive rule %q", base.Name)
 	}
 	return &r, nil
 }
