@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
-	"go.yaml.in/yaml/v3"
 )
 
 // InstStructField represents a single field to be added to a struct.
@@ -36,8 +35,8 @@ type InstStructRule struct {
 // NewInstStructRule loads and validates an InstStructRule from YAML data.
 func NewInstStructRule(data []byte, name string) (*InstStructRule, error) {
 	var r InstStructRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name

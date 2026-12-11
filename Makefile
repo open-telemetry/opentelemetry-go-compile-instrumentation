@@ -13,7 +13,7 @@ $(error GNU Make 3.82 or later is required (found $(MAKE_VERSION)). On macOS, ru
 endif
 
 .PHONY: all test test-unit test-integration format lint build build-all build/pkg install manifest clean \
-        build-demo build-demo-grpc build-demo-http format/go format/yaml lint/go lint/yaml \
+        build-demo build-demo-grpc build-demo-http format/go format/yaml lint/go lint/yaml lint/rules \
         lint/action lint/makefile lint/license-header lint/license-header/fix lint/dockerfile actionlint yamlfmt gotestfmt ratchet ratchet/pin \
         ratchet/update ratchet/check golangci-lint embedmd checkmake hadolint help docs check-api-sync check-golden-files check-test-file-naming \
         test-unit/update-golden test-unit/race test-unit/tool test-unit/pkg test-unit/demo test-unit/helper \
@@ -193,8 +193,8 @@ format/yaml: $(YAMLFMT)
 		-exclude '**/testdata/**' \
 		'**/*.yml' '**/*.yaml'
 
-lint: ## Run all linters (Go, YAML, GitHub Actions, Makefile, Dockerfile, typos)
-lint: lint/go lint/yaml lint/action lint/makefile lint/license-header lint/dockerfile lint/typos
+lint: ## Run all linters (Go, YAML, rules, GitHub Actions, Makefile, Dockerfile, typos)
+lint: lint/go lint/yaml lint/rules lint/action lint/makefile lint/license-header lint/dockerfile lint/typos
 
 lint/action: ## Lint GitHub Actions workflows
 lint/action: $(ACTIONLINT) ratchet/check
@@ -217,6 +217,10 @@ lint/yaml: $(YAMLFMT)
 	$(YAMLFMT) -conf .tools/yamlfmt -lint -dstar \
 		-exclude '**/testdata/**' \
 		'**/*.yml' '**/*.yaml'
+
+lint/rules: ## Validate rule YAML schemas with otelc rules lint
+	@echo "Linting rule YAML files..."
+	go run ./$(TOOL_DIR) rules lint demo test
 
 lint/dockerfile: ## Lint Dockerfiles
 lint/dockerfile: hadolint

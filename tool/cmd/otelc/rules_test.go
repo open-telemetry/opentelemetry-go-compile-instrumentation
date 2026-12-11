@@ -1,0 +1,127 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v3"
+
+	"go.opentelemetry.io/otelc/tool/internal/rule"
+)
+
+func runRulesCLI(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	cmd := commandRules
+	cmd.Before = nil
+	sub := *cmd.Commands[0]
+	sub.Before = nil
+	cmd.Commands = []*cli.Command{&sub}
+
+	app := &cli.Command{
+		Name:     "otelc",
+		Writer:   &out,
+		Commands: []*cli.Command{&cmd},
+	}
+	err := app.Run(context.Background(), append([]string{"otelc", "rules"}, args...))
+	return out.String(), err
+}
+
+func TestCommandRulesLint(t *testing.T) {
+	t.Run("valid directory passes and skips testdata", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "otelc.yaml"), []byte(`version: "v1.2.0"
+good_rule:
+  target: main
+  where:
+    func: Run
+  do:
+    - inject_code:
+        raw: _ = 0
+`), 0o600))
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "testdata"), 0o750))
+		require.NoError(
+			t,
+			os.WriteFile(filepath.Join(dir, "testdata", "otelc.yaml"), []byte(`bad: { bogus: 1 }`), 0o600),
+		)
+
+		out, err := runRulesCLI(t, "lint", dir)
+		require.NoError(t, err)
+		assert.Empty(t, out)
+	})
+
+	t.Run("text output reports line and suggestion", func(t *testing.T) {
+		dir := t.TempDir()
+		rulePath := filepath.Join(dir, "custom.otelc.yaml")
+		require.NoError(t, os.WriteFile(rulePath, []byte(`bad:
+  target: main
+  where:
+    fnc: Run
+  do:
+    - inject_code:
+        raw: _ = 0
+`), 0o600))
+
+		out, err := runRulesCLI(t, "lint", dir)
+		require.ErrorContains(t, err, "found 1 rule schema issue(s)")
+		assert.Contains(t, out, ":4:5:")
+		assert.Contains(t, out, `did you mean "func"?`)
+	})
+
+	t.Run("json output returns structured diagnostics", func(t *testing.T) {
+		dir := t.TempDir()
+		rulePath := filepath.Join(dir, "otelc.yaml")
+		require.NoError(t, os.WriteFile(rulePath, []byte(`bad:
+  target: main
+  where:
+    func: Run
+  do:
+    - inject_hook:
+        xbefore: BeforeRun
+        path: example.com/h
+`), 0o600))
+
+		out, err := runRulesCLI(t, "lint", "--format", "json", rulePath)
+		require.ErrorContains(t, err, "found 1 rule schema issue(s)")
+
+		var diags []rule.Diagnostic
+		require.NoError(t, json.Unmarshal([]byte(out), &diags))
+		require.Len(t, diags, 1)
+		assert.Equal(t, 6, diags[0].Line)
+		assert.Equal(t, "inject_hooks", diags[0].Suggestion)
+	})
+
+	t.Run("clean json output emits empty array", func(t *testing.T) {
+		dir := t.TempDir()
+		rulePath := filepath.Join(dir, "otelc.yaml")
+		require.NoError(t, os.WriteFile(rulePath, []byte(`ok:
+  target: main
+  do:
+    - add_file:
+        file: f.go
+        path: example.com/h
+`), 0o600))
+
+		out, err := runRulesCLI(t, "lint", "--format", "json", rulePath)
+		require.NoError(t, err)
+		assert.JSONEq(t, "[]", out)
+	})
+
+	t.Run("rejects empty directory and unsupported format", func(t *testing.T) {
+		emptyDir := t.TempDir()
+		_, err := runRulesCLI(t, "lint", emptyDir)
+		require.ErrorContains(t, err, "no rule YAML files found")
+
+		_, err = runRulesCLI(t, "lint", "--format", "xml", emptyDir)
+		require.ErrorContains(t, err, "unsupported --format")
+	})
+}

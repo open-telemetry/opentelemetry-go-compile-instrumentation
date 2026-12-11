@@ -4,6 +4,7 @@
 package rule_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -470,5 +471,39 @@ func TestNormalize_Errors(t *testing.T) {
 				t.Fatalf("Normalize(%v) error = nil, want error", tt.fields)
 			}
 		})
+	}
+}
+
+func TestNormalize_ErrorsIncludeSuggestions(t *testing.T) {
+	_, err := rule.Normalize(map[string]any{
+		"target": "database/sql",
+		"where": map[string]any{
+			"fnc": "Open",
+		},
+		"do": map[string]any{
+			"inject_hooks": map[string]any{
+				"before": "BeforeOpen",
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), `unsupported where key "fnc"`) ||
+		!strings.Contains(err.Error(), `did you mean "func"`) {
+		t.Fatalf("got error %v, want suggestion for func", err)
+	}
+
+	_, err = rule.Normalize(map[string]any{
+		"target": "database/sql",
+		"where": map[string]any{
+			"func": "Open",
+		},
+		"do": map[string]any{
+			"inject_hook": map[string]any{
+				"before": "BeforeOpen",
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), `unsupported modifier "inject_hook"`) ||
+		!strings.Contains(err.Error(), `did you mean "inject_hooks"`) {
+		t.Fatalf("got error %v, want suggestion for inject_hooks", err)
 	}
 }
