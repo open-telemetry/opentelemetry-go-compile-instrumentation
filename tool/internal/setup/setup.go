@@ -651,6 +651,11 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		logger.InfoContext(ctx, "vendored project with pinned instrumentations detected; preserving -mod=vendor")
 	}
 
+	ctx, err = contextWithModfile(ctx, subcommand, args)
+	if err != nil {
+		return err
+	}
+
 	if isSetup() {
 		logger.InfoContext(ctx, "Setup has already been completed, skipping setup.")
 		return nil

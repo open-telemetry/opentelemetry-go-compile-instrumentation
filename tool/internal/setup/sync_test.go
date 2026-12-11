@@ -282,7 +282,7 @@ func writeApp(t *testing.T, goMod, mainGo string) string {
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(appDir, name), []byte(content), 0o644))
 	}
-	require.NoError(t, ensureInstrumentationRequires(appDir,
+	require.NoError(t, ensureInstrumentationRequires(filepath.Join(appDir, goModFileName),
 		map[string]bool{"example.com/inst": true}, map[string]string{"example.com/inst": "v1.0.0"}))
 	return appDir
 }

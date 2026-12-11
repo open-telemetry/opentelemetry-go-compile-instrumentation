@@ -84,18 +84,23 @@ func findToolFiles(moduleDirs []string) ([]string, error) {
 func resolveInstrumentationConfigs(
 	ctx context.Context,
 	dir string,
+	mainModule bool,
 	importPaths []string,
 ) (map[string]*instrumentationConfig, error) {
 	if len(importPaths) == 0 {
 		return nil, nil
 	}
 
+	flags := []string{"-C", dir}
+	if path, ok := modfileFromContext(ctx); ok && mainModule {
+		flags = append(flags, flagModfile+"="+path)
+	}
 	var pkgs []*packages.Package
 	loadErr := session.WithLoadSlot(ctx, func(ctx context.Context) error {
 		var err error
 		pkgs, err = pkgload.LoadPackages(ctx,
 			packages.NeedFiles|packages.NeedModule|packages.NeedName,
-			[]string{"-C", dir}, false, importPaths...)
+			flags, false, importPaths...)
 		return err
 	})
 	if loadErr != nil {
@@ -330,7 +335,7 @@ func resolveConfigsWithFallback(
 	rootDirs []string,
 	importPaths []string,
 ) (map[string]*instrumentationConfig, error) {
-	cfgs, err := resolveInstrumentationConfigs(ctx, dir, importPaths)
+	cfgs, err := resolveInstrumentationConfigs(ctx, dir, slices.Contains(rootDirs, dir), importPaths)
 	if !hasUnresolvedConfigs(cfgs, importPaths) && err == nil {
 		return cfgs, nil
 	}
@@ -339,7 +344,7 @@ func resolveConfigsWithFallback(
 		if rootDir == "" || rootDir == dir {
 			continue
 		}
-		rootCfgs, rootErr := resolveInstrumentationConfigs(ctx, rootDir, importPaths)
+		rootCfgs, rootErr := resolveInstrumentationConfigs(ctx, rootDir, true, importPaths)
 		if rootErr != nil {
 			continue
 		}

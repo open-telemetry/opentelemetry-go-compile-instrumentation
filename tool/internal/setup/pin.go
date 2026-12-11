@@ -187,8 +187,7 @@ func ensureOtelcRequireVersion(f *modfile.File, version string) (bool, error) {
 	return true, nil
 }
 
-func ensureOtelcRequire(moduleDir, version string) (bool, error) {
-	goModPath := filepath.Join(moduleDir, goModFileName)
+func ensureOtelcRequire(goModPath, version string) (bool, error) {
 	data, err := os.ReadFile(goModPath)
 	if err != nil {
 		return false, ex.Wrap(err)
@@ -244,14 +243,13 @@ func ensureOtelcRequire(moduleDir, version string) (bool, error) {
 }
 
 func ensureInstrumentationRequires(
-	moduleDir string,
+	goModPath string,
 	imports map[string]bool,
 	versions map[string]string,
 ) error {
 	if len(imports) == 0 || len(versions) == 0 {
 		return nil
 	}
-	goModPath := filepath.Join(moduleDir, goModFileName)
 	f, err := parseGoMod(goModPath)
 	if err != nil {
 		return err
@@ -414,7 +412,7 @@ func updateToolFile(ctx context.Context, toolFile string, prunedImports map[stri
 	}
 
 	moduleDir := filepath.Dir(toolFile)
-	goModChanged, ensureErr := ensureOtelcRequire(moduleDir, util.Version)
+	goModChanged, ensureErr := ensureOtelcRequire(modFilePath(ctx, moduleDir), util.Version)
 	if ensureErr != nil {
 		return ensureErr
 	}
@@ -422,7 +420,7 @@ func updateToolFile(ctx context.Context, toolFile string, prunedImports map[stri
 	// go mod tidy loads the whole module graph, so only run it when otelc
 	// changed the tool file or go.mod, or go.sum is missing. Manual go.mod
 	// edits are left for the user to tidy.
-	goSumPath := filepath.Join(moduleDir, "go.sum")
+	goSumPath := sumFilePath(ctx, moduleDir)
 	if !toolFileChanged && !goModChanged && util.PathExists(goSumPath) {
 		util.LoggerFromContext(ctx).DebugContext(ctx, skipTidyMessage, "toolFile", toolFile)
 		// Unlike go mod tidy above, standalone `otelc pin` refreshes a stale
@@ -581,11 +579,11 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 			return nil, ex.Wrapf(writeErr, "writing %s", path)
 		}
 
-		if _, ensureErr := ensureOtelcRequire(moduleDir, util.Version); ensureErr != nil {
+		if _, ensureErr := ensureOtelcRequire(modFilePath(ctx, moduleDir), util.Version); ensureErr != nil {
 			return nil, ensureErr
 		}
 
-		if ensureErr := ensureInstrumentationRequires(moduleDir, imports, moduleVersions); ensureErr != nil {
+		if ensureErr := ensureInstrumentationRequires(modFilePath(ctx, moduleDir), imports, moduleVersions); ensureErr != nil {
 			return nil, ensureErr
 		}
 
@@ -673,6 +671,14 @@ func resolvePinModuleDirs(ctx context.Context, opts *PinOptions) (context.Contex
 }
 
 func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
+	subcommand := opts.Subcommand
+	if subcommand == "" {
+		subcommand = subcmdBuild
+	}
+	ctx, modfileErr := contextWithModfile(ctx, subcommand, opts.Args)
+	if modfileErr != nil {
+		return nil, modfileErr
+	}
 	moduleDirs := normalizeModuleDirs(opts.ModuleDirs)
 	// moduleDirs being empty means Pin was invoked as a standalone command
 	// (not as part of a setup run), so use opts.Args to find module directories.
