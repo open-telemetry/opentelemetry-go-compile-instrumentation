@@ -9,7 +9,6 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
-	"go.yaml.in/yaml/v3"
 )
 
 // FuncSignature specifies the argument and result types used by signature
@@ -80,8 +79,8 @@ type InstFuncRule struct {
 // NewInstFuncRule loads and validates an InstFuncRule from YAML data.
 func NewInstFuncRule(data []byte, name string) (*InstFuncRule, error) {
 	var r InstFuncRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name

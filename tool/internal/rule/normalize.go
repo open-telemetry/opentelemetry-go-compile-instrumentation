@@ -123,6 +123,9 @@ func normalizeWhere(common, where map[string]any) (map[string]any, error) {
 	normalized := make(map[string]any)
 	for key, value := range where {
 		if !isValidSelector(key) {
+			if suggestion := suggestName(key, validWhereSelectorStrings()); suggestion != "" {
+				return nil, ex.Newf("unsupported where key %q (did you mean %q?)", key, suggestion)
+			}
 			return nil, ex.Newf("unsupported where key %q", key)
 		}
 		switch key {
@@ -181,6 +184,14 @@ func normalizeDoSequence(items []any) ([]map[string]any, error) {
 		}
 		for modifierName, modifierRaw := range modifierMap {
 			if !isValidModifier(modifierName) {
+				if suggestion := suggestName(modifierName, validModifierStrings()); suggestion != "" {
+					return nil, ex.Newf(
+						"do[%d]: unsupported modifier %q (did you mean %q?)",
+						idx,
+						modifierName,
+						suggestion,
+					)
+				}
 				return nil, ex.Newf("do[%d]: unsupported modifier %q", idx, modifierName)
 			}
 			modifierFields, hasModifierFields := modifierRaw.(map[string]any)
@@ -209,6 +220,9 @@ func normalizeDoMap(modifier map[string]any) ([]map[string]any, error) {
 	}
 	for modifierName, modifierRaw := range modifier {
 		if !isValidModifier(modifierName) {
+			if suggestion := suggestName(modifierName, validModifierStrings()); suggestion != "" {
+				return nil, ex.Newf("unsupported modifier %q (did you mean %q?)", modifierName, suggestion)
+			}
 			return nil, ex.Newf("unsupported modifier %q", modifierName)
 		}
 		modifierFields, ok := modifierRaw.(map[string]any)
