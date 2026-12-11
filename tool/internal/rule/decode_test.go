@@ -6,6 +6,7 @@ package rule
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -106,6 +107,33 @@ func TestStrictDecodingRejectsUnknownFields(t *testing.T) {
 			yaml:    "target: main\ndirective: otelc:span\ntemplat: _ = 0\n",
 			wantErr: `did you mean "template"`,
 		},
+		{
+			name: "unknown field with no close suggestion keeps bare unknown field error",
+			loader: func(b []byte) error {
+				_, err := NewInstStructRule(b, "r")
+				return err
+			},
+			yaml:    "target: main\nstruct: S\nzzzzzz_unknown_key: 1\n",
+			wantErr: `field zzzzzz_unknown_key not found`,
+		},
+		{
+			name: "where.file type mismatch reports decode error",
+			loader: func(b []byte) error {
+				_, err := NewInstFileRule(b, "r")
+				return err
+			},
+			yaml:    "target: main\nfile: hook.go\npath: example.com/h\nwhere:\n  file:\n    is_test: notabool\n",
+			wantErr: "cannot unmarshal",
+		},
+		{
+			name: "unknown key inside WhereDef uses WhereDef candidates",
+			loader: func(b []byte) error {
+				_, err := NewInstFuncRule(b, "r")
+				return err
+			},
+			yaml:    "target: main\nfunc: Foo\nbefore: B\npath: example.com/h\nwhere:\n  fnc: Foo\n",
+			wantErr: `did you mean "func"`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -115,4 +143,23 @@ func TestStrictDecodingRejectsUnknownFields(t *testing.T) {
 			require.ErrorContains(t, err, tt.wantErr)
 		})
 	}
+}
+
+func TestStrictDecodingEdgeInputsAndSuggestName(t *testing.T) {
+	_, err := NewInstFuncRule([]byte(""), "empty")
+	require.ErrorContains(t, err, "func cannot be empty")
+
+	_, err = NewInstFuncRule([]byte("target: ["), "syntax")
+	require.Error(t, err)
+
+	var v any
+	err = decodeRuleYAML([]byte("k: v"), &v)
+	require.NoError(t, err)
+	assert.Contains(t, annotateUnknownField("line 1: field bogus not found in type rule.Unknown"), "Unknown")
+
+	assert.Equal(t, "inject_hooks", suggestName("injectHooks", validModifierStrings()))
+	assert.Empty(t, suggestName("", validModifierStrings()))
+	assert.Empty(t, suggestName("x", nil))
+	assert.Equal(t, 2, levenshtein("", "ab"))
+	assert.Equal(t, 2, levenshtein("ab", ""))
 }

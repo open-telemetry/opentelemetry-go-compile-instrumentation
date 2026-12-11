@@ -4,6 +4,7 @@
 package rule_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -280,4 +281,178 @@ r2:
 	assert.Equal(t, "name", diags[2].Suggestion)
 	assert.Contains(t, diags[3].String(), `unknown field "typ" in new_field[0]`)
 	assert.Equal(t, "type", diags[3].Suggestion)
+}
+
+func joinDiagnostics(diags []rule.Diagnostic) string {
+	lines := make([]string, len(diags))
+	for i, d := range diags {
+		lines[i] = d.String()
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestLint_AdditionalStructuralAndShapeCoverage(t *testing.T) {
+	t.Run("diagnostic formatting variants", func(t *testing.T) {
+		assert.Equal(
+			t,
+			`f.yaml:5: rule "r": msg`,
+			rule.Diagnostic{File: "f.yaml", Line: 5, Rule: "r", Message: "msg"}.String(),
+		)
+		assert.Equal(t, `f.yaml: msg`, rule.Diagnostic{File: "f.yaml", Message: "msg"}.String())
+		assert.Equal(t, `line 5:2: msg`, rule.Diagnostic{Line: 5, Column: 2, Message: "msg"}.String())
+		assert.Equal(t, `line 5: msg`, rule.Diagnostic{Line: 5, Message: "msg"}.String())
+		assert.Equal(t, `msg`, rule.Diagnostic{Message: "msg"}.String())
+	})
+
+	t.Run("root syntax, non-mapping, numeric keys, duplicates, and version errors", func(t *testing.T) {
+		assert.NotEmpty(t, rule.Lint([]byte("rule: [")))
+		assert.Contains(t, rule.Lint([]byte("- item"))[0].Message, "root must be a mapping")
+		diags := rule.Lint([]byte("1: {}\nversion: 1\n"))
+		require.Len(t, diags, 2)
+		assert.Contains(t, diags[0].Message, "keys must be strings")
+		assert.Contains(t, diags[1].Message, "must be a string")
+
+		diags = rule.Lint([]byte("version: v1.0.0\nversion: v1.2.0\nr: []\n"))
+		require.Len(t, diags, 2)
+		assert.Contains(t, diags[0].Message, "already defined")
+		assert.Contains(t, diags[1].Message, "must be a mapping")
+
+		diags = rule.Lint([]byte(`version: "1.0.0"`))
+		require.Len(t, diags, 1)
+		assert.Contains(t, diags[0].Message, "not a valid release version")
+	})
+
+	t.Run("top-level structured keys, imports, order, and missing do", func(t *testing.T) {
+		diags := rule.Lint([]byte(`r1:
+  target: main
+  order: 1
+  1: bad
+  inject_hooks: {}
+  before: Foo
+  imports:
+    dup: a
+    dup: b
+    bad: ""
+  where:
+    func: Run
+r2:
+  target: main
+  imports: not-a-map
+  where:
+    func: Run
+  do:
+    inject_hooks:
+      before: B
+      path: example.com/h
+`))
+		joined := joinDiagnostics(diags)
+		assert.Contains(t, joined, "order must be set on a do modifier")
+		assert.Contains(t, joined, "rule keys must be strings")
+		assert.Contains(t, joined, `modifier "inject_hooks" must be nested inside do`)
+		assert.Contains(t, joined, `modifier field "before" must be nested inside do`)
+		assert.Contains(t, joined, `duplicate key "dup"`)
+		assert.Contains(t, joined, `imports["bad"] must be a non-empty string`)
+		assert.Contains(t, joined, "structured rule is missing do")
+		assert.Contains(t, joined, "imports must be a map")
+	})
+
+	t.Run("where variants, file combinators, and do shape errors", func(t *testing.T) {
+		diags := rule.Lint([]byte(`r_bad_where:
+  target: main
+  where: "bad"
+  do: 42
+r_where_details:
+  target: main
+  where:
+    1: bad
+    target: other
+    version: v1.0.0
+    inject_hooks: {}
+    raw: x
+    all-of: "bad"
+    one-of:
+      - func: Foo
+    not:
+      fnc: Foo
+    signature: "bad"
+    file: "bad"
+  do: []
+r_file_variants:
+  target: main
+  where:
+    file: {}
+  do: {}
+r_file_details:
+  target: main
+  where:
+    file:
+      all-of: "not-list"
+      has_func: 123
+      is_test: "yes"
+      has_package: "   "
+  do:
+    - "not-a-map"
+    - inject_hooks: {}
+      inject_code: {}
+    - inject_hooks: "not-a-map"
+    - inject_hooks:
+        func: Foo
+    - add_struct_fields:
+        new_field: "bad"
+    - set_fields:
+        field:
+          - bad
+r_file_oneof_not:
+  target: main
+  where:
+    file:
+      one-of:
+        - not:
+            has_func: A
+  do:
+    add_file:
+      file: a.go
+      path: example.com/h
+r_missing_where_for_hooks:
+  target: main
+  do:
+    inject_hooks:
+      before: B
+      path: example.com/h
+r_multi_do_map:
+  target: main
+  where:
+    func: Run
+  do:
+    inject_hooks: {}
+    inject_code: {}
+`))
+		joined := joinDiagnostics(diags)
+		assert.Contains(t, joined, "where must be a map")
+		assert.Contains(t, joined, "do must be a single-key map or a non-empty list")
+		assert.Contains(t, joined, "where keys must be strings")
+		assert.Contains(t, joined, "target must be top-level")
+		assert.Contains(t, joined, "version must be top-level")
+		assert.Contains(t, joined, `modifier "inject_hooks" belongs inside do`)
+		assert.Contains(t, joined, `modifier field "raw" belongs inside do`)
+		assert.Contains(t, joined, "where.all-of must be a list")
+		assert.Contains(t, joined, `unknown where selector "fnc"`)
+		assert.Contains(t, joined, "signature must be a map")
+		assert.Contains(t, joined, "where.file must be a map")
+		assert.Contains(t, joined, "do must not be empty")
+		assert.Contains(t, joined, "where.file must specify at least one predicate")
+		assert.Contains(t, joined, "where.file.all-of must be a list")
+		assert.Contains(t, joined, "where.file.has_func must be a string")
+		assert.Contains(t, joined, "where.file.is_test must be a boolean")
+		assert.Contains(t, joined, "where.file.has_package cannot be empty")
+		assert.Contains(t, joined, "where.file.all-of cannot be combined")
+		assert.Contains(t, joined, "do[0] must be a single-key modifier object")
+		assert.Contains(t, joined, "do[1] must contain exactly one modifier key")
+		assert.Contains(t, joined, "do[2]: modifier payload must be a map")
+		assert.Contains(t, joined, `selector "func" belongs inside where, not inject_hooks`)
+		assert.Contains(t, joined, "new_field must be a list")
+		assert.Contains(t, joined, "field[0] must be a map")
+		assert.Contains(t, joined, `modifier "inject_hooks" requires func in where`)
+		assert.Contains(t, joined, "do must contain exactly one modifier key when written as a map")
+	})
 }

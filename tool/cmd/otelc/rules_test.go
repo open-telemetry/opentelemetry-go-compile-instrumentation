@@ -116,12 +116,36 @@ good_rule:
 		assert.JSONEq(t, "[]", out)
 	})
 
-	t.Run("rejects empty directory and unsupported format", func(t *testing.T) {
+	t.Run("rejects empty directory, missing path, and unsupported format", func(t *testing.T) {
 		emptyDir := t.TempDir()
 		_, err := runRulesCLI(t, "lint", emptyDir)
 		require.ErrorContains(t, err, "no rule YAML files found")
 
+		_, err = runRulesCLI(t, "lint", filepath.Join(emptyDir, "missing.yaml"))
+		require.ErrorContains(t, err, "accessing")
+
 		_, err = runRulesCLI(t, "lint", "--format", "xml", emptyDir)
 		require.ErrorContains(t, err, "unsupported --format")
+	})
+
+	t.Run("skips ignored directories and deduplicates repeated file arguments", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, skip := range []string{".git", ".otelc-build", "vendor", "node_modules"} {
+			sub := filepath.Join(dir, skip)
+			require.NoError(t, os.MkdirAll(sub, 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(sub, "otelc.yaml"), []byte("bad: []"), 0o600))
+		}
+		validPath := filepath.Join(dir, "otelc.yaml")
+		require.NoError(t, os.WriteFile(validPath, []byte(`ok:
+  target: main
+  do:
+    - add_file:
+        file: f.go
+        path: example.com/h
+`), 0o600))
+
+		out, err := runRulesCLI(t, "lint", dir, validPath, validPath)
+		require.NoError(t, err)
+		assert.Empty(t, out)
 	})
 }

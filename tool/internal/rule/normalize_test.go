@@ -506,4 +506,19 @@ func TestNormalize_ErrorsIncludeSuggestions(t *testing.T) {
 		!strings.Contains(err.Error(), `did you mean "inject_hooks"`) {
 		t.Fatalf("got error %v, want suggestion for inject_hooks", err)
 	}
+
+	_, err = rule.Normalize(map[string]any{
+		"target": "database/sql",
+		"where": map[string]any{
+			"func": "Open",
+		},
+		"do": []any{
+			map[string]any{
+				"inject_hook": map[string]any{"before": "BeforeOpen"},
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), `did you mean "inject_hooks"`) {
+		t.Fatalf("got error %v, want do[0] suggestion for inject_hooks", err)
+	}
 }
