@@ -4382,7 +4382,11 @@ func TestCollectCallsAndLiterals_InstrumentParity(t *testing.T) {
 			goFound := collectGoASTCallsAndLiterals(goFile, aliases, dotImported)
 			fastTree, err := ast.ParseBytesFast("p.go", src)
 			require.NoError(t, err)
-			dstFound := collectDSTCallsAndLiterals(fastTree, ast.ImportAliasMap(fastTree, nil), ast.DotImportedPaths(fastTree))
+			dstFound := collectDSTCallsAndLiterals(
+				fastTree,
+				ast.ImportAliasMap(fastTree, nil),
+				ast.DotImportedPaths(fastTree),
+			)
 
 			source := writeGoSource(t, "p.go", string(src))
 			tree, err := ast.ParseFile(source)
@@ -4396,7 +4400,8 @@ func TestCollectCallsAndLiterals_InstrumentParity(t *testing.T) {
 			dst.Inspect(tree, func(n dst.Node) bool {
 				switch node := n.(type) {
 				case *dst.CallExpr:
-					instrumentCall = instrument.MatchesCallRule(node, call, importAliases, dotImportedPaths) || instrumentCall
+					instrumentCall = instrument.MatchesCallRule(node, call, importAliases, dotImportedPaths) ||
+						instrumentCall
 				case *dst.CompositeLit:
 					instrumentLiteral = instrument.MatchesLitRule(node, lit, importAliases) || instrumentLiteral
 				}

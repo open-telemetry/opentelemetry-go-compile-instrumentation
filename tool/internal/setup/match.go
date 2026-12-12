@@ -405,28 +405,7 @@ func collectGoASTCallsAndLiterals(
 	goast.Inspect(file, func(n goast.Node) bool {
 		switch node := n.(type) {
 		case *goast.CallExpr:
-			fun := goastWithoutTypeArguments(node.Fun)
-			// An unqualified call, e.g. Get() rather than pkg.Get(), matches
-			// when the file dot-imports one of the rules' packages.
-			if ident, ok := fun.(*goast.Ident); ok {
-				if ident.Obj == nil {
-					for path := range dotImportedPaths {
-						res.calls[qualifiedName{importPath: path, name: ident.Name}] = struct{}{}
-					}
-				}
-				return true
-			}
-			sel, ok := fun.(*goast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			ident, isIdent := sel.X.(*goast.Ident)
-			if !isIdent || ident.Obj != nil {
-				return true
-			}
-			if pkgPath, hasAlias := aliases[ident.Name]; hasAlias {
-				res.calls[qualifiedName{importPath: pkgPath, name: sel.Sel.Name}] = struct{}{}
-			}
+			collectGoASTCall(node, aliases, dotImportedPaths, res)
 		case *goast.CompositeLit:
 			sel, ok := goastWithoutTypeArguments(node.Type).(*goast.SelectorExpr)
 			if !ok {
@@ -443,6 +422,39 @@ func collectGoASTCallsAndLiterals(
 		return true
 	})
 	return res
+}
+
+// collectGoASTCall records node in res if it is a qualified call to an
+// aliased package, or an unqualified call that matches one of
+// dotImportedPaths.
+func collectGoASTCall(
+	node *goast.CallExpr,
+	aliases map[string]string,
+	dotImportedPaths map[string]bool,
+	res fileCallLiterals,
+) {
+	fun := goastWithoutTypeArguments(node.Fun)
+	// An unqualified call, e.g. Get() rather than pkg.Get(), matches when the
+	// file dot-imports one of the rules' packages.
+	if ident, ok := fun.(*goast.Ident); ok {
+		if ident.Obj == nil {
+			for path := range dotImportedPaths {
+				res.calls[qualifiedName{importPath: path, name: ident.Name}] = struct{}{}
+			}
+		}
+		return
+	}
+	sel, ok := fun.(*goast.SelectorExpr)
+	if !ok {
+		return
+	}
+	ident, isIdent := sel.X.(*goast.Ident)
+	if !isIdent || ident.Obj != nil {
+		return
+	}
+	if pkgPath, hasAlias := aliases[ident.Name]; hasAlias {
+		res.calls[qualifiedName{importPath: pkgPath, name: sel.Sel.Name}] = struct{}{}
+	}
 }
 
 func collectDSTCallsAndLiterals(

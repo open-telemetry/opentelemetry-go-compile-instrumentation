@@ -45,7 +45,8 @@ func (ip *instrumentPhase) applyCallRule(ctx context.Context, r *rule.InstCallRu
 	var usedAliases map[string]bool
 	replaceModified := false
 	if r.Replace != "" {
-		replaceModified, usedAliases, err = ip.applyCallReplace(ctx, r, root, importAliases, appendedNodes, dotImportedPaths)
+		scope := ruleMatchScope{importAliases: importAliases, dotImportedPaths: dotImportedPaths}
+		replaceModified, usedAliases, err = ip.applyCallReplace(ctx, r, root, scope, appendedNodes)
 		if err != nil {
 			return false, err
 		}
@@ -137,6 +138,14 @@ func (e callEnclosure) checkShadowing(aliases map[string]bool, call dst.Node) er
 	return nil
 }
 
+// ruleMatchScope bundles the per-file lookups matchesRule needs, so callers
+// with more context to pass (like appendedNodes) stay under the argument
+// limit.
+type ruleMatchScope struct {
+	importAliases    map[string]string
+	dotImportedPaths map[string]bool
+}
+
 // matchedCall is a call that a rule matches, with what contains it.
 type matchedCall struct {
 	call      *dst.CallExpr
@@ -153,10 +162,10 @@ func (ip *instrumentPhase) applyCallReplace(
 	ctx context.Context,
 	r *rule.InstCallRule,
 	root *dst.File,
-	importAliases map[string]string,
+	scope ruleMatchScope,
 	appendedNodes map[dst.Node]map[string]bool,
-	dotImportedPaths map[string]bool,
 ) (bool, map[string]bool, error) {
+	importAliases, dotImportedPaths := scope.importAliases, scope.dotImportedPaths
 	tmpl, err := newCallTemplate(r.Replace)
 	if err != nil {
 		return false, nil, err
@@ -262,7 +271,7 @@ func (ip *instrumentPhase) applyCallReplace(
 		// exported name of the same package (e.g. another call to Transport
 		// alongside a replaced call to Get, both from a dot-imported
 		// net/http).
-		if !fileReferencesUnqualifiedExternalName(root) {
+		if !fileReferencesUnqualifiedExternalName(root, importAliases) {
 			// Nothing in the rewritten file still needs any dot import's
 			// scope injection. Rather than leave the import the compiler now
 			// rejects as unused, keep it as a blank import.
@@ -274,10 +283,11 @@ func (ip *instrumentPhase) applyCallReplace(
 }
 
 // fileReferencesUnqualifiedExternalName reports whether root's subtree still
-// has an identifier that is not declared anywhere in the package (ident.Obj
-// == nil on an object-resolved tree) and is not a predeclared identifier.
-// Such an identifier can only be resolved through a dot import, so its
-// presence means some dot import in root is still needed.
+// has an identifier that can only be resolved through a dot import: an
+// exported name that is not declared anywhere in the package (ident.Obj ==
+// nil on an object-resolved tree), is not a predeclared identifier, and is
+// not a package qualifier. Such an identifier's presence means some dot
+// import in root is still needed.
 //
 // A binding occurrence of a name is not a use of it, so every position that
 // introduces rather than reads a name is skipped: a selector's field/method
@@ -287,7 +297,14 @@ func (ip *instrumentPhase) applyCallReplace(
 // not add a method's Name to any scope, so it leaves method names with a nil
 // Obj exactly like an unresolved dot-imported name; skipping FuncDecl.Name
 // here avoids mistaking a method declaration for one.
-func fileReferencesUnqualifiedExternalName(root *dst.File) bool {
+//
+// The resolver likewise leaves a plain or aliased package qualifier (the X
+// of a SelectorExpr, e.g. strconv in strconv.Unquote) with a nil Obj, so a
+// package qualifier reads the same as an unresolved dot-imported name. Only
+// requiring an exported name filters out the (by convention, lowercase)
+// default package names; importAliases' keys are skipped explicitly to also
+// cover an exported alias (e.g. import Traced "strings").
+func fileReferencesUnqualifiedExternalName(root *dst.File, importAliases map[string]string) bool {
 	found := false
 	dstutil.Apply(root, func(cursor *dstutil.Cursor) bool {
 		if found {
@@ -295,8 +312,15 @@ func fileReferencesUnqualifiedExternalName(root *dst.File) bool {
 		}
 		switch cursor.Parent().(type) {
 		case *dst.SelectorExpr:
-			if cursor.Name() == "Sel" {
+			switch cursor.Name() {
+			case "Sel":
 				return false
+			case "X":
+				if ident, ok := cursor.Node().(*dst.Ident); ok {
+					if _, isAlias := importAliases[ident.Name]; isAlias {
+						return false
+					}
+				}
 			}
 		case *dst.ImportSpec, *dst.File, *dst.FuncDecl, *dst.TypeSpec:
 			if cursor.Name() == "Name" {
@@ -308,7 +332,7 @@ func fileReferencesUnqualifiedExternalName(root *dst.File) bool {
 			}
 		}
 		ident, ok := cursor.Node().(*dst.Ident)
-		if ok && ident.Obj == nil && ident.Name != "_" && !isPredeclaredIdent(ident.Name) {
+		if ok && ident.Obj == nil && token.IsExported(ident.Name) && !isPredeclaredIdent(ident.Name) {
 			found = true
 			return false
 		}

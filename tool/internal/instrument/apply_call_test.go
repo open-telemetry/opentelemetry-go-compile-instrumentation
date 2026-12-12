@@ -577,7 +577,8 @@ func TestApplyCallReplace_DoesNotRewriteOriginalCallArguments(t *testing.T) {
 	r := httpGetRule(`traced.Wrap({{ . }})`)
 	importAliases := map[string]string{"http": "net/http"}
 
-	modified, _, err := newTestPhase().applyCallReplace(t.Context(), r, root, importAliases, nil, ast.DotImportedPaths(root))
+	scope := ruleMatchScope{importAliases: importAliases, dotImportedPaths: ast.DotImportedPaths(root)}
+	modified, _, err := newTestPhase().applyCallReplace(t.Context(), r, root, scope, nil)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -4000,6 +4001,8 @@ func run() {
 	})
 }
 
+// dotImportCloneRule models a function_call rule matching an unqualified
+// call reachable only through a dot import.
 func dotImportCloneRule(replace string) *rule.InstCallRule {
 	return &rule.InstCallRule{
 		InstBaseRule: rule.InstBaseRule{Name: "clone_to_string"},
@@ -4104,6 +4107,34 @@ func main() {
 	out := renderFile(t, root)
 	assert.Contains(t, out, `import . "strings"`)
 	assert.Contains(t, out, "ToUpper")
+}
+
+func TestApplyCallRule_DotImportReplaceDroppingCallBlanksTheImportDespiteAnUnrelatedQualifiedCall(t *testing.T) {
+	root := parseFile(t, `package main
+
+import (
+	Fmt "fmt"
+	. "strings"
+)
+
+func main() {
+	Fmt.Println(Clone("x"))
+}
+`)
+
+	// Dropping the matched call leaves Fmt.Println as the file's only other
+	// call. The resolver leaves a package qualifier with a nil Obj just
+	// like an unresolved dot-imported name, and the alias here is exported,
+	// so it must be excluded by name (as a key of importAliases) rather
+	// than merely by case, or it is mistaken for a surviving reference to
+	// the dot-imported package.
+	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `_ "strings"`)
+	assert.NotContains(t, out, `. "strings"`)
 }
 
 func TestApplyCallRule_DotImportReplaceKeepingCallLeavesTheImportDotted(t *testing.T) {
