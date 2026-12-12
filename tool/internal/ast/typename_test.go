@@ -828,3 +828,46 @@ import (
 	assert.True(t, imported["strings"])
 	assert.True(t, imported["example.com/custom/v2"])
 }
+
+func TestMatchesTypeName_Parenthesized(t *testing.T) {
+	imports := map[string]string{"http": "net/http"}
+	tests := []struct {
+		name   string
+		filter string
+		source string
+		want   bool
+	}{
+		{
+			name:   "parenthesized builtin",
+			filter: "byte",
+			source: "(byte)",
+			want:   true,
+		},
+		{
+			name:   "parenthesized pointer",
+			filter: "*net/http.Request",
+			source: "(*http.Request)",
+			want:   true,
+		},
+		{
+			name:   "pointer to parenthesized selector",
+			filter: "*net/http.Request",
+			source: "*(http.Request)",
+			want:   true,
+		},
+		{
+			name:   "parenthesized non-pointer does not match pointer filter",
+			filter: "*net/http.Request",
+			source: "(http.Request)",
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			matched, err := MatchesTypeName(typeOf(t, tt.source), tt.filter, imports)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, matched)
+		})
+	}
+}

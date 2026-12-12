@@ -57,6 +57,9 @@ func (t parsedTypeName) matches(node dst.Expr, imports map[string]string) bool {
 	if t.composite != nil {
 		return t.composite.matches(node, imports)
 	}
+	if paren, ok := node.(*dst.ParenExpr); ok {
+		return t.matches(paren.X, imports)
+	}
 	switch n := node.(type) {
 	case *dst.Ident:
 		return !t.pointer && t.importPath == n.Path && t.name == n.Name
