@@ -189,6 +189,23 @@ func StripJSONFromGoflags(goflags string) (string, bool) {
 	return stripped, jsonOutput
 }
 
+// StripModfileFromGoflags returns goflags without any -modfile entry, and the
+// value of the last one, which the go command uses.
+//
+//nolint:revive // if we add named returns then nonamedreturns will complain
+func StripModfileFromGoflags(goflags string) (string, string) {
+	modfile := ""
+	stripped := filterGoflags(goflags, func(unquoted string) bool {
+		name, value, ok := strings.Cut(unquoted, "=")
+		if !ok || (name != "-modfile" && name != "--modfile") {
+			return false
+		}
+		modfile = value
+		return true
+	})
+	return stripped, modfile
+}
+
 // HasPackagePattern reports whether a per-package flag value starts with a
 // package pattern, following cmd/go/internal/load.(*PerPackageFlag).set.
 // A value without a pattern applies only to the go command's command-line packages.

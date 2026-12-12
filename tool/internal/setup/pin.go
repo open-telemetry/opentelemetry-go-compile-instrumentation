@@ -583,7 +583,8 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 			return nil, ensureErr
 		}
 
-		if ensureErr := ensureInstrumentationRequires(modFilePath(ctx, moduleDir), imports, moduleVersions); ensureErr != nil {
+		ensureErr := ensureInstrumentationRequires(modFilePath(ctx, moduleDir), imports, moduleVersions)
+		if ensureErr != nil {
 			return nil, ensureErr
 		}
 

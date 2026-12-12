@@ -758,7 +758,7 @@ func setupCommandArgs(ctx context.Context, cmd *cli.Command) (string, []string, 
 	args := cmd.Args().Slice()
 	if cmd.Name == "go" {
 		goSubcommandName, goArgs := goSubcommand(args)
-		return goSubcommandName, goArgs, nil
+		return goSubcommandName, WithGoflagsModfile(ctx, goArgs), nil
 	}
 	if err := truncateDebugLog(ctx); err != nil {
 		util.LoggerFromContext(ctx).WarnContext(ctx, "failed to truncate debug log", "error", err)
@@ -771,7 +771,7 @@ func setupCommandArgs(ctx context.Context, cmd *cli.Command) (string, []string, 
 		// as it prepares the environment for a subsequent toolexec build.
 		return "", nil, ex.Wrapf(err, "cleaning debug artifacts")
 	}
-	return subcmdBuild, args, nil
+	return subcmdBuild, WithGoflagsModfile(ctx, args), nil
 }
 
 // recordResolutionScope writes the export memo's resolution scope. The memo
@@ -1101,6 +1101,7 @@ func JSONOutputFromContext(ctx context.Context) bool {
 // args and forwarded flags below.
 func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, extraFlags ...string) error {
 	args := cmd.Args().Slice()
+	args = append(args[:1:1], WithGoflagsModfile(ctx, args[1:])...)
 	logger := util.LoggerFromContext(ctx)
 
 	// Add -toolexec=otelc to the original build command and run it

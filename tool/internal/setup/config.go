@@ -91,10 +91,7 @@ func resolveInstrumentationConfigs(
 		return nil, nil
 	}
 
-	flags := []string{"-C", dir}
-	if path, ok := modfileFromContext(ctx); ok && mainModule {
-		flags = append(flags, flagModfile+"="+path)
-	}
+	flags := []string{"-C", dir, modfileFlag(ctx, mainModule)}
 	var pkgs []*packages.Package
 	loadErr := session.WithLoadSlot(ctx, func(ctx context.Context) error {
 		var err error

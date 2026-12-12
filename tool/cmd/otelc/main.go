@@ -243,6 +243,11 @@ func deadlineCauseIfExceeded(ctx context.Context) error {
 // plan would be empty and go list -f would fail. `otelc go` re-adds -json to
 // the build it runs, recorded in the returned context.
 //
+// A -modfile entry would reach go commands that run in another directory or
+// with modules off, where it fails. It is recorded in the returned context as
+// well, and the commands that take build flags re-add it. A toolexec process
+// keeps it, because it has no such flags to add it to.
+//
 // The go command also reads GOFLAGS from the file that `go env -w` writes when
 // the variable is not set. The rest of otelc reads the variable only, so such a
 // value is copied into it here, which keeps the flags otelc interprets, such as
@@ -251,7 +256,8 @@ func deadlineCauseIfExceeded(ctx context.Context) error {
 func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error) {
 	current := os.Getenv("GOFLAGS")
 	goflags := current
-	if goflags == "" && (cmd == nil || cmd.Args().First() != nameToolexec) {
+	toolexec := cmd != nil && cmd.Args().First() == nameToolexec
+	if goflags == "" && !toolexec {
 		goflags = util.GoEnvGoflags(ctx)
 	}
 	if goflags == "" {
@@ -260,6 +266,11 @@ func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error)
 	stripped, jsonOutput := util.StripJSONFromGoflags(util.StripToolexecFromGoflags(goflags))
 	if jsonOutput {
 		ctx = setup.ContextWithJSONOutput(ctx)
+	}
+	if !toolexec {
+		var modfile string
+		stripped, modfile = util.StripModfileFromGoflags(stripped)
+		ctx = setup.ContextWithGoflagsModfile(ctx, modfile)
 	}
 	// The go command treats an empty GOFLAGS like an unset one and falls back
 	// to the go env file, so an empty value would let child go commands read
@@ -270,7 +281,7 @@ func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error)
 	}
 	if stripped != current {
 		if err := os.Setenv("GOFLAGS", stripped); err != nil {
-			return ctx, ex.Wrapf(err, "stripping -toolexec and -json from GOFLAGS")
+			return ctx, ex.Wrapf(err, "stripping -toolexec, -json and -modfile from GOFLAGS")
 		}
 	}
 	return ctx, nil

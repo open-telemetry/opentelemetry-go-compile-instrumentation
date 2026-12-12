@@ -82,7 +82,7 @@ var commandPin = cli.Command{
 			Prune:    cmd.Bool("prune"),
 			Generate: nil,
 			Validate: cmd.Bool("validate"),
-			Args:     cmd.Args().Slice(),
+			Args:     setup.WithGoflagsModfile(ctx, cmd.Args().Slice()),
 			Vendor:   true,
 		}
 		if cmd.IsSet("generate") {

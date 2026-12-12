@@ -1105,3 +1105,47 @@ go 999.0.0
 	err := syncDeps(t.Context(), tempDir)
 	require.Error(t, err)
 }
+
+func TestContextWithModfile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir, err := os.Getwd()
+	require.NoError(t, err)
+	alt := filepath.Join(dir, "alt.mod")
+
+	tests := []struct {
+		name    string
+		goflags string
+		args    []string
+		want    string
+	}{
+		{name: "unset"},
+		{name: "flag", args: []string{"-modfile=alt.mod"}, want: alt},
+		{name: "separate value", args: []string{"--modfile", "alt.mod"}, want: alt},
+		{name: "absolute path", args: []string{"-modfile=" + alt}, want: alt},
+		{name: "empty flag resets flag", args: []string{"-modfile=alt.mod", "-modfile="}},
+		{name: "GOFLAGS", goflags: "alt.mod", want: alt},
+		{
+			name:    "GOFLAGS with -C",
+			goflags: "alt.mod",
+			args:    []string{"-C", "sub", "."},
+			want:    filepath.Join(dir, "sub", "alt.mod"),
+		},
+		{name: "flag overrides GOFLAGS", goflags: "other.mod", args: []string{"-modfile=alt.mod"}, want: alt},
+		{name: "empty flag resets GOFLAGS", goflags: "alt.mod", args: []string{"-modfile="}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := ContextWithGoflagsModfile(t.Context(), tt.goflags)
+			ctx, ctxErr := contextWithModfile(ctx, subcmdBuild, WithGoflagsModfile(ctx, tt.args))
+			require.NoError(t, ctxErr)
+			assert.Equal(t, "-modfile="+tt.want, modfileFlag(ctx, true))
+			assert.Equal(t, "-modfile=", modfileFlag(ctx, false))
+
+			want := tt.want
+			if want == "" {
+				want = filepath.Join(dir, goModFileName)
+			}
+			assert.Equal(t, want, modFilePath(ctx, dir))
+		})
+	}
+}
