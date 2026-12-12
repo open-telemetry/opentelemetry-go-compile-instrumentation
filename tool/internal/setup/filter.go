@@ -4,6 +4,7 @@
 package setup
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 
@@ -206,6 +207,113 @@ func filterNeedsAST(f filter) bool {
 		return filterNeedsAST(ft.Inner)
 	default:
 		return true
+	}
+}
+
+func filterUsesDirective(f filter) bool {
+	switch ft := f.(type) {
+	case *directiveFilter:
+		return true
+	case allOf:
+		return slices.ContainsFunc(ft, filterUsesDirective)
+	case oneOf:
+		return slices.ContainsFunc(ft, filterUsesDirective)
+	case *not:
+		return filterUsesDirective(ft.Inner)
+	default:
+		return false
+	}
+}
+
+func filterUsesPackageName(f filter) bool {
+	switch ft := f.(type) {
+	case *packageNameFilter:
+		return true
+	case allOf:
+		return slices.ContainsFunc(ft, filterUsesPackageName)
+	case oneOf:
+		return slices.ContainsFunc(ft, filterUsesPackageName)
+	case *not:
+		return filterUsesPackageName(ft.Inner)
+	default:
+		return false
+	}
+}
+
+type wherePreMatch uint8
+
+const (
+	whereUnknown wherePreMatch = iota
+	whereTrue
+	whereFalse
+)
+
+// evalWhereNoAST evaluates as much of f as possible from non-AST context and
+// raw source bytes. It returns whereFalse only when f is guaranteed not to match,
+// and whereTrue only when f is guaranteed to match regardless of AST structure.
+func evalWhereNoAST(f filter, ctx *matchContext, src []byte) wherePreMatch {
+	switch ft := f.(type) {
+	case nil:
+		return whereTrue
+	case *isTestFilter, *packageNameFilter:
+		if ft.Match(ctx) {
+			return whereTrue
+		}
+		return whereFalse
+	case *funcFilter:
+		if !bytes.Contains(src, []byte(ft.Func)) {
+			return whereFalse
+		}
+		if ft.Recv != "" && !bytes.Contains(src, []byte(strings.TrimLeft(ft.Recv, "*"))) {
+			return whereFalse
+		}
+		return whereUnknown
+	case *structFilter:
+		if !bytes.Contains(src, []byte(ft.Struct)) {
+			return whereFalse
+		}
+		return whereUnknown
+	case *directiveFilter:
+		if !bytes.Contains(src, []byte("//"+ft.Directive)) {
+			return whereFalse
+		}
+		return whereUnknown
+	case allOf:
+		res := whereTrue
+		for _, child := range ft {
+			switch evalWhereNoAST(child, ctx, src) {
+			case whereFalse:
+				return whereFalse
+			case whereUnknown:
+				res = whereUnknown
+			case whereTrue:
+			}
+		}
+		return res
+	case oneOf:
+		res := whereFalse
+		for _, child := range ft {
+			switch evalWhereNoAST(child, ctx, src) {
+			case whereTrue:
+				return whereTrue
+			case whereUnknown:
+				res = whereUnknown
+			case whereFalse:
+			}
+		}
+		return res
+	case *not:
+		switch evalWhereNoAST(ft.Inner, ctx, src) {
+		case whereTrue:
+			return whereFalse
+		case whereFalse:
+			return whereTrue
+		case whereUnknown:
+			return whereUnknown
+		}
+		return whereUnknown
+	default:
+		return whereUnknown
 	}
 }
 

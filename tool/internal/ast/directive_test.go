@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dave/dst"
@@ -1081,4 +1082,63 @@ func TestFileContainsDirectiveText(t *testing.T) {
 		_, err := FileContainsDirectiveText(filepath.Join(t.TempDir(), "missing.go"), "otelc:ignore")
 		require.Error(t, err)
 	})
+
+	t.Run("empty file and small file", func(t *testing.T) {
+		empty := writeGoTempFile(t, "")
+		found, err := FileContainsDirectiveText(empty, "otelc:ignore")
+		require.NoError(t, err)
+		assert.False(t, found)
+
+		tiny := writeGoTempFile(t, "//otelc")
+		found, err = FileContainsDirectiveText(tiny, "otelc:ignore")
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
+
+	t.Run("directive spanning chunk boundary", func(t *testing.T) {
+		const (
+			chunkPrefixPad      = 5
+			chunkStraddleOffset = 6
+		)
+		prefix := strings.Repeat("a", directiveScanBufSize-chunkPrefixPad)
+		path := writeGoTempFile(t, "package p\n//"+prefix+"\n//otelc:ignore\nfunc Foo() {}\n")
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		require.NoError(t, err)
+		assert.True(t, found)
+
+		// Place //otelc:ignore directly straddling the 16 KiB buffer boundary.
+		straddle := strings.Repeat(" ", directiveScanBufSize-chunkStraddleOffset) + "//otelc:ignore\n"
+		straddlePath := writeGoTempFile(t, straddle)
+		found, err = FileContainsDirectiveText(straddlePath, "otelc:ignore")
+		require.NoError(t, err)
+		assert.True(t, found)
+	})
+}
+
+func BenchmarkFileContainsDirectiveText(b *testing.B) {
+	const benchFuncCount = 200
+	var sb strings.Builder
+	sb.WriteString("package bench\n\nimport \"fmt\"\n\n")
+	for i := range benchFuncCount {
+		fmt.Fprintf(&sb,
+			"// Comment line %d explaining helper behavior.\n"+
+				"func fn%d(x int) int {\n\tfmt.Sprintf(\"%%d\", x)\n\treturn x + %d\n}\n\n",
+			i, i, i)
+	}
+	path := filepath.Join(b.TempDir(), "large.go")
+	if err := os.WriteFile(path, []byte(sb.String()), 0o600); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		if err != nil {
+			b.Fatal(err)
+		}
+		if found {
+			b.Fatal("unexpected directive match")
+		}
+	}
 }
