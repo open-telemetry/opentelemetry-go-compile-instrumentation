@@ -5,22 +5,11 @@ package setup
 
 import (
 	"context"
-	"errors"
-	"os/exec"
-	"strconv"
+
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
-// ExitCodeError reports that the go command of `otelc go` exited with the
-// non-zero status Code. The go command has already reported why, a build/test
-// error or the exit status of the program, so otelc exits with Code and adds
-// nothing.
-type ExitCodeError struct {
-	Code int
-}
-
-func (e *ExitCodeError) Error() string {
-	return "exit status " + strconv.Itoa(e.Code)
-}
+type ExitCodeError = util.ExitCodeError
 
 // runBuildArgs returns the go build arguments that compile the program of the
 // go run arguments args: the build flags and the package, without -exec and
@@ -54,14 +43,5 @@ func goSubcommand(args []string) (string, []string) {
 // waits the same way: the command does not inherit the cancellation of ctx, so
 // the program can shut down and the go.mod restore still runs after it.
 func runProgram(ctx context.Context, env, args []string) error {
-	return wrapExitCode(runBuildCmd(context.WithoutCancel(ctx), env, args...))
-}
-
-// wrapExitCode maps a positive process exit status from a go command to
-// ExitCodeError so otelc exits with that status without adding a stack trace.
-func wrapExitCode(err error) error {
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() > 0 {
-		return &ExitCodeError{Code: exitErr.ExitCode()}
-	}
-	return err
+	return util.WrapExitCode(runBuildCmd(context.WithoutCancel(ctx), env, args...))
 }
