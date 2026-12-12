@@ -1133,7 +1133,7 @@ func TestCanFastSkipCallLitMatchers(t *testing.T) {
 				switch node := n.(type) {
 				case *dst.CallExpr:
 					calls++
-					assert.False(t, MatchesCallRule(node, callRule, aliases))
+					assert.False(t, MatchesCallRule(node, callRule, aliases, nil))
 				case *dst.CompositeLit:
 					literals++
 					assert.False(t, MatchesLitRule(node, litRule, aliases))

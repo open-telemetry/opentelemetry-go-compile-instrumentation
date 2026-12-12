@@ -492,7 +492,7 @@ func (sp *setupPhase) matchCallLitFile(env *preciseMatchEnv, source string) erro
 		}
 	}
 
-	aliases, imported := ast.GoASTImportAliasMap(impFile, sp.resolvedNames)
+	aliases, imported, _ := ast.GoASTImportAliasMap(impFile, sp.resolvedNames)
 	mctx := matchContext{
 		IsTest:        env.isTest,
 		SourceFile:    source,
@@ -851,7 +851,7 @@ func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string) erro
 		env.set.SetPackageName(hdrFile.Name.Name)
 		mctx.PackageName = hdrFile.Name.Name
 		if env.hasCallLitRules {
-			aliases, imported = ast.GoASTImportAliasMap(hdrFile, sp.resolvedNames)
+			aliases, imported, _ = ast.GoASTImportAliasMap(hdrFile, sp.resolvedNames)
 		}
 	}
 

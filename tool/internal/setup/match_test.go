@@ -4378,7 +4378,7 @@ func TestCollectCallsAndLiterals_InstrumentParity(t *testing.T) {
 			src := []byte("package p\nimport " + tt.imports + "\ntype client struct{}\n" + tt.body)
 			goFile, err := goparser.ParseFile(token.NewFileSet(), "p.go", src, 0)
 			require.NoError(t, err)
-			aliases, _ := ast.GoASTImportAliasMap(goFile, nil)
+			aliases, _, _ := ast.GoASTImportAliasMap(goFile, nil)
 			goFound := collectGoASTCallsAndLiterals(goFile, aliases)
 			fastTree, err := ast.ParseBytesFast("p.go", src)
 			require.NoError(t, err)
