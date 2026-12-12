@@ -65,6 +65,32 @@ func TestToolexecPassesThroughNonToolCommands(t *testing.T) {
 	assert.FileExists(t, marker)
 }
 
+func TestToolexecReportsToolExitStatus(t *testing.T) {
+	ctx := util.ContextWithLogger(t.Context(), slog.Default())
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+
+	for _, stats := range []string{"", "1"} {
+		t.Run("stats="+stats, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcStats, stats)
+			stub := writeStub(t, "vet", "exit 2")
+
+			err := Toolexec(ctx, []string{stub, "-buildid", "x"}, false)
+			var codeErr *util.ExitCodeError
+			require.ErrorAs(t, err, &codeErr)
+			assert.Equal(t, 2, codeErr.Code)
+			assert.EqualError(t, err, "exit status 2")
+		})
+	}
+
+	t.Run("a tool that cannot start keeps its error", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "vet")
+		err := Toolexec(ctx, []string{missing, "-buildid", "x"}, false)
+		require.ErrorContains(t, err, "failed to run command")
+		var codeErr *util.ExitCodeError
+		assert.NotErrorAs(t, err, &codeErr)
+	})
+}
+
 // TestToolexecNestedInstrumentsCompile checks that a nested build instruments
 // compiles too, since it shares the outer build's cache keys. The compile here
 // fails in both modes because no matched.json exists. Other nested commands

@@ -1622,7 +1622,7 @@ func Toolexec(ctx context.Context, args []string, nested bool) error {
 
 	// Run the command
 	if os.Getenv(util.EnvOtelcStats) == "" {
-		return util.RunCmd(ctx, args...)
+		return util.WrapExitCode(util.RunCmd(ctx, args...))
 	}
 	tool := filepath.Base(args[0])
 	pkg := util.FindFlagValue(args, "-p")
@@ -1634,7 +1634,7 @@ func Toolexec(ctx context.Context, args []string, nested bool) error {
 		"package", pkg,
 		"duration", elapsed,
 	)
-	return err
+	return util.WrapExitCode(err)
 }
 
 // interceptToolCommand rewrites the compile, link, and vet commands otelc cares
