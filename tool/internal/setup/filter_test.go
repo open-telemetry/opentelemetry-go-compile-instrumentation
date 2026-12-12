@@ -930,13 +930,28 @@ func TestEvalWhereNoAST(t *testing.T) {
 			want: whereTrue,
 		},
 		{
+			name: "allOf unknown when none false and one unknown",
+			f:    allOf{&isTestFilter{ShouldMatch: false}, &funcFilter{Func: "Handle"}},
+			want: whereUnknown,
+		},
+		{
 			name: "oneOf short-circuits true",
 			f:    oneOf{&structFilter{Struct: "Missing"}, &packageNameFilter{Name: "app"}},
 			want: whereTrue,
 		},
 		{
+			name: "oneOf unknown when none true and one unknown",
+			f:    oneOf{&isTestFilter{ShouldMatch: true}, &funcFilter{Func: "Handle"}},
+			want: whereUnknown,
+		},
+		{
 			name: "oneOf false when all false",
 			f:    oneOf{&structFilter{Struct: "Missing"}, &isTestFilter{ShouldMatch: true}},
+			want: whereFalse,
+		},
+		{
+			name: "not true filter is definitely false",
+			f:    &not{Inner: &isTestFilter{ShouldMatch: false}},
 			want: whereFalse,
 		},
 		{
@@ -949,12 +964,49 @@ func TestEvalWhereNoAST(t *testing.T) {
 			f:    &not{Inner: &structFilter{Struct: "S"}},
 			want: whereUnknown,
 		},
+		{
+			name: "unknown filter type returns unknown",
+			f:    stubFilter{result: true},
+			want: whereUnknown,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := evalWhereNoAST(tt.f, ctx, src); got != tt.want {
 				t.Fatalf("evalWhereNoAST() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFilterUsesDirectiveAndPackageName(t *testing.T) {
+	dir := &directiveFilter{Directive: "my:dir"}
+	pkg := &packageNameFilter{Name: "app"}
+	fn := &funcFilter{Func: "F"}
+
+	for _, tt := range []struct {
+		name    string
+		f       filter
+		wantDir bool
+		wantPkg bool
+	}{
+		{name: "nil"},
+		{name: "func leaf", f: fn},
+		{name: "directive leaf", f: dir, wantDir: true},
+		{name: "package leaf", f: pkg, wantPkg: true},
+		{name: "allOf", f: allOf{fn, dir, pkg}, wantDir: true, wantPkg: true},
+		{name: "oneOf", f: oneOf{fn, dir}, wantDir: true},
+		{name: "oneOf pkg", f: oneOf{fn, pkg}, wantPkg: true},
+		{name: "not dir", f: &not{Inner: dir}, wantDir: true},
+		{name: "not pkg", f: &not{Inner: pkg}, wantPkg: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := filterUsesDirective(tt.f); got != tt.wantDir {
+				t.Errorf("filterUsesDirective() = %t, want %t", got, tt.wantDir)
+			}
+			if got := filterUsesPackageName(tt.f); got != tt.wantPkg {
+				t.Errorf("filterUsesPackageName() = %t, want %t", got, tt.wantPkg)
 			}
 		})
 	}

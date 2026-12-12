@@ -279,39 +279,50 @@ func evalWhereNoAST(f filter, ctx *matchContext, src []byte) wherePreMatch {
 		}
 		return whereUnknown
 	case allOf:
-		res := whereTrue
-		for _, child := range ft {
-			switch evalWhereNoAST(child, ctx, src) {
-			case whereFalse:
-				return whereFalse
-			case whereUnknown:
-				res = whereUnknown
-			case whereTrue:
-			}
-		}
-		return res
+		return evalAllOfNoAST(ft, ctx, src)
 	case oneOf:
-		res := whereFalse
-		for _, child := range ft {
-			switch evalWhereNoAST(child, ctx, src) {
-			case whereTrue:
-				return whereTrue
-			case whereUnknown:
-				res = whereUnknown
-			case whereFalse:
-			}
-		}
-		return res
+		return evalOneOfNoAST(ft, ctx, src)
 	case *not:
-		switch evalWhereNoAST(ft.Inner, ctx, src) {
-		case whereTrue:
-			return whereFalse
+		return evalNotNoAST(ft, ctx, src)
+	default:
+		return whereUnknown
+	}
+}
+
+func evalAllOfNoAST(children allOf, ctx *matchContext, src []byte) wherePreMatch {
+	res := whereTrue
+	for _, child := range children {
+		switch evalWhereNoAST(child, ctx, src) {
 		case whereFalse:
+			return whereFalse
+		case whereUnknown:
+			res = whereUnknown
+		case whereTrue:
+		}
+	}
+	return res
+}
+
+func evalOneOfNoAST(children oneOf, ctx *matchContext, src []byte) wherePreMatch {
+	res := whereFalse
+	for _, child := range children {
+		switch evalWhereNoAST(child, ctx, src) {
+		case whereTrue:
 			return whereTrue
 		case whereUnknown:
-			return whereUnknown
+			res = whereUnknown
+		case whereFalse:
 		}
-		return whereUnknown
+	}
+	return res
+}
+
+func evalNotNoAST(n *not, ctx *matchContext, src []byte) wherePreMatch {
+	switch evalWhereNoAST(n.Inner, ctx, src) {
+	case whereTrue:
+		return whereFalse
+	case whereFalse:
+		return whereTrue
 	default:
 		return whereUnknown
 	}

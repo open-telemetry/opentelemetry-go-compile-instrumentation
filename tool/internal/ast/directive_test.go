@@ -1113,6 +1113,19 @@ func TestFileContainsDirectiveText(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, found)
 	})
+
+	t.Run("directive longer than scan buffer", func(t *testing.T) {
+		longDirective := "otelc:" + strings.Repeat("x", directiveScanBufSize)
+		presentPath := writeGoTempFile(t, "package p\n//"+longDirective+"\nfunc Foo() {}\n")
+		found, err := FileContainsDirectiveText(presentPath, longDirective)
+		require.NoError(t, err)
+		assert.True(t, found)
+
+		absentPath := writeGoTempFile(t, "package p\nfunc Foo() {}\n")
+		found, err = FileContainsDirectiveText(absentPath, longDirective)
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
 }
 
 func BenchmarkFileContainsDirectiveText(b *testing.B) {

@@ -468,7 +468,8 @@ func TestParseBytesFast(t *testing.T) {
 }
 
 func TestParseBytesFastNoComments(t *testing.T) {
-	file, err := ParseBytesFastNoComments("sample.go", []byte("package sample\n\n//otelc:ignore\nfunc Hello() {}\n"))
+	src := []byte("package sample\n\n//otelc:ignore\nfunc Hello() {}\n")
+	file, err := ParseBytesFastNoComments("sample.go", src)
 	require.NoError(t, err)
 	assert.Equal(t, "sample", file.Name.Name)
 	assert.False(t, FileHasDirective(file, "otelc:ignore"))
