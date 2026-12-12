@@ -896,3 +896,66 @@ func TestPackageNameFilter_MatchWithoutAST(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalWhereNoAST(t *testing.T) {
+	src := []byte("package app\n\n//my:dir\ntype S struct{}\nfunc (r *Recv) Handle() {}\n")
+	ctx := &matchContext{IsTest: false, PackageName: "app"}
+
+	tests := []struct {
+		name string
+		f    filter
+		want wherePreMatch
+	}{
+		{name: "nil filter", f: nil, want: whereTrue},
+		{name: "is_test false matches", f: &isTestFilter{ShouldMatch: false}, want: whereTrue},
+		{name: "is_test true rejects", f: &isTestFilter{ShouldMatch: true}, want: whereFalse},
+		{name: "has_package matches", f: &packageNameFilter{Name: "app"}, want: whereTrue},
+		{name: "has_package rejects", f: &packageNameFilter{Name: "other"}, want: whereFalse},
+		{name: "has_func missing", f: &funcFilter{Func: "Missing"}, want: whereFalse},
+		{name: "has_func present", f: &funcFilter{Func: "Handle"}, want: whereUnknown},
+		{name: "has_func recv missing", f: &funcFilter{Func: "Handle", Recv: "*Other"}, want: whereFalse},
+		{name: "has_func recv present", f: &funcFilter{Func: "Handle", Recv: "*Recv"}, want: whereUnknown},
+		{name: "has_struct missing", f: &structFilter{Struct: "Missing"}, want: whereFalse},
+		{name: "has_struct present", f: &structFilter{Struct: "S"}, want: whereUnknown},
+		{name: "has_directive missing", f: &directiveFilter{Directive: "my:other"}, want: whereFalse},
+		{name: "has_directive present", f: &directiveFilter{Directive: "my:dir"}, want: whereUnknown},
+		{
+			name: "allOf short-circuits false",
+			f:    allOf{&funcFilter{Func: "Handle"}, &structFilter{Struct: "Missing"}},
+			want: whereFalse,
+		},
+		{
+			name: "allOf true when all true",
+			f:    allOf{&isTestFilter{ShouldMatch: false}, &packageNameFilter{Name: "app"}},
+			want: whereTrue,
+		},
+		{
+			name: "oneOf short-circuits true",
+			f:    oneOf{&structFilter{Struct: "Missing"}, &packageNameFilter{Name: "app"}},
+			want: whereTrue,
+		},
+		{
+			name: "oneOf false when all false",
+			f:    oneOf{&structFilter{Struct: "Missing"}, &isTestFilter{ShouldMatch: true}},
+			want: whereFalse,
+		},
+		{
+			name: "not missing struct is definitely true",
+			f:    &not{Inner: &structFilter{Struct: "Missing"}},
+			want: whereTrue,
+		},
+		{
+			name: "not present struct is unknown",
+			f:    &not{Inner: &structFilter{Struct: "S"}},
+			want: whereUnknown,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := evalWhereNoAST(tt.f, ctx, src); got != tt.want {
+				t.Fatalf("evalWhereNoAST() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

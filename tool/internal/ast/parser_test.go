@@ -467,6 +467,16 @@ func TestParseBytesFast(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestParseBytesFastNoComments(t *testing.T) {
+	file, err := ParseBytesFastNoComments("sample.go", []byte("package sample\n\n//otelc:ignore\nfunc Hello() {}\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "sample", file.Name.Name)
+	assert.False(t, FileHasDirective(file, "otelc:ignore"))
+
+	_, err = ParseBytesFastNoComments("broken.go", []byte("package broken\nfunc ("))
+	require.Error(t, err)
+}
+
 func TestParseBytes(t *testing.T) {
 	p := NewAstParser()
 	file, err := p.ParseBytes("/tmp/example.go", []byte("package main\n\nfunc Foo() {}\n"), parser.ParseComments)

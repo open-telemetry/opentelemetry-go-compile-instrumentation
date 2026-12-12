@@ -4458,3 +4458,480 @@ func TestMatchDeferredCallLitRules_AddFileFallback(t *testing.T) {
 		})
 	}
 }
+
+func benchGoFileBody(pkgName, importsBlock, extraDecl string, helperCount int) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "package %s\n\n%s\n", pkgName, importsBlock)
+	if extraDecl != "" {
+		sb.WriteString(extraDecl)
+		sb.WriteByte('\n')
+	}
+	for i := range helperCount {
+		fmt.Fprintf(&sb,
+			"// helper%d performs routine work in %s.\nfunc helper%d(v int) int {\n\treturn v + %d\n}\n\n",
+			i, pkgName, i, i)
+	}
+	return sb.String()
+}
+
+func BenchmarkMatchDeps_GeneralMixedRules(b *testing.B) {
+	dir := b.TempDir()
+	const numPkgs = 50
+	const filesPerPkg = 8
+	deps := make([]*Dependency, 0, numPkgs)
+	pkgs := make([]*packages.Package, 0, numPkgs)
+	netHTTP := &packages.Package{PkgPath: "net/http", Name: "http"}
+
+	for i := range numPkgs {
+		pkgPath := fmt.Sprintf("example.com/genpkg%03d", i)
+		sources := make([]string, 0, filesPerPkg)
+		imps := map[string]*packages.Package{}
+		if i < 10 {
+			imps["net/http"] = netHTTP
+		}
+		for f := range filesPerPkg {
+			impBlock := ""
+			extra := ""
+			if i == 0 && f == 0 {
+				extra = "func ServeHTTP(w int, r int) {}\n"
+			}
+			if i == 1 && f == 0 {
+				extra = "type Server struct { Addr string }\n"
+			}
+			if i < 10 {
+				impBlock = "import \"net/http\"\nconst code = http.StatusOK\n"
+				if i == 2 && f == 0 {
+					extra = "func fetch() { _, _ = http.Get(\"https://example.com\") }\n"
+				}
+			}
+			body := benchGoFileBody("p", impBlock, extra, 40)
+			src := filepath.Join(dir, fmt.Sprintf("pkg%03d_f%d.go", i, f))
+			if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
+				b.Fatal(err)
+			}
+			sources = append(sources, src)
+		}
+		deps = append(deps, &Dependency{
+			ImportPath: pkgPath,
+			Sources:    sources,
+			CgoFiles:   map[string]string{},
+		})
+		pkg := &packages.Package{
+			PkgPath: pkgPath,
+			Name:    "p",
+			GoFiles: sources,
+			Imports: imps,
+		}
+		pkgs = append(pkgs, pkg)
+	}
+
+	targetGlob := rule.NewTarget("**")
+	exactRules := map[string][]rule.InstRule{
+		"example.com/genpkg000": {
+			&rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{Name: "func-serve", Target: rule.NewTarget("example.com/genpkg000")},
+				Func:         "ServeHTTP",
+				Before:       "BeforeServe",
+				Path:         "example.com/hooks",
+			},
+		},
+		"example.com/genpkg001": {
+			&rule.InstStructRule{
+				InstBaseRule: rule.InstBaseRule{Name: "struct-server", Target: rule.NewTarget("example.com/genpkg001")},
+				Struct:       "Server",
+				NewField:     []*rule.InstStructField{{Name: "otel", Type: "int"}},
+			},
+		},
+	}
+	globRules := []targetRule{
+		{
+			target: &targetGlob,
+			rule: &rule.InstDirectiveRule{
+				InstBaseRule: rule.InstBaseRule{Name: "dir-trace", Target: targetGlob},
+				Directive:    "otelc:trace",
+				Template:     "_ = 1",
+			},
+		},
+		{
+			target: &targetGlob,
+			rule: &rule.InstCallRule{
+				InstBaseRule: rule.InstBaseRule{Name: "client-do", Target: targetGlob},
+				MethodCall:   "net/http.Client.Do",
+				ImportPath:   "net/http",
+				FuncName:     "Do",
+			},
+		},
+		{
+			target: &targetGlob,
+			rule: &rule.InstCallRule{
+				InstBaseRule: rule.InstBaseRule{Name: "http-get", Target: targetGlob},
+				FunctionCall: "net/http.Get",
+				ImportPath:   "net/http",
+				FuncName:     "Get",
+			},
+		},
+	}
+
+	idx := &ruleIndex{exactRules: exactRules, globRules: globRules}
+	ig := &importGraph{}
+	ig.add(pkgs)
+	sp := &setupPhase{
+		logger:     slog.New(slog.DiscardHandler),
+		pkgImports: collectPackageImports(pkgs),
+		imports:    ig,
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		matched, err := sp.matchDeps(b.Context(), deps, idx)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(matched) != 10 {
+			b.Fatalf("expected 10 matched packages, got %d", len(matched))
+		}
+	}
+}
+
+func BenchmarkMatchDeps_NonMatchingIgnoreScan(b *testing.B) {
+	dir := b.TempDir()
+	const numPkgs = 150
+	const filesPerPkg = 5
+	deps := make([]*Dependency, 0, numPkgs)
+
+	for i := range numPkgs {
+		pkgPath := fmt.Sprintf("example.com/nomatch%03d", i)
+		sources := make([]string, 0, filesPerPkg)
+		for f := range filesPerPkg {
+			body := benchGoFileBody("p", "import \"fmt\"\nvar _ = fmt.Sprint\n", "", 30)
+			src := filepath.Join(dir, fmt.Sprintf("nm%03d_f%d.go", i, f))
+			if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
+				b.Fatal(err)
+			}
+			sources = append(sources, src)
+		}
+		deps = append(deps, &Dependency{
+			ImportPath: pkgPath,
+			Sources:    sources,
+			CgoFiles:   map[string]string{},
+		})
+	}
+
+	idx := &ruleIndex{
+		exactRules: map[string][]rule.InstRule{
+			"example.com/other": {
+				&rule.InstFuncRule{
+					InstBaseRule: rule.InstBaseRule{Name: "other-fn", Target: rule.NewTarget("example.com/other")},
+					Func:         "Other",
+					Before:       "Before",
+					Path:         "example.com/hooks",
+				},
+			},
+		},
+	}
+	sp := &setupPhase{logger: slog.New(slog.DiscardHandler)}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		matched, err := sp.matchDeps(b.Context(), deps, idx)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(matched) != 0 {
+			b.Fatalf("expected 0 matched packages, got %d", len(matched))
+		}
+	}
+}
+
+func TestMatchGeneralFile_SkipsUnneededASTParsing(t *testing.T) {
+	t.Run("non-matching general rules skip full parse on files lacking target symbols", func(t *testing.T) {
+		// Valid header, invalid body: any full parse or DST decoration would fail.
+		unmatchedBody := writeGoSource(t, "unmatched.go", "package p\n\nimport \"fmt\"\n\nfunc broken( {\n")
+		matchedBody := writeGoSource(t, "matched.go", "package p\n\nfunc TargetFunc() {}\n")
+
+		dep := &Dependency{
+			ImportPath: "example.com/p",
+			Sources:    []string{unmatchedBody, matchedBody},
+		}
+		rules := []rule.InstRule{
+			&rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{Name: "fn", Target: rule.NewTarget("example.com/p")},
+				Func:         "TargetFunc", Before: "BeforeFn", Path: "example.com/hooks",
+			},
+			&rule.InstStructRule{
+				InstBaseRule: rule.InstBaseRule{Name: "st", Target: rule.NewTarget("example.com/p")},
+				Struct:       "TargetStruct",
+				NewField:     []*rule.InstStructField{{Name: "f", Type: "int"}},
+			},
+			&rule.InstRawRule{
+				InstBaseRule: rule.InstBaseRule{Name: "rw", Target: rule.NewTarget("example.com/p")},
+				Func:         "TargetRaw", Raw: "_ = 1",
+			},
+			&rule.InstDeclRule{
+				InstBaseRule: rule.InstBaseRule{Name: "dc", Target: rule.NewTarget("example.com/p")},
+				Identifier:   "TargetDecl", Kind: "var",
+			},
+			&rule.InstDirectiveRule{
+				InstBaseRule: rule.InstBaseRule{Name: "dr", Target: rule.NewTarget("**")},
+				Directive:    "otelc:trace", Template: "_ = 1",
+			},
+		}
+
+		sp := newTestSetupPhase()
+		set := rule.NewInstRuleSet(dep.ImportPath)
+		got, err := sp.preciseMatching(t.Context(), dep, rules, set)
+		require.NoError(t, err)
+		require.Len(t, got.FuncRules[matchedBody], 1)
+		assert.NotContains(t, got.FuncRules, unmatchedBody)
+		assert.Empty(t, got.StructRules)
+		assert.Empty(t, got.RawRules)
+		assert.Empty(t, got.DeclRules)
+		assert.Empty(t, got.DirectiveRules)
+	})
+
+	t.Run("is_test and negated missing struct filters skip AST parsing", func(t *testing.T) {
+		unparsed := writeGoSource(t, "skip.go", "package p\n\nimport \"net/http\"\n\nfunc broken( {\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{unparsed}}
+
+		isTestTrue := true
+		rules := []rule.InstRule{
+			&rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "test-only-fn",
+					Target: rule.NewTarget("example.com/p"),
+					Where:  &rule.WhereDef{File: &rule.FilterDef{IsTest: &isTestTrue}},
+				},
+				Func: "broken", Before: "B", Path: "example.com/hooks",
+			},
+			&rule.InstCallRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "method-not-missing",
+					Target: rule.NewTarget("**"),
+					Where:  &rule.WhereDef{File: &rule.FilterDef{Not: &rule.FilterDef{HasStruct: "MissingStruct"}}},
+				},
+				MethodCall: "net/http.Client.Do", ImportPath: "net/http", FuncName: "Do",
+			},
+		}
+
+		sp := newTestSetupPhase()
+		set := rule.NewInstRuleSet(dep.ImportPath)
+		got, err := sp.preciseMatching(t.Context(), dep, rules, set)
+		require.NoError(t, err)
+		assert.Empty(t, got.FuncRules)
+		require.Len(t, got.CallRules[unparsed], 1)
+		assert.Equal(t, "method-not-missing", got.CallRules[unparsed][0].GetName())
+	})
+
+	t.Run("byte false positives still rejected by AST with no false matches", func(t *testing.T) {
+		commentOnly := writeGoSource(t, "comment.go",
+			"package p\n\n// TargetFunc TargetStruct TargetDecl\nfunc Other() { TargetFunc := 1; _ = TargetFunc }\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{commentOnly}}
+		rules := []rule.InstRule{
+			&rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{Name: "fn", Target: rule.NewTarget("example.com/p")},
+				Func:         "TargetFunc", Before: "B", Path: "example.com/hooks",
+			},
+			&rule.InstStructRule{
+				InstBaseRule: rule.InstBaseRule{Name: "st", Target: rule.NewTarget("example.com/p")},
+				Struct:       "TargetStruct",
+				NewField:     []*rule.InstStructField{{Name: "f", Type: "int"}},
+			},
+			&rule.InstDeclRule{
+				InstBaseRule: rule.InstBaseRule{Name: "dc", Target: rule.NewTarget("example.com/p")},
+				Identifier:   "TargetDecl", Kind: "var",
+			},
+		}
+
+		sp := newTestSetupPhase()
+		set := rule.NewInstRuleSet(dep.ImportPath)
+		got, err := sp.preciseMatching(t.Context(), dep, rules, set)
+		require.NoError(t, err)
+		assert.Empty(t, got.FuncRules)
+		assert.Empty(t, got.StructRules)
+		assert.Empty(t, got.DeclRules)
+	})
+
+	t.Run("custom non-otelc directive rule honored when present and skipped when absent", func(t *testing.T) {
+		absent := writeGoSource(t, "absent.go", "package p\n\nfunc broken( {\n")
+		present := writeGoSource(t, "present.go", "package p\n\n//custom:trace\nfunc Handler() {}\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{absent, present}}
+		dirRule := &rule.InstDirectiveRule{
+			InstBaseRule: rule.InstBaseRule{Name: "custom-dir", Target: rule.NewTarget("**")},
+			Directive:    "custom:trace",
+			Template:     "_ = 1",
+		}
+
+		sp := newTestSetupPhase()
+		set := rule.NewInstRuleSet(dep.ImportPath)
+		got, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{dirRule}, set)
+		require.NoError(t, err)
+		assert.NotContains(t, got.DirectiveRules, absent)
+		require.Len(t, got.DirectiveRules[present], 1)
+	})
+
+	t.Run("ignore directive and unknown directive warning preserved on mixed general path", func(t *testing.T) {
+		ignored := writeGoSource(t, "ignored.go",
+			"package p\n\n//otelc:typo\nfunc Call() {\n\t//otelc:ignore\n\thelper()\n}\nfunc helper() {}\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{ignored}}
+		fnRule := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "fn", Target: rule.NewTarget("example.com/p")},
+			Func:         "MissingFunc", Before: "B", Path: "example.com/hooks",
+		}
+
+		var logs bytes.Buffer
+		sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))}
+		got, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{dep.ImportPath: {fnRule}}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{ignored}, got.IgnoredCallFiles)
+		assert.Contains(t, logs.String(), "otelc:typo")
+	})
+
+	t.Run("diagnostics preserved on no-AST general path", func(t *testing.T) {
+		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+		t.Setenv(util.EnvOtelcDebug, "1")
+		src := writeGoSource(t, "diag.go", "package p\n\nimport \"net/http\"\n\nconst C = http.StatusOK\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+		isTestTrue := true
+		rules := []rule.InstRule{
+			&rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "where-miss",
+					Target: rule.NewTarget(dep.ImportPath),
+					Where:  &rule.WhereDef{File: &rule.FilterDef{IsTest: &isTestTrue}},
+				},
+				Func: "Missing",
+			},
+			&rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{Name: "fn-miss", Target: rule.NewTarget(dep.ImportPath)},
+				Func:         "MissingFn",
+			},
+			&rule.InstStructRule{
+				InstBaseRule: rule.InstBaseRule{Name: "st-miss", Target: rule.NewTarget(dep.ImportPath)},
+				Struct:       "MissingStruct",
+			},
+			&rule.InstDeclRule{
+				InstBaseRule: rule.InstBaseRule{Name: "dc-miss", Target: rule.NewTarget(dep.ImportPath)},
+				Identifier:   "MissingDecl", Kind: "var",
+			},
+			&rule.InstDirectiveRule{
+				InstBaseRule: rule.InstBaseRule{Name: "dr-miss", Target: rule.NewTarget("**")},
+				Directive:    "otelc:missing",
+			},
+			&rule.InstCallRule{
+				InstBaseRule: rule.InstBaseRule{Name: "imp-miss", Target: rule.NewTarget("**")},
+				FunctionCall: "fmt.Println", ImportPath: "fmt", FuncName: "Println",
+			},
+			&rule.InstCallRule{
+				InstBaseRule: rule.InstBaseRule{Name: "call-miss", Target: rule.NewTarget("**")},
+				FunctionCall: "net/http.Get", ImportPath: "net/http", FuncName: "Get",
+			},
+		}
+
+		exact := map[string][]rule.InstRule{dep.ImportPath: rules}
+		set, err := newTestSetupPhase().runMatch(t.Context(), dep, exact, nil)
+		require.NoError(t, err)
+		assert.True(t, set.IsEmpty())
+
+		data, err := os.ReadFile(filepath.Join(setupDebugDir(dep.ImportPath), "setup.matches.jsonl"))
+		require.NoError(t, err)
+		text := string(data)
+		for _, want := range []string{
+			`"reason":"where_mismatch"`,
+			`"reason":"function_not_found"`,
+			`"reason":"struct_not_found"`,
+			`"reason":"declaration_not_found"`,
+			`"reason":"directive_not_found"`,
+			`"reason":"import_not_found"`,
+			`"reason":"call_not_found"`,
+		} {
+			assert.Contains(t, text, want)
+		}
+	})
+
+	t.Run("unimported call rule with where has_func skips AST parsing", func(t *testing.T) {
+		unparsed := writeGoSource(t, "noimport.go", "package p\n\n// CommentOnly\nfunc broken( {\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{unparsed}}
+		rules := []rule.InstRule{
+			&rule.InstCallRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "call-with-where",
+					Target: rule.NewTarget("**"),
+					Where:  &rule.WhereDef{File: &rule.FilterDef{HasFunc: "CommentOnly"}},
+				},
+				FunctionCall: "net/http.Get", ImportPath: "net/http", FuncName: "Get",
+			},
+			&rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{Name: "fn-miss", Target: rule.NewTarget("example.com/p")},
+				Func:         "MissingFn", Before: "B", Path: "example.com/hooks",
+			},
+		}
+
+		sp := newTestSetupPhase()
+		set := rule.NewInstRuleSet(dep.ImportPath)
+		got, err := sp.preciseMatching(t.Context(), dep, rules, set)
+		require.NoError(t, err)
+		assert.True(t, got.IsEmpty())
+	})
+
+	t.Run("nested not all-of where.file and has_package on external test with file rule", func(t *testing.T) {
+		isTestTrue := true
+		isTestFalse := false
+		extTest := writeGoSource(t, "ext_test.go", "package p_test\n\nimport \"net/http\"\n\nconst C = http.StatusOK\n")
+		helperTest := writeGoSource(t, "helper_test.go", "package p\n\n// Guard\nfunc Target() {}\n")
+		dep := &Dependency{
+			ImportPath: "example.com/p",
+			IsTest:     true,
+			Sources:    []string{extTest, helperTest},
+		}
+		rules := []rule.InstRule{
+			&rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "nested-not-all-of",
+					Target: rule.NewTarget("example.com/p"),
+					Where: &rule.WhereDef{
+						File: &rule.FilterDef{
+							Not: &rule.FilterDef{
+								AllOf: []rule.FilterDef{
+									{HasFunc: "Guard"},
+									{IsTest: &isTestTrue},
+								},
+							},
+						},
+					},
+				},
+				Func: "Target", Before: "B", Path: "example.com/hooks",
+			},
+			&rule.InstCallRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "ext-pkg-only",
+					Target: rule.NewTarget("**"),
+					Where:  &rule.WhereDef{File: &rule.FilterDef{HasPackage: "p_test"}},
+				},
+				FunctionCall: "net/http.Get", ImportPath: "net/http", FuncName: "Get",
+			},
+			&rule.InstCallRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "non-test-only",
+					Target: rule.NewTarget("**"),
+					Where:  &rule.WhereDef{File: &rule.FilterDef{IsTest: &isTestFalse}},
+				},
+				FunctionCall: "net/http.Post", ImportPath: "net/http", FuncName: "Post",
+			},
+		}
+
+		sp := newTestSetupPhase()
+		set := rule.NewInstRuleSet(dep.ImportPath)
+		set.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "file-rule", Target: rule.NewTarget("example.com/p")},
+			File:         "extra.go",
+		})
+		got, err := sp.preciseMatching(t.Context(), dep, rules, set)
+		require.NoError(t, err)
+		require.Len(t, got.FuncRules[helperTest], 1)
+		require.Len(t, got.CallRules[extTest], 1)
+		assert.Equal(t, "ext-pkg-only", got.CallRules[extTest][0].GetName())
+		assert.NotContains(t, got.CallRules, helperTest)
+	})
+}
