@@ -60,7 +60,7 @@ type ClassifiedArg struct {
 // isBuildFlagWithValue reports whether name is a Go build flag that accepts a value.
 func isBuildFlagWithValue(name string) bool {
 	switch name {
-	case "-C", "-o", "-p", "-covermode", "-coverpkg",
+	case "-C", "-o", "-p", flagCovermode, flagCoverpkg,
 		"-asmflags", "-buildmode", "-compiler",
 		"-debug-actiongraph", "-debug-runtime-trace", "-debug-trace",
 		"-gccgoflags", flagGcflags, "-installsuffix", "-ldflags",
@@ -142,7 +142,7 @@ func isTestAliasBoolFlag(name string) bool {
 // isBuildContextFlagWithValue reports whether name affects the build context and takes a value.
 func isBuildContextFlagWithValue(name string) bool {
 	switch name {
-	case "-C", flagOverlay, "-tags", flagMod, flagModfile, flagGcflags, "-covermode", flagCoverpkg:
+	case "-C", flagOverlay, "-tags", flagMod, flagModfile, flagGcflags, flagCovermode, flagCoverpkg:
 		return true
 	default:
 		return false
