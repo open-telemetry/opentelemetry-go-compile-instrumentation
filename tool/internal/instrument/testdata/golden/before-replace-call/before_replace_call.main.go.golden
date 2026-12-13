@@ -1,0 +1,504 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+//line /<generated>:1
+import _ "unsafe"
+
+//line /golden/work/main.go:6
+func Replaced(a int) (_unnamedRetVal_2050927342_0 int, _unnamedRetVal_2050927342_1 error) {
+	/*line /<generated>:1*/ if hookContext2050927342, skip2050927342 := OtelBeforeTrampoline_Replaced2050927342(&a, &_unnamedRetVal_2050927342_0, &_unnamedRetVal_2050927342_1); skip2050927342 {
+		OtelAfterTrampoline_Replaced2050927342(hookContext2050927342, &_unnamedRetVal_2050927342_0, &_unnamedRetVal_2050927342_1)
+		return _unnamedRetVal_2050927342_0, _unnamedRetVal_2050927342_1
+	} else {
+		defer OtelAfterTrampoline_Replaced2050927342(hookContext2050927342, &_unnamedRetVal_2050927342_0, &_unnamedRetVal_2050927342_1)
+	}
+	/*line /golden/work/main.go:6*/ return a, nil
+}
+
+//line /golden/work/main.go:8
+func ReplacedBeforeOnly(a int) (n int, err error) {
+	/*line /<generated>:1*/ if _, skip2866201200 := OtelBeforeTrampoline_ReplacedBeforeOnly2866201200(&a, &n, &err); skip2866201200 {
+		return n, err
+	} else {
+	}
+	/*line /golden/work/main.go:8*/ return a, nil
+}
+
+func ReplacedInHelper() (_unnamedRetVal_1932841344_0 string) {
+	/*line /<generated>:1*/ if _, skip1932841344 := OtelBeforeTrampoline_ReplacedInHelper1932841344(&_unnamedRetVal_1932841344_0); skip1932841344 {
+		return _unnamedRetVal_1932841344_0
+	} else {
+	}
+	/*line /golden/work/main.go:10*/ return "target"
+}
+
+//line /golden/work/main.go:12
+func SkippedOnly() (_unnamedRetVal_3882434794_0 int) {
+	/*line /<generated>:1*/ if _, skip3882434794 := OtelBeforeTrampoline_SkippedOnly3882434794(); skip3882434794 {
+		return _unnamedRetVal_3882434794_0
+	} else {
+	}
+	/*line /golden/work/main.go:12*/ return 1
+}
+
+//line /golden/work/main.go:14
+func main() {}
+
+//line /<generated>:1
+type HookContextImpl2050927342 struct {
+	params      []interface{}
+	returnVals  []interface{}
+	skipCall    bool
+	data        interface{}
+	funcName    string
+	packageName string
+}
+
+func (c *HookContextImpl2050927342) SetSkipCall(skip bool)    { c.skipCall = skip }
+func (c *HookContextImpl2050927342) IsSkipCall() bool         { return c.skipCall }
+func (c *HookContextImpl2050927342) SetData(data interface{}) { c.data = data }
+func (c *HookContextImpl2050927342) GetData() interface{}     { return c.data }
+func (c *HookContextImpl2050927342) GetKeyData(key string) interface{} {
+	if m, ok := c.data.(map[string]interface{}); ok {
+		return m[key]
+	}
+	return nil
+}
+
+func (c *HookContextImpl2050927342) SetKeyData(key string, val interface{}) {
+	m, ok := c.data.(map[string]interface{})
+	if !ok || m == nil {
+		m = make(map[string]interface{})
+		c.data = m
+	}
+	m[key] = val
+}
+
+func (c *HookContextImpl2050927342) HasKeyData(key string) bool {
+	if m, ok := c.data.(map[string]interface{}); ok {
+		_, ok := m[key]
+		return ok
+	}
+	return false
+}
+
+func (c *HookContextImpl2050927342) GetParam(idx int) interface{} {
+	switch idx {
+	case 0:
+		return *(c.params[0].(*int))
+	}
+	return nil
+}
+
+func (c *HookContextImpl2050927342) SetParam(idx int, val interface{}) {
+	switch idx {
+	case 0:
+		if val == nil {
+			*(c.params[0].(*int)) = *new(int)
+		} else {
+			*(c.params[0].(*int)) = val.(int)
+		}
+	}
+}
+
+func (c *HookContextImpl2050927342) GetReturnVal(idx int) interface{} {
+	switch idx {
+	case 0:
+		return *(c.returnVals[0].(*int))
+	case 1:
+		return *(c.returnVals[1].(*error))
+	}
+	return nil
+}
+
+func (c *HookContextImpl2050927342) SetReturnVal(idx int, val interface{}) {
+	switch idx {
+	case 0:
+		if val == nil {
+			*(c.returnVals[0].(*int)) = *new(int)
+		} else {
+			*(c.returnVals[0].(*int)) = val.(int)
+		}
+	case 1:
+		if val == nil {
+			*(c.returnVals[1].(*error)) = *new(error)
+		} else {
+			*(c.returnVals[1].(*error)) = val.(error)
+		}
+	}
+}
+func (c *HookContextImpl2050927342) GetParamCount() int     { return len(c.params) }
+func (c *HookContextImpl2050927342) GetReturnValCount() int { return len(c.returnVals) }
+func (c *HookContextImpl2050927342) GetFuncName() string    { return c.funcName }
+func (c *HookContextImpl2050927342) GetPackageName() string { return c.packageName }
+
+// Trampoline Template
+func OtelBeforeTrampoline_Replaced2050927342(param0 *int, arg0 *int, arg1 *error) (hookContext *HookContextImpl2050927342, skipCall bool) {
+	defer func() {
+		if err := recover(); err != nil {
+			println("failed to exec Before hook", "ReplaceBefore")
+			switch e := err.(type) {
+			case error:
+				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
+			}
+			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
+			if fetchStack != nil && printStack != nil {
+				printStack(fetchStack())
+			}
+		}
+	}()
+	hookContext = &HookContextImpl2050927342{}
+	hookContext.returnVals = []interface{}{arg0, arg1}
+	hookContext.params = []interface{}{param0}
+	hookContext.funcName = "Replaced"
+	hookContext.packageName = "main"
+	if otelc_hook_3566992648_ReplaceBefore != nil {
+		otelc_hook_3566992648_ReplaceBefore(hookContext, *param0)
+	}
+	return hookContext, hookContext.skipCall
+}
+
+func OtelAfterTrampoline_Replaced2050927342(hookContext OtelHookContext, arg0 *int, arg1 *error) {
+	defer func() {
+		if err := recover(); err != nil {
+			println("failed to exec After hook", "ReplaceAfter")
+			switch e := err.(type) {
+			case error:
+				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
+			}
+			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
+			if fetchStack != nil && printStack != nil {
+				printStack(fetchStack())
+			}
+		}
+	}()
+	hookContext.(*HookContextImpl2050927342).returnVals = []interface{}{arg0, arg1}
+	if otelc_hook_3566992648_ReplaceAfter != nil {
+		otelc_hook_3566992648_ReplaceAfter(hookContext, *arg0, *arg1)
+	}
+}
+
+//go:linkname otelc_hook_3566992648_ReplaceBefore testdata/golden/before-replace-call.ReplaceBefore
+func otelc_hook_3566992648_ReplaceBefore(hookContext OtelHookContext, param0 int)
+
+//go:linkname otelc_hook_3566992648_ReplaceAfter testdata/golden/before-replace-call.ReplaceAfter
+func otelc_hook_3566992648_ReplaceAfter(hookContext OtelHookContext, arg0 int, arg1 error)
+
+type HookContextImpl2866201200 struct {
+	params      []interface{}
+	returnVals  []interface{}
+	skipCall    bool
+	data        interface{}
+	funcName    string
+	packageName string
+}
+
+func (c *HookContextImpl2866201200) SetSkipCall(skip bool)    { c.skipCall = skip }
+func (c *HookContextImpl2866201200) IsSkipCall() bool         { return c.skipCall }
+func (c *HookContextImpl2866201200) SetData(data interface{}) { c.data = data }
+func (c *HookContextImpl2866201200) GetData() interface{}     { return c.data }
+func (c *HookContextImpl2866201200) GetKeyData(key string) interface{} {
+	if m, ok := c.data.(map[string]interface{}); ok {
+		return m[key]
+	}
+	return nil
+}
+
+func (c *HookContextImpl2866201200) SetKeyData(key string, val interface{}) {
+	m, ok := c.data.(map[string]interface{})
+	if !ok || m == nil {
+		m = make(map[string]interface{})
+		c.data = m
+	}
+	m[key] = val
+}
+
+func (c *HookContextImpl2866201200) HasKeyData(key string) bool {
+	if m, ok := c.data.(map[string]interface{}); ok {
+		_, ok := m[key]
+		return ok
+	}
+	return false
+}
+
+func (c *HookContextImpl2866201200) GetParam(idx int) interface{} {
+	switch idx {
+	case 0:
+		return *(c.params[0].(*int))
+	}
+	return nil
+}
+
+func (c *HookContextImpl2866201200) SetParam(idx int, val interface{}) {
+	switch idx {
+	case 0:
+		if val == nil {
+			*(c.params[0].(*int)) = *new(int)
+		} else {
+			*(c.params[0].(*int)) = val.(int)
+		}
+	}
+}
+
+func (c *HookContextImpl2866201200) GetReturnVal(idx int) interface{} {
+	switch idx {
+	case 0:
+		return *(c.returnVals[0].(*int))
+	case 1:
+		return *(c.returnVals[1].(*error))
+	}
+	return nil
+}
+
+func (c *HookContextImpl2866201200) SetReturnVal(idx int, val interface{}) {
+	switch idx {
+	case 0:
+		if val == nil {
+			*(c.returnVals[0].(*int)) = *new(int)
+		} else {
+			*(c.returnVals[0].(*int)) = val.(int)
+		}
+	case 1:
+		if val == nil {
+			*(c.returnVals[1].(*error)) = *new(error)
+		} else {
+			*(c.returnVals[1].(*error)) = val.(error)
+		}
+	}
+}
+func (c *HookContextImpl2866201200) GetParamCount() int     { return len(c.params) }
+func (c *HookContextImpl2866201200) GetReturnValCount() int { return len(c.returnVals) }
+func (c *HookContextImpl2866201200) GetFuncName() string    { return c.funcName }
+func (c *HookContextImpl2866201200) GetPackageName() string { return c.packageName }
+
+// Trampoline Template
+func OtelBeforeTrampoline_ReplacedBeforeOnly2866201200(param0 *int, arg0 *int, arg1 *error) (hookContext *HookContextImpl2866201200, skipCall bool) {
+	defer func() {
+		if err := recover(); err != nil {
+			println("failed to exec Before hook", "ReplaceBefore")
+			switch e := err.(type) {
+			case error:
+				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
+			}
+			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
+			if fetchStack != nil && printStack != nil {
+				printStack(fetchStack())
+			}
+		}
+	}()
+	hookContext = &HookContextImpl2866201200{}
+	hookContext.returnVals = []interface{}{arg0, arg1}
+	hookContext.params = []interface{}{param0}
+	hookContext.funcName = "ReplacedBeforeOnly"
+	hookContext.packageName = "main"
+	if otelc_hook_3566992648_ReplaceBefore != nil {
+		otelc_hook_3566992648_ReplaceBefore(hookContext, *param0)
+	}
+	return hookContext, hookContext.skipCall
+}
+
+type HookContextImpl1932841344 struct {
+	params      []interface{}
+	returnVals  []interface{}
+	skipCall    bool
+	data        interface{}
+	funcName    string
+	packageName string
+}
+
+func (c *HookContextImpl1932841344) SetSkipCall(skip bool)    { c.skipCall = skip }
+func (c *HookContextImpl1932841344) IsSkipCall() bool         { return c.skipCall }
+func (c *HookContextImpl1932841344) SetData(data interface{}) { c.data = data }
+func (c *HookContextImpl1932841344) GetData() interface{}     { return c.data }
+func (c *HookContextImpl1932841344) GetKeyData(key string) interface{} {
+	if m, ok := c.data.(map[string]interface{}); ok {
+		return m[key]
+	}
+	return nil
+}
+
+func (c *HookContextImpl1932841344) SetKeyData(key string, val interface{}) {
+	m, ok := c.data.(map[string]interface{})
+	if !ok || m == nil {
+		m = make(map[string]interface{})
+		c.data = m
+	}
+	m[key] = val
+}
+
+func (c *HookContextImpl1932841344) HasKeyData(key string) bool {
+	if m, ok := c.data.(map[string]interface{}); ok {
+		_, ok := m[key]
+		return ok
+	}
+	return false
+}
+
+func (c *HookContextImpl1932841344) GetParam(idx int) interface{} {
+	switch idx {
+	}
+	return nil
+}
+
+func (c *HookContextImpl1932841344) SetParam(idx int, val interface{}) {
+	switch idx {
+	}
+}
+
+func (c *HookContextImpl1932841344) GetReturnVal(idx int) interface{} {
+	switch idx {
+	case 0:
+		return *(c.returnVals[0].(*string))
+	}
+	return nil
+}
+
+func (c *HookContextImpl1932841344) SetReturnVal(idx int, val interface{}) {
+	switch idx {
+	case 0:
+		if val == nil {
+			*(c.returnVals[0].(*string)) = *new(string)
+		} else {
+			*(c.returnVals[0].(*string)) = val.(string)
+		}
+	}
+}
+func (c *HookContextImpl1932841344) GetParamCount() int     { return len(c.params) }
+func (c *HookContextImpl1932841344) GetReturnValCount() int { return len(c.returnVals) }
+func (c *HookContextImpl1932841344) GetFuncName() string    { return c.funcName }
+func (c *HookContextImpl1932841344) GetPackageName() string { return c.packageName }
+
+// Trampoline Template
+func OtelBeforeTrampoline_ReplacedInHelper1932841344(arg0 *string) (hookContext *HookContextImpl1932841344, skipCall bool) {
+	defer func() {
+		if err := recover(); err != nil {
+			println("failed to exec Before hook", "ReplaceInHelperBefore")
+			switch e := err.(type) {
+			case error:
+				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
+			}
+			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
+			if fetchStack != nil && printStack != nil {
+				printStack(fetchStack())
+			}
+		}
+	}()
+	hookContext = &HookContextImpl1932841344{}
+	hookContext.returnVals = []interface{}{arg0}
+	hookContext.params = []interface{}{}
+	hookContext.funcName = "ReplacedInHelper"
+	hookContext.packageName = "main"
+	if otelc_hook_3566992648_ReplaceInHelperBefore != nil {
+		otelc_hook_3566992648_ReplaceInHelperBefore(hookContext)
+	}
+	return hookContext, hookContext.skipCall
+}
+
+//go:linkname otelc_hook_3566992648_ReplaceInHelperBefore testdata/golden/before-replace-call.ReplaceInHelperBefore
+func otelc_hook_3566992648_ReplaceInHelperBefore(hookContext OtelHookContext)
+
+type HookContextImpl3882434794 struct {
+	params      []interface{}
+	returnVals  []interface{}
+	skipCall    bool
+	data        interface{}
+	funcName    string
+	packageName string
+}
+
+func (c *HookContextImpl3882434794) SetSkipCall(skip bool)    { c.skipCall = skip }
+func (c *HookContextImpl3882434794) IsSkipCall() bool         { return c.skipCall }
+func (c *HookContextImpl3882434794) SetData(data interface{}) { c.data = data }
+func (c *HookContextImpl3882434794) GetData() interface{}     { return c.data }
+func (c *HookContextImpl3882434794) GetKeyData(key string) interface{} {
+	if m, ok := c.data.(map[string]interface{}); ok {
+		return m[key]
+	}
+	return nil
+}
+
+func (c *HookContextImpl3882434794) SetKeyData(key string, val interface{}) {
+	m, ok := c.data.(map[string]interface{})
+	if !ok || m == nil {
+		m = make(map[string]interface{})
+		c.data = m
+	}
+	m[key] = val
+}
+
+func (c *HookContextImpl3882434794) HasKeyData(key string) bool {
+	if m, ok := c.data.(map[string]interface{}); ok {
+		_, ok := m[key]
+		return ok
+	}
+	return false
+}
+
+func (c *HookContextImpl3882434794) GetParam(idx int) interface{} {
+	switch idx {
+	}
+	return nil
+}
+
+func (c *HookContextImpl3882434794) SetParam(idx int, val interface{}) {
+	switch idx {
+	}
+}
+
+func (c *HookContextImpl3882434794) GetReturnVal(idx int) interface{} { return nil }
+
+func (c *HookContextImpl3882434794) SetReturnVal(idx int, val interface{}) {}
+func (c *HookContextImpl3882434794) GetParamCount() int                    { return len(c.params) }
+func (c *HookContextImpl3882434794) GetReturnValCount() int                { return 0 }
+func (c *HookContextImpl3882434794) GetFuncName() string                   { return c.funcName }
+func (c *HookContextImpl3882434794) GetPackageName() string                { return c.packageName }
+
+// Trampoline Template
+func OtelBeforeTrampoline_SkippedOnly3882434794() (hookContext *HookContextImpl3882434794, skipCall bool) {
+	defer func() {
+		if err := recover(); err != nil {
+			println("failed to exec Before hook", "SkipBefore")
+			switch e := err.(type) {
+			case error:
+				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
+			}
+			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
+			if fetchStack != nil && printStack != nil {
+				printStack(fetchStack())
+			}
+		}
+	}()
+	hookContext = &HookContextImpl3882434794{}
+	hookContext.params = []interface{}{}
+	hookContext.funcName = "SkippedOnly"
+	hookContext.packageName = "main"
+	if otelc_hook_3566992648_SkipBefore != nil {
+		otelc_hook_3566992648_SkipBefore(hookContext)
+	}
+	return hookContext, hookContext.skipCall
+}
+
+//go:linkname otelc_hook_3566992648_SkipBefore testdata/golden/before-replace-call.SkipBefore
+func otelc_hook_3566992648_SkipBefore(hookContext OtelHookContext)

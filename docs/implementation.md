@@ -133,9 +133,10 @@ func MyHookBefore(ctx Context) {
 	ctx.GetFuncName()
 	ctx.GetParam(1)
 	ctx.SetParam(1, "new value")
-	ctx.GetReturnValue(1)
-	ctx.SetReturnValue(1, "new value")
 	ctx.SetData("msg", "hello world")
+	// Skip the original call and return this value instead
+	ctx.SetSkipCall(true)
+	ctx.SetReturnVal(1, "new value")
 }
 func MyHookAfter(ctx Context) {
 	msg := ctx.GetData("msg")

@@ -37,25 +37,22 @@ type OtelHookContext interface {
 	// stores nil for an interface-typed parameter, and resets a non-nilable
 	// parameter (e.g. int or a struct) to its zero value.
 	SetParam(idx int, val interface{})
-	// Number of original function return values. Always 0 unless an After
-	// hook populates the return values: a Before hook always observes 0.
+	// Number of original function return values. In a Before hook this is 0
+	// unless the hook can replace the call, see SetReturnVal.
 	GetReturnValCount() int
 	// Get the original function return value at index idx. Return values are
 	// only captured after the target function runs, so this is only meaningful
-	// in an After hook; when an After hook is configured, calling it from a
-	// Before hook is unsupported. When the rule has no After hook, a
-	// non-generic target returns nil; on a generic target, each slot whose
-	// type is a type parameter panics, and every other slot returns nil.
+	// in an After hook, or in a Before hook to read back what SetReturnVal
+	// stored. On a generic target, each slot whose type is a type parameter
+	// panics.
 	GetReturnVal(idx int) interface{}
-	// Change the original function return value at index idx. Return values
-	// are only captured after the target function runs, so this is only
-	// meaningful in an After hook; when an After hook is configured, calling
-	// it from a Before hook is unsupported. When the rule has no After hook,
-	// this is a no-op on a non-generic target; on a generic target, each slot
-	// whose type is a type parameter panics, and every other slot is a
-	// no-op. Passing a nil val stores nil for an interface-typed return value,
-	// and resets a non-nilable return value (e.g. int or a struct) to its
-	// zero value.
+	// Change the original function return value at index idx. In a Before hook
+	// this is only meaningful together with SetSkipCall(true): the value is
+	// then returned in place of the skipped call's. Call both in the hook
+	// itself, or in a function it passes the HookContext to. On a generic
+	// target, each slot whose type is a type parameter panics. Passing a nil
+	// val stores nil for an interface-typed return value, and resets a
+	// non-nilable return value (e.g. int or a struct) to its zero value.
 	SetReturnVal(idx int, val interface{})
 	// Get the original function name
 	GetFuncName() string
