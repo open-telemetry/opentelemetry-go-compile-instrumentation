@@ -323,9 +323,9 @@ func evalNotNoAST(n *not, ctx *matchContext, src []byte) wherePreMatch {
 		return whereFalse
 	case whereFalse:
 		return whereTrue
-	default:
-		return whereUnknown
+	case whereUnknown:
 	}
+	return whereUnknown
 }
 
 // --- build ---
