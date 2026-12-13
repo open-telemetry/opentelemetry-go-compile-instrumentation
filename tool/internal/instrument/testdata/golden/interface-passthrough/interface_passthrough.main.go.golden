@@ -6,8 +6,8 @@ package main
 //line /<generated>:1
 import _ "unsafe"
 
-// interface{}/any params and returns take the passthrough path in the
-// generated SetParam/SetReturnVal (stored directly, no pointer, no nil check).
+// interface{}/any params and returns are read and written through the stored
+// pointer in the generated accessors, like every other type.
 //line /golden/work/main.go:8
 func InterfacePassthrough(v interface{}) (r any) {
 	/*line /<generated>:1*/ if hookContext3881633898, _ := OtelBeforeTrampoline_InterfacePassthrough3881633898(&v); false {
@@ -60,7 +60,7 @@ func (c *HookContextImpl3881633898) HasKeyData(key string) bool {
 func (c *HookContextImpl3881633898) GetParam(idx int) interface{} {
 	switch idx {
 	case 0:
-		return c.params[0]
+		return *(c.params[0].(*interface{}))
 	}
 	return nil
 }
@@ -68,14 +68,18 @@ func (c *HookContextImpl3881633898) GetParam(idx int) interface{} {
 func (c *HookContextImpl3881633898) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
-		c.params[0] = val
+		if val == nil {
+			*(c.params[0].(*interface{})) = *new(interface{})
+		} else {
+			*(c.params[0].(*interface{})) = val.(interface{})
+		}
 	}
 }
 
 func (c *HookContextImpl3881633898) GetReturnVal(idx int) interface{} {
 	switch idx {
 	case 0:
-		return c.returnVals[0]
+		return *(c.returnVals[0].(*any))
 	}
 	return nil
 }
@@ -83,7 +87,11 @@ func (c *HookContextImpl3881633898) GetReturnVal(idx int) interface{} {
 func (c *HookContextImpl3881633898) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	case 0:
-		c.returnVals[0] = val
+		if val == nil {
+			*(c.returnVals[0].(*any)) = *new(any)
+		} else {
+			*(c.returnVals[0].(*any)) = val.(any)
+		}
 	}
 }
 func (c *HookContextImpl3881633898) GetParamCount() int     { return len(c.params) }

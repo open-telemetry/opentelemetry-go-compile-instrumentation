@@ -1175,16 +1175,9 @@ func (ip *instrumentPhase) implementHookContext(t *rule.InstFuncRule) {
 }
 
 func setValue(field string, idx int, t dst.Expr) *dst.CaseClause {
-	// interface{}/any is a passthrough slot with no pointer indirection.
+	// Slots are written through the stored pointer. A nil val can't be asserted
+	// to any type, so write the zero value instead.
 	se := ast.SelectorExpr(ast.Ident(trampolineCtxIdentifier), field)
-	if ast.IsInterfaceType(t) {
-		ie := ast.IndexExpr(se, ast.IntLit(idx))
-		assign := ast.AssignStmt(ie, ast.Ident(trampolineValIdentifier))
-		return ast.SwitchCase(ast.Exprs(ast.IntLit(idx)), ast.Stmts(assign))
-	}
-
-	// Non-interface slots are written through the stored pointer. A nil val
-	// can't be asserted to a non-nilable type, so write its zero value instead.
 	target := func() dst.Expr {
 		ie := ast.IndexExpr(se, ast.IntLit(idx))
 		te := ast.TypeAssertExpr(ie, ast.DereferenceOf(t))
@@ -1204,16 +1197,12 @@ func setValue(field string, idx int, t dst.Expr) *dst.CaseClause {
 
 func getValue(field string, idx int, t dst.Expr) *dst.CaseClause {
 	// return *(c.Params[idx].(*int))
-	// return c.Params[idx] iff type is interface{}
 	se := ast.SelectorExpr(ast.Ident(trampolineCtxIdentifier), field)
 	ie := ast.IndexExpr(se, ast.IntLit(idx))
 	te := ast.TypeAssertExpr(ie, ast.DereferenceOf(t))
 	pe := ast.ParenExpr(te)
 	de := ast.DereferenceOf(pe)
 	ret := ast.ReturnStmt(ast.Exprs(de))
-	if ast.IsInterfaceType(t) {
-		ret = ast.ReturnStmt(ast.Exprs(ie))
-	}
 	caseClause := ast.SwitchCase(
 		ast.Exprs(ast.IntLit(idx)),
 		ast.Stmts(ret),
