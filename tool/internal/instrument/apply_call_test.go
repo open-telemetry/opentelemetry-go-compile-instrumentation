@@ -3767,4 +3767,101 @@ func run() {
 			})
 		}
 	})
+
+	t.Run("nested append_args alias dropped when outer replace drops inner call", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+func run() {
+	_ = fmt.Sprint("keep", fmt.Sprint("inner"))
+	_ = strings.Clone("x")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "nested_outer_drops_inner",
+				Imports: map[string]string{"extra": "io"},
+			},
+			FunctionCall: "fmt.Sprint",
+			ImportPath:   "fmt",
+			FuncName:     "Sprint",
+			AppendArgs:   []string{"extra.EOF"},
+			Replace:      `{{- if eq .CallArgumentCount 2 -}}({{ .CallArgument 0 }}){{- else -}}strings.Clone({{ .CallArgument 0 }}){{- end -}}`,
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 2, countImportSpecs(root))
+		rendered := renderFile(t, root)
+		assert.Contains(t, rendered, `strings.Clone("keep")`)
+		assert.NotContains(t, rendered, "extra.")
+	})
+
+	t.Run("collectAndPruneCallAliases drops child replacement aliases omitted by outer replace", func(t *testing.T) {
+		keptArg := &dst.BasicLit{Value: `"keep"`}
+		droppedChild := &dst.CallExpr{Fun: dst.NewIdent("innerWrap")}
+		outerCall := &dst.CallExpr{
+			Fun:  dst.NewIdent("outer"),
+			Args: []dst.Expr{keptArg, droppedChild},
+		}
+		subtreeAliases := map[dst.Node]map[string]bool{
+			droppedChild: {"extra": true},
+		}
+
+		surviving := collectAndPruneCallAliases(
+			subtreeAliases,
+			outerCall,
+			compiledCallExpr{
+				usedAliases: map[string]bool{"outerAlias": true},
+				keptArgs:    map[int]bool{0: true},
+			},
+		)
+
+		assert.Equal(t, map[string]bool{"outerAlias": true}, surviving)
+		assert.Empty(t, subtreeAliases)
+	})
+
+	t.Run("nested inner alias preserved when outer replace keeps inner call", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+func keep(v ...any) string { return "" }
+
+func run() {
+	_ = fmt.Sprint("drop", fmt.Sprint("inner"))
+	_ = strings.Clone("x")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "nested_outer_keeps_inner",
+				Imports: map[string]string{"extra": "io"},
+			},
+			FunctionCall: "fmt.Sprint",
+			ImportPath:   "fmt",
+			FuncName:     "Sprint",
+			AppendArgs:   []string{"extra.EOF"},
+			Replace:      `{{- if eq .CallArgumentCount 2 -}}extra.Wrap({{ . }}){{- else -}}keep({{ .CallArgument 1 }}){{- end -}}`,
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 3, countImportSpecs(root))
+		rendered := renderFile(t, root)
+		assert.Contains(t, rendered, "extra.Wrap")
+		assert.Contains(t, rendered, "extra.EOF")
+		assert.Contains(t, rendered, `"io"`)
+	})
 }

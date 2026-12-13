@@ -489,11 +489,12 @@ func (t *callTemplate) renderCallExpr(renderData renderingCallTemplateData) (str
 }
 
 type compiledCallExpr struct {
-	expr        dst.Expr
-	usedAliases map[string]bool
-	keptCall    bool
-	keptAllArgs bool
-	keptArgs    map[int]bool
+	expr         dst.Expr
+	usedAliases  map[string]bool
+	keptCall     bool
+	keptReceiver bool
+	keptAllArgs  bool
+	keptArgs     map[int]bool
 }
 
 func (t *callTemplate) compileExpression(
@@ -569,11 +570,12 @@ func (t *callTemplate) compileExpressionWithParts(
 	}
 
 	return compiledCallExpr{
-		expr:        resultExpr,
-		usedAliases: usedAliases,
-		keptCall:    replaced,
-		keptAllArgs: rendered.argumentList,
-		keptArgs:    rendered.args,
+		expr:         resultExpr,
+		usedAliases:  usedAliases,
+		keptCall:     replaced,
+		keptReceiver: rendered.receiver,
+		keptAllArgs:  rendered.argumentList,
+		keptArgs:     rendered.args,
 	}, nil
 }
 
