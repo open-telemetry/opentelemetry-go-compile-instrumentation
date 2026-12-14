@@ -49,14 +49,12 @@ func writeTestWait(t *testing.T, lock string, since time.Time, holds ...string) 
 	return path
 }
 
-// holdTestWait keeps the wait file at path locked, as its waiter does, until
-// the test ends.
-func holdTestWait(t *testing.T, path string) {
+// holdTestWait registers a live waiter until the test ends.
+func holdTestWait(t *testing.T, lock string, since time.Time, holds ...string) {
 	t.Helper()
-	flk, acquired, _, err := tryAcquire(path)
-	require.NoError(t, err)
-	require.True(t, acquired)
-	t.Cleanup(releaseFunc(t.Context(), flk))
+	record, release := registerWait(t.Context(), waitRecord{lock: lock, since: since.UnixNano(), holds: holds})
+	t.Cleanup(release)
+	require.NotEmpty(t, record.file)
 }
 
 // waitFilesIn returns the names of the wait files in dir.
@@ -122,7 +120,7 @@ func TestAcquireBuildLockDeadlockFailsLatestWait(t *testing.T) {
 
 	// A wait for A, by a child of the holder of B, that started after the
 	// wait below. It is the one to fail, so the wait below goes on.
-	holdTestWait(t, writeTestWait(t, m.lockA, time.Now().Add(time.Hour), m.lockB))
+	holdTestWait(t, m.lockA, time.Now().Add(time.Hour), m.lockB)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -183,7 +181,7 @@ func TestAcquireBuildLockFindsDeadlockWhileWaiting(t *testing.T) {
 
 	// A wait that started earlier closes the cycle after the wait above
 	// started, so the wait above is the latest and fails.
-	holdTestWait(t, writeTestWait(t, m.lockA, time.Now().Add(-time.Hour), m.lockB))
+	holdTestWait(t, m.lockA, time.Now().Add(-time.Hour), m.lockB)
 	select {
 	case err := <-done:
 		require.ErrorContains(t, err, "would deadlock")
@@ -221,8 +219,7 @@ func TestAcquireBuildLockRemovesLeftoverWaitFiles(t *testing.T) {
 	// A process that was killed while it waited left its wait file.
 	leftover := writeTestWait(t, lock, time.Now())
 	// An invocation that still waits keeps its wait file.
-	_, unregister := registerWait(t.Context(), lock, []string{lockPathIn(t.TempDir())})
-	defer unregister()
+	holdTestWait(t, lock, time.Now(), lockPathIn(t.TempDir()))
 
 	release, _, err := acquireBuildLocksUnder(t.Context(), []string{lock}, nil)
 	require.NoError(t, err)

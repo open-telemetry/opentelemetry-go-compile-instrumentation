@@ -3335,6 +3335,32 @@ func TestRunMatch_FileRuleWhereBuildError(t *testing.T) {
 	assert.Contains(t, err.Error(), "not yet supported")
 }
 
+func TestRunMatch_FileRuleWhereSourceErrors(t *testing.T) {
+	source := writeGoSource(t, "invalid.go", "package main\nfunc invalid(\n")
+	dep := &Dependency{ImportPath: "main", Sources: []string{source}}
+	fileRule := &rule.InstFileRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "add_to_main",
+			Target: rule.NewTarget("main"),
+			Where:  &rule.WhereDef{File: &rule.FilterDef{HasFunc: "invalid"}},
+		},
+		File: "added.go",
+		Path: "example.com/rules",
+	}
+	rules := map[string][]rule.InstRule{"main": {fileRule}}
+
+	t.Run("invalid source", func(t *testing.T) {
+		_, err := newTestSetupPhase().runMatch(t.Context(), dep, rules, nil)
+		require.ErrorContains(t, err, "invalid.go")
+	})
+	t.Run("canceled before parsing", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := newTestSetupPhase().runMatch(ctx, dep, rules, nil)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
 func TestPreciseMatching_IsTestFromDependency(t *testing.T) {
 	src := writeGoSource(t, "main.go", "package main\n\nfunc Setup() {}\n")
 	yes := true
@@ -3357,10 +3383,11 @@ func TestPreciseMatching_IsTestFromDependency(t *testing.T) {
 
 func TestRunMatch_FileRuleWherePackageLevel(t *testing.T) {
 	a := writeGoSource(t, "a.go", "package main\n\nfunc A() {}\n")
-	b := writeGoSource(t, "b.go", "package main\n\nfunc B() {}\n")
+	b := writeGoSource(t, "b.go", "//go:generate echo B\npackage main\n\nfunc B() {}\n")
 	mock := writeGoSource(t, "mock.go", "package main\n\ntype Mock struct{}\n")
 	notMock := &rule.WhereDef{File: &rule.FilterDef{Not: &rule.FilterDef{HasStruct: "Mock"}}}
 	bothFuncs := &rule.WhereDef{File: &rule.FilterDef{AllOf: []rule.FilterDef{{HasFunc: "A"}, {HasFunc: "B"}}}}
+	hasDirective := &rule.WhereDef{File: &rule.FilterDef{HasDirective: "go:generate"}}
 	funcRule := &rule.InstFuncRule{
 		InstBaseRule: rule.InstBaseRule{Name: "hook_a", Target: rule.NewTarget("main")},
 		Func:         "A",
@@ -3378,6 +3405,8 @@ func TestRunMatch_FileRuleWherePackageLevel(t *testing.T) {
 		{"not holds when no file declares it", notMock, []string{a, b}, true},
 		{"all-of can be satisfied by different files", bothFuncs, []string{a, b}, true},
 		{"all-of fails when a declaration is missing", bothFuncs, []string{a}, false},
+		{"has_directive can match a different file", hasDirective, []string{a, b}, true},
+		{"has_directive fails when the directive is missing", hasDirective, []string{a}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
