@@ -922,20 +922,29 @@ const coverPkgWork = "-coverpkg=work"
 // extractBuildFlags returned; a forwarded flag overrides GOFLAGS.
 func nestedCoverFlags(goflags, forwarded []string) []string {
 	cover, coverPkg := false, false
-	for _, tok := range slices.Concat(goflags, forwarded) {
-		name, value, hasValue := strings.Cut(util.UnquoteGoflagsToken(tok), "=")
-		switch flagName(name) {
+	applyFlag := func(name, value string, hasValue bool) {
+		switch name {
 		case flagCover:
 			cover = !hasValue
 			if hasValue {
 				cover, _ = strconv.ParseBool(value)
 			}
 		case flagCovermode:
-			// GOFLAGS can enable coverage without an explicit -cover.
+			// GOFLAGS or CLI can enable coverage without an explicit -cover.
 			cover = true
 		case flagCoverpkg:
 			coverPkg = true
 		}
+	}
+	for _, tok := range goflags {
+		name, value, hasValue := strings.Cut(util.UnquoteGoflagsToken(tok), "=")
+		applyFlag(flagName(name), value, hasValue)
+	}
+	for _, arg := range classifyArgs(subcmdBuild, forwarded) {
+		if arg.Kind != ArgBuildFlag {
+			continue
+		}
+		applyFlag(arg.FlagName, arg.Value, arg.HasValue)
 	}
 	if !cover || coverPkg {
 		return nil

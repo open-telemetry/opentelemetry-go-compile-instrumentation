@@ -2685,6 +2685,14 @@ func TestNestedCoverFlags(t *testing.T) {
 			name:      "covermode with explicit packages",
 			forwarded: []string{"-covermode=atomic", "-coverpkg=./..."},
 		},
+		{
+			name:      "flag-like covermode value ignored",
+			forwarded: []string{"-tags", "-covermode"},
+		},
+		{
+			name:      "flag-like cover value ignored",
+			forwarded: []string{"-tags", "-cover"},
+		},
 		{name: "cover from GOFLAGS", goflags: []string{"-cover"}, expected: []string{coverPkgWork}},
 		{name: "quoted cover from GOFLAGS", goflags: []string{"'-cover=true'"}, expected: []string{coverPkgWork}},
 		{name: "double dash cover", forwarded: []string{"--cover"}, expected: []string{coverPkgWork}},
