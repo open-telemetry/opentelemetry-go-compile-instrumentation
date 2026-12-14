@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
@@ -53,18 +52,16 @@ type waitRecord struct {
 	holds []string
 }
 
-// registerWait writes the wait file of an invocation that waits for lock and
-// holds the locks in holds. It returns the record of the wait and a function
-// that removes the file.
-func registerWait(ctx context.Context, lock string, holds []string) (waitRecord, func()) {
-	self := waitRecord{lock: lock, since: time.Now().UnixNano(), holds: holds}
-	content := strconv.FormatInt(self.since, 10) + "\n" + strings.Join(holds, "\n") + "\n"
+// registerWait writes the wait file for self. It returns the updated record
+// and a function that removes the file.
+func registerWait(ctx context.Context, self waitRecord) (waitRecord, func()) {
+	content := strconv.FormatInt(self.since, 10) + "\n" + strings.Join(self.holds, "\n") + "\n"
 	// A reader can lock the file before this invocation does, and then
 	// removes it as left over. A new name avoids that file.
 	const attempts = 3
 	var lastErr error
 	for range attempts {
-		path := lock + waitFileInfix + rand.Text()
+		path := self.lock + waitFileInfix + rand.Text()
 		flk, acquired, _, err := tryAcquire(path)
 		if err != nil {
 			lastErr = err
@@ -85,7 +82,7 @@ func registerWait(ctx context.Context, lock string, holds []string) (waitRecord,
 	}
 	util.LoggerFromContext(ctx).WarnContext(ctx,
 		"failed to write a wait file; other invocations cannot see this wait",
-		"lock", lock, "error", lastErr)
+		"lock", self.lock, "error", lastErr)
 	return self, func() {}
 }
 
