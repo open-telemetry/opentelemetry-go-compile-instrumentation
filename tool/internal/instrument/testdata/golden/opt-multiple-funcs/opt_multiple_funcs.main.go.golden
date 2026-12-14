@@ -29,12 +29,8 @@ func OptBad2() {
 
 //line /<generated>:1
 type HookContextImpl2498065262 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	skipCall bool
+	data     interface{}
 }
 
 func (c *HookContextImpl2498065262) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -79,13 +75,14 @@ func (c *HookContextImpl2498065262) SetParam(idx int, val interface{}) {
 func (c *HookContextImpl2498065262) GetReturnVal(idx int) interface{} { return nil }
 
 func (c *HookContextImpl2498065262) SetReturnVal(idx int, val interface{}) {}
-func (c *HookContextImpl2498065262) GetParamCount() int                    { return len(c.params) }
+func (c *HookContextImpl2498065262) GetParamCount() int                    { return 0 }
 func (c *HookContextImpl2498065262) GetReturnValCount() int                { return 0 }
-func (c *HookContextImpl2498065262) GetFuncName() string                   { return c.funcName }
-func (c *HookContextImpl2498065262) GetPackageName() string                { return c.packageName }
+func (c *HookContextImpl2498065262) GetFuncName() string                   { return "OptBad" }
+func (c *HookContextImpl2498065262) GetPackageName() string                { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_OptBad2498065262() (hookContext *HookContextImpl2498065262, skipCall bool) {
+	hookContext = &HookContextImpl2498065262{}
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec Before hook", "H6Before")
@@ -103,10 +100,6 @@ func OtelBeforeTrampoline_OptBad2498065262() (hookContext *HookContextImpl249806
 			}
 		}
 	}()
-	hookContext = &HookContextImpl2498065262{}
-	hookContext.params = []interface{}{}
-	hookContext.funcName = "OptBad"
-	hookContext.packageName = "main"
 	if otelc_hook_3733315718_H6Before != nil {
 		otelc_hook_3733315718_H6Before(hookContext)
 	}
@@ -117,12 +110,9 @@ func OtelBeforeTrampoline_OptBad2498065262() (hookContext *HookContextImpl249806
 func otelc_hook_3733315718_H6Before(hookContext OtelHookContext)
 
 type HookContextImpl619637533 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	skipCall  bool
+	retsReady bool
+	data      interface{}
 }
 
 func (c *HookContextImpl619637533) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -174,13 +164,14 @@ func (c *HookContextImpl619637533) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	}
 }
-func (c *HookContextImpl619637533) GetParamCount() int     { return len(c.params) }
-func (c *HookContextImpl619637533) GetReturnValCount() int { return len(c.returnVals) }
-func (c *HookContextImpl619637533) GetFuncName() string    { return c.funcName }
-func (c *HookContextImpl619637533) GetPackageName() string { return c.packageName }
+func (c *HookContextImpl619637533) GetParamCount() int     { return 0 }
+func (c *HookContextImpl619637533) GetReturnValCount() int { return 0 }
+func (c *HookContextImpl619637533) GetFuncName() string    { return "OptBad2" }
+func (c *HookContextImpl619637533) GetPackageName() string { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_OptBad2619637533() (hookContext *HookContextImpl619637533, skipCall bool) {
+	hookContext = &HookContextImpl619637533{}
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec Before hook", "H7Before")
@@ -198,10 +189,6 @@ func OtelBeforeTrampoline_OptBad2619637533() (hookContext *HookContextImpl619637
 			}
 		}
 	}()
-	hookContext = &HookContextImpl619637533{}
-	hookContext.params = []interface{}{}
-	hookContext.funcName = "OptBad2"
-	hookContext.packageName = "main"
 	if otelc_hook_3733315718_H7Before != nil {
 		otelc_hook_3733315718_H7Before(hookContext)
 	}
@@ -209,6 +196,8 @@ func OtelBeforeTrampoline_OptBad2619637533() (hookContext *HookContextImpl619637
 }
 
 func OtelAfterTrampoline_OptBad2619637533(hookContext OtelHookContext) {
+	_otel_ctx := hookContext.(*HookContextImpl619637533)
+	_otel_ctx.retsReady = true
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec After hook", "H7After")
@@ -226,7 +215,6 @@ func OtelAfterTrampoline_OptBad2619637533(hookContext OtelHookContext) {
 			}
 		}
 	}()
-	hookContext.(*HookContextImpl619637533).returnVals = []interface{}{}
 	if otelc_hook_3733315718_H7After != nil {
 		otelc_hook_3733315718_H7After(hookContext)
 	}
@@ -239,12 +227,8 @@ func otelc_hook_3733315718_H7Before(hookContext OtelHookContext)
 func otelc_hook_3733315718_H7After(hookContext OtelHookContext)
 
 type HookContextImpl2195172342 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	skipCall bool
+	data     interface{}
 }
 
 func (c *HookContextImpl2195172342) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -289,10 +273,10 @@ func (c *HookContextImpl2195172342) SetParam(idx int, val interface{}) {
 func (c *HookContextImpl2195172342) GetReturnVal(idx int) interface{} { return nil }
 
 func (c *HookContextImpl2195172342) SetReturnVal(idx int, val interface{}) {}
-func (c *HookContextImpl2195172342) GetParamCount() int                    { return len(c.params) }
+func (c *HookContextImpl2195172342) GetParamCount() int                    { return 0 }
 func (c *HookContextImpl2195172342) GetReturnValCount() int                { return 0 }
-func (c *HookContextImpl2195172342) GetFuncName() string                   { return c.funcName }
-func (c *HookContextImpl2195172342) GetPackageName() string                { return c.packageName }
+func (c *HookContextImpl2195172342) GetFuncName() string                   { return "OptGood" }
+func (c *HookContextImpl2195172342) GetPackageName() string                { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_OptGood2195172342() (hookContext *HookContextImpl2195172342, skipCall bool) {

@@ -196,6 +196,9 @@ func createTJumpIf(file *dst.File, t *rule.InstFuncRule, funcDecl *dst.FuncDecl,
 	funcSuffix := t.Identity()
 	argsToBefore := createTrampArgs(args)
 	argsToAfter := createTrampArgs(retVals)
+	if typedHookContext(file, funcDecl) {
+		argsToAfter = append(createTrampArgs(args), argsToAfter...)
+	}
 	argHookContext := ast.Ident(trampolineHookContextName + funcSuffix)
 	argsToAfter = append([]dst.Expr{argHookContext}, argsToAfter...)
 	beforeCallName := makeName(t, funcDecl, true)
@@ -276,7 +279,10 @@ func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule
 
 	// Record the trampoline-jump-if as they can be optimized later, they are
 	// performance-critical
-	ip.tjumps = append(ip.tjumps, &tJump{target: funcDecl, ifStmt: tjump, rule: t})
+	ip.tjumps = append(ip.tjumps, &tJump{
+		target: funcDecl, ifStmt: tjump, rule: t,
+		typedContext: typedHookContext(ip.target, funcDecl),
+	})
 
 	// Find if there is already a trampoline-jump-if, insert new tjump if so,
 	// otherwise prepend to block body.

@@ -23,6 +23,12 @@ func TestTargets(t *testing.T) {
 	}
 }
 
+func TestAllocsWithinBudget(t *testing.T) {
+	for _, failure := range allocsOverBudget() {
+		t.Error(failure)
+	}
+}
+
 func TestShapes(t *testing.T) {
 	wantByArity := map[string]int{
 		"N0R0": 1, "N0R2": 2,
