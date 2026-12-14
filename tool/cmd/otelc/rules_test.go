@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,6 +18,12 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 )
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, errors.New("write boom")
+}
 
 func runRulesCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
@@ -147,5 +154,56 @@ good_rule:
 		out, err := runRulesCLI(t, "lint", dir, validPath, validPath)
 		require.NoError(t, err)
 		assert.Empty(t, out)
+	})
+
+	t.Run("defaults to current working directory when no args given", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "otelc.yaml"), []byte(`ok:
+  target: main
+  do:
+    - add_file:
+        file: f.go
+        path: example.com/h
+`), 0o600))
+		t.Chdir(dir)
+
+		out, err := runRulesCLI(t, "lint")
+		require.NoError(t, err)
+		assert.Empty(t, out)
+	})
+
+	t.Run("reports unreadable file and writer errors", func(t *testing.T) {
+		dir := t.TempDir()
+		rulePath := filepath.Join(dir, "otelc.yaml")
+		require.NoError(t, os.WriteFile(rulePath, []byte(`bad:
+  target: main
+  where:
+    fnc: Run
+  do:
+    - inject_code:
+        raw: _ = 0
+`), 0o600))
+
+		for _, format := range []string{"text", "json"} {
+			cmd := commandRules
+			cmd.Before = nil
+			sub := *cmd.Commands[0]
+			sub.Before = nil
+			cmd.Commands = []*cli.Command{&sub}
+			app := &cli.Command{
+				Name:     "otelc",
+				Writer:   failingWriter{},
+				Commands: []*cli.Command{&cmd},
+			}
+			err := app.Run(context.Background(), []string{"otelc", "rules", "lint", "--format", format, rulePath})
+			require.ErrorContains(t, err, "write boom")
+		}
+
+		if os.Geteuid() != 0 {
+			require.NoError(t, os.Chmod(rulePath, 0o000))
+			t.Cleanup(func() { _ = os.Chmod(rulePath, 0o600) })
+			_, err := runRulesCLI(t, "lint", rulePath)
+			require.ErrorContains(t, err, "reading")
+		}
 	})
 }

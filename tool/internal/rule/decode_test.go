@@ -117,6 +117,15 @@ func TestStrictDecodingRejectsUnknownFields(t *testing.T) {
 			wantErr: `field zzzzzz_unknown_key not found`,
 		},
 		{
+			name: "literal rule unknown field",
+			loader: func(b []byte) error {
+				_, err := NewInstLitRule(b, "r")
+				return err
+			},
+			yaml:    "target: main\nstruct_literal: example.com/p.S\nfield:\n  - name: X\n    value: 1\npointr: true\n",
+			wantErr: `did you mean "pointer"`,
+		},
+		{
 			name: "where.file type mismatch reports decode error",
 			loader: func(b []byte) error {
 				_, err := NewInstFileRule(b, "r")

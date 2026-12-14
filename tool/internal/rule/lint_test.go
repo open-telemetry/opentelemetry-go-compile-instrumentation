@@ -455,4 +455,237 @@ r_multi_do_map:
 		assert.Contains(t, joined, `modifier "inject_hooks" requires func in where`)
 		assert.Contains(t, joined, "do must contain exactly one modifier key when written as a map")
 	})
+
+	t.Run("multi-document rule files are rejected cleanly", func(t *testing.T) {
+		yamlContent := `r1:
+  target: main
+  where:
+    func: Run
+  do:
+    - inject_code:
+        raw: _ = 0
+---
+r2:
+  target: main
+  where:
+    func: Other
+  do:
+    - inject_code:
+        raw: _ = 1
+`
+		diags := rule.LintFile("otelc.yaml", []byte(yamlContent))
+		require.Len(t, diags, 1)
+		assert.Contains(t, diags[0].Message, "second YAML document")
+	})
+
+	t.Run("yaml merge keys expand with explicit key precedence", func(t *testing.T) {
+		yamlContent := `defaults_provider: &hooks_base
+  target: main
+  where:
+    func: First
+  do:
+    - inject_hooks: &common_hooks
+        path: example.com/hooks
+        before: BeforeDefault
+
+extra_provider:
+  target: main
+  where:
+    func: Second
+  do:
+    - inject_hooks: &override_hooks
+        path: example.com/override
+        before: BeforeOverride
+
+rule_override_merge:
+  target: main
+  where:
+    func: Third
+  do:
+    - inject_hooks:
+        <<: *common_hooks
+        before: BeforeCustom
+
+rule_sequence_and_where_merge:
+  <<: *hooks_base
+  target: custom/pkg
+  do:
+    - inject_hooks:
+        <<: [*override_hooks, *common_hooks]
+`
+		diags := rule.LintFile("otelc.yaml", []byte(yamlContent))
+		assert.Empty(t, diags, "diagnostics=%+v", diags)
+
+		parsed, err := rule.ParseFile([]byte(yamlContent))
+		require.NoError(t, err)
+		rules, err := parsed.Rules()
+		require.NoError(t, err)
+		require.Len(t, rules, 4)
+
+		badMerge := `base:
+  target: main
+  where:
+    func: Foo
+  do:
+    - inject_hooks: &bad_hooks
+        path: example.com/hooks
+        xbefore: BeforeBad
+
+merged_bad:
+  target: main
+  where:
+    func: Bar
+  do:
+    - inject_hooks:
+        <<: *bad_hooks
+`
+		badDiags := rule.Lint([]byte(badMerge))
+		joined := joinDiagnostics(badDiags)
+		assert.Contains(t, joined, `unknown field "xbefore" in modifier "inject_hooks"`)
+		assert.Contains(t, joined, `did you mean "before"?`)
+	})
+
+	t.Run("cyclic aliases in where and where.file are rejected without recursion", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			content string
+		}{
+			{
+				name: "where.not self cycle",
+				content: `r:
+  target: main
+  where: &w
+    func: F
+    not: *w
+  do:
+    - inject_code:
+        raw: _ = 0
+`,
+			},
+			{
+				name: "where.all-of cycle",
+				content: `r:
+  target: main
+  where: &w
+    all-of:
+      - func: F
+      - *w
+  do:
+    - inject_code:
+        raw: _ = 0
+`,
+			},
+			{
+				name: "where.one-of cycle",
+				content: `r:
+  target: main
+  where: &w
+    one-of:
+      - func: F
+      - *w
+  do:
+    - inject_code:
+        raw: _ = 0
+`,
+			},
+			{
+				name: "where.file cycle",
+				content: `r:
+  target: main
+  where:
+    file: &f
+      has_func: Foo
+      not: *f
+  do:
+    - add_file:
+        file: a.go
+        path: example.com/h
+`,
+			},
+			{
+				name: "where.file all-of cycle",
+				content: `r:
+  target: main
+  where:
+    file: &f
+      all-of:
+        - has_func: Foo
+        - *f
+  do:
+    - add_file:
+        file: a.go
+        path: example.com/h
+`,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				diags := rule.Lint([]byte(tc.content))
+				require.NotEmpty(t, diags)
+				assert.Contains(t, joinDiagnostics(diags), "cyclic YAML alias")
+			})
+		}
+
+		// Non-cyclic shared aliases (DAG reuse) remain valid.
+		dagYAML := `r:
+  target: main
+  where:
+    file:
+      all-of:
+        - &leaf
+          has_func: Init
+        - *leaf
+  do:
+    - add_file:
+        file: a.go
+        path: example.com/h
+`
+		assert.Empty(t, rule.Lint([]byte(dagYAML)))
+	})
+
+	t.Run("semantic localization and null imports coverage", func(t *testing.T) {
+		diags := rule.Lint([]byte(`r_null_imports:
+  target: main
+  imports: null
+  where:
+    file:
+      all-of:
+        - has_func: Init
+      not:
+        has_func: Other
+  do:
+    - add_file:
+        file: a.go
+        path: example.com/h
+r_struct_bad_field:
+  target: main
+  where:
+    struct: Svc
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: 1bad
+            type: int
+r_lit_bad_field_type:
+  target: main
+  where:
+    struct_literal: example.com/p.S
+  do:
+    - set_fields:
+        field:
+          - name: OkField
+            type: invalid
+            value: 1
+r_flat_bad_lang:
+  target: main
+  func: Run
+  raw: _ = 0
+  lang: invalid-go
+`))
+		joined := joinDiagnostics(diags)
+		assert.Contains(t, joined, "where.file.all-of cannot be combined")
+		assert.Contains(t, joined, "1bad")
+		assert.Contains(t, joined, "lang")
+	})
 }

@@ -19,6 +19,8 @@ const (
 	yamlTagBool     = "!!bool"
 	yamlTagInt      = "!!int"
 	yamlTagNull     = "!!null"
+	yamlTagMerge    = "!!merge"
+	mergeKey        = "<<"
 	msgMustBeMap    = "%s must be a map"
 	keyValuePairLen = 2
 )
@@ -77,8 +79,8 @@ func Lint(data []byte) []Diagnostic {
 // and rule-constructor diagnostic with line/column locations.
 func LintFile(file string, data []byte) []Diagnostic {
 	l := &fileLinter{file: file}
-	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
+	root, err := decodeSingleDocument(data)
+	if err != nil {
 		l.add(1, 0, "", err.Error(), "")
 		return l.diags
 	}
@@ -93,8 +95,8 @@ func LintFile(file string, data []byte) []Diagnostic {
 	}
 
 	seen := make(map[string]struct{})
-	for _, entry := range mappingEntries(doc) {
-		k, v := entry.key, resolveAlias(entry.val)
+	for i := 0; i+1 < len(doc.Content); i += keyValuePairLen {
+		k, v := doc.Content[i], resolveAlias(doc.Content[i+1])
 		if k.Kind != yaml.ScalarNode || k.Tag != yamlTagStr {
 			l.addNode(k, "", "rule file mapping keys must be strings", "")
 			continue
@@ -155,18 +157,119 @@ type yamlEntry struct {
 }
 
 func mappingEntries(node *yaml.Node) []yamlEntry {
+	return expandMappingEntries(node, make(map[*yaml.Node]bool))
+}
+
+func expandMappingEntries(node *yaml.Node, visiting map[*yaml.Node]bool) []yamlEntry {
 	resolved := resolveAlias(node)
-	if resolved == nil || resolved.Kind != yaml.MappingNode {
+	if resolved == nil || resolved.Kind != yaml.MappingNode || visiting[resolved] {
 		return nil
 	}
-	entries := make([]yamlEntry, 0, len(resolved.Content)/keyValuePairLen)
+	visiting[resolved] = true
+	defer delete(visiting, resolved)
+
+	explicit := make([]yamlEntry, 0, len(resolved.Content)/keyValuePairLen)
+	seenKeys := make(map[string]struct{})
+	var mergeVals []*yaml.Node
 	for i := 0; i+1 < len(resolved.Content); i += keyValuePairLen {
-		entries = append(entries, yamlEntry{
-			key: resolved.Content[i],
-			val: resolved.Content[i+1],
-		})
+		k, v := resolved.Content[i], resolved.Content[i+1]
+		if isMergeKey(k) {
+			mergeVals = append(mergeVals, v)
+			continue
+		}
+		explicit = append(explicit, yamlEntry{key: k, val: v})
+		if k.Kind == yaml.ScalarNode {
+			seenKeys[k.Value] = struct{}{}
+		}
+	}
+	if len(mergeVals) == 0 {
+		return explicit
+	}
+
+	entries := explicit
+	for _, mv := range mergeVals {
+		entries = appendMergedMapping(entries, mv, seenKeys, visiting)
 	}
 	return entries
+}
+
+func isMergeKey(k *yaml.Node) bool {
+	return k != nil && k.Kind == yaml.ScalarNode && k.Value == mergeKey && k.ShortTag() == yamlTagMerge
+}
+
+func appendMergedMapping(
+	dst []yamlEntry,
+	mergeVal *yaml.Node,
+	seenKeys map[string]struct{},
+	visiting map[*yaml.Node]bool,
+) []yamlEntry {
+	v := resolveAlias(mergeVal)
+	if v == nil {
+		return dst
+	}
+	switch v.Kind {
+	case yaml.MappingNode:
+		for _, me := range expandMappingEntries(v, visiting) {
+			if me.key.Kind == yaml.ScalarNode {
+				if _, exists := seenKeys[me.key.Value]; exists {
+					continue
+				}
+				seenKeys[me.key.Value] = struct{}{}
+			}
+			dst = append(dst, me)
+		}
+	case yaml.SequenceNode:
+		for _, item := range v.Content {
+			itemResolved := resolveAlias(item)
+			if itemResolved != nil && itemResolved.Kind == yaml.MappingNode {
+				dst = appendMergedMapping(dst, itemResolved, seenKeys, visiting)
+			}
+		}
+	case yaml.DocumentNode, yaml.ScalarNode, yaml.AliasNode:
+	}
+	return dst
+}
+
+type aliasVisitState uint8
+
+const (
+	aliasUnvisited aliasVisitState = iota
+	aliasVisiting
+	aliasVisited
+)
+
+func findCyclicAlias(node *yaml.Node) *yaml.Node {
+	return detectCyclicAlias(node, nil, make(map[*yaml.Node]aliasVisitState))
+}
+
+func detectCyclicAlias(node, viaAlias *yaml.Node, state map[*yaml.Node]aliasVisitState) *yaml.Node {
+	if node == nil {
+		return nil
+	}
+	switch state[node] {
+	case aliasUnvisited:
+	case aliasVisiting:
+		if viaAlias != nil {
+			return viaAlias
+		}
+		return node
+	case aliasVisited:
+		return nil
+	}
+	state[node] = aliasVisiting
+	if node.Kind == yaml.AliasNode {
+		if cyc := detectCyclicAlias(node.Alias, node, state); cyc != nil {
+			return cyc
+		}
+	} else {
+		for _, child := range node.Content {
+			if cyc := detectCyclicAlias(child, viaAlias, state); cyc != nil {
+				return cyc
+			}
+		}
+	}
+	state[node] = aliasVisited
+	return nil
 }
 
 func (l *fileLinter) checkDuplicateKeys(node *yaml.Node, ruleName string) {
@@ -186,6 +289,10 @@ func (l *fileLinter) checkDuplicateKeys(node *yaml.Node, ruleName string) {
 
 func (l *fileLinter) lintRuleEntry(name string, ruleKey, ruleVal *yaml.Node) {
 	beforeCount := len(l.diags)
+	if cyc := findCyclicAlias(ruleVal); cyc != nil {
+		l.addNode(cyc, name, fmt.Sprintf("cyclic YAML alias %q", cyc.Value), "")
+		return
+	}
 	if ruleVal.Kind != yaml.MappingNode {
 		l.addNode(ruleVal, name, "rule definition must be a mapping", "")
 		return
