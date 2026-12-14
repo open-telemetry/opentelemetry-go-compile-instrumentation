@@ -73,6 +73,9 @@ func (r *InstRawRule) validate() error {
 	if strings.TrimSpace(r.Func) == "" {
 		return ex.Newf("func cannot be empty")
 	}
+	if err := validateFuncName(r.Func, r.Recv); err != nil {
+		return err
+	}
 	if strings.TrimSpace(r.Raw) == "" {
 		return ex.Newf("raw cannot be empty")
 	}

@@ -609,7 +609,7 @@ This is the most common rule type. It injects function calls at the beginning (`
 **Selectors (under `where`):**
 
 - `func` (string, required): The name of the target function to be instrumented.
-- `recv` (string, optional): The receiver type for a method. For a standalone function, this field should be omitted. For a pointer receiver, it should be prefixed with `*`, e.g., `*MyStruct`.
+- `recv` (string, optional): The receiver type for a method. For a standalone function, this field should be omitted. For a pointer receiver, it should be prefixed with `*`, e.g., `*MyStruct`. Write the type name alone, without its package or type parameters: a method of `GenStruct[T]` uses `*GenStruct` or `GenStruct`. A `func` or `recv` that is not written this way fails when the rule loads.
 
 To hook several functions with one rule, list them as `func` alternatives under [`where.one-of`](#whereone-of).
 
@@ -817,7 +817,7 @@ This rule injects a string of raw Go code at the beginning of a target function.
 **Selectors (under `where`):**
 
 - `func` (string, required): The name of the target function.
-- `recv` (string, optional): The receiver type for a method.
+- `recv` (string, optional): The receiver type for a method, written as for [Function Hook Rule](#1-function-hook-rule).
 - `signature`, `signature_contains`, `param`, `result`, `last_result` (optional): The same signature sub-filters as [Function Hook Rule](#signature-sub-filters). They narrow the match to functions whose parameter and result types satisfy the filter. A filter that does not match leaves the function uninstrumented.
 - `pattern` (string, optional): The position within the function where the raw code should be injected. By default, the code is injected at the start of the function body. If provided, the value must be a valid regular expression.
 
