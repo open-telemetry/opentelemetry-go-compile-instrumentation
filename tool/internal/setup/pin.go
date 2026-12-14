@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +22,7 @@ import (
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
+	"golang.org/x/tools/go/packages"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
@@ -538,9 +541,15 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 	}
 
 	// No tool file found? Try generating one.
-	deps, findDepsErr := findDeps(ctx, subcommand, opts.Args)
-	if findDepsErr != nil {
-		return nil, findDepsErr
+	var deps []*Dependency
+	if len(opts.Packages) > 0 {
+		deps = depsFromPackages(opts.Packages)
+	} else {
+		var findDepsErr error
+		deps, findDepsErr = findDeps(ctx, subcommand, opts.Args)
+		if findDepsErr != nil {
+			return nil, findDepsErr
+		}
 	}
 
 	entries, err := manifest.Load()
@@ -569,8 +578,12 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 		)
 		logger.WarnContext(ctx, "no instrumentations matched, skipping generating tool file")
 
-		// Ok to re-use deps here, because we do not run "go mod tidy".
-		return &PinResult{AllDeps: deps}, nil
+		// Ok to re-use deps here only when they came from findDeps (with
+		// Sources/CgoFiles/IsTest populated) and we did not run "go mod tidy".
+		if len(opts.Packages) == 0 {
+			return &PinResult{AllDeps: deps}, nil
+		}
+		return &PinResult{}, nil
 	}
 
 	// Generate otel.instrumentation.go file with imports for all matched rules.
@@ -626,6 +639,10 @@ type PinOptions struct {
 	// Vendor automatically runs go mod vendor after tidying when a vendor
 	// directory is active. Enabled by `otelc pin`, disabled by autoPin.
 	Vendor bool
+	// Packages is an optional pre-loaded package graph (e.g. from getBuildPackages).
+	// When non-empty, generatePinnedProjects derives dependencies from it instead
+	// of running a build-plan dry run (go build -a -x -n).
+	Packages []*packages.Package
 }
 
 type PinResult struct {
@@ -674,16 +691,46 @@ func resolvePinModuleDirs(ctx context.Context, opts *PinOptions) (context.Contex
 
 func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
 	moduleDirs := normalizeModuleDirs(opts.ModuleDirs)
+	if len(moduleDirs) > 0 {
+		return pinModules(ctx, moduleDirs, opts)
+	}
 	// moduleDirs being empty means Pin was invoked as a standalone command
-	// (not as part of a setup run), so use opts.Args to find module directories.
-	if len(moduleDirs) == 0 {
-		var err error
-		ctx, moduleDirs, err = resolvePinModuleDirs(ctx, &opts)
-		if err != nil {
-			return nil, err
-		}
+	// (not as part of a setup run).
+	return pinStandalone(ctx, opts)
+}
+
+// pinStandalone pins the modules that opts.Args builds and restores the
+// files it changed when it fails.
+func pinStandalone(ctx context.Context, opts PinOptions) (*PinResult, error) {
+	if opts.Subcommand == "" {
+		opts.Subcommand = subcmdBuild
+	}
+	// Use opts.Args to find module directories.
+	ctx, moduleDirs, err := resolvePinModuleDirs(ctx, &opts)
+	if err != nil {
+		return nil, err
 	}
 
+	// A standalone pin keeps its edits. When it fails partway, put the files
+	// back: a tool file whose modules are not in go.sum makes every later
+	// build fail. The backup stays in memory: setup's stateManager persists
+	// its manifest in the work directory, and tracking files there would
+	// replace the manifest an interrupted otelc go build left for otelc
+	// cleanup.
+	backup, err := backupPinFiles(ctx, buildDir(opts.Subcommand, opts.Args), moduleDirs)
+	if err != nil {
+		return nil, err
+	}
+	result, err := pinModules(ctx, moduleDirs, opts)
+	if err != nil {
+		return nil, backup.restoreAfter(ctx, os.Stderr, err)
+	}
+	return result, nil
+}
+
+// pinModules updates the tool files of moduleDirs, or generates them when
+// there are none.
+func pinModules(ctx context.Context, moduleDirs []string, opts PinOptions) (*PinResult, error) {
 	toolFiles, findToolErr := findToolFiles(moduleDirs)
 	if findToolErr != nil {
 		return nil, findToolErr
@@ -700,9 +747,41 @@ func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
 	return generatePinnedProjects(ctx, moduleDirs, opts)
 }
 
+// depsFromPackages builds Dependency entries (ImportPath and Version) from a
+// pre-loaded package graph so auto-pin can match instrumentations without
+// running a separate build-plan dry run.
+func depsFromPackages(pkgs []*packages.Package) []*Dependency {
+	seen := make(map[string]bool)
+	var deps []*Dependency
+	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
+		if pkg.PkgPath == "" || seen[pkg.PkgPath] {
+			return
+		}
+		seen[pkg.PkgPath] = true
+		var version string
+		if pkg.Module != nil {
+			version = pkg.Module.Version
+			if pkg.Module.Replace != nil {
+				version = pkg.Module.Replace.Version
+			}
+		}
+		deps = append(deps, &Dependency{
+			ImportPath: pkg.PkgPath,
+			Version:    version,
+		})
+	})
+	return deps
+}
+
 // autoPin is a convenience function that automatically tracks generated/modified files before calling Pin
 // in order to restore them after the build completes.
-func autoPin(ctx context.Context, moduleDirs []string, subcommand string, args []string) (*PinResult, error) {
+func autoPin(
+	ctx context.Context,
+	moduleDirs []string,
+	subcommand string,
+	args []string,
+	pkgs []*packages.Package,
+) (*PinResult, error) {
 	stateManager, found := stateManagerFromContext(ctx)
 	if !found {
 		return nil, ex.New("state manager not found in context")
@@ -721,7 +800,92 @@ func autoPin(ctx context.Context, moduleDirs []string, subcommand string, args [
 		Args:       args,
 		Subcommand: subcommand,
 		ModuleDirs: moduleDirs,
+		Packages:   pkgs,
 	})
 
 	return pinResult, pinErr
+}
+
+// pinFile is a file a standalone pin may change, as it was before the pin.
+type pinFile struct {
+	path    string
+	existed bool
+	data    []byte
+	mode    os.FileMode
+}
+
+// pinBackup holds the files a standalone pin may change.
+type pinBackup []pinFile
+
+// backupPinFiles reads the files getBackupFiles lists for moduleDirs: their
+// go.mod, go.sum and tool file, and the workspace's go.work.sum.
+func backupPinFiles(ctx context.Context, dir string, moduleDirs []string) (pinBackup, error) {
+	paths, err := getBackupFiles(ctx, dir, moduleDirs)
+	if err != nil {
+		return nil, err
+	}
+	backup := make(pinBackup, 0, len(paths))
+	for _, path := range paths {
+		info, statErr := os.Stat(path)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			backup = append(backup, pinFile{path: path})
+			continue
+		}
+		if statErr != nil {
+			return nil, ex.Wrapf(statErr, "backing up %s", path)
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil, ex.Wrapf(readErr, "backing up %s", path)
+		}
+		backup = append(backup, pinFile{path: path, existed: true, data: data, mode: info.Mode().Perm()})
+	}
+	return backup, nil
+}
+
+// restoreAfter restores the files after the pin failed with pinErr, reports
+// the restored files on w and in the log, and returns pinErr joined with any
+// restore error.
+func (b pinBackup) restoreAfter(ctx context.Context, w io.Writer, pinErr error) error {
+	restored, err := b.restore()
+	if len(restored) > 0 {
+		_, _ = fmt.Fprintf(w, "Warning: otelc pin failed; restored %s\n", strings.Join(restored, ", "))
+		util.LoggerFromContext(ctx).WarnContext(ctx, "restored the files a failed pin changed", "files", restored)
+	}
+	if err != nil {
+		return ex.Join(pinErr, err)
+	}
+	return pinErr
+}
+
+// restore puts back each file that changed: it removes a file that did not
+// exist and writes the old content of one that did. It returns the files it
+// restored.
+func (b pinBackup) restore() ([]string, error) {
+	var restored []string
+	var err error
+	for _, file := range b {
+		current, readErr := os.ReadFile(file.path)
+		var restoreErr error
+		switch {
+		case !file.existed:
+			if readErr != nil {
+				continue
+			}
+			restoreErr = os.Remove(file.path)
+		case readErr != nil || !bytes.Equal(current, file.data):
+			restoreErr = util.WriteFileAtomic(file.path, file.data, file.mode)
+		default:
+			continue
+		}
+		if restoreErr != nil {
+			err = ex.Join(err, restoreErr)
+			continue
+		}
+		restored = append(restored, file.path)
+	}
+	if err != nil {
+		return restored, ex.Wrapf(err, "restoring the files otelc pin changed")
+	}
+	return restored, nil
 }

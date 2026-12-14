@@ -13,16 +13,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dave/dst"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/mod/modfile"
+	"golang.org/x/tools/go/packages"
 	"gotest.tools/v3/golden"
 
+	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/manifest"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -1612,6 +1616,112 @@ func newPinRoot(t *testing.T, files map[string]string) string {
 	return root
 }
 
+func TestPinLocked_StandaloneRestoresOnFailure(t *testing.T) {
+	// net/http matches an instrumentation, so pin writes the tool file and
+	// the requirements, and then go mod tidy fails because GOPROXY=off
+	// disables module lookups.
+	const goMod = "module example.com/app\n\ngo 1.25\n"
+	root := newPinRoot(t, map[string]string{
+		"go.mod":  goMod,
+		"main.go": "package main\n\nimport _ \"net/http\"\n\nfunc main() {}\n",
+	})
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOTOOLCHAIN", "local")
+
+	_, err := pinLocked(t.Context(), PinOptions{Prune: true, Args: []string{"."}})
+	require.Error(t, err)
+
+	after, readErr := os.ReadFile(filepath.Join(root, "go.mod"))
+	require.NoError(t, readErr)
+	assert.Equal(t, goMod, string(after))
+	assert.NoFileExists(t, filepath.Join(root, toolFileCanonical))
+	assert.NoFileExists(t, filepath.Join(root, "go.sum"))
+}
+
+func TestPinBackupRestore(t *testing.T) {
+	dir := t.TempDir()
+	changed := filepath.Join(dir, "go.mod")
+	unchanged := filepath.Join(dir, "go.sum")
+	created := filepath.Join(dir, toolFileCanonical)
+	require.NoError(t, os.WriteFile(changed, []byte("module a\n"), 0o600))
+	require.NoError(t, os.WriteFile(unchanged, []byte("sum\n"), 0o644))
+
+	backup := pinBackup{
+		{path: changed, existed: true, data: []byte("module a\n"), mode: 0o600},
+		{path: unchanged, existed: true, data: []byte("sum\n"), mode: 0o644},
+		{path: created},
+	}
+	require.NoError(t, os.WriteFile(changed, []byte("module a\n\nrequire b v1.0.0\n"), 0o600))
+	require.NoError(t, os.WriteFile(created, []byte("package tools\n"), 0o644))
+	past := time.Now().Add(-time.Hour).Truncate(time.Second)
+	require.NoError(t, os.Chtimes(unchanged, past, past))
+
+	restored, err := backup.restore()
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{changed, created}, restored, "only changed files are restored")
+
+	got, err := os.ReadFile(changed)
+	require.NoError(t, err)
+	assert.Equal(t, "module a\n", string(got))
+	assert.NoFileExists(t, created)
+	info, err := os.Stat(unchanged)
+	require.NoError(t, err)
+	assert.Equal(t, past, info.ModTime(), "an unchanged file is not written")
+
+	missing := pinBackup{{path: filepath.Join(dir, "missing", "go.mod"), existed: true, data: []byte("module a\n")}}
+	restored, err = missing.restore()
+	require.ErrorContains(t, err, "restoring the files otelc pin changed")
+	assert.Empty(t, restored)
+}
+
+func TestPinBackupRestoreAfter(t *testing.T) {
+	dir := t.TempDir()
+	pinErr := ex.New("go mod tidy failed")
+
+	var out, logs bytes.Buffer
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)))
+	created := filepath.Join(dir, toolFileCanonical)
+	require.NoError(t, os.WriteFile(created, []byte("package tools\n"), 0o644))
+	err := pinBackup{{path: created}}.restoreAfter(ctx, &out, pinErr)
+	require.ErrorIs(t, err, pinErr)
+	assert.NoFileExists(t, created)
+	assert.Equal(t, "Warning: otelc pin failed; restored "+created+"\n", out.String())
+	assert.Contains(t, logs.String(), `level=WARN msg="restored the files a failed pin changed" files=`)
+
+	out.Reset()
+	missing := pinBackup{{path: filepath.Join(dir, "missing", "go.mod"), existed: true, data: []byte("module a\n")}}
+	err = missing.restoreAfter(t.Context(), &out, pinErr)
+	require.ErrorIs(t, err, pinErr)
+	require.ErrorContains(t, err, "restoring the files otelc pin changed")
+	assert.Empty(t, out.String(), "nothing was restored")
+}
+
+func TestBackupPinFiles(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module a\n"), 0o600))
+
+	backup, err := backupPinFiles(t.Context(), dir, []string{dir})
+	require.NoError(t, err)
+	byName := make(map[string]pinFile, len(backup))
+	for _, file := range backup {
+		byName[filepath.Base(file.path)] = file
+	}
+	require.Len(t, byName, 3)
+	assert.True(t, byName["go.mod"].existed)
+	assert.Equal(t, "module a\n", string(byName["go.mod"].data))
+	assert.False(t, byName["go.sum"].existed)
+	assert.False(t, byName[toolFileCanonical].existed)
+
+	// go.sum is a directory, so it cannot be read.
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "go.sum"), 0o755))
+	_, err = backupPinFiles(t.Context(), dir, []string{dir})
+	require.ErrorContains(t, err, "backing up")
+
+	_, err = backupPinFiles(t.Context(), filepath.Join(dir, "missing"), []string{dir})
+	require.Error(t, err, "go env GOWORK cannot run in a missing directory")
+}
+
 func TestPinLocked_StandaloneToolFile(t *testing.T) {
 	// The golden path is relative to the working directory, which the
 	// subtests change, so make it absolute first.
@@ -1730,7 +1840,7 @@ func TestPin_UpdatesExistingToolFile(t *testing.T) {
 
 func TestAutoPin_NoStateManager(t *testing.T) {
 	// autoPin cannot track files to restore without a stateManager in context.
-	_, err := autoPin(t.Context(), []string{t.TempDir()}, subcmdBuild, nil)
+	_, err := autoPin(t.Context(), []string{t.TempDir()}, subcmdBuild, nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "state manager not found")
 }
@@ -1756,7 +1866,7 @@ func TestAutoPin_TracksAndPins(t *testing.T) {
 	sm := newStateManager()
 	ctx := contextWithStateManager(t.Context(), sm)
 
-	_, err := autoPin(ctx, []string{tmp}, subcmdBuild, nil)
+	_, err := autoPin(ctx, []string{tmp}, subcmdBuild, nil, nil)
 	require.NoError(t, err)
 
 	// getBackupFiles tracks go.mod, go.sum, and the tool file together for
@@ -1828,7 +1938,7 @@ func TestAutoPin_TrackAllError(t *testing.T) {
 	sm := newStateManager()
 	ctx := contextWithStateManager(t.Context(), sm)
 
-	_, err := autoPin(ctx, []string{modDir}, "build", []string{"."})
+	_, err := autoPin(ctx, []string{modDir}, "build", []string{"."}, nil)
 	require.Error(t, err)
 }
 
@@ -1859,7 +1969,7 @@ func TestAutoPin_GetBackupFilesError(t *testing.T) {
 	sm := newStateManager()
 	ctx = contextWithStateManager(ctx, sm)
 
-	_, err := autoPin(ctx, []string{"/some/dir"}, "build", []string{"."})
+	_, err := autoPin(ctx, []string{"/some/dir"}, "build", []string{"."}, nil)
 	require.Error(t, err)
 }
 
@@ -2248,4 +2358,123 @@ func TestPin_RefreshesStaleVendorAfterGoModBump(t *testing.T) {
 	modulesTxt, err := os.ReadFile(filepath.Join(appDir, "vendor", "modules.txt"))
 	require.NoError(t, err)
 	assert.Contains(t, string(modulesTxt), "v1.1.0")
+}
+
+func TestGeneratePinnedProjects_SkipsBuildPlanDryRunWhenPackagesProvided(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOWORK", "off")
+	t.Setenv(util.EnvOtelcWorkDir, dir)
+	t.Setenv("GOSUMDB", "off")
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	t.Chdir(dir)
+
+	fakeOtelcDir := filepath.Join(dir, "fakeotelc")
+	require.NoError(t, os.MkdirAll(filepath.Join(fakeOtelcDir, "tool", "cmd", "otelc"), 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(fakeOtelcDir, "go.mod"),
+		[]byte("module go.opentelemetry.io/otelc\n\ngo 1.25\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(fakeOtelcDir, "tool", "cmd", "otelc", "main.go"),
+		[]byte("package main\nfunc main() {}\n"),
+		0o644,
+	))
+
+	const initMod = "go.opentelemetry.io/otelc-contrib/instrumentation/go.opentelemetry.io/otel/init"
+	fakeInitDir := filepath.Join(dir, "fakeinit")
+	require.NoError(t, os.MkdirAll(fakeInitDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(fakeInitDir, "go.mod"),
+		[]byte("module "+initMod+"\n\ngo 1.25\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(fakeInitDir, "init.go"),
+		[]byte("package init\n"),
+		0o644,
+	))
+	goModContent := "module example.com/test\n\ngo 1.25\n\nreplace (\n" +
+		"\tgo.opentelemetry.io/otelc => ./fakeotelc\n" +
+		"\t" + initMod + " => ./fakeinit\n" +
+		")\n"
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "go.mod"),
+		[]byte(goModContent),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "main.go"),
+		[]byte("package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"hi\") }\n"),
+		0o644,
+	))
+
+	_, allPkgs, err := getBuildPackages(t.Context(), subcmdBuild, []string{"."})
+	require.NoError(t, err)
+	require.NotEmpty(t, allPkgs)
+
+	origExec := execCommandContext
+	t.Cleanup(func() { execCommandContext = origExec })
+	dryRunCalls := 0
+	dryRunPrefix := []string{subcmdBuild, "-a", "-x"}
+	execCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if len(args) >= len(dryRunPrefix) && slices.Equal(args[:len(dryRunPrefix)], dryRunPrefix) {
+			dryRunCalls++
+		}
+		return origExec(ctx, name, args...)
+	}
+
+	generate := false
+	result, err := pinLocked(t.Context(), PinOptions{
+		Prune:      true,
+		Generate:   &generate,
+		Subcommand: subcmdBuild,
+		Args:       []string{"."},
+		ModuleDirs: []string{dir},
+		Packages:   allPkgs,
+	})
+	require.NoError(t, err)
+	assert.Zero(t, dryRunCalls, "expected no build-plan dry run when packages are provided")
+	assert.Nil(t, result.AllDeps, "expected nil AllDeps when findDeps was skipped")
+	require.FileExists(t, filepath.Join(dir, toolFileCanonical))
+}
+
+func TestDepsFromPackages(t *testing.T) {
+	shared := &packages.Package{
+		PkgPath: "example.com/shared",
+		Module:  &packages.Module{Version: "v1.2.3"},
+	}
+	replaced := &packages.Package{
+		PkgPath: "example.com/replaced",
+		Module: &packages.Module{
+			Version: "v1.0.0",
+			Replace: &packages.Module{Version: "v1.9.0"},
+		},
+	}
+	root := &packages.Package{
+		PkgPath: "example.com/root",
+		Module:  &packages.Module{Main: true},
+		Imports: map[string]*packages.Package{
+			"example.com/shared":   shared,
+			"example.com/replaced": replaced,
+		},
+	}
+	// Duplicate PkgPath (e.g. test variant) should be deduplicated.
+	dup := &packages.Package{
+		PkgPath: "example.com/shared",
+		Module:  &packages.Module{Version: "v1.2.3"},
+	}
+
+	deps := depsFromPackages([]*packages.Package{root, dup})
+	got := make(map[string]string, len(deps))
+	for _, d := range deps {
+		got[d.ImportPath] = d.Version
+	}
+	want := map[string]string{
+		"example.com/root":     "",
+		"example.com/shared":   "v1.2.3",
+		"example.com/replaced": "v1.9.0",
+	}
+	assert.Len(t, deps, len(want))
+	assert.Equal(t, want, got)
 }

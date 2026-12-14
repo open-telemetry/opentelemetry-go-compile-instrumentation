@@ -560,7 +560,8 @@ func TestSyncDeps_PackageInSplitModule(t *testing.T) {
 	}
 }
 
-// A canceled go mod tidy is not retried, and go.mod is left as it was.
+// A go mod tidy that fails without an ambiguous import returns its error, and
+// go.mod is left as it was.
 func TestRunModTidy_OtherFailure(t *testing.T) {
 	useFileProxy(t, t.TempDir())
 	const goMod = "module example.com/app\n\ngo 1.21\n"
@@ -691,26 +692,36 @@ func TestRunModTidy_GoModErrors(t *testing.T) {
 func TestRestoreGoMod(t *testing.T) {
 	tidyErr := errors.New("tidy failed")
 
+	required := []string{"example.com/mono/rpc@v1.1.0"}
+
 	t.Run("nothing to restore", func(t *testing.T) {
+		var out bytes.Buffer
 		goModFile := filepath.Join(t.TempDir(), "go.mod")
-		require.ErrorIs(t, restoreGoMod(goModFile, nil, tidyErr), tidyErr)
+		require.ErrorIs(t, restoreGoMod(&out, goModFile, nil, nil, tidyErr), tidyErr)
 		assert.NoFileExists(t, goModFile)
+		assert.Empty(t, out.String())
 	})
 
 	t.Run("restores the original", func(t *testing.T) {
+		var out bytes.Buffer
 		goModFile := filepath.Join(t.TempDir(), "go.mod")
 		require.NoError(t, os.WriteFile(goModFile, []byte("edited\n"), 0o644))
-		require.ErrorIs(t, restoreGoMod(goModFile, []byte("original\n"), tidyErr), tidyErr)
+		require.ErrorIs(t, restoreGoMod(&out, goModFile, []byte("original\n"), required, tidyErr), tidyErr)
 		after, err := os.ReadFile(goModFile)
 		require.NoError(t, err)
 		assert.Equal(t, "original\n", string(after))
+		assert.Equal(t,
+			"go mod tidy still fails after requiring example.com/mono/rpc@v1.1.0; go.mod is restored\n",
+			out.String())
 	})
 
 	t.Run("write fails", func(t *testing.T) {
+		var out bytes.Buffer
 		goModFile := filepath.Join(t.TempDir(), "missing", "go.mod")
-		err := restoreGoMod(goModFile, []byte("original\n"), tidyErr)
+		err := restoreGoMod(&out, goModFile, []byte("original\n"), required, tidyErr)
 		require.ErrorContains(t, err, "restoring "+goModFile)
-		assert.ErrorContains(t, err, "tidy failed")
+		require.ErrorContains(t, err, "tidy failed")
+		assert.Empty(t, out.String(), "go.mod is not reported as restored")
 	})
 }
 
