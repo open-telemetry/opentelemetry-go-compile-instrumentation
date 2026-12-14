@@ -258,6 +258,17 @@ func (d *callTemplateData) FuncReturnThatImplements(iface string) (string, error
 	return d.maskTargetIdent(d.enclosing.FuncReturnThatImplements(iface))
 }
 
+// FuncLastReturnThatImplements returns the identifier of the last return
+// value of the enclosing function whose type is the interface iface or
+// implements it, or "" if none does or the call is outside every function.
+// Template usage: {{.FuncLastReturnThatImplements "error"}}
+func (d *callTemplateData) FuncLastReturnThatImplements(iface string) (string, error) {
+	if d.enclosing == nil {
+		return "", nil
+	}
+	return d.maskTargetIdent(d.enclosing.FuncLastReturnThatImplements(iface))
+}
+
 // renderingCallTemplateData wraps callTemplateData for use as text/template
 // render data. It renders the wrapped call's parts as placeholders; use
 // callTemplateData directly when their source text is needed, such as in

@@ -322,4 +322,8 @@ func Foo(a int, b error) (int, error) { return a, b }
 	retImpl, err := masked.FuncReturnThatImplements("error")
 	require.NoError(t, err)
 	assert.Equal(t, "__otelcTargetIdent", retImpl)
+
+	lastRetImpl, err := masked.FuncLastReturnThatImplements("error")
+	require.NoError(t, err)
+	assert.Equal(t, "__otelcTargetIdent", lastRetImpl)
 }
