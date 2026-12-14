@@ -26,7 +26,10 @@ func TestInstRuleSetJSONRoundTripCandidates(t *testing.T) {
 		ResolvedPath: "/mod/hooks",
 	}
 	fileRule := &InstFileRule{
-		InstBaseRule: InstBaseRule{Name: "add-file", Target: "example.com/svc"},
+		InstBaseRule: InstBaseRule{
+			Name:   "add-file",
+			Target: "example.com/svc",
+		},
 		File:         "extra.go",
 		Path:         "example.com/hooks",
 		ResolvedPath: "/mod/hooks",
@@ -100,10 +103,13 @@ func TestSetCandidatesEmptyClearsField(t *testing.T) {
 	set := NewInstRuleSet("example.com/svc")
 	set.SetCandidates([]InstRule{
 		&InstFuncRule{
-			InstBaseRule: InstBaseRule{Name: "r", Target: "example.com/svc"},
-			Func:         "F",
-			Before:       "B",
-			Path:         "example.com/hooks",
+			InstBaseRule: InstBaseRule{
+				Name:   "r",
+				Target: "example.com/svc",
+			},
+			Func:   "F",
+			Before: "B",
+			Path:   "example.com/hooks",
 		},
 	})
 	require.NotNil(t, set.Candidates)
@@ -114,7 +120,10 @@ func TestSetCandidatesEmptyClearsField(t *testing.T) {
 
 func TestSetCandidatesLitRule(t *testing.T) {
 	litRule := &InstLitRule{
-		InstBaseRule:  InstBaseRule{Name: "mark-lit", Target: "example.com/svc"},
+		InstBaseRule: InstBaseRule{
+			Name:   "mark-lit",
+			Target: "example.com/svc",
+		},
 		StructLiteral: "net/http.Transport",
 		ImportPath:    "net/http",
 		TypeName:      "Transport",
