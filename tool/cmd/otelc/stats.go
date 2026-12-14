@@ -18,6 +18,11 @@ import (
 // os.Environ() in BuildWithToolexec.
 func initStats(ctx context.Context, cmd *cli.Command) (context.Context, error) {
 	if !cmd.Bool("stats") {
+		if util.StatsEnabled() {
+			if setErr := os.Setenv(util.EnvOtelcStats, "false"); setErr != nil {
+				return ctx, ex.Wrapf(setErr, "set %s", util.EnvOtelcStats)
+			}
+		}
 		return ctx, nil
 	}
 

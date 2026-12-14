@@ -353,6 +353,33 @@ func TestBuildDeadlineFromEnv(t *testing.T) {
 	})
 }
 
+func TestStatsEnabled(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		unset bool
+		want  bool
+	}{
+		{name: "unset", unset: true, want: false},
+		{name: "empty", value: "", want: false},
+		{name: "0", value: "0", want: false},
+		{name: "false", value: "false", want: false},
+		{name: "FALSE", value: "FALSE", want: false},
+		{name: "1", value: "1", want: true},
+		{name: "true", value: "true", want: true},
+		{name: "invalid", value: "yes", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(EnvOtelcStats, tt.value)
+			if tt.unset {
+				require.NoError(t, os.Unsetenv(EnvOtelcStats))
+			}
+			assert.Equal(t, tt.want, StatsEnabled())
+		})
+	}
+}
+
 func TestDiscoverWorkDir(t *testing.T) {
 	newDir := func(t *testing.T, parts ...string) string {
 		t.Helper()
