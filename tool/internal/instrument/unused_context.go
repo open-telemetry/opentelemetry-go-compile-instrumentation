@@ -72,24 +72,22 @@ func (ip *instrumentPhase) ruleUsesContext(r *rule.InstFuncRule) (bool, error) {
 // omitTrampolineContext keeps the trampoline signature and panic guard while
 // removing context construction and passing nil across the linkname boundary.
 func omitTrampolineContext(fn *dst.FuncDecl, before bool) {
-	stmts := fn.Body.List[:0]
-	for _, stmt := range fn.Body.List {
-		if assign, ok := stmt.(*dst.AssignStmt); ok {
-			contextAssignment := false
-			for _, lhs := range assign.Lhs {
-				dst.Inspect(lhs, func(n dst.Node) bool {
-					if isHookContextIdent(n) {
-						contextAssignment = true
-					}
-					return true
-				})
-			}
-			if contextAssignment {
-				continue
-			}
+	fn.Body.List = omitContextStmts(fn.Body.List, before)
+}
+
+func omitContextStmts(list []dst.Stmt, before bool) []dst.Stmt {
+	stmts := list[:0]
+	for _, stmt := range list {
+		if assign, ok := stmt.(*dst.AssignStmt); ok && referencesHookContext(assign) {
+			continue
 		}
 		if ret, ok := stmt.(*dst.ReturnStmt); ok && before {
 			ret.Results = []dst.Expr{ast.Nil(), ast.Ident("false")}
+		}
+		if deferStmt, ok := stmt.(*dst.DeferStmt); ok {
+			if lit, isLit := deferStmt.Call.Fun.(*dst.FuncLit); isLit {
+				lit.Body.List = omitContextStmts(lit.Body.List, false)
+			}
 		}
 		dst.Inspect(stmt, func(n dst.Node) bool {
 			if call, ok := n.(*dst.CallExpr); ok && len(call.Args) > 0 {
@@ -101,7 +99,19 @@ func omitTrampolineContext(fn *dst.FuncDecl, before bool) {
 		})
 		stmts = append(stmts, stmt)
 	}
-	fn.Body.List = stmts
+	return stmts
+}
+
+func referencesHookContext(assign *dst.AssignStmt) bool {
+	found := false
+	dst.Inspect(assign, func(n dst.Node) bool {
+		if id, ok := n.(*dst.Ident); ok &&
+			(id.Name == trampolineHookContextName || id.Name == typedAfterCtxIdentifier) {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // isHookContextIdent reports whether n is the trampoline's hook context variable.

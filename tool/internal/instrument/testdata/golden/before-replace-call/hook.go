@@ -14,6 +14,11 @@ func ReplaceBefore(ctx hook.HookContext, a int) {
 	ctx.SetReturnVal(0, 7)
 }
 
+func ReplaceGenericBefore(ctx hook.HookContext, _ any) {
+	ctx.SetSkipCall(true)
+	ctx.SetReturnVal(0, 7)
+}
+
 func ReplaceAfter(ctx hook.HookContext, n int, err error) {}
 
 func ReplaceInHelperBefore(ctx hook.HookContext) { replace(ctx) }
