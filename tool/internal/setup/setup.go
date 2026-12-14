@@ -175,10 +175,11 @@ const (
 	// flagGcflags is forwarded to `go list` only with a package pattern; see
 	// forwardedValueFlag.
 	flagGcflags = "-gcflags"
-	// flagCover and flagCoverpkg select the packages a build collects
-	// coverage for; see nestedCoverFlags.
-	flagCover    = "-cover"
-	flagCoverpkg = "-coverpkg"
+	// Coverage flags affect the archives selected by nested builds; see
+	// nestedCoverFlags.
+	flagCover     = "-cover"
+	flagCovermode = "-covermode"
+	flagCoverpkg  = "-coverpkg"
 	// flagExec names the program that go run and go test run the binary with.
 	flagExec = "-exec"
 )
@@ -854,7 +855,13 @@ func extractBuildFlags(subcommand string, args []string) []string {
 		}
 
 		if isBuildContextFlagWithValue(a.FlagName) {
-			valueFlags = append(valueFlags, forwardedValueFlag(classified, i)...)
+			tokens := forwardedValueFlag(classified, i)
+			valueFlags = append(valueFlags, tokens...)
+			// cmd/go sets -cover when it parses either flag. Preserve that
+			// ordering before moving boolean flags after value flags.
+			if len(tokens) > 0 && (a.FlagName == flagCovermode || a.FlagName == flagCoverpkg) {
+				boolFlagState[flagCover] = boolFlagValue{set: true, value: true}
+			}
 			continue
 		}
 
@@ -921,17 +928,29 @@ const coverPkgWork = "-coverpkg=work"
 // extractBuildFlags returned; a forwarded flag overrides GOFLAGS.
 func nestedCoverFlags(goflags, forwarded []string) []string {
 	cover, coverPkg := false, false
-	for _, tok := range slices.Concat(goflags, forwarded) {
-		name, value, hasValue := strings.Cut(util.UnquoteGoflagsToken(tok), "=")
-		switch flagName(name) {
+	applyFlag := func(name, value string, hasValue bool) {
+		switch name {
 		case flagCover:
 			cover = !hasValue
 			if hasValue {
 				cover, _ = strconv.ParseBool(value)
 			}
+		case flagCovermode:
+			// GOFLAGS or CLI can enable coverage without an explicit -cover.
+			cover = true
 		case flagCoverpkg:
 			coverPkg = true
 		}
+	}
+	for _, tok := range goflags {
+		name, value, hasValue := strings.Cut(util.UnquoteGoflagsToken(tok), "=")
+		applyFlag(flagName(name), value, hasValue)
+	}
+	for _, arg := range classifyArgs(subcmdBuild, forwarded) {
+		if arg.Kind != ArgBuildFlag {
+			continue
+		}
+		applyFlag(arg.FlagName, arg.Value, arg.HasValue)
 	}
 	if !cover || coverPkg {
 		return nil
