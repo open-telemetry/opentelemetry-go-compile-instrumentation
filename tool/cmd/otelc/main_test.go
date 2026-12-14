@@ -242,6 +242,7 @@ func TestInitGoflags(t *testing.T) {
 		goenvFile  string
 		expected   string
 		jsonOutput bool
+		modfile    string
 	}{
 		{name: "unset", goflags: "", expected: ""},
 		{name: "set with go env -w", goenvFile: "GOFLAGS=-tags=foo\n", expected: "-tags=foo"},
@@ -268,6 +269,13 @@ func TestInitGoflags(t *testing.T) {
 			jsonOutput: true,
 		},
 		{name: "only toolexec set with go env -w", goenvFile: "GOFLAGS=-toolexec=otelc\n", expected: " "},
+		{name: "modfile", goflags: "-mod=mod -modfile=alt.mod", expected: "-mod=mod", modfile: "alt.mod"},
+		{
+			name:      "only modfile set with go env -w",
+			goenvFile: "GOFLAGS=-modfile=alt.mod\n",
+			expected:  " ",
+			modfile:   "alt.mod",
+		},
 		{
 			name:       "toolexec and json",
 			goflags:    "-toolexec=otelc -json -race",
@@ -293,6 +301,11 @@ func TestInitGoflags(t *testing.T) {
 			if got := setup.JSONOutputFromContext(ctx); got != tt.jsonOutput {
 				t.Errorf("JSONOutputFromContext = %v, want %v", got, tt.jsonOutput)
 			}
+			var wantArgs []string
+			if tt.modfile != "" {
+				wantArgs = []string{"-modfile=" + tt.modfile}
+			}
+			assert.Equal(t, wantArgs, setup.WithGoflagsModfile(ctx, nil))
 			// A child go command must see the stripped flags, not fall back
 			// to the go env file.
 			out, err := exec.CommandContext(t.Context(), "go", "env", "GOFLAGS").Output()

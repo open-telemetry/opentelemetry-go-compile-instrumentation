@@ -50,7 +50,7 @@ func canBuildUnlocked(ctx context.Context, cmd *cli.Command, vendored bool) bool
 	for index, token := range goflags {
 		goflags[index] = util.UnquoteGoflagsToken(token)
 	}
-	flags := slices.Concat(goflags, args[1:])
+	flags := slices.Concat(goflags, WithGoflagsModfile(ctx, args[1:]))
 	for _, arg := range classifyArgs(args[0], flags) {
 		switch arg.FlagName {
 		case flagOverlay, flagModfile:

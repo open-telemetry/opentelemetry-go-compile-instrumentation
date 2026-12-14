@@ -405,7 +405,7 @@ require %s v1.0.0
 				0o644,
 			))
 
-			modified, err := ensureOtelcRequire(dir, testVersion)
+			modified, err := ensureOtelcRequire(filepath.Join(dir, goModFileName), testVersion)
 			if tt.wantErr {
 				require.Error(t, err)
 				return
@@ -549,7 +549,7 @@ go 1.25
 			goModPath := filepath.Join(dir, "go.mod")
 			require.NoError(t, os.WriteFile(goModPath, []byte(tt.initial), 0o644))
 
-			err := ensureInstrumentationRequires(dir, tt.imports, tt.versions)
+			err := ensureInstrumentationRequires(filepath.Join(dir, goModFileName), tt.imports, tt.versions)
 			if tt.wantErr {
 				require.Error(t, err)
 				return
@@ -1160,7 +1160,7 @@ tool go.opentelemetry.io/otelc/tool/cmd/otelc
 
 	for _, version := range []string{"v0.0.0", "v0.0.0-20260101000000-000000000000", "(devel)"} {
 		t.Run(version, func(t *testing.T) {
-			modified, err := ensureOtelcRequire(dir, version)
+			modified, err := ensureOtelcRequire(filepath.Join(dir, goModFileName), version)
 			require.NoError(t, err)
 			require.True(t, modified, "a missing require must be reported so the caller still tidies")
 		})
