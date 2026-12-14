@@ -5,7 +5,9 @@ package util
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.opentelemetry.io/otelc/tool/ex"
 )
 
 func TestRunCmd(t *testing.T) {
@@ -237,6 +241,40 @@ func TestRunCmdErrorMessages(t *testing.T) {
 			t.Errorf("Error message should contain directory %q, got: %s", dir, errMsg)
 		}
 	})
+}
+
+func TestWrapExitCode(t *testing.T) {
+	if os.Getenv("OTELC_TEST_EXIT_CODE") == "3" {
+		os.Exit(3)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWrapExitCode$")
+	cmd.Env = append(os.Environ(), "OTELC_TEST_EXIT_CODE=3")
+	exitErr := cmd.Run()
+	require.Error(t, exitErr)
+	plainErr := ex.New("go not found")
+
+	for _, tt := range []struct {
+		name string
+		err  error
+		code int
+	}{
+		{name: "nil error", err: nil},
+		{name: "plain error", err: plainErr},
+		{name: "exit error", err: exitErr, code: 3},
+		{name: "wrapped exit error", err: fmt.Errorf("running the tool: %w", exitErr), code: 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := WrapExitCode(tt.err)
+			if tt.code == 0 {
+				assert.Equal(t, tt.err, got)
+				return
+			}
+			var codeErr *ExitCodeError
+			require.ErrorAs(t, got, &codeErr)
+			assert.Equal(t, tt.code, codeErr.Code)
+			assert.EqualError(t, got, "exit status 3")
+		})
+	}
 }
 
 func TestRunCmdCancelSendsInterruptBeforeKilling(t *testing.T) {

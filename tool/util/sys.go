@@ -5,6 +5,7 @@ package util
 
 import (
 	"context"
+	"errors"
 	"hash/crc32"
 	"io"
 	"os"
@@ -92,6 +93,26 @@ func RunCmdInDirWithStderr(ctx context.Context, dir string, stderr *os.File, arg
 		stderr = os.Stderr
 	}
 	return runCmd(ctx, dir, nil, stderr, args...)
+}
+
+// ExitCodeError reports that a command run by otelc exited with the non-zero
+// status Code. The command has already reported why, so otelc exits with Code
+// and adds nothing.
+type ExitCodeError struct {
+	Code int
+}
+
+func (e *ExitCodeError) Error() string {
+	return "exit status " + strconv.Itoa(e.Code)
+}
+
+// WrapExitCode maps a positive process exit status from a command to
+// ExitCodeError so otelc exits with that status without adding a stack trace.
+func WrapExitCode(err error) error {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() > 0 {
+		return &ExitCodeError{Code: exitErr.ExitCode()}
+	}
+	return err
 }
 
 func IsWindows() bool {

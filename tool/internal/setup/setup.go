@@ -1172,7 +1172,7 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 	if subcommand == subcmdRun {
 		return runProgram(ctx, env, newArgs)
 	}
-	return wrapExitCode(runBuildCmd(ctx, env, newArgs...))
+	return util.WrapExitCode(runBuildCmd(ctx, env, newArgs...))
 }
 
 // startBuildServerForBuild starts a per-build in-memory server serving this
