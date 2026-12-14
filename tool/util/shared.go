@@ -121,6 +121,18 @@ const (
 //nolint:gochecknoglobals // read-only lookup table
 var BuiltinDirectives = []string{DirectiveIgnore, DirectiveInstrument}
 
+const (
+	// OtelcRuntimeFile is the generated runtime file written into selected
+	// packages during setup.
+	OtelcRuntimeFile = "otelc.runtime.go"
+	// StackHelperGetSymbol is the canonical linkname symbol for the stack
+	// capture helper shared between otelc.runtime.go and otelc.globals.go.
+	StackHelperGetSymbol = "go.opentelemetry.io/otelc/runtime.OtelGetStackImpl"
+	// StackHelperPrintSymbol is the canonical linkname symbol for the stack
+	// printing helper shared between otelc.runtime.go and otelc.globals.go.
+	StackHelperPrintSymbol = "go.opentelemetry.io/otelc/runtime.OtelPrintStackImpl"
+)
+
 // IsRuleFile reports whether name identifies an otelc rule file.
 func IsRuleFile(name string) bool {
 	return name == "otelc.yml" ||
