@@ -93,6 +93,9 @@ func (d *funcTemplateData) arguments() []string {
 // {{.Receiver}}
 func (d *funcTemplateData) Receiver() (string, error) {
 	if !ast.HasReceiver(d.funcDecl) {
+		if d.funcDecl.Name.Name == "" {
+			return "", ex.Newf("Receiver: a function literal has no receiver")
+		}
 		return "", ex.Newf("Receiver: function %s has no receiver", d.funcDecl.Name.Name)
 	}
 	return d.fullArguments()[0], nil

@@ -1,0 +1,18 @@
+literals_only:
+  target: main
+  where:
+    kind: func_literal
+    signature_contains:
+      returns: [error]
+  do:
+    - inject_code:
+        raw: println("literal")
+
+declarations_only:
+  target: main
+  where:
+    kind: func
+    result: error
+  do:
+    - inject_code:
+        raw: println("declaration {{ .FuncName }}")

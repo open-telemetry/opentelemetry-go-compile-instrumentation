@@ -93,7 +93,7 @@ type instrumentPhase struct {
 	// Scoped to the function, not the package, because inject_code inserts
 	// into a specific function body; a package may have several func init()
 	// declarations across files, each of which must receive the injection.
-	appliedRawIdentities map[*dst.FuncDecl]map[string]struct{}
+	appliedRawIdentities map[dst.Node]map[string]struct{}
 	// importNames maps an import path to a package name, resolved
 	// during setup instead of guessed from the import path. importNames
 	// has no entries when the table is unavailable, such as after an

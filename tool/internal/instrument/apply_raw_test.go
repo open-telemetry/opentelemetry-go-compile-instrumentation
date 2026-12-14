@@ -1526,3 +1526,109 @@ func init() { println("second") }
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no statement matches the pattern")
 }
+
+func TestApplyRawRule_WithoutFuncLiteralShadowedByEnclosingLocalReportsConflict(t *testing.T) {
+	// The literal's own scope is clean, but the function around it declares
+	// the rule's alias, so the qualifier would resolve to that local.
+	root := parseFile(t, `package main
+
+func Run() {
+	traced := sink{}
+	f := func() error { return nil }
+	_, _ = traced, f
+}
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "inject_fmt",
+			Imports: map[string]string{"traced": "fmt"},
+		},
+		Kind:       rule.FuncKindLiteral,
+		LastResult: "error",
+		Raw:        `traced.Println("hi")`,
+	}
+
+	err := newTestPhase().applyRawRule(context.Background(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rule import alias conflict")
+}
+
+func TestApplyRawRule_WithoutFuncLiteralInPackageVarShadowedReportsConflict(t *testing.T) {
+	root := parseFile(t, `package main
+
+var outer = func(traced int) func() error {
+	return func() error { return nil }
+}
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "inject_fmt",
+			Imports: map[string]string{"traced": "fmt"},
+		},
+		Kind:       rule.FuncKindLiteral,
+		Signature:  &rule.FuncSignature{Returns: []string{"error"}},
+		LastResult: "error",
+		Raw:        `traced.Println("hi")`,
+	}
+
+	err := newTestPhase().applyRawRule(context.Background(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rule import alias conflict")
+}
+
+func TestApplyRawRule_WithoutFuncSkipsDuplicateOnLiteral(t *testing.T) {
+	// The FuncDecl view of a literal is built again for each rule, so the
+	// de-duplication must key on the literal itself.
+	root := parseFile(t, `package main
+
+var handler = func() error { return nil }
+`)
+	newRule := func(name string) *rule.InstRawRule {
+		return &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: name},
+			LastResult:   "error",
+			Raw:          `println("injected")`,
+		}
+	}
+
+	ip := newTestPhase()
+	require.NoError(t, ip.applyRawRule(context.Background(), newRule("a"), root))
+	require.NoError(t, ip.applyRawRule(context.Background(), newRule("b"), root))
+
+	lit := root.Decls[0].(*dst.GenDecl).Specs[0].(*dst.ValueSpec).Values[0].(*dst.FuncLit)
+	assert.Len(t, lit.Body.List, 2, "identical inject_code must be applied once")
+}
+
+func TestApplyRawRule_WithoutFuncNoMatch(t *testing.T) {
+	root := parseFile(t, `package main
+
+func Run() {}
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "wrap_errors"},
+		LastResult:   "error",
+		Raw:          `println("hi")`,
+	}
+
+	require.NoError(t, newTestPhase().applyRawRule(context.Background(), r, root))
+	assert.Empty(t, findFuncDeclInFile(t, root, "Run").Body.List)
+}
+
+func TestApplyRawRule_WithoutFuncTemplateErrorNamesLiteral(t *testing.T) {
+	root := parseFile(t, `package main
+
+var handler = func() error { return nil }
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "receiver"},
+		LastResult:   "error",
+		Raw:          `println({{ .Receiver }})`,
+	}
+
+	err := newTestPhase().applyRawRule(context.Background(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "a function literal has no receiver")
+}

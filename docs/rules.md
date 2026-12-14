@@ -565,6 +565,8 @@ This is the most common rule type. It injects function calls at the beginning (`
 - `func` (string, required): The name of the target function to be instrumented.
 - `recv` (string, optional): The receiver type for a method. For a standalone function, this field should be omitted. For a pointer receiver, it should be prefixed with `*`, e.g., `*MyStruct`.
 
+Function hook rules do not support function literals, so `kind: func_literal` is rejected.
+
 **Modifier (`do: - inject_hooks:`):**
 
 - `before` (string, optional): The name of the function to be called at the entry of the target function.
@@ -768,10 +770,11 @@ This rule injects a string of raw Go code at the beginning of a target function.
 
 **Selectors (under `where`):**
 
-- `func` (string, required): The name of the target function.
-- `recv` (string, optional): The receiver type for a method.
+- `func` (string, optional): The name of the target function. Without `func`, the rule targets every function, method, and function literal whose signature satisfies the signature sub-filters, so at least one of them is required. See [Selecting functions by signature](#selecting-functions-by-signature).
+- `recv` (string, optional): The receiver type for a method. Requires `func`.
 - `signature`, `signature_contains`, `param`, `result`, `last_result` (optional): The same signature sub-filters as [Function Hook Rule](#signature-sub-filters). They narrow the match to functions whose parameter and result types satisfy the filter. A filter that does not match leaves the function uninstrumented.
-- `pattern` (string, optional): The position within the function where the raw code should be injected. By default, the code is injected at the start of the function body. If provided, the value must be a valid regular expression.
+- `kind` (string, optional): `func` limits the rule to function and method declarations, and `func_literal` to function literals. `func_literal` requires a rule without `func`. When `kind` is not set, a rule with `func` targets declarations, and a rule without `func` targets both.
+- `pattern` (string, optional): The position within the function where the raw code should be injected. By default, the code is injected at the start of the function body. If provided, the value must be a valid regular expression. Requires `func`.
 
   The pattern is matched against the canonical gofmt representation for each statement in the function body (not always the exact original source formatting). The injected code is placed immediately before/after the first statement that matches the pattern.
 
@@ -791,7 +794,7 @@ Top-level `imports` (map[string]string, optional): A map of imports to inject in
 
 | Placeholder                             | Replaced with                                                                                 |
 | --------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `{{.FuncName}}`                         | The name of the target function                                                               |
+| `{{.FuncName}}`                         | The name of the target function, or "" for a function literal                                 |
 | `{{.FuncArgument N}}`                   | The identifier of the N-th (0-indexed) parameter, excluding the receiver                      |
 | `{{.FuncReturn N}}`                     | The identifier of the N-th (0-indexed) return value                                           |
 | `{{.FuncArgumentCount}}`                | The number of parameters, excluding the receiver                                              |
@@ -846,6 +849,31 @@ raw_helloworld:
 ```
 
 This rule injects a new goroutine that prints "RawCode" at the start of the `Example` function in the `main` package.
+
+#### Selecting functions by signature
+
+A rule without `func` targets every function body of its target packages whose signature satisfies the signature sub-filters: function declarations, method declarations, and function literals, nested literals and literals in package-level variables included. A declaration without a body is skipped. The rule only targets function bodies of the source, not code that other rules inject.
+
+This rule wraps the returned error of every function, method, and function literal of the application, `main` included:
+
+```yaml
+wrap_errors:
+  target: [$root, main]
+  where:
+    last_result: error
+  do:
+    - inject_code:
+        raw: |-
+          defer func() {
+            if {{ .FuncReturnThatImplements "error" }} != nil {
+              {{ .FuncReturnThatImplements "error" }} = otelcfmt.Errorf("wrapped: %w", {{ .FuncReturnThatImplements "error" }})
+            }
+          }()
+  imports:
+    otelcfmt: fmt
+```
+
+Add `kind: func_literal` to only change function literals, or `kind: func` to only change declarations. `recv` and `pattern` cannot be used without `func`.
 
 **Example with imports:**
 

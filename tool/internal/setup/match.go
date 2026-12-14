@@ -854,11 +854,11 @@ func (sp *setupPhase) matchOneRule(
 			sp.Debug("Match struct rule", "rule", rt, "dep", dep)
 		}
 	case *rule.InstRawRule:
-		_, ok, err := ast.FindFuncDeclReporting(tree, rt, sp.resolvedNames, rejection)
+		bodies, err := ast.FindFuncBodiesReporting(tree, rt, sp.resolvedNames, rejection)
 		if err != nil {
 			return err
 		}
-		if ok {
+		if len(bodies) > 0 {
 			set.AddRawRule(source, rt)
 			sp.Debug("Match raw rule", "rule", rt, "dep", dep)
 		}

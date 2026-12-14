@@ -199,6 +199,16 @@ func TestFileRules(t *testing.T) {
 			wantErr: "no recognised selector",
 		},
 		{
+			name:     "inject_code without func selects by signature",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    kind: func_literal\n    last_result: error\n  do:\n    - inject_code:\n        raw: _ = 0\n",
+			wantType: &InstRawRule{},
+		},
+		{
+			name:    "inject_hooks with kind func_literal",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n    kind: func_literal\n  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n",
+			wantErr: "is not supported by inject_hooks",
+		},
+		{
 			name:    "inject_code without func",
 			content: "rule:\n  target: example.com/pkg\n  do:\n    - inject_code:\n        raw: _ = 0\n",
 			wantErr: "func cannot be empty",

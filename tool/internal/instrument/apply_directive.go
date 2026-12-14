@@ -127,24 +127,36 @@ func renderDirective(tmpl *rule.FuncTemplate, data *funcTemplateData) (string, e
 
 // checkDirectiveRuleAliases reports an error when a local at the injection
 // point of match shadows one of ruleAliases. The code is injected at the top
-// of funcDecl, the function or the literal that holds the directive. A
-// literal's body can also be shadowed by the names in scope around it.
+// of funcDecl, the function or the literal that holds the directive.
 func checkDirectiveRuleAliases(
 	ruleAliases map[string]bool,
 	match ast.FuncDirectiveMatch,
 	funcDecl *dst.FuncDecl,
 ) error {
+	return checkFuncBodyRuleAliases(ruleAliases, funcDecl, match.Lit, match.Enclosing)
+}
+
+// checkFuncBodyRuleAliases reports an error when a local shadows one of
+// ruleAliases in code injected at the top of funcDecl. When funcDecl is the
+// view of the function literal lit (see funcLitDecl), the names in scope
+// around lit in its enclosing top-level declaration can also shadow it.
+func checkFuncBodyRuleAliases(
+	ruleAliases map[string]bool,
+	funcDecl *dst.FuncDecl,
+	lit *dst.FuncLit,
+	enclosing dst.Decl,
+) error {
 	if err := checkRuleAliasShadowing(ruleAliases, funcDecl); err != nil {
 		return err
 	}
-	if match.Lit == nil {
+	if lit == nil {
 		return nil
 	}
-	switch enclosing := match.Enclosing.(type) {
+	switch enclosing := enclosing.(type) {
 	case *dst.FuncDecl:
-		return checkRuleAliasShadowingAt(ruleAliases, enclosing, match.Lit)
+		return checkRuleAliasShadowingAt(ruleAliases, enclosing, lit)
 	case *dst.GenDecl:
-		return checkRuleAliasShadowingInDecl(ruleAliases, enclosing, match.Lit)
+		return checkRuleAliasShadowingInDecl(ruleAliases, enclosing, lit)
 	}
 	return nil
 }
