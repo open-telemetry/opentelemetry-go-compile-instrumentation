@@ -287,6 +287,155 @@ func TestNormalize(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "where one-of with two func alternatives",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"func": "Open"},
+						map[string]any{"func": "OpenDB"},
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target": "database/sql",
+					"func":   "Open",
+					"before": "BeforeOpen",
+				},
+				{
+					"target": "database/sql",
+					"func":   "OpenDB",
+					"before": "BeforeOpen",
+				},
+			},
+		},
+		{
+			name: "where one-of with two function_call alternatives",
+			fields: map[string]any{
+				"target": "main",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"function_call": "net/http.Get"},
+						map[string]any{"function_call": "net/http.Head"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_call": map[string]any{
+						"replace": "traced({{ . }})",
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target":        "main",
+					"function_call": "net/http.Get",
+					"replace":       "traced({{ . }})",
+				},
+				{
+					"target":        "main",
+					"function_call": "net/http.Head",
+					"replace":       "traced({{ . }})",
+				},
+			},
+		},
+		{
+			name: "where one-of copies sibling selectors into every alternative",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"recv": "*DB",
+					"file": map[string]any{
+						"has_func": "init",
+					},
+					"one-of": []any{
+						map[string]any{"func": "Query"},
+						map[string]any{"func": "Exec"},
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeQuery",
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target": "database/sql",
+					"func":   "Query",
+					"recv":   "*DB",
+					"where": map[string]any{
+						"file": map[string]any{
+							"has_func": "init",
+						},
+					},
+					"before": "BeforeQuery",
+				},
+				{
+					"target": "database/sql",
+					"func":   "Exec",
+					"recv":   "*DB",
+					"where": map[string]any{
+						"file": map[string]any{
+							"has_func": "init",
+						},
+					},
+					"before": "BeforeQuery",
+				},
+			},
+		},
+		{
+			name: "where one-of times do sequence orders by alternative then modifier",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"func": "Open"},
+						map[string]any{"func": "OpenDB"},
+					},
+				},
+				"do": []any{
+					map[string]any{
+						"inject_hooks": map[string]any{
+							"before": "BeforeOpen",
+						},
+					},
+					map[string]any{
+						"inject_code": map[string]any{
+							"raw": "_ = 1",
+						},
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target": "database/sql",
+					"func":   "Open",
+					"before": "BeforeOpen",
+				},
+				{
+					"target": "database/sql",
+					"func":   "Open",
+					"raw":    "_ = 1",
+				},
+				{
+					"target": "database/sql",
+					"func":   "OpenDB",
+					"before": "BeforeOpen",
+				},
+				{
+					"target": "database/sql",
+					"func":   "OpenDB",
+					"raw":    "_ = 1",
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -458,6 +607,134 @@ func TestNormalize_Errors(t *testing.T) {
 						"raw_inject": map[string]any{
 							"raw": "_ = 1",
 						},
+					},
+				},
+			},
+		},
+		{
+			name: "where one-of not a list",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": map[string]any{"func": "Open"},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where one-of empty list",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where one-of item not a map",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"func": "Open"},
+						"OpenDB",
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where one-of item with no selector",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"func": "Open"},
+						map[string]any{},
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where one-of item with more than one selector",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"func": "Open", "function_call": "net/http.Get"},
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where one-of item with unsupported selector",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"method_call": "database/sql.DB.Query"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_call": map[string]any{
+						"replace": "traced({{ . }})",
+					},
+				},
+			},
+		},
+		{
+			name: "where func next to one-of",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"func": "Open",
+					"one-of": []any{
+						map[string]any{"func": "OpenDB"},
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where function_call next to one-of",
+			fields: map[string]any{
+				"target": "main",
+				"where": map[string]any{
+					"function_call": "net/http.Get",
+					"one-of": []any{
+						map[string]any{"function_call": "net/http.Post"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_call": map[string]any{
+						"replace": "traced({{ . }})",
 					},
 				},
 			},

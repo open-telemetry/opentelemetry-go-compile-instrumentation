@@ -15,7 +15,8 @@ import (
 // in ADR-0003 and expands it into one or more flat rule maps expected by the
 // existing rule constructors. If the fields map contains neither "where" nor
 // "do", it is returned unchanged as a single-element slice (legacy passthrough
-// for inline test strings).
+// for inline test strings). Each where.one-of alternative expands into its own
+// flat rule(s), one per do modifier.
 //
 // Canonical structured form:
 //
@@ -74,17 +75,13 @@ func Normalize(fields map[string]any) ([]map[string]any, error) {
 		}
 	}
 
+	// Each where.one-of alternative yields its own set of flat selectors (a
+	// base); without one-of there is exactly one base.
+	bases := []map[string]any{common}
 	if whereRaw, ok := fields[keyWhere]; ok {
-		whereMap, isMap := whereRaw.(map[string]any)
-		if !isMap {
-			return nil, ex.Newf("where must be a map")
-		}
-		normalizedWhere, err := normalizeWhere(common, whereMap)
-		if err != nil {
+		var err error
+		if bases, err = expandWhereBases(common, whereRaw); err != nil {
 			return nil, err
-		}
-		if len(normalizedWhere) > 0 {
-			common[keyWhere] = normalizedWhere
 		}
 	}
 
@@ -96,14 +93,102 @@ func Normalize(fields map[string]any) ([]map[string]any, error) {
 	// Expand each do modifier into its own flat rule, preserving do-sequence
 	// order. The instrument phase keeps this order between rules of the same
 	// kind unless a modifier sets order.
-	normalized := make([]map[string]any, 0, len(doItems))
-	for _, item := range doItems {
-		flat := maps.Clone(common)
-		maps.Copy(flat, item)
-		normalized = append(normalized, flat)
+	normalized := make([]map[string]any, 0, len(bases)*len(doItems))
+	for _, base := range bases {
+		for _, item := range doItems {
+			flat := maps.Clone(base)
+			maps.Copy(flat, item)
+			normalized = append(normalized, flat)
+		}
 	}
 
 	return normalized, nil
+}
+
+// expandWhereBases turns the raw where value into one base rule per where
+// alternative: a single base without one-of, one per alternative with it. Each
+// base starts from a clone of common and receives the flat selectors of its
+// where.
+func expandWhereBases(common map[string]any, whereRaw any) ([]map[string]any, error) {
+	whereMap, isMap := whereRaw.(map[string]any)
+	if !isMap {
+		return nil, ex.Newf("where must be a map")
+	}
+
+	whereMaps := []map[string]any{whereMap}
+	if oneOfRaw, hasOneOf := whereMap[combOneOf]; hasOneOf {
+		var err error
+		if whereMaps, err = expandWhereOneOf(oneOfRaw, whereMap); err != nil {
+			return nil, err
+		}
+	}
+
+	bases := make([]map[string]any, 0, len(whereMaps))
+	for _, where := range whereMaps {
+		base := maps.Clone(common)
+		normalizedWhere, err := normalizeWhere(base, where)
+		if err != nil {
+			return nil, err
+		}
+		if len(normalizedWhere) > 0 {
+			base[keyWhere] = normalizedWhere
+		}
+		bases = append(bases, base)
+	}
+	return bases, nil
+}
+
+// expandWhereOneOf returns one where map per where.one-of alternative. Each
+// map holds the selectors written next to one-of (for example recv or file)
+// plus the single selector of that alternative. Only func and function_call
+// may be used as alternatives.
+func expandWhereOneOf(oneOfRaw any, where map[string]any) ([]map[string]any, error) {
+	oneOfSlice, isSlice := oneOfRaw.([]any)
+	if !isSlice {
+		return nil, ex.Newf("where.one-of must be a list")
+	}
+
+	if len(oneOfSlice) == 0 {
+		return nil, ex.Newf("where.one-of must not be empty")
+	}
+
+	normWhere := maps.Clone(where)
+	delete(normWhere, combOneOf)
+
+	// The alternatives provide the func or function_call selector, so one set
+	// next to one-of would be silently replaced or combined with them.
+	for _, key := range []string{selFunc, selFunctionCall} {
+		if _, exists := normWhere[key]; exists {
+			return nil, ex.Newf(
+				"where.%s cannot be used together with where.one-of; add it as a one-of alternative", key)
+		}
+	}
+
+	var whereMaps []map[string]any
+	for i, itemRaw := range oneOfSlice {
+		itemMap, isMap := itemRaw.(map[string]any)
+		if !isMap {
+			return nil, ex.Newf("where.one-of[%d] must be a map", i)
+		}
+
+		if len(itemMap) != 1 {
+			return nil, ex.Newf("where.one-of[%d] must set exactly one selector", i)
+		}
+
+		whereClone := maps.Clone(normWhere)
+		for key, value := range itemMap {
+			switch key {
+			case selFunc, selFunctionCall:
+				whereClone[key] = value
+			default:
+				return nil, ex.Newf("where.one-of[%d]: selector %q is not supported; use %q or %q",
+					i, key, selFunc, selFunctionCall)
+			}
+		}
+
+		whereMaps = append(whereMaps, whereClone)
+	}
+	return whereMaps, nil
 }
 
 // normalizeWhere splits the where map into selectors that get hoisted to the

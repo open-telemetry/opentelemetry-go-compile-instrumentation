@@ -1,0 +1,18 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+//line /golden/work/main.go:6
+import "unsafe"
+
+func Wrapper(size uintptr) uintptr {
+	println("Wrapped!")
+	return size
+}
+
+func main() {
+	x := 42
+	_ = Wrapper(unsafe.Sizeof(x))
+	/*line /golden/work/main.go:16*/ _ = Wrapper(unsafe.Alignof(x)) /*line /golden/work/main.go:16*/
+}

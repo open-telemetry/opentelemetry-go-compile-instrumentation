@@ -8,6 +8,7 @@
   - [Added-import cycles](#added-import-cycles)
   - [Quick demo](#quick-demo)
   - [`where` semantics](#where-semantics)
+    - [`where.one-of`](#whereone-of)
   - [`where.file` semantics](#wherefile-semantics)
   - [`do` semantics](#do-semantics)
     - [Application order](#application-order)
@@ -162,6 +163,37 @@ instrument_sql_exec:
 - `target` and `version` **must not** appear inside `where`. They are
   package-scope selectors and stay top-level.
 
+#### `where.one-of`
+
+`one-of` at the top of `where` lets one rule match several functions or
+several calls. All of these rules use the same `do` and keep the name of the rule entry.
+
+```yaml
+# Hook both sql.Open and sql.OpenDB with the same hooks.
+trace_open:
+  target: database/sql
+  where:
+    one-of:
+      - func: Open
+      - func: OpenDB
+  do:
+    - inject_hooks:
+        before: BeforeOpen
+        after: AfterOpen
+        path: github.com/example/sqlinstr
+```
+
+This rule loads as two Function Hook Rules: one for `Open` and one for
+`OpenDB`.
+
+- `one-of` must be a non-empty list. Each item is a map that sets exactly one
+  selector.
+- `func` or `function_call` are the only supported selectors.
+- `func` and `function_call` cannot also be set next to `one-of`. Add them to
+  the list instead.
+- Other keys set next to `one-of`, such as `recv` and `file`, apply to every
+  alternative.
+
 ### `where.file` semantics
 
 - Predicate keys: `has_func`, `has_recv`, `has_struct`, `has_directive`,
@@ -190,9 +222,11 @@ instrument_sql_exec:
   attached to declarations or other AST nodes are not treated as file-level directives.
 - During the setup phase, leaf predicates (`has_func`, `has_recv`,
   `has_struct`, `has_directive`, `has_package`, `is_test`) and the `where.file` combinators
-  documented below are executed. Combinators placed at the top level of `where`
-  (outside `where.file`) are validated but return a descriptive "not yet supported"
-  error at build time.
+  documented below are executed. `all-of` and `not` placed at the top level of
+  `where` (outside `where.file`) are validated but return a descriptive "not yet
+  supported" error at build time. `one-of` at the top level of `where` is
+  supported for `func` and `function_call` alternatives. See
+  [`where.one-of`](#whereone-of).
 
 **`has_package` example — filter within a glob-matched package family:**
 
@@ -475,6 +509,18 @@ open_hook_with_init:
         before: BeforeOpen
         path: github.com/example/sql
 
+# Several functions in one rule — loads as one rule per alternative
+open_hooks:
+  target: database/sql
+  where:
+    one-of:
+      - func: Open
+      - func: OpenDB
+  do:
+    - inject_hooks:
+        before: BeforeOpen
+        path: github.com/example/sql
+
 # target inside where is rejected
 invalid_target_in_where:
   where:
@@ -564,6 +610,8 @@ This is the most common rule type. It injects function calls at the beginning (`
 
 - `func` (string, required): The name of the target function to be instrumented.
 - `recv` (string, optional): The receiver type for a method. For a standalone function, this field should be omitted. For a pointer receiver, it should be prefixed with `*`, e.g., `*MyStruct`.
+
+To hook several functions with one rule, list them as `func` alternatives under [`where.one-of`](#whereone-of).
 
 **Modifier (`do: - inject_hooks:`):**
 
@@ -929,6 +977,8 @@ This rule wraps function calls at call sites with instrumentation code. Unlike t
 | --------------- | ------ | ------------------------------------ | -------------------------------------------------------------------------------- |
 | `function_call` | string | One of `function_call`/`method_call` | Qualified function name: `package/path.FunctionName`                             |
 | `method_call`   | string | One of `function_call`/`method_call` | Qualified method name: `package/path.Type.Method` or `package/path.*Type.Method` |
+
+To wrap calls to several functions with one rule, list them as `function_call` alternatives under [`where.one-of`](#whereone-of). `method_call` cannot be used as an alternative.
 
 **Modifier (`do: - wrap_call:`):**
 

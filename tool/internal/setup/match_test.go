@@ -116,15 +116,12 @@ func TestNormalizeRule(t *testing.T) {
 			},
 		},
 		{
-			name: "where one-of and not are preserved for later phases",
+			name: "where not is preserved for later phases",
 			input: map[string]any{
 				"target": "main",
 				"where": map[string]any{
 					"func": "Open",
-					"one-of": []any{
-						map[string]any{"file": map[string]any{"has_func": "init"}},
-						map[string]any{"not": map[string]any{"directive": "otelc:ignore"}},
-					},
+					"not":  map[string]any{"directive": "otelc:ignore"},
 				},
 				"do": []any{
 					map[string]any{"inject_hooks": map[string]any{
@@ -139,10 +136,7 @@ func TestNormalizeRule(t *testing.T) {
 				"before": "BeforeOpen",
 				"path":   "example.com/hooks",
 				"where": map[string]any{
-					"one-of": []any{
-						map[string]any{"file": map[string]any{"has_func": "init"}},
-						map[string]any{"not": map[string]any{"directive": "otelc:ignore"}},
-					},
+					"not": map[string]any{"directive": "otelc:ignore"},
 				},
 			}},
 		},
