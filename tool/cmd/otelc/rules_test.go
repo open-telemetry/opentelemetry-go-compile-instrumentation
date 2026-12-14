@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -199,7 +200,7 @@ good_rule:
 			require.ErrorContains(t, err, "write boom")
 		}
 
-		if os.Geteuid() != 0 {
+		if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 			require.NoError(t, os.Chmod(rulePath, 0o000))
 			t.Cleanup(func() { _ = os.Chmod(rulePath, 0o600) })
 			_, err := runRulesCLI(t, "lint", rulePath)
