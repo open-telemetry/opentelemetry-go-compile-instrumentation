@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/tools/go/packages"
 
+	"go.opentelemetry.io/otelc/tool/internal/buildserver"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
 	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/instrument"
@@ -1355,6 +1356,7 @@ func TestResolveFileRuleDirsCanceled(t *testing.T) {
 }
 
 func TestWriteRulesDigestIncompleteInjectedDeps(t *testing.T) {
+	t.Setenv(util.EnvOtelcBuildServer, "")
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 	t.Setenv(util.EnvOtelcInvocationDir, "")
 	t.Setenv(util.EnvOtelcBuildFlags, "")
@@ -1371,6 +1373,28 @@ func TestWriteRulesDigestIncompleteInjectedDeps(t *testing.T) {
 	require.NotEmpty(t, first)
 	mustWriteFile(t, util.GetMatchedRuleFile(), "[{}]")
 	assert.NotEqual(t, first, instrument.RulesDigest())
+	flags := []string{"-tags=z,a,z"}
+	want := instrument.RulesDigestFromDiskForFlags(flags)
+	require.NotEmpty(t, want)
+	execPath, err := os.Executable()
+	require.NoError(t, err)
+	env, closeServer := startBuildServerForBuild(t.Context(), os.Environ(), execPath, flags)
+	defer closeServer()
+	var addr, token string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, util.EnvOtelcBuildServer+"="); ok {
+			addr = v
+		}
+		if v, ok := strings.CutPrefix(kv, util.EnvOtelcBuildServerAuth+"="); ok {
+			token = v
+		}
+	}
+	require.NotEmpty(t, addr)
+	client, err := buildserver.NewClient(addr, token)
+	require.NoError(t, err)
+	got, err := client.ToolID(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 func TestResolveDirsInModuleReadonly(t *testing.T) {

@@ -11,8 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"go/build"
-	"go/parser"
-	"go/token"
 	"go/version"
 	"io/fs"
 	"log/slog"
@@ -30,6 +28,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/buildserver"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
 	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/imports"
@@ -128,6 +127,14 @@ type instrumentPhase struct {
 	// Rules whose application required globals, recorded in application order
 	// so writeGlobals can attribute the generated globals file to its contributors.
 	globalsContributors []string
+	// pgoProfile holds the build's PGO profile when supplied by the build
+	// server, avoiding a disk read in pgoBuildFlags.
+	pgoProfile       string
+	pgoProfileLoaded bool
+	// nested is true when this compile runs inside a nested `go list -export`
+	// spawned by an outer otelc process (as passed to Toolexec before
+	// EnableNestedToolexec mutates EnvOtelcNestedToolexec in-process).
+	nested bool
 }
 
 func (ip *instrumentPhase) Info(msg string, args ...any)  { ip.logger.Info(msg, args...) }
@@ -246,7 +253,41 @@ func (ip *instrumentPhase) ensurePackageName(matched *rule.InstRuleSet) error {
 	return nil
 }
 
+func (ip *instrumentPhase) loadCompileRuleSets(
+	ctx context.Context,
+	pkgPath string,
+) ([]*rule.InstRuleSet, bool, error) {
+	if resp := ip.loadCompileStateFromServer(ctx, pkgPath); resp != nil {
+		return resp.RuleSets, !resp.Matched, nil
+	}
+	var allSet []*rule.InstRuleSet
+	var err error
+	if res, ok := compileindex.Lookup(pkgPath); ok {
+		if res.Excluded {
+			return nil, true, nil
+		}
+		ip.Debug("Load package rule shard", "package", pkgPath)
+		allSet = res.Sets
+		ip.buildUsesIgnoreDirective = res.BuildUsesIgnoreDirective
+	} else {
+		allSet, err = ip.load()
+		if err != nil {
+			return nil, false, err
+		}
+		ip.buildUsesIgnoreDirective = rule.AnySetHasIgnoredCallFiles(allSet)
+	}
+	ip.importNames, err = loadImportNames()
+	if err != nil {
+		return nil, false, err
+	}
+	return allSet, false, nil
+}
+
 func interceptCompile(ctx context.Context, args []string) ([]string, error) {
+	return interceptCompileWithNested(ctx, args, false)
+}
+
+func interceptCompileWithNested(ctx context.Context, args []string, nested bool) ([]string, error) {
 	// Read compilation output directory
 	target := util.FindFlagValue(args, "-o")
 	util.Assert(target != "", "missing -o flag value")
@@ -259,35 +300,12 @@ func interceptCompile(ctx context.Context, args []string) ([]string, error) {
 		workDir:          filepath.Dir(target),
 		compileArgs:      args,
 		importConfigPath: importCfgPath,
+		nested:           nested,
 	}
 
-	// Setup's optional index can rule out a package without decoding either
-	// artifact, and for candidates can load only that package's shard instead
-	// of decoding the entire build's matched.json. Missing or stale index/shard
-	// data falls back to the full loader.
-	var allSet []*rule.InstRuleSet
-	var err error
-	pkgPath := util.FindFlagValue(args, "-p")
-	if res, ok := compileindex.Lookup(pkgPath); ok {
-		if res.Excluded {
-			return args, nil
-		}
-		ip.Debug("Load package rule shard", "package", pkgPath)
-		allSet = res.Sets
-		ip.buildUsesIgnoreDirective = res.BuildUsesIgnoreDirective
-	} else {
-		allSet, err = ip.load()
-		if err != nil {
-			return nil, err
-		}
-		ip.buildUsesIgnoreDirective = rule.AnySetHasIgnoredCallFiles(allSet)
-	}
-
-	// Load the import name table, if one exists. A missing table is
-	// not fatal.
-	ip.importNames, err = loadImportNames()
-	if err != nil {
-		return nil, err
+	allSet, excluded, err := ip.loadCompileRuleSets(ctx, util.FindFlagValue(args, "-p"))
+	if err != nil || excluded {
+		return args, err
 	}
 
 	// Check if the current compile command matches the rules.
@@ -310,8 +328,7 @@ func interceptCompile(ctx context.Context, args []string) ([]string, error) {
 
 	ip.Debug("Instrument package", "rules", matched, "args", args)
 	// Okay, this package should be instrumented.
-	err = ip.instrument(ctx, matched)
-	if err != nil {
+	if err = ip.instrument(ctx, matched); err != nil {
 		return nil, ex.Wrapf(err, "instrumenting package %s", matched.ModulePath)
 	}
 
@@ -366,43 +383,41 @@ func (ip *instrumentPhase) updateImportConfig(ctx context.Context, newImports ma
 		)
 	}()
 	var updated bool
-	for _, importPath := range newImports {
-		if importPath == unsafePackageName || importPath == "C" {
-			// unsafe is built-in, C is the cgo pseudo-package; neither has an archive file
-			continue
-		}
+	missing := ip.missingImports(newImports)
+	if len(missing) == 0 {
+		return nil
+	}
+	candidates = len(missing)
 
-		if _, exists := ip.importConfig.PackageFile[importPath]; exists {
-			// Already have this import
-			continue
-		}
-		candidates++
-
-		// A memo entry exists only after a resolution of this import
-		// succeeded, so skipping the chain check on a hit cannot hide a
-		// cycle. No single-flight lock here: this compile may run under a
-		// link that holds it.
-		archives, _, hit := memo.Lookup(importPath, ip.importConfig.PackageFile)
-		if hit && archives != nil {
-			memoHits++
-		} else {
-			restore, err := ip.enterNestedResolution(importPath)
-			if err != nil {
-				return err
+	serverUpdated, serverErr := ip.resolveImportsViaServer(ctx, missing, len(pgoFlags) > 0, &memoHits, &goListCalls)
+	switch {
+	case serverErr == nil:
+		updated = serverUpdated
+	case !errors.Is(serverErr, buildserver.ErrUnavailable):
+		return serverErr
+	default:
+		for _, importPath := range missing {
+			// A memo entry exists only after a resolution of this import
+			// succeeded, so skipping the chain check on a hit cannot hide a
+			// cycle. No single-flight lock here: this compile may run under a
+			// link that holds it.
+			archives, _, hit := memo.Lookup(importPath, ip.importConfig.PackageFile)
+			if hit && archives != nil {
+				memoHits++
+			} else {
+				restore, nestErr := ip.enterNestedResolution(importPath)
+				if nestErr != nil {
+					return nestErr
+				}
+				goListCalls++
+				archives, nestErr = ip.compileExportFiles(ctx, importPath, buildFlags...)
+				restore()
+				if nestErr != nil {
+					return wrapCompileImportError(nestErr, importPath)
+				}
+				memo.Store(importPath, archives, nil)
 			}
-			goListCalls++
-			archives, err = ip.compileExportFiles(ctx, importPath, buildFlags...)
-			restore()
-			if err != nil {
-				return wrapCompileImportError(err, importPath)
-			}
-			memo.Store(importPath, archives, nil)
-		}
-
-		for pkg, archive := range archives {
-			if _, exists := ip.importConfig.PackageFile[pkg]; !exists {
-				ip.Debug("Adding import to importcfg", "package", pkg, "archive", archive)
-				ip.importConfig.PackageFile[pkg] = archive
+			if ip.mergeImportArchives(archives) {
 				updated = true
 			}
 		}
@@ -425,6 +440,36 @@ func (ip *instrumentPhase) updateImportConfig(ctx context.Context, newImports ma
 	}
 
 	return nil
+}
+
+// missingImports returns the sorted, deduplicated rule-added imports not yet
+// present in importConfig.PackageFile.
+func (ip *instrumentPhase) missingImports(newImports map[string]string) []string {
+	missing := make([]string, 0, len(newImports))
+	for _, importPath := range newImports {
+		if importPath == unsafePackageName || importPath == "C" {
+			// unsafe is built-in, C is the cgo pseudo-package; neither has an archive file
+			continue
+		}
+		if _, exists := ip.importConfig.PackageFile[importPath]; exists {
+			continue
+		}
+		missing = append(missing, importPath)
+	}
+	slices.Sort(missing)
+	return slices.Compact(missing)
+}
+
+func (ip *instrumentPhase) mergeImportArchives(archives map[string]string) bool {
+	var updated bool
+	for pkg, archive := range archives {
+		if _, exists := ip.importConfig.PackageFile[pkg]; !exists {
+			ip.Debug("Adding import to importcfg", "package", pkg, "archive", archive)
+			ip.importConfig.PackageFile[pkg] = archive
+			updated = true
+		}
+	}
+	return updated
 }
 
 // compileExportFiles resolves an import a rule added to this compile.
@@ -452,6 +497,9 @@ func wrapCompileImportError(err error, importPath string) error {
 // added imports with the profile whose path storePGOProfile recorded during
 // setup, when this compile uses one.
 func (ip *instrumentPhase) pgoBuildFlags() ([]string, error) {
+	if ip.pgoProfileLoaded {
+		return pgoFlagsForProfile(ip.compileArgs, ip.pgoProfile), nil
+	}
 	return pgoBuildFlagsFor(ip.compileArgs)
 }
 
@@ -478,11 +526,15 @@ func pgoBuildFlagsFor(args []string) ([]string, error) {
 	if err != nil {
 		return nil, ex.Wrapf(err, "failed to read PGO profile from file %s", f)
 	}
-	if len(profilePath) == 0 {
-		return nil, nil
+	return pgoFlagsForProfile(args, string(profilePath)), nil
+}
+
+func pgoFlagsForProfile(args []string, profile string) []string {
+	if profile == "" || (!util.IsLinkCommandWithArgs(args) && util.FindFlagValue(args, "-pgoprofile") == "") {
+		return nil
 	}
-	// go/packages passes -pgo=off; a later -pgo flag overrides it.
-	return []string{"-pgo=" + string(profilePath)}, nil
+	// go/packages passes -pgo=off. A later flag overrides it.
+	return []string{"-pgo=" + profile}
 }
 
 // resolution is a compile waiting on a nested build to resolve an import a rule
@@ -497,6 +549,24 @@ type resolution struct {
 // an adversarial rule set evading cycle detection.
 const maxResolutionChain = 32
 
+// validateResolutionChain validates that none of the added imports form a
+// cycle or exceed maxResolutionChain against EnvOtelcNestedResolving, and
+// returns the encoded chain to propagate to the build server's nested go list.
+func (ip *instrumentPhase) validateResolutionChain(added []string) (string, error) {
+	prev := os.Getenv(util.EnvOtelcNestedResolving)
+	base := parseResolutionChain(prev)
+	pkg := util.FindFlagValue(ip.compileArgs, "-p")
+	var lastEncoded string
+	for _, imp := range added {
+		chain, err := extendResolutionChain(base, pkg, imp)
+		if err != nil {
+			return "", err
+		}
+		lastEncoded = encodeResolutionChain(chain)
+	}
+	return lastEncoded, nil
+}
+
 // enterNestedResolution records, for the nested build about to resolve added,
 // that the package being compiled waits on it. It fails when added is a
 // package already waiting further up the chain: the nested build would compile
@@ -507,22 +577,12 @@ const maxResolutionChain = 32
 // the previous chain.
 func (ip *instrumentPhase) enterNestedResolution(added string) (func(), error) {
 	prev, hadPrev := os.LookupEnv(util.EnvOtelcNestedResolving)
-	chain := parseResolutionChain(prev)
-	chain = append(chain, resolution{pkg: util.FindFlagValue(ip.compileArgs, "-p"), added: added})
-	for _, r := range chain {
-		if r.pkg == added {
-			return nil, ex.Newf("rules add an import cycle: %s", describeResolutionChain(chain))
-		}
-	}
-	if len(chain) > maxResolutionChain {
-		return nil, ex.Newf(
-			"rules add imports nested deeper than %d: %s",
-			maxResolutionChain,
-			describeResolutionChain(chain),
-		)
+	chain, err := extendResolutionChain(parseResolutionChain(prev), util.FindFlagValue(ip.compileArgs, "-p"), added)
+	if err != nil {
+		return nil, err
 	}
 
-	if err := os.Setenv(util.EnvOtelcNestedResolving, encodeResolutionChain(chain)); err != nil {
+	if err = os.Setenv(util.EnvOtelcNestedResolving, encodeResolutionChain(chain)); err != nil {
 		return nil, ex.Wrapf(err, "setting %s", util.EnvOtelcNestedResolving)
 	}
 	return func() {
@@ -535,6 +595,24 @@ func (ip *instrumentPhase) enterNestedResolution(added string) (func(), error) {
 			_ = os.Unsetenv(util.EnvOtelcNestedResolving)
 		}
 	}, nil
+}
+
+// extendResolutionChain checks one added import before a nested build starts.
+func extendResolutionChain(base []resolution, pkg, added string) ([]resolution, error) {
+	chain := append(slices.Clone(base), resolution{pkg: pkg, added: added})
+	for _, r := range chain {
+		if r.pkg == added {
+			return nil, ex.Newf("rules add an import cycle: %s", describeResolutionChain(chain))
+		}
+	}
+	if len(chain) > maxResolutionChain {
+		return nil, ex.Newf(
+			"rules add imports nested deeper than %d: %s",
+			maxResolutionChain,
+			describeResolutionChain(chain),
+		)
+	}
+	return chain, nil
 }
 
 func parseResolutionChain(s string) []resolution {
@@ -839,10 +917,21 @@ type exportClosureResolver func(
 	ctx context.Context, roots []string, buildFlags ...string,
 ) (map[string]map[string]string, map[string]error, error)
 
+type linkResolveResult struct {
+	closures    map[string]map[string]string
+	failed      map[string]error
+	cacheHits   int
+	goListCalls int
+}
+
+type linkClosureResolver func(
+	ctx context.Context, roots []string, buildFlags ...string,
+) (linkResolveResult, error)
+
 // linkResolution carries the state of one link's rule-added import recovery
 // across its passes.
 type linkResolution struct {
-	resolve    exportClosureResolver
+	resolve    linkClosureResolver
 	memo       *session.Memo
 	buildFlags []string
 	// failed holds the candidates already found unresolvable during this
@@ -861,6 +950,25 @@ type linkResolution struct {
 // same session that needs the same imports reads them instead of running go
 // list again. It reports whether the import config changed.
 func resolveRuleAddedImports(ctx context.Context, linkArgs []string, linkConfig *imports.ImportConfig) (bool, error) {
+	if client := buildserver.ClientFromContext(ctx); client != nil {
+		return resolveRuleAddedImportsCore(ctx, linkArgs, linkConfig, func(
+			ctx context.Context, roots []string, buildFlags ...string,
+		) (linkResolveResult, error) {
+			usePGO := slices.ContainsFunc(buildFlags, func(f string) bool {
+				return strings.HasPrefix(f, "-pgo=")
+			})
+			res, err := resolveLinkExportsViaServer(ctx, client, roots, usePGO, linkConfig.PackageFile)
+			if errors.Is(err, buildserver.ErrUnavailable) {
+				closures, failed, fallbackErr := pkgload.ResolveExportClosures(ctx, roots, buildFlags...)
+				return linkResolveResult{
+					closures:    closures,
+					failed:      failed,
+					goListCalls: res.goListCalls + 1,
+				}, fallbackErr
+			}
+			return res, err
+		})
+	}
 	return resolveRuleAddedImportsWith(ctx, linkArgs, linkConfig, pkgload.ResolveExportClosures)
 }
 
@@ -871,6 +979,20 @@ func resolveRuleAddedImportsWith(
 	linkArgs []string,
 	linkConfig *imports.ImportConfig,
 	resolve exportClosureResolver,
+) (bool, error) {
+	return resolveRuleAddedImportsCore(ctx, linkArgs, linkConfig, func(
+		ctx context.Context, roots []string, buildFlags ...string,
+	) (linkResolveResult, error) {
+		closures, failed, err := resolve(ctx, roots, buildFlags...)
+		return linkResolveResult{closures: closures, failed: failed, goListCalls: 1}, err
+	})
+}
+
+func resolveRuleAddedImportsCore(
+	ctx context.Context,
+	linkArgs []string,
+	linkConfig *imports.ImportConfig,
+	resolve linkClosureResolver,
 ) (bool, error) {
 	pgoFlags, err := pgoBuildFlagsFor(linkArgs)
 	if err != nil {
@@ -1072,19 +1194,19 @@ func (lr *linkResolution) resolveBatch(
 	ctx context.Context,
 	roots []string,
 ) (map[string]map[string]string, map[string]error, error) {
-	var resolved map[string]map[string]string
-	var resolveFailed map[string]error
+	var res linkResolveResult
 	err := session.WithLoadSlot(ctx, func(ctx context.Context) error {
 		var loadErr error
-		resolved, resolveFailed, loadErr = lr.resolve(ctx, roots, lr.buildFlags...)
+		res, loadErr = lr.resolve(ctx, roots, lr.buildFlags...)
 		return loadErr
 	})
-	lr.goListCalls++
+	lr.memoHits += res.cacheHits
+	lr.goListCalls += res.goListCalls
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, nil, ctxErr
 	}
 	if err == nil {
-		return resolved, resolveFailed, nil
+		return res.closures, res.failed, nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		!pkgload.IsLoadFailure(err) {
@@ -1094,8 +1216,8 @@ func (lr *linkResolution) resolveBatch(
 		return nil, map[string]error{roots[0]: err}, nil
 	}
 
-	resolved = make(map[string]map[string]string, len(roots))
-	resolveFailed = make(map[string]error)
+	resolved := make(map[string]map[string]string, len(roots))
+	resolveFailed := make(map[string]error)
 	const halves = 2
 	mid := len(roots) / halves
 	for _, half := range [][]string{roots[:mid], roots[mid:]} {
@@ -1318,34 +1440,10 @@ func fileRuleImports(ctx context.Context, bctx *build.Context, fileRule *rule.In
 	if fileRule.Path != util.InternalPath && fileRule.ResolvedPath == "" {
 		return nil
 	}
-	file, data, err := readFileRuleSource(fileRule)
+	paths, err := imports.FileRuleImports(bctx, fileRule)
 	if err != nil {
 		util.LoggerFromContext(ctx).WarnContext(ctx,
-			"failed to read add_file rule source for link imports", "file", fileRule.File, "error", err)
-		return nil
-	}
-	match, err := ast.MatchFileConstraints(bctx, fileRule.ResolvedPath, fileRule.File, data)
-	if err != nil {
-		util.LoggerFromContext(ctx).WarnContext(ctx,
-			"failed to match add_file rule constraints for link imports", "file", file, "error", err)
-		return nil
-	}
-	if !match {
-		return nil
-	}
-	parsed, err := parser.ParseFile(token.NewFileSet(), file, data, parser.ImportsOnly)
-	if err != nil {
-		util.LoggerFromContext(ctx).WarnContext(ctx,
-			"failed to parse add_file rule source for link imports", "file", file, "error", err)
-		return nil
-	}
-	paths := make([]string, 0, len(parsed.Imports))
-	for _, imp := range parsed.Imports {
-		path, unquoteErr := strconv.Unquote(imp.Path.Value)
-		if unquoteErr != nil {
-			continue
-		}
-		paths = append(paths, path)
+			"failed to scan add_file rule source for link imports", "file", fileRule.File, "error", err)
 	}
 	return paths
 }
@@ -1477,8 +1575,8 @@ func rulesDigest(content []byte, tags []string, cgoEnabled bool, glsSource, inje
 // markedToolVersion turns a tool's raw `-V=full` output into the line otelc
 // reports in its place: the version with an otelc marker, plus the current
 // rules digest when one exists.
-func markedToolVersion(rawOutput, identity string) string {
-	return toolVersionLine(strings.TrimSpace(rawOutput), RulesDigest(), identity)
+func markedToolVersion(ctx context.Context, rawOutput, identity string) string {
+	return toolVersionLine(strings.TrimSpace(rawOutput), RulesDigestWithContext(ctx), identity)
 }
 
 // readTrustedRulesDigest validates the stored digest and its optional matched.json binding.
@@ -1507,13 +1605,42 @@ func readTrustedRulesDigest(readMatched func() ([]byte, error)) string {
 	return ""
 }
 
-// RulesDigest returns a short hash of the loaded rules and build inputs setup
-// stored in rules_digest, falling back to hashing matched.json, active build
-// tags, the cgo setting, embedded GLS source, and injected_hash when rules_digest is absent.
-// It returns "" when neither rules_digest nor matched.json exists. It feeds the
-// tool ID otelc reports and the export memo's resolution scope.
-// A binding mismatch also falls back to hashing matched.json.
+// RulesDigest returns the build server's digest, with disk fallback.
+// The digest identifies the rules and build inputs in tool IDs and export memos.
+// RulesDigestFromDisk validates the stored digest or hashes the setup artifacts.
 func RulesDigest() string {
+	return RulesDigestWithContext(context.Background())
+}
+
+// RulesDigestWithContext is RulesDigest with an explicit context for the
+// build server lookup.
+func RulesDigestWithContext(ctx context.Context) string {
+	if client := buildserver.ClientFromContext(ctx); client != nil {
+		id, err := client.ToolID(ctx)
+		if err == nil {
+			return id
+		}
+		util.LoggerFromContext(ctx).
+			DebugContext(ctx, "build server tool ID lookup failed; falling back to disk", "error", err)
+	}
+	return RulesDigestFromDisk()
+}
+
+// RulesDigestFromDisk reads the rules digest directly from the invocation
+// directory, bypassing any inherited build server.
+func RulesDigestFromDisk() string {
+	return RulesDigestFromDiskForFlags(util.GetBuildFlags())
+}
+
+// RulesDigestFromDiskForFlags reads the rules digest directly from the
+// invocation directory using buildFlags (combined with GOFLAGS) to compute the
+// effective build tags. Callers outside a toolexec subprocess (where
+// OTELC_BUILD_FLAGS is only in the child env) use this so their ToolID matches
+// a disk-fallback toolexec process identically.
+func RulesDigestFromDiskForFlags(buildFlags []string) string {
+	tags := slices.Clone(util.UserBuildTags(util.SplitGoflags(os.Getenv("GOFLAGS")), buildFlags))
+	slices.Sort(tags)
+	tags = slices.Compact(tags)
 	var content []byte
 	var matchedErr error
 	matchedLoaded := false
@@ -1526,7 +1653,7 @@ func RulesDigest() string {
 	}
 
 	if trusted := readTrustedRulesDigest(readMatched); trusted != "" {
-		if tags := canonicalBuildTags(); len(tags) > 0 {
+		if len(tags) > 0 {
 			return util.ShortSHA256([]byte(trusted + "\ntags=" + strings.Join(tags, ",")))
 		}
 		return trusted
@@ -1539,7 +1666,7 @@ func RulesDigest() string {
 	if inj, injErr := os.ReadFile(util.GetInjectedHashFile()); injErr == nil {
 		injected = inj
 	}
-	return rulesDigest(mBytes, canonicalBuildTags(), build.Default.CgoEnabled, toolruntime.RuntimeGLSSource, injected)
+	return rulesDigest(mBytes, tags, build.Default.CgoEnabled, toolruntime.RuntimeGLSSource, injected)
 }
 
 // WithoutWorkDirPaths gives invocation-owned files stable names in cache
@@ -1571,7 +1698,7 @@ func interceptToolVersion(ctx context.Context, args []string) error {
 		return err
 	}
 	// The line goes to stdout: it is the answer go itself is waiting for.
-	_, err = os.Stdout.WriteString(markedToolVersion(string(out), identity) + "\n")
+	_, err = os.Stdout.WriteString(markedToolVersion(ctx, string(out), identity) + "\n")
 	if err != nil {
 		return ex.Wrapf(err, "writing tool version")
 	}
@@ -1614,7 +1741,7 @@ func Toolexec(ctx context.Context, args []string, nested bool) error {
 	case !nested:
 		args, err = interceptToolCommand(ctx, args)
 	case util.IsCompileCommandWithArgs(args):
-		args, err = interceptCompile(ctx, args)
+		args, err = interceptCompileWithNested(ctx, args, true)
 	}
 	if err != nil {
 		return err
@@ -1689,12 +1816,22 @@ func nestedToolexecGoflagsToken(execPath string) (string, error) {
 //nolint:gochecknoglobals // test seam
 var executablePath = os.Executable
 
-// EnableNestedToolexec points GOFLAGS at this executable in nested mode, so go
-// commands this process spawns (e.g. `go list -export`) run through otelc,
-// instrument compiles the same way and share this build's cache keys. Any
-// existing -toolexec was stripped at startup, so every toolexec invocation
-// calls it, nested ones too. Must only be called from the real otelc binary,
-// since os.Executable is what nested go commands will run.
+// NestedToolexecGoflags returns the GOFLAGS value needed by nested go commands
+// (such as `go list -export`) so they run through execPath as -toolexec and
+// strip unpatterned -gcflags.
+func NestedToolexecGoflags(execPath, currentGoflags string) (string, error) {
+	toolexecFlag, err := nestedToolexecGoflagsToken(execPath)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(util.StripUnpatternedGcflagsFromGoflags(currentGoflags) + " " + toolexecFlag), nil
+}
+
+// EnableNestedToolexec sets GOFLAGS so nested go commands run through this
+// executable in nested mode and share the build's cache keys.
+// The build server configures its own environment through setup.nestedResolveEnv.
+// Only the real otelc binary can call this function because nested commands
+// execute the path from os.Executable.
 //
 // A -gcflags value without a package pattern applies only to a go command's
 // command-line packages. The outer build applied it to its targets, whereas
@@ -1711,11 +1848,10 @@ func EnableNestedToolexec() error {
 	if err != nil {
 		return ex.Wrapf(err, "resolving otelc executable path")
 	}
-	toolexecFlag, err := nestedToolexecGoflagsToken(execPath)
+	goflags, err := NestedToolexecGoflags(execPath, os.Getenv("GOFLAGS"))
 	if err != nil {
 		return err
 	}
-	goflags := strings.TrimSpace(util.StripUnpatternedGcflagsFromGoflags(os.Getenv("GOFLAGS")) + " " + toolexecFlag)
 	if err = os.Setenv("GOFLAGS", goflags); err != nil {
 		return ex.Wrapf(err, "setting GOFLAGS for nested go commands")
 	}
@@ -1723,12 +1859,6 @@ func EnableNestedToolexec() error {
 		return ex.Wrapf(err, "setting %s", util.EnvOtelcNestedToolexec)
 	}
 	return nil
-}
-
-func canonicalBuildTags() []string {
-	tags := slices.Clone(util.ActiveBuildTags())
-	slices.Sort(tags)
-	return slices.Compact(tags)
 }
 
 func isLowerHex(s string) bool {

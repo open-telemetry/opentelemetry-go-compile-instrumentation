@@ -937,3 +937,28 @@ func TestIsLoadFailure(t *testing.T) {
 	assert.False(t, IsLoadFailure(listErr("# example.com/p/broken\nbroken/b.go:3:12: undefined: x")))
 	assert.False(t, IsLoadFailure(errors.New("signal: killed")))
 }
+
+func TestResolveExportClosuresWithEnv(t *testing.T) {
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOWORK", "off")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/custom\n\ngo 1.26\n"), 0o600),
+	)
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(dir, "custom.go"), []byte("//go:build customtag\n\npackage custom\n"), 0o600),
+	)
+	closures, failed, err := ResolveExportClosuresWithEnv(t.Context(), []string{"example.com/custom"}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, closures)
+	assert.Contains(t, failed, "example.com/custom")
+	env := append(os.Environ(), "GOFLAGS=-tags=customtag")
+	closures, failed, err = ResolveExportClosuresWithEnv(t.Context(), []string{"example.com/custom"}, env)
+	require.NoError(t, err)
+	assert.Empty(t, failed)
+	assert.FileExists(t, closures["example.com/custom"]["example.com/custom"])
+	assert.Empty(t, os.Getenv("GOFLAGS"), "the caller environment must not change")
+}

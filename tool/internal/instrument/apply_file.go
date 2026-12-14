@@ -5,19 +5,15 @@ package instrument
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
-	toolruntime "go.opentelemetry.io/otelc/tool/internal/runtime"
-	"go.opentelemetry.io/otelc/tool/util"
 )
 
 // applyFileRule introduces the new file to the target package at compile time.
@@ -26,7 +22,7 @@ func (ip *instrumentPhase) applyFileRule(ctx context.Context, fileRule *rule.Ins
 		return ex.Newf("cannot resolve the package name for rule %q; refusing to add %s",
 			fileRule.Name, fileRule.File)
 	}
-	file, data, err := readFileRuleSource(fileRule)
+	file, data, err := imports.ReadFileRuleSource(fileRule)
 	if err != nil {
 		return err
 	}
@@ -74,61 +70,6 @@ func (ip *instrumentPhase) applyFileRule(ctx context.Context, fileRule *rule.Ins
 	}
 	ip.writeFileRuleDiffForDebug(newFile, ruleName)
 	return nil
-}
-
-// readFileRuleSource reads the source file of a file rule. It rejects paths
-// that leave the rule package directory, both lexically and through symlinks.
-// It returns the path of the file and its contents.
-func readFileRuleSource(fileRule *rule.InstFileRule) (string, []byte, error) {
-	if fileRule.Path == util.InternalPath {
-		data, err := toolruntime.ReadInternalFile(fileRule.File)
-		if err != nil {
-			return "", nil, err
-		}
-		return fileRule.File, data, nil
-	}
-	if strings.TrimSpace(fileRule.ResolvedPath) == "" {
-		return "", nil, ex.Newf("resolved path for rule %q is empty", fileRule.Name)
-	}
-	if strings.TrimSpace(fileRule.File) == "" {
-		return "", nil, ex.Newf("file for rule %q is empty", fileRule.Name)
-	}
-	if rule.IsDisallowedFilePath(fileRule.File) {
-		return "", nil, ex.Newf("file %q for rule %q must be a relative path", fileRule.File, fileRule.Name)
-	}
-
-	absBase, err := filepath.Abs(fileRule.ResolvedPath)
-	if err != nil {
-		return "", nil, ex.Wrapf(err, "resolving absolute path for rule directory %s", fileRule.ResolvedPath)
-	}
-
-	file := filepath.Join(absBase, fileRule.File)
-
-	// Lexical containment check: ensure candidate path does not escape absBase.
-	lexRel, err := filepath.Rel(absBase, file)
-	if err != nil || lexRel == ".." || strings.HasPrefix(lexRel, ".."+string(filepath.Separator)) {
-		return "", nil, ex.Newf("file %s is outside rule package directory %s", fileRule.File, fileRule.ResolvedPath)
-	}
-
-	// Root access ensures the file read stays within absBase. It follows only
-	// contained relative symlinks and rejects absolute or escaping symlink
-	// targets. On supported platforms it also keeps the opened root stable if
-	// the directory is renamed while the rule is applied.
-	ruleRoot, err := os.OpenRoot(absBase)
-	if err != nil {
-		return "", nil, ex.Wrapf(err, "opening rule package directory %s", fileRule.ResolvedPath)
-	}
-	defer func() { _ = ruleRoot.Close() }()
-
-	// Read into memory so later processing never mutates shared temp rule files.
-	data, err := ruleRoot.ReadFile(fileRule.File)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", nil, ex.Newf("file %s not found in %s", fileRule.File, fileRule.ResolvedPath)
-		}
-		return "", nil, ex.Wrapf(err, "reading rule source file %s", file)
-	}
-	return file, data, nil
 }
 
 // addedFilePath returns where the file a rule adds from src is written in the

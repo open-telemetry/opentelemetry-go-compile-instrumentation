@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/buildserver"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
 	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/imports"
@@ -1645,7 +1646,7 @@ func TestMarkedToolVersion(t *testing.T) {
 	t.Run("no rules hash when matched.json is absent", func(t *testing.T) {
 		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 
-		got := markedToolVersion(raw, identity)
+		got := markedToolVersion(t.Context(), raw, identity)
 		assert.Equal(t, "compile version go1.26.5 otelc@"+identity, got)
 	})
 
@@ -1655,7 +1656,7 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(workDir, util.BuildTempDir), 0o755))
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
-		got := markedToolVersion(raw, identity)
+		got := markedToolVersion(t.Context(), raw, identity)
 		assert.Regexp(t, `^compile version go1\.26\.5 otelc@\S+/[0-9a-f]{16}$`, got)
 	})
 
@@ -1667,11 +1668,11 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags(nil))
-		untagged := markedToolVersion(raw, identity)
+		untagged := markedToolVersion(t.Context(), raw, identity)
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags([]string{"-tags=enterprise"}))
-		tagged := markedToolVersion(raw, identity)
+		tagged := markedToolVersion(t.Context(), raw, identity)
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags([]string{"-tags=beta"}))
-		otherTag := markedToolVersion(raw, identity)
+		otherTag := markedToolVersion(t.Context(), raw, identity)
 
 		assert.NotEqual(t, untagged, tagged)
 		assert.NotEqual(t, tagged, otherTag)
@@ -1699,16 +1700,20 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(workDir, util.BuildTempDir), 0o755))
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
-		without := markedToolVersion(raw, identity)
+		without := markedToolVersion(t.Context(), raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), []byte("0011223344556677"), 0o644))
-		first := markedToolVersion(raw, identity)
+		first := markedToolVersion(t.Context(), raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), []byte("8899aabbccddeeff"), 0o644))
-		second := markedToolVersion(raw, identity)
+		second := markedToolVersion(t.Context(), raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), nil, 0o644))
 
 		assert.NotEqual(t, without, first)
 		assert.NotEqual(t, first, second)
-		assert.Equal(t, without, markedToolVersion(raw, identity), "an empty hash file must not change the rules hash")
+		assert.Equal(t,
+			without,
+			markedToolVersion(t.Context(), raw, identity),
+			"an empty hash file must not change the rules hash",
+		)
 	})
 
 	t.Run("prefers rules_digest file over matched.json", func(t *testing.T) {
@@ -1723,7 +1728,7 @@ func TestMarkedToolVersion(t *testing.T) {
 		assert.Equal(
 			t,
 			"compile version go1.26.5 otelc@"+util.Version+"/0123456789abcdef",
-			markedToolVersion(raw, util.Version),
+			markedToolVersion(t.Context(), raw, util.Version),
 		)
 
 		// Different matched.json must not alter RulesDigest when rules_digest is present.
@@ -3561,5 +3566,94 @@ func TestRulesDigestCanonicalBuildTags(t *testing.T) {
 			t.Setenv(util.EnvOtelcBuildFlags, flags)
 			assert.Equal(t, want, RulesDigest())
 		}
+	}
+}
+
+func TestResolveRuleAddedImportsBuildServerFallbackAndHits(t *testing.T) {
+	for _, mode := range []string{"missing archive", "closed server", "cache hit"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+			t.Setenv(util.EnvOtelcBuildServerDir, "")
+			t.Setenv(util.EnvOtelcBuildFlags, "")
+			t.Setenv(util.EnvOtelcStats, "1")
+			t.Setenv("GOFLAGS", "")
+			rset := rule.NewInstRuleSet("example.com/app")
+			rset.AddFuncRule(
+				filepath.Join(t.TempDir(), "app.go"),
+				&rule.InstFuncRule{InstBaseRule: rule.InstBaseRule{Imports: map[string]string{"f": "fmt"}}},
+			)
+			writeMatchedRules(t, []*rule.InstRuleSet{rset})
+			archive := filepath.Join(t.TempDir(), "missing.a")
+			if mode == "cache hit" {
+				archive = writeFakeArchive(t, t.TempDir(), "fmt")
+			}
+			srv, err := buildserver.Start(t.Context(), buildserver.Config{
+				ResolveSingle: func(_ context.Context, imp string, _ []string, _ ...string) (map[string]string, error) {
+					return map[string]string{imp: archive}, nil
+				},
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = srv.Close(context.Background()) })
+			t.Setenv(util.EnvOtelcBuildServer, srv.Addr())
+			t.Setenv(util.EnvOtelcBuildServerAuth, srv.Token())
+			if mode == "closed server" {
+				require.NoError(t, srv.Close(t.Context()))
+			}
+			if mode == "cache hit" {
+				client := buildserver.ClientFromEnv()
+				require.NotNil(t, client)
+				_, err = client.ResolveExports(t.Context(), buildserver.ResolveExportRequest{Imports: []string{"fmt"}})
+				require.NoError(t, err)
+			}
+			var logs bytes.Buffer
+			ctx := util.ContextWithLogger(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)))
+			cfg := imports.ImportConfig{PackageFile: map[string]string{"example.com/app": "/unused/app.a"}}
+			updated, err := resolveRuleAddedImports(ctx, nil, &cfg)
+			require.NoError(t, err)
+			assert.True(t, updated)
+			assert.FileExists(t, cfg.PackageFile["fmt"])
+			if mode == "cache hit" {
+				assert.Contains(t, logs.String(), "memo_hits=1 go_list_calls=0")
+				assert.Equal(t, archive, cfg.PackageFile["fmt"])
+			} else {
+				assert.NotEqual(t, archive, cfg.PackageFile["fmt"])
+				calls := "1"
+				if mode == "missing archive" {
+					calls = "2"
+				}
+				assert.Contains(t, logs.String(), "memo_hits=0 go_list_calls="+calls)
+			}
+		})
+	}
+}
+
+func TestValidateResolutionChainServerDepthLimit(t *testing.T) {
+	srv, err := buildserver.Start(t.Context(), buildserver.Config{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Close(context.Background()) })
+	t.Setenv(util.EnvOtelcBuildServer, srv.Addr())
+	t.Setenv(util.EnvOtelcBuildServerAuth, srv.Token())
+	chain := make([]resolution, maxResolutionChain)
+	for i := range chain {
+		chain[i] = resolution{pkg: fmt.Sprintf("example.com/p%d", i), added: fmt.Sprintf("example.com/p%d", i+1)}
+	}
+	t.Setenv(util.EnvOtelcNestedResolving, encodeResolutionChain(chain))
+	ip := &instrumentPhase{compileArgs: []string{"compile", "-p", "example.com/current"}}
+	var hits, calls int
+	_, err = ip.resolveImportsViaServer(t.Context(), []string{"example.com/next"}, false, &hits, &calls)
+	require.ErrorContains(t, err, "nested deeper than 32")
+	assert.Contains(t, err.Error(), "example.com/current adds example.com/next")
+	assert.Zero(t, calls)
+	assert.Zero(t, hits)
+}
+
+func TestValidateResolutionChainChecksEveryAddedImport(t *testing.T) {
+	t.Setenv(util.EnvOtelcNestedResolving, "example.com/cycle>example.com/current")
+	ip := &instrumentPhase{compileArgs: []string{"compile", "-p", "example.com/current"}}
+	for _, added := range [][]string{{"example.com/cycle", "example.com/ok"}, {"example.com/ok", "example.com/cycle"}} {
+		_, err := ip.validateResolutionChain(added)
+		require.ErrorContains(t, err, "import cycle")
+		assert.Contains(t, err.Error(), "example.com/current adds example.com/cycle")
+		assert.NotContains(t, err.Error(), "example.com/current adds example.com/ok")
 	}
 }
