@@ -299,7 +299,10 @@ code it applies to — annotate the source directly. These directives are line c
 **no space after `//`** (`//otelc:ignore`, not `// otelc:ignore`).
 
 - **Ignore a single function.** Put `//otelc:ignore` in the comment directly above a function
-  or method declaration. A rule targeting it is skipped and no trampoline is injected:
+  or method declaration. otelc leaves the whole function unchanged: rules that target it
+  (`inject_hooks`, `inject_code`, `expand_directive`) are skipped, and so are call and struct
+  literal rules (`wrap_call`, `set_fields`, `wrap_literal`) for the calls and literals inside
+  it, including inside its function literals:
 
   ```go
   //otelc:ignore

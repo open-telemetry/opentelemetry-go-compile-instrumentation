@@ -125,13 +125,13 @@ func (ip *instrumentPhase) applyRuleToTarget(ctx context.Context, r rule.InstRul
 		}
 		return ruleResult{}, false, nil
 	}
-	ignoredBefore := ip.ignoredCallSites
+	ignoredBefore := ip.ignoredSites
 	res, err := ip.applyOneRule(ctx, r, root, target.decl, target.found)
 	if err != nil {
 		return res, false, ex.Wrapf(err, "applying rule %s", r.GetName())
 	}
 	if debug {
-		ip.reportApplied(r, res, ip.ignoredCallSites > ignoredBefore)
+		ip.reportApplied(r, res, ip.ignoredSites > ignoredBefore)
 	}
 	return res, true, nil
 }
