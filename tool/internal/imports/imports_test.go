@@ -113,7 +113,7 @@ func TestGetExisting(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := Existing(t.Context(), tt.root)
+			result, err := Existing(t.Context(), tt.root, nil)
 			require.NoError(t, err)
 			assert.Equal(t, tt.expected, result)
 		})
@@ -171,7 +171,7 @@ func TestCreateSpec(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			spec, err := createSpec(t.Context(), tt.alias, tt.importPath)
+			spec, err := createSpec(t.Context(), tt.alias, tt.importPath, nil)
 			require.NoError(t, err)
 			require.NotNil(t, spec)
 			require.NotNil(t, spec.Path)
@@ -1241,7 +1241,7 @@ func specsOf(root *dst.File) []string {
 const missingImport = "go.opentelemetry.io/otelc/tool/internal/imports/doesnotexist"
 
 func TestCreateSpec_UnresolvablePath(t *testing.T) {
-	spec, err := createSpec(t.Context(), "ghost", missingImport)
+	spec, err := createSpec(t.Context(), "ghost", missingImport, nil)
 	require.Error(t, err)
 	assert.Nil(t, spec)
 	assert.Contains(t, err.Error(), missingImport)
@@ -1294,7 +1294,7 @@ func TestParseFile_UnresolvableExistingImport(t *testing.T) {
 		},
 	}
 
-	_, err := Existing(t.Context(), root)
+	_, err := Existing(t.Context(), root, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), missingImport)
 
@@ -1327,6 +1327,92 @@ func TestParseFile_ResolvedNamesSkipLookup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"f": "fmt"}, result.NewImports)
 	assert.Equal(t, "ghost", result.ExistingAliases[missingImport])
+}
+
+func TestExisting_ResolvedNamesSkipLookup(t *testing.T) {
+	root := &dst.File{
+		Decls: []dst.Decl{
+			&dst.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []dst.Spec{
+					&dst.ImportSpec{Path: &dst.BasicLit{Value: `"` + missingImport + `"`}},
+				},
+			},
+		},
+	}
+
+	t.Run("uses resolvedNames when present", func(t *testing.T) {
+		existing, err := Existing(t.Context(), root, map[string]string{missingImport: "ghost"})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"ghost": missingImport}, existing)
+	})
+
+	t.Run("falls back to pkgload when absent", func(t *testing.T) {
+		_, err := Existing(t.Context(), root, map[string]string{"other": "other"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), missingImport)
+	})
+}
+
+func TestCreateSpec_ResolvedNamesSkipLookup(t *testing.T) {
+	t.Run("default package name from resolvedNames omits explicit alias", func(t *testing.T) {
+		spec, err := createSpec(t.Context(), "ghost", missingImport, map[string]string{missingImport: "ghost"})
+		require.NoError(t, err)
+		assert.Nil(t, spec.Name)
+		assert.Equal(t, `"`+missingImport+`"`, spec.Path.Value)
+	})
+
+	t.Run("different alias from resolvedNames sets explicit alias", func(t *testing.T) {
+		spec, err := createSpec(t.Context(), "g", missingImport, map[string]string{missingImport: "ghost"})
+		require.NoError(t, err)
+		require.NotNil(t, spec.Name)
+		assert.Equal(t, "g", spec.Name.Name)
+	})
+
+	t.Run("falls back to pkgload when absent", func(t *testing.T) {
+		spec, err := createSpec(t.Context(), "ghost", missingImport, map[string]string{"other": "other"})
+		require.Error(t, err)
+		assert.Nil(t, spec)
+		assert.Contains(t, err.Error(), missingImport)
+	})
+}
+
+func TestAddToFile_ResolvedNamesSkipLookup(t *testing.T) {
+	t.Run("default package name from resolvedNames omits explicit alias", func(t *testing.T) {
+		root := &dst.File{}
+		err := AddToFile(
+			t.Context(),
+			root,
+			map[string]string{"ghost": missingImport},
+			map[string]string{missingImport: "ghost"},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, []string{" " + missingImport}, specsOf(root))
+	})
+
+	t.Run("different alias from resolvedNames keeps explicit alias", func(t *testing.T) {
+		root := &dst.File{}
+		err := AddToFile(
+			t.Context(),
+			root,
+			map[string]string{"g": missingImport},
+			map[string]string{missingImport: "ghost"},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"g " + missingImport}, specsOf(root))
+	})
+
+	t.Run("missing from resolvedNames falls back to pkgload lookup", func(t *testing.T) {
+		root := &dst.File{}
+		err := AddToFile(
+			t.Context(),
+			root,
+			map[string]string{"ghost": missingImport},
+			map[string]string{"other": "other"},
+		)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), missingImport)
+	})
 }
 
 func TestFindNew_RawStringImportPath(t *testing.T) {

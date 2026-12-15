@@ -95,6 +95,17 @@ func SpecPath(spec *dst.ImportSpec) string {
 	return strings.Trim(spec.Path.Value, `"`)
 }
 
+// resolvePackageName returns the package name of importPath from resolvedNames
+// when present, falling back to pkgload.ResolvePackageName otherwise.
+func resolvePackageName(
+	ctx context.Context, importPath string, resolvedNames map[string]string, buildFlags ...string,
+) (string, error) {
+	if name := resolvedNames[importPath]; name != "" {
+		return name, nil
+	}
+	return pkgload.ResolvePackageName(ctx, importPath, buildFlags...)
+}
+
 // specAlias returns the name that spec binds in the file: its explicit alias,
 // or else the package name of its path. See parseFile for how the package
 // name is resolved.
@@ -104,11 +115,7 @@ func specAlias(
 	if spec.Name != nil {
 		return spec.Name.Name, nil
 	}
-	importPath := SpecPath(spec)
-	if name, resolved := resolvedNames[importPath]; resolved {
-		return name, nil
-	}
-	return pkgload.ResolvePackageName(ctx, importPath, buildFlags...)
+	return resolvePackageName(ctx, SpecPath(spec), resolvedNames, buildFlags...)
 }
 
 // FindNew determines which imports from the rule are not already present in the file.
@@ -157,8 +164,11 @@ func FindNew(
 
 // Existing returns a map of alias -> path for all imports in the file.
 // For imports without explicit aliases, the package name is used as the key.
-func Existing(ctx context.Context, root *dst.File, buildFlags ...string) (map[string]string, error) {
-	mapping, err := parseFile(ctx, root, nil, buildFlags...)
+// resolvedNames maps an import path to its package name; see parseFile.
+func Existing(
+	ctx context.Context, root *dst.File, resolvedNames map[string]string, buildFlags ...string,
+) (map[string]string, error) {
+	mapping, err := parseFile(ctx, root, resolvedNames, buildFlags...)
 	if err != nil {
 		return nil, err
 	}
@@ -166,12 +176,15 @@ func Existing(ctx context.Context, root *dst.File, buildFlags ...string) (map[st
 }
 
 // createSpec creates an ImportSpec with proper alias handling.
-func createSpec(ctx context.Context, alias, importPath string, buildFlags ...string) (*dst.ImportSpec, error) {
+// resolvedNames maps an import path to its package name; see parseFile.
+func createSpec(
+	ctx context.Context, alias, importPath string, resolvedNames map[string]string, buildFlags ...string,
+) (*dst.ImportSpec, error) {
 	spec := &dst.ImportSpec{
 		Path: &dst.BasicLit{Value: strconv.Quote(importPath)},
 	}
 
-	pkgName, err := pkgload.ResolvePackageName(ctx, importPath, buildFlags...)
+	pkgName, err := resolvePackageName(ctx, importPath, resolvedNames, buildFlags...)
 	if err != nil {
 		return nil, ex.Wrapf(err, "importing %q as %s", importPath, alias)
 	}
@@ -308,7 +321,7 @@ func AddToFile(
 			})
 			continue
 		}
-		spec, specErr := createSpec(ctx, alias, importPath, buildFlags...)
+		spec, specErr := createSpec(ctx, alias, importPath, resolvedNames, buildFlags...)
 		if specErr != nil {
 			return specErr
 		}
