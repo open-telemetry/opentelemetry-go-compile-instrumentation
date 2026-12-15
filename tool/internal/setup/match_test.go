@@ -5326,7 +5326,7 @@ func TestMatchGeneralFile_NoASTLiteralsAndErrors(t *testing.T) {
   do:
     - wrap_call:
         replace: "{{ .CallReceiver }}.With().{{ .CallMethodName }}({{ .CallArguments }})"
-wrap_lits:
+wrap_literals:
   target: example.com/p
   where:
     one-of:
@@ -5354,7 +5354,7 @@ wrap_lits:
 	})
 
 	t.Run("where one-of filters struct_literal alternatives from same import without method_call", func(t *testing.T) {
-		doc, parseErr := rule.ParseFile([]byte(`wrap_http_lits:
+		doc, parseErr := rule.ParseFile([]byte(`wrap_http_literals:
   target: example.com/p
   where:
     one-of:
