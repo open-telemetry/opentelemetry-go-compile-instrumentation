@@ -395,7 +395,7 @@ func TestFileRulesDecodeError(t *testing.T) {
 	file := File{Entries: []Entry{{Name: "rule", Node: *node.Content[0]}}}
 
 	_, err := file.Rules()
-	require.ErrorContains(t, err, `parsing rule "rule"`)
+	require.ErrorContains(t, err, "parsing rule")
 }
 
 func TestFileRulesIncludesLineAndRejectsUnknownPayloadKeys(t *testing.T) {

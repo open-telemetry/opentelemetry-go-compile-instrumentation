@@ -143,7 +143,7 @@ func (e Entry) locateField(field string) Diagnostic {
 func (e Entry) rules() ([]InstRule, error) {
 	var fields map[string]any
 	if err := e.Node.Decode(&fields); err != nil {
-		return nil, wrapEntryLine(ex.Wrapf(err, "parsing rule %q", e.Name), e.Node.Line)
+		return nil, wrapEntryLine(ex.Wrapf(err, "parsing rule"), e.Node.Line)
 	}
 	flatRules, err := Normalize(fields)
 	if err != nil {
@@ -160,13 +160,13 @@ func (e Entry) rules() ([]InstRule, error) {
 			return nil, wrapEntryLine(ruleErr, e.Node.Line)
 		}
 		if r.GetTarget().IsZero() {
-			return nil, wrapEntryLine(ex.Newf("rule %q has an empty target; target is required", e.Name), e.Node.Line)
+			return nil, wrapEntryLine(ex.New("rule has an empty target; target is required"), e.Node.Line)
 		}
 		if validateErr := r.GetTarget().Validate(); validateErr != nil {
-			return nil, wrapEntryLine(ex.Wrapf(validateErr, "rule %q", e.Name), e.Node.Line)
+			return nil, wrapEntryLine(validateErr, e.Node.Line)
 		}
 		if validateErr := util.ValidateVersionRange(r.GetVersion()); validateErr != nil {
-			return nil, wrapEntryLine(ex.Wrapf(validateErr, "rule %q", e.Name), e.Node.Line)
+			return nil, wrapEntryLine(validateErr, e.Node.Line)
 		}
 		rules = append(rules, r)
 	}
@@ -199,7 +199,7 @@ func newRule(raw []byte, name string, fields map[string]any) (InstRule, error) {
 	case fields[selIdentifier] != nil:
 		return NewInstDeclRule(raw, name)
 	default:
-		return nil, ex.Newf("rule %q has no recognised selector", name)
+		return nil, ex.New("rule has no recognised selector")
 	}
 }
 
