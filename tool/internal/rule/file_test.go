@@ -546,6 +546,14 @@ b_bad:
 	}
 }
 
+func TestEntryLocateFieldFallsBackToRuleStart(t *testing.T) {
+	file, err := ParseFile([]byte("version: v1.0.0\n\nrule:\n  target: main\n  func: Run\n  raw: _ = 0\n"))
+	require.NoError(t, err)
+	require.Len(t, file.Entries, 1)
+
+	assert.Equal(t, Diagnostic{Line: 4}, file.Entries[0].locateField("missing"))
+}
+
 func TestFileRulesErrorNamesFileAndRule(t *testing.T) {
 	file, err := ParseFile(
 		[]byte("rule:\n  target: main\n  where:\n    fnc: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n"),
