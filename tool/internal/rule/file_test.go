@@ -398,6 +398,32 @@ func TestFileRulesDecodeError(t *testing.T) {
 	require.ErrorContains(t, err, `parsing rule "rule"`)
 }
 
+func TestFileRulesIncludesLineAndRejectsUnknownPayloadKeys(t *testing.T) {
+	file, err := ParseFile([]byte(`good_rule:
+  target: main
+  where:
+    func: Run
+  do:
+    - inject_code:
+        raw: _ = 0
+
+typo_payload:
+  target: net/http
+  where:
+    func: ServeHTTP
+  do:
+    - inject_hooks:
+        xbefore: BeforeServeHTTP
+        path: example.com/hooks
+`))
+	require.NoError(t, err)
+
+	_, err = file.Rules()
+	require.ErrorContains(t, err, "line ")
+	require.ErrorContains(t, err, `field xbefore not found`)
+	require.ErrorContains(t, err, `did you mean "before"`)
+}
+
 func TestCheckVersion(t *testing.T) {
 	tests := []struct {
 		name     string

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"sort"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/module"
@@ -85,36 +86,53 @@ func ParseFile(data []byte) (File, error) {
 func (f File) Rules() ([]InstRule, error) {
 	rules := make([]InstRule, 0)
 	for _, entry := range f.Entries {
-		var fields map[string]any
-		if err := entry.Node.Decode(&fields); err != nil {
-			return nil, ex.Wrapf(err, "parsing rule %q", entry.Name)
-		}
-		flatRules, err := Normalize(fields)
+		entryRules, err := entry.rules()
 		if err != nil {
 			return nil, err
 		}
-		for _, flatFields := range flatRules {
-			raw, marshalErr := yaml.Marshal(flatFields)
-			if marshalErr != nil {
-				return nil, ex.Wrap(marshalErr)
-			}
-			r, ruleErr := newRule(raw, entry.Name, flatFields)
-			if ruleErr != nil {
-				return nil, ruleErr
-			}
-			if r.GetTarget().IsZero() {
-				return nil, ex.Newf("rule %q has an empty target; target is required", entry.Name)
-			}
-			if validateErr := r.GetTarget().Validate(); validateErr != nil {
-				return nil, ex.Wrapf(validateErr, "rule %q", entry.Name)
-			}
-			if validateErr := util.ValidateVersionRange(r.GetVersion()); validateErr != nil {
-				return nil, ex.Wrapf(validateErr, "rule %q", entry.Name)
-			}
-			rules = append(rules, r)
-		}
+		rules = append(rules, entryRules...)
 	}
 	return rules, nil
+}
+
+func (e Entry) rules() ([]InstRule, error) {
+	var fields map[string]any
+	if err := e.Node.Decode(&fields); err != nil {
+		return nil, wrapEntryLine(ex.Wrapf(err, "parsing rule %q", e.Name), e.Node.Line)
+	}
+	flatRules, err := Normalize(fields)
+	if err != nil {
+		return nil, wrapEntryLine(err, e.Node.Line)
+	}
+	rules := make([]InstRule, 0, len(flatRules))
+	for _, flatFields := range flatRules {
+		raw, marshalErr := yaml.Marshal(flatFields)
+		if marshalErr != nil {
+			return nil, wrapEntryLine(ex.Wrap(marshalErr), e.Node.Line)
+		}
+		r, ruleErr := newRule(raw, e.Name, flatFields)
+		if ruleErr != nil {
+			return nil, wrapEntryLine(ruleErr, e.Node.Line)
+		}
+		if r.GetTarget().IsZero() {
+			return nil, wrapEntryLine(ex.Newf("rule %q has an empty target; target is required", e.Name), e.Node.Line)
+		}
+		if validateErr := r.GetTarget().Validate(); validateErr != nil {
+			return nil, wrapEntryLine(ex.Wrapf(validateErr, "rule %q", e.Name), e.Node.Line)
+		}
+		if validateErr := util.ValidateVersionRange(r.GetVersion()); validateErr != nil {
+			return nil, wrapEntryLine(ex.Wrapf(validateErr, "rule %q", e.Name), e.Node.Line)
+		}
+		rules = append(rules, r)
+	}
+	return rules, nil
+}
+
+func wrapEntryLine(err error, line int) error {
+	if line <= 0 || strings.Contains(err.Error(), "line ") {
+		return err
+	}
+	return ex.Wrapf(err, "line %d", line)
 }
 
 func newRule(raw []byte, name string, fields map[string]any) (InstRule, error) {

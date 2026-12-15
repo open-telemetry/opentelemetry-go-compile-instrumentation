@@ -115,6 +115,7 @@ func main() {
 			&commandSetup,
 			&commandGo,
 			&commandCleanup,
+			&commandRules,
 			&commandToolexec,
 			&commandVersion,
 		},
