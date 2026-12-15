@@ -5,6 +5,9 @@ package ast
 
 import (
 	"fmt"
+	goast "go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1154,4 +1157,48 @@ func BenchmarkFileContainsDirectiveText(b *testing.B) {
 			b.Fatal("unexpected directive match")
 		}
 	}
+}
+
+func TestFuncAttachedDirectiveAndCommentGroup(t *testing.T) {
+	const src = `package p
+
+//go:nosplit
+func Direct() {}
+
+// Documented explains behavior.
+//
+//go:nosplit
+func Documented() {}
+
+//go:nosplit
+
+func Detached() {}
+`
+	root, err := NewAstParser().ParseSource(src)
+	require.NoError(t, err)
+
+	byName := make(map[string]*dst.FuncDecl)
+	for _, decl := range root.Decls {
+		if fn, ok := decl.(*dst.FuncDecl); ok {
+			byName[fn.Name.Name] = fn
+		}
+	}
+
+	assert.True(t, FuncAttachedDirective(byName["Direct"], "go:nosplit"))
+	assert.True(t, FuncAttachedDirective(byName["Documented"], "go:nosplit"))
+	assert.False(t, FuncAttachedDirective(byName["Detached"], "go:nosplit"))
+	assert.False(t, FuncAttachedDirective(nil, "go:nosplit"))
+
+	gf, parseErr := parser.ParseFile(token.NewFileSet(), "p.go", src, parser.ParseComments)
+	require.NoError(t, parseErr)
+	assert.False(t, CommentGroupHasDirective(nil, "go:nosplit"))
+	docByName := make(map[string]*goast.FuncDecl)
+	for _, decl := range gf.Decls {
+		if fn, ok := decl.(*goast.FuncDecl); ok {
+			docByName[fn.Name.Name] = fn
+		}
+	}
+	assert.True(t, CommentGroupHasDirective(docByName["Direct"].Doc, "go:nosplit"))
+	assert.True(t, CommentGroupHasDirective(docByName["Documented"].Doc, "go:nosplit"))
+	assert.False(t, CommentGroupHasDirective(docByName["Detached"].Doc, "go:nosplit"))
 }

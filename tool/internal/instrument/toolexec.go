@@ -124,6 +124,13 @@ type instrumentPhase struct {
 	// methodCallInfo is built lazily by ensureMethodCallInfo.
 	methodCallInfo       *methodCallPackageInfo
 	methodCallInfoLoaded bool
+	// currentSourceFile is the absolute path of the file currently being
+	// instrumented by instrumentFile, so package-wide nosplit scans read it from
+	// the in-memory AST rather than stale disk bytes.
+	currentSourceFile string
+	// nosplitFileCache caches function nosplit metadata per Go file path in
+	// compileArgs across files instrumented in this compile phase.
+	nosplitFileCache map[string]fileNosplitSummary
 	// Rules whose application required globals, recorded in application order
 	// so writeGlobals can attribute the generated globals file to its contributors.
 	globalsContributors []string

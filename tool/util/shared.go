@@ -113,6 +113,8 @@ const (
 	DirectivePrefix     = "otelc:"
 	DirectiveIgnore     = DirectivePrefix + "ignore"
 	DirectiveInstrument = DirectivePrefix + "instrument"
+	// DirectiveGoNosplit marks Go functions whose stack must not grow/split.
+	DirectiveGoNosplit = "go:nosplit"
 )
 
 // BuiltinDirectives lists directive names reserved for otelc. A directive

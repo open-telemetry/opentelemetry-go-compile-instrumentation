@@ -6,8 +6,10 @@ package ast
 import (
 	"bytes"
 	"errors"
+	goast "go/ast"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -244,6 +246,38 @@ func FileHasDirective(file *dst.File, directive string) bool {
 func FuncLeadHasDirective(funcDecl *dst.FuncDecl, directive string) bool {
 	for _, dec := range funcDecl.Decs.Start {
 		if _, matched := matchDirective(dec, directive); matched {
+			return true
+		}
+	}
+	return false
+}
+
+// FuncAttachedDirective reports whether the comment block immediately attached
+// to funcDecl (without an intervening blank line) contains directive. Go
+// ignores compiler pragmas such as //go:nosplit when separated from the
+// declaration by a blank line.
+func FuncAttachedDirective(funcDecl *dst.FuncDecl, directive string) bool {
+	if funcDecl == nil {
+		return false
+	}
+	for _, dec := range slices.Backward(funcDecl.Decs.Start) {
+		if dec == "\n" {
+			return false
+		}
+		if _, matched := matchDirective(dec, directive); matched {
+			return true
+		}
+	}
+	return false
+}
+
+// CommentGroupHasDirective reports whether any comment in cg matches directive.
+func CommentGroupHasDirective(cg *goast.CommentGroup, directive string) bool {
+	if cg == nil {
+		return false
+	}
+	for _, comment := range cg.List {
+		if _, matched := matchDirective(comment.Text, directive); matched {
 			return true
 		}
 	}

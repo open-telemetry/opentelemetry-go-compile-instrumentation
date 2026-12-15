@@ -9,6 +9,8 @@ import (
 	"go/parser"
 	"go/token"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -1240,6 +1242,209 @@ func Run() {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no statement matches the pattern")
+}
+
+func TestApplyRawRule_NosplitSafety(t *testing.T) {
+	t.Run("rejects call to non-nosplit func in same file", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+func unsafeHelper() { println("split") }
+
+//go:nosplit
+func fastPath() { println("work") }
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "raw_nosplit_bad"},
+			Func:         "fastPath",
+			Raw:          `unsafeHelper()`,
+		}
+
+		err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not marked //go:nosplit")
+		assert.Contains(t, err.Error(), "unsafeHelper")
+		assert.Contains(t, err.Error(), "fastPath")
+	})
+
+	t.Run("rejects call when callee directive is separated by blank line", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+//go:nosplit
+
+func detachedHelper() { println("split") }
+
+//go:nosplit
+func fastPath() { println("work") }
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "raw_nosplit_detached"},
+			Func:         "fastPath",
+			Raw:          `detachedHelper()`,
+		}
+
+		err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "detachedHelper")
+		assert.Contains(t, err.Error(), "not marked //go:nosplit")
+	})
+
+	t.Run("allows call to //go:nosplit func in same file", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+//go:nosplit
+func safeHelper() { println("safe") }
+
+//go:nosplit
+func fastPath() { println("work") }
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "raw_nosplit_ok"},
+			Func:         "fastPath",
+			Raw:          `safeHelper()`,
+		}
+
+		require.NoError(t, newTestPhase().applyRawRule(t.Context(), r, root))
+	})
+
+	t.Run("checks other package and add_file sources in compileArgs", func(t *testing.T) {
+		dir := t.TempDir()
+		mainFile := filepath.Join(dir, "main.go")
+		addFile := filepath.Join(dir, "otelc.helpers.go")
+		require.NoError(t, os.WriteFile(mainFile, []byte(`package runtime
+
+//go:nosplit
+func fastPath() {}
+`), 0o600))
+		require.NoError(t, os.WriteFile(addFile, []byte(`package runtime
+
+//go:nosplit
+func safeAdded() {}
+
+func unsafeAdded() {}
+`), 0o600))
+
+		ip := &instrumentPhase{
+			logger:            slog.New(slog.DiscardHandler),
+			workDir:           dir,
+			currentSourceFile: mainFile,
+			compileArgs:       []string{"compile", "-p", "runtime", mainFile, addFile},
+		}
+
+		badRule := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "call_added_bad"},
+			Func:         "fastPath",
+			Raw:          `unsafeAdded()`,
+		}
+		root, parseErr := ip.parseFile(mainFile)
+		require.NoError(t, parseErr)
+		err := ip.applyRawRule(t.Context(), badRule, root)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unsafeAdded")
+
+		okRule := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "call_added_ok"},
+			Func:         "fastPath",
+			Raw:          `safeAdded()`,
+		}
+		require.NoError(t, ip.applyRawRule(t.Context(), okRule, root))
+	})
+
+	t.Run("allows bodyless intrinsics, builtins, imported calls, and local closures", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+import "unsafe"
+
+type g struct{}
+
+func getg() *g
+
+func helper(p unsafe.Pointer) { _ = p }
+
+//go:nosplit
+func fastPath(p unsafe.Pointer) {
+	_ = p
+}
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "safe_kinds",
+				Imports: map[string]string{"atomic": "sync/atomic"},
+			},
+			Func: "fastPath",
+			Raw: `gp := getg()
+_ = gp
+_ = unsafe.Add(p, 1)
+var count atomic.Uint32
+_ = count.Load()
+println(len("ok"))
+helper := func() {}
+helper()`,
+		}
+
+		require.NoError(t, newTestPhase().applyRawRule(t.Context(), r, root))
+	})
+
+	t.Run("rejects nested call and known receiver method without //go:nosplit", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+type g struct{}
+
+func (gp *g) splitMethod() {}
+
+func splitFunc() {}
+
+//go:nosplit
+func fastPath(gp *g) {
+	println("step")
+}
+`)
+		nestedRule := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "nested_split"},
+			Func:         "fastPath",
+			Pattern:      `^println\("step"\)$`,
+			Raw:          `defer func() { splitFunc() }()`,
+		}
+		err := newTestPhase().applyRawRule(t.Context(), nestedRule, root)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "splitFunc")
+
+		methodRule := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "method_split"},
+			Func:         "fastPath",
+			Raw:          `gp.splitMethod()`,
+		}
+		err = newTestPhase().applyRawRule(t.Context(), methodRule, root)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "g.splitMethod")
+	})
+
+	t.Run("warns when receiver method type is unknown", func(t *testing.T) {
+		var logs strings.Builder
+		root := parseFile(t, `package runtime
+
+type g struct{ m *m }
+type m struct{}
+
+func (mp *m) slow() {}
+func getg() *g
+
+//go:nosplit
+func fastPath() {}
+`)
+		ip := &instrumentPhase{
+			logger: slog.New(slog.NewTextHandler(&logs, nil)),
+		}
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "warn_unknown_recv"},
+			Func:         "fastPath",
+			Raw:          `getg().m.slow()`,
+		}
+
+		require.NoError(t, ip.applyRawRule(t.Context(), r, root))
+		assert.Contains(t, logs.String(), "may lack //go:nosplit")
+	})
 }
 
 func TestApplyRawRule_DotImportConflictSurfacesAsAnError(t *testing.T) {
