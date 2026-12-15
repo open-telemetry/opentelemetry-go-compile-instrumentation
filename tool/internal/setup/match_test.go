@@ -5315,4 +5315,68 @@ func TestMatchGeneralFile_NoASTLiteralsAndErrors(t *testing.T) {
 		)
 		require.ErrorContains(t, err, "failed to read file")
 	})
+
+	t.Run("where one-of expands method_call and struct_literal rules", func(t *testing.T) {
+		doc, parseErr := rule.ParseFile([]byte(`wrap_logs:
+  target: example.com/p
+  where:
+    one-of:
+      - method_call: example.com/log.*Logger.Debug
+      - method_call: example.com/log.*Logger.Info
+  do:
+    - wrap_call:
+        replace: "{{ .CallReceiver }}.With().{{ .CallMethodName }}({{ .CallArguments }})"
+wrap_lits:
+  target: example.com/p
+  where:
+    one-of:
+      - struct_literal: io.LimitedReader
+      - struct_literal: net/http.Transport
+  do:
+    - wrap_literal:
+        pointer: "wrap({{ . }})"
+`))
+		require.NoError(t, parseErr)
+		rules, rulesErr := doc.Rules()
+		require.NoError(t, rulesErr)
+		require.Len(t, rules, 4)
+
+		src := writeGoSource(t, "app.go",
+			"package p\n\nimport \"net/http\"\n\nfunc F() { _ = &http.Transport{} }\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+		got, matchErr := sp.preciseMatching(
+			t.Context(), dep, rules, rule.NewInstRuleSet(dep.ImportPath),
+		)
+		require.NoError(t, matchErr)
+		assert.Len(t, got.CallRules[src], 2)
+		require.Len(t, got.LitRules[src], 1)
+		assert.Equal(t, "net/http.Transport", got.LitRules[src][0].StructLiteral)
+	})
+
+	t.Run("where one-of filters struct_literal alternatives from same import without method_call", func(t *testing.T) {
+		doc, parseErr := rule.ParseFile([]byte(`wrap_http_lits:
+  target: example.com/p
+  where:
+    one-of:
+      - struct_literal: net/http.Client
+      - struct_literal: net/http.Transport
+  do:
+    - wrap_literal:
+        pointer: "wrap({{ . }})"
+`))
+		require.NoError(t, parseErr)
+		rules, rulesErr := doc.Rules()
+		require.NoError(t, rulesErr)
+		require.Len(t, rules, 2)
+
+		src := writeGoSource(t, "http_only.go",
+			"package p\n\nimport \"net/http\"\n\nfunc F() { _ = &http.Transport{} }\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+		got, matchErr := sp.preciseMatching(
+			t.Context(), dep, rules, rule.NewInstRuleSet(dep.ImportPath),
+		)
+		require.NoError(t, matchErr)
+		require.Len(t, got.LitRules[src], 1)
+		assert.Equal(t, "net/http.Transport", got.LitRules[src][0].StructLiteral)
+	})
 }

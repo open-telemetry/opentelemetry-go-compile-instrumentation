@@ -826,6 +826,47 @@ func run(traced sink) *http.Transport {
 	assert.Equal(t, []string{`"net/http"`, `"log"`}, paths)
 }
 
+func TestApplyLitRule_WhereOneOfStructLiteral(t *testing.T) {
+	root := parseFile(t, `package main
+
+import "io"
+
+func wrapAny[T any](v T) T { return v }
+
+func build() (*io.LimitedReader, io.SectionReader) {
+	return &io.LimitedReader{N: 10}, io.SectionReader{}
+}
+`)
+	doc, err := rule.ParseFile([]byte(`wrap_readers:
+  target: main
+  where:
+    one-of:
+      - struct_literal: io.LimitedReader
+      - struct_literal: io.SectionReader
+  do:
+    - wrap_literal:
+        pointer: "wrapAny({{ . }})"
+        value: "wrapAny({{ . }})"
+`))
+	require.NoError(t, err)
+	rules, err := doc.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+
+	ip := newTestPhase()
+	for _, r := range rules {
+		litRule, ok := r.(*rule.InstLitRule)
+		require.True(t, ok)
+		_, applyErr := ip.applyLitRule(context.Background(), litRule, root)
+		require.NoError(t, applyErr)
+	}
+
+	out := renderFile(t, root)
+	assert.Contains(t, out, `wrapAny(&io.LimitedReader{N: 10})`)
+	assert.Contains(t, out, `wrapAny(io.SectionReader{})`)
+	requireTypeChecks(t, out)
+}
+
 // litFromReturn returns the composite literal returned by the named
 // function's first (and only) return statement, unwrapping the leading "&".
 func litFromReturn(t *testing.T, root *dst.File, funcName string) *dst.CompositeLit {

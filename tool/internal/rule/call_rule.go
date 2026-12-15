@@ -91,6 +91,12 @@ var callPartsPlaceholderPattern = regexp.MustCompile(`\{\{-?\s*\$?\.Call(Receive
 // callReceiverPattern matches a use of .CallReceiver anywhere in a template.
 var callReceiverPattern = regexp.MustCompile(`\.CallReceiver\b`)
 
+// callMethodNamePattern matches a use of .CallMethodName anywhere in a template.
+var callMethodNamePattern = regexp.MustCompile(`\.CallMethodName\b`)
+
+// callFuncNamePattern matches a use of .CallFuncName anywhere in a template.
+var callFuncNamePattern = regexp.MustCompile(`\.CallFuncName\b`)
+
 // NewInstCallRule loads and validates an InstCallRule from YAML data.
 func NewInstCallRule(data []byte, name string) (*InstCallRule, error) {
 	var r InstCallRule
@@ -187,8 +193,21 @@ func (r *InstCallRule) validate() error {
 		return ex.Newf("replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} " +
 			"or {{ .CallReceiver }} placeholder (also accepts {{.}}, {{- . -}}, {{.CallArgument 0}}, etc.)")
 	}
-	if r.FunctionCall != "" && callReceiverPattern.MatchString(r.Replace) {
-		return ex.Newf("replace uses {{ .CallReceiver }}, which requires method_call, but the rule uses function_call")
+	for _, check := range [...]struct {
+		active  bool
+		pattern *regexp.Regexp
+		helper  string
+		want    string
+		got     string
+	}{
+		{r.FunctionCall != "", callReceiverPattern, ".CallReceiver", selMethodCall, selFunctionCall},
+		{r.FunctionCall != "", callMethodNamePattern, ".CallMethodName", selMethodCall, selFunctionCall},
+		{r.MethodCall != "", callFuncNamePattern, ".CallFuncName", selFunctionCall, selMethodCall},
+	} {
+		if check.active && check.pattern.MatchString(r.Replace) {
+			return ex.Newf("replace uses {{ %s }}, which requires %s, but the rule uses %s",
+				check.helper, check.want, check.got)
+		}
 	}
 	for i, arg := range r.AppendArgs {
 		if strings.TrimSpace(arg) == "" {

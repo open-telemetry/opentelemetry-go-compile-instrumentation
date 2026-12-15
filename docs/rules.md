@@ -188,9 +188,10 @@ This rule loads as two Function Hook Rules: one for `Open` and one for
 
 - `one-of` must be a non-empty list. Each item is a map that sets exactly one
   selector.
-- `func` or `function_call` are the only supported selectors.
-- `func` and `function_call` cannot also be set next to `one-of`. Add them to
-  the list instead.
+- `func`, `function_call`, `method_call`, and `struct_literal` are the
+  supported selectors.
+- None of `func`, `function_call`, `method_call`, or `struct_literal` can also
+  be set next to `one-of`. Add them to the list instead.
 - Other keys set next to `one-of`, such as `recv` and `file`, apply to every
   alternative.
 
@@ -225,8 +226,8 @@ This rule loads as two Function Hook Rules: one for `Open` and one for
   documented below are executed. `all-of` and `not` placed at the top level of
   `where` (outside `where.file`) are validated but return a descriptive "not yet
   supported" error at build time. `one-of` at the top level of `where` is
-  supported for `func` and `function_call` alternatives. See
-  [`where.one-of`](#whereone-of).
+  supported for `func`, `function_call`, `method_call`, and `struct_literal`
+  alternatives. See [`where.one-of`](#whereone-of).
 
 **`has_package` example — filter within a glob-matched package family:**
 
@@ -978,7 +979,7 @@ This rule wraps function calls at call sites with instrumentation code. Unlike t
 | `function_call` | string | One of `function_call`/`method_call` | Qualified function name: `package/path.FunctionName`                             |
 | `method_call`   | string | One of `function_call`/`method_call` | Qualified method name: `package/path.Type.Method` or `package/path.*Type.Method` |
 
-To wrap calls to several functions with one rule, list them as `function_call` alternatives under [`where.one-of`](#whereone-of). `method_call` cannot be used as an alternative.
+To wrap calls to several functions or methods with one rule, list them as `function_call` or `method_call` alternatives under [`where.one-of`](#whereone-of). Use `{{ .CallMethodName }}` or `{{ .CallFuncName }}` to preserve the matched call name when rebuilding calls in `replace`.
 
 **Modifier (`do: - wrap_call:`):**
 
@@ -1024,6 +1025,8 @@ Currently supported replace string features:
 | `{{.FuncArgumentThatImplements iface}}` | The first parameter of the enclosing function, excluding the receiver, whose type is or implements the interface |
 | `{{.FuncReturnThatImplements iface}}`   | The first return value of the enclosing function whose type is or implements the interface                       |
 | `{{.CallReceiver}}`                     | The source text of the receiver expression of the wrapped method call itself (`log` in `log.Info(msg)`)          |
+| `{{.CallMethodName}}`                   | The method name of the wrapped method call itself (`Info` in `log.Info(msg)`)                                    |
+| `{{.CallFuncName}}`                     | The function name of the wrapped function call itself (`Get` in `http.Get(url)`)                                 |
 | `{{.CallArgument N}}`                   | The source text of the N-th (0-indexed) argument of the wrapped call expression itself                           |
 | `{{.CallArgumentCount}}`                | The number of arguments in the wrapped call expression itself                                                    |
 | `{{.CallArguments}}`                    | The source text of all arguments of the wrapped call expression itself, as written, including a final `...`      |
@@ -1032,7 +1035,7 @@ These resolve against two different things: `Func*`/`Receiver` placeholders desc
 
 When the call is inside a function literal, the `Func*` placeholders describe that literal, not the function declaration around it. A literal has no name, so `{{.FuncName}}` is `""` there, and `{{.Receiver}}` is the receiver of the method that contains the literal. A literal can also sit outside every function declaration, e.g. `var handler = func(ctx context.Context) { ... }`, and its parameters are available the same way.
 
-A call site with no enclosing function or function literal (e.g. a package-level variable initializer such as `var resp, _ = http.Get(url)`) gives `""` for `{{.FuncArgumentOfType}}`, `{{.FuncReturnOfType}}`, `{{.FuncArgumentThatImplements}}` and `{{.FuncReturnThatImplements}}`, as when nothing matches, so a template can test the result and fall back to `{{ . }}`. The other `Func*` placeholders and `{{.Receiver}}` fail the build there with a descriptive error. `{{.Receiver}}` additionally fails the build if the enclosing function is not a method (has no receiver). `Call*` placeholders don't need an enclosing function, but only work when the wrapped expression is itself a function call — using one on a non-call expression (e.g. a decl rule's `wrap` applied to `var x = 5`) also fails the build with a descriptive error. `{{.CallReceiver}}` additionally requires a call matched by `method_call`: a `function_call` rule that uses it fails to load, and a decl or literal `wrap`, which has no `method_call`, fails the build.
+A call site with no enclosing function or function literal (e.g. a package-level variable initializer such as `var resp, _ = http.Get(url)`) gives `""` for `{{.FuncArgumentOfType}}`, `{{.FuncReturnOfType}}`, `{{.FuncArgumentThatImplements}}` and `{{.FuncReturnThatImplements}}`, as when nothing matches, so a template can test the result and fall back to `{{ . }}`. The other `Func*` placeholders and `{{.Receiver}}` fail the build there with a descriptive error. `{{.Receiver}}` additionally fails the build if the enclosing function is not a method (has no receiver). `Call*` placeholders don't need an enclosing function, but only work when the wrapped expression is itself a function call — using one on a non-call expression (e.g. a decl rule's `wrap` applied to `var x = 5`) also fails the build with a descriptive error. `{{.CallReceiver}}` and `{{.CallMethodName}}` additionally require a call matched by `method_call`: a `function_call` rule that uses them fails to load, and a decl or literal `wrap`, which has no `method_call`, fails the build. `{{.CallFuncName}}` is only available when calling a named function (without `method_call`): a `method_call` rule that uses it fails to load, and calling an anonymous function literal fails the build.
 
 `{{.CallReceiver}}` renders the receiver as written at the call site. It does not add the `&` or `*` that Go adds for a method call, and it names the outer value for a method promoted from an embedded field. `{{.CallArguments}}` renders an empty string for a call without arguments, so a template that puts another argument after it breaks on such calls (`info({{.CallArguments}}, extra)` becomes `info(, extra)`). Guard it with `{{ if .CallArgumentCount }}`…`{{ end }}`. When the call spreads its last argument (`log.Info(msg, fields...)`), the rendered list ends with `...`, so it must be the last argument of the call in the template.
 
@@ -1815,6 +1818,8 @@ This rule sets fields on composite (struct) literals of a given type, or wraps t
 **Selectors (under `where`):**
 
 - `struct_literal` (string, required): The qualified type name in the form `package/path.TypeName`.
+
+To apply the same field settings or wrapper to several struct types with one rule, list them as `struct_literal` alternatives under [`where.one-of`](#whereone-of).
 
 **Modifier (`do: - set_fields:`):**
 
