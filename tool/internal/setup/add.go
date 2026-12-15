@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	otelcRuntimeFile     = "otelc.runtime.go"
+	otelcRuntimeFile     = util.OtelcRuntimeFile
 	otelcRuntimeTestFile = "otelc.runtime_test.go"
 )
 
@@ -80,93 +80,84 @@ func genImportDecl(
 	return importDecls
 }
 
-// genVarDecl declares the stack helper variables for each hook package and an
-// init function that assigns them.
+// genVarDecl declares the shared stack helper variables and an init function
+// that assigns them.
 //
-// The variables have no initializer, so each one is a BSS symbol. The linker
-// accepts several BSS definitions of the same symbol, so two packages of one
-// binary can both declare them. A variable with an initializer is a data
-// symbol, and two data definitions fail the link with "duplicated definition
-// of symbol".
+// Both variables use canonical linkname symbols with no initializer, so each
+// one is a BSS symbol. Every instrumented package (including main and stdlib
+// packages) links to the same helpers regardless of target package path, and
+// multiple packages of one binary can each carry otelc.runtime.go without
+// failing the link with "duplicated definition of symbol".
 func genVarDecl(matched []*rule.InstFuncRule) []dst.Decl {
-	decls := make([]dst.Decl, 0, 2*len(matched)+1)
-	var assigns []dst.Stmt
-	uniquePath := map[string]bool{}
-	for i, m := range matched {
-		if _, ok := uniquePath[m.Path]; ok {
-			continue
-		}
-		uniquePath[m.Path] = true
-		symbolPrefix := util.LinknameSymbolPrefix(m.Path)
-		// First variable declaration
-		// //go:linkname _getstack%d %s.OtelGetStackImpl
-		// var _getstack%d func() []byte
-		getStackName := fmt.Sprintf("_getstack%d", i)
-		getStackType := &dst.FuncType{
-			Params: &dst.FieldList{},
-			Results: &dst.FieldList{
-				List: []*dst.Field{{Type: ast.ArrayType(ast.Ident("byte"))}},
-			},
-		}
-		getStackVar := typedVarDecl(getStackName, getStackType)
-		getStackVar.Decs = dst.GenDeclDecorations{
-			NodeDecs: ast.LineComments(
-				fmt.Sprintf("//go:linkname %s %s.OtelGetStackImpl", getStackName, symbolPrefix)),
-		}
-		// Second variable declaration
-		// //go:linkname _printstack%d %s.OtelPrintStackImpl
-		// var _printstack%d func([]byte)
-		printStackName := fmt.Sprintf("_printstack%d", i)
-		printStackType := &dst.FuncType{
-			Params: &dst.FieldList{
-				List: []*dst.Field{{Type: ast.ArrayType(ast.Ident("byte"))}},
-			},
-		}
-		printStackVar := typedVarDecl(printStackName, printStackType)
-		printStackVar.Decs = dst.GenDeclDecorations{
-			NodeDecs: ast.LineComments(
-				fmt.Sprintf("//go:linkname %s %s.OtelPrintStackImpl", printStackName, symbolPrefix)),
-		}
-		decls = append(decls, getStackVar, printStackVar)
+	if len(matched) == 0 {
+		return nil
+	}
 
-		// build: _getstack%d = _otel_debug.Stack
-		assigns = append(assigns, ast.AssignStmt(
-			ast.Ident(getStackName),
-			ast.SelectorExpr(ast.Ident("_otel_debug"), "Stack"),
-		))
-		// build: string(bt)
-		stringCall := &dst.CallExpr{
-			Fun:  ast.Ident("string"),
-			Args: []dst.Expr{ast.Ident("bt")},
-		}
-		// build: _otel_log.Print(string(bt))
-		printCall := &dst.CallExpr{
-			Fun:  ast.SelectorExpr(ast.Ident("_otel_log"), "Print"),
-			Args: []dst.Expr{stringCall},
-		}
-		// build: func (bt []byte) { _otel_log.Print(string(bt)) }
-		printStackFunc := &dst.FuncLit{
-			Type: &dst.FuncType{
-				Params: &dst.FieldList{
-					List: []*dst.Field{
-						ast.Field("bt", ast.ArrayType(ast.Ident("byte"))),
-					},
+	const (
+		getStackName   = "OtelGetStackImpl"
+		printStackName = "OtelPrintStackImpl"
+	)
+
+	getStackType := &dst.FuncType{
+		Params: &dst.FieldList{},
+		Results: &dst.FieldList{
+			List: []*dst.Field{{Type: ast.ArrayType(ast.Ident("byte"))}},
+		},
+	}
+	getStackVar := typedVarDecl(getStackName, getStackType)
+	getStackVar.Decs = dst.GenDeclDecorations{
+		NodeDecs: ast.LineComments(
+			fmt.Sprintf("//go:linkname %s %s", getStackName, util.StackHelperGetSymbol),
+		),
+	}
+
+	printStackType := &dst.FuncType{
+		Params: &dst.FieldList{
+			List: []*dst.Field{{Type: ast.ArrayType(ast.Ident("byte"))}},
+		},
+	}
+	printStackVar := typedVarDecl(printStackName, printStackType)
+	printStackVar.Decs = dst.GenDeclDecorations{
+		NodeDecs: ast.LineComments(
+			fmt.Sprintf("//go:linkname %s %s", printStackName, util.StackHelperPrintSymbol),
+		),
+	}
+
+	// build: string(bt)
+	stringCall := &dst.CallExpr{
+		Fun:  ast.Ident("string"),
+		Args: []dst.Expr{ast.Ident("bt")},
+	}
+	// build: _otel_log.Print(string(bt))
+	printCall := &dst.CallExpr{
+		Fun:  ast.SelectorExpr(ast.Ident("_otel_log"), "Print"),
+		Args: []dst.Expr{stringCall},
+	}
+	// build: func(bt []byte) { _otel_log.Print(string(bt)) }
+	printStackFunc := &dst.FuncLit{
+		Type: &dst.FuncType{
+			Params: &dst.FieldList{
+				List: []*dst.Field{
+					ast.Field("bt", ast.ArrayType(ast.Ident("byte"))),
 				},
 			},
-			Body: ast.BlockStmts(ast.ExprStmt(printCall)),
-		}
-		// build: _printstack%d = func (bt []byte) { _otel_log.Print(string(bt)) }
-		assigns = append(assigns, ast.AssignStmt(ast.Ident(printStackName), printStackFunc))
+		},
+		Body: ast.BlockStmts(ast.ExprStmt(printCall)),
 	}
-	if len(assigns) == 0 {
-		return decls
+
+	assigns := []dst.Stmt{
+		ast.AssignStmt(
+			ast.Ident(getStackName),
+			ast.SelectorExpr(ast.Ident("_otel_debug"), "Stack"),
+		),
+		ast.AssignStmt(ast.Ident(printStackName), printStackFunc),
 	}
 	initFunc := &dst.FuncDecl{
 		Name: ast.Ident("init"),
 		Type: &dst.FuncType{Params: &dst.FieldList{}},
 		Body: ast.BlockStmts(assigns...),
 	}
-	return append(decls, initFunc)
+	return []dst.Decl{getStackVar, printStackVar, initFunc}
 }
 
 func typedVarDecl(name string, typ dst.Expr) *dst.GenDecl {

@@ -28,9 +28,11 @@ func TestBasic(t *testing.T) {
 		"UnusedContext after: 42",
 		"UnusedContext result: 42",
 		"failed to exec Before hook",
-		// UnusedContextBefore panics with a string; the recovered value must
-		// be printed, not only errors.
+		// UnusedContextBefore panics with a string; the recovered value and
+		// stack trace must both be printed.
 		"unused context recovery",
+		"runtime/debug.Stack()",
+		"UnusedContextBefore(",
 		"Every2",
 		"Every3",
 		"MyStruct.Example",

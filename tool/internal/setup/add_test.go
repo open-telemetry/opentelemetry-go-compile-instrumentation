@@ -103,9 +103,8 @@ func TestAddDeps(t *testing.T) {
 			goldenFile:  "non_main_package_name.otelc.runtime.go.golden",
 		},
 		{
-			// The import keeps the real path; the linkname targets use the
-			// symbol prefix the compiler emits, with the dot in the last path
-			// element escaped.
+			// The import keeps the real unescaped hook path; the stack helpers
+			// link to canonical symbols independent of the hook path.
 			name: "dotted_last_path_element",
 			matched: []*rule.InstRuleSet{
 				newTestRuleSet(
@@ -1078,4 +1077,35 @@ func TestAddDeps_TestRuleSetsGoToRuntimeTestFile(t *testing.T) {
 	assert.Contains(t, string(runtimeTest), `_ "example.com/testhook"`)
 	assert.NotContains(t, string(runtimeTest), "example.com/libhook", "the runtime file already imports it")
 	assert.NotContains(t, string(runtimeTest), `_ "`+pkgPath+`"`, "a package cannot import itself")
+}
+
+func TestGenVarDeclCanonicalStackHelpers(t *testing.T) {
+	assert.Empty(t, genVarDecl(nil))
+
+	rules := []*rule.InstFuncRule{
+		newTestFuncRule("example.com/hooks/a", "example.com/target/a"),
+		newTestFuncRule("example.com/hooks/b", "example.com/target/b"),
+	}
+	decls := genVarDecl(rules)
+	require.Len(t, decls, 3, "expected getstack var, printstack var, and init func")
+
+	outDir := t.TempDir()
+	matched := []*rule.InstRuleSet{
+		newTestRuleSet("example.com/target/a", []*rule.InstFuncRule{rules[0]}, nil),
+		newTestRuleSet("example.com/target/b", []*rule.InstFuncRule{rules[1]}, nil),
+	}
+	require.NoError(t, newTestSetupPhase().addDeps(t.Context(), matched, runtimePackage{
+		dir:  outDir,
+		name: "main",
+	}))
+
+	raw, err := os.ReadFile(filepath.Join(outDir, otelcRuntimeFile))
+	require.NoError(t, err)
+	content := string(raw)
+	assert.Contains(t, content, "//go:linkname OtelGetStackImpl "+util.StackHelperGetSymbol)
+	assert.Contains(t, content, "//go:linkname OtelPrintStackImpl "+util.StackHelperPrintSymbol)
+	assert.Equal(t, 1, strings.Count(content, util.StackHelperGetSymbol))
+	assert.Equal(t, 1, strings.Count(content, util.StackHelperPrintSymbol))
+	assert.NotContains(t, content, "example.com/hooks/a.OtelGetStackImpl")
+	assert.NotContains(t, content, "example.com/hooks/b.OtelGetStackImpl")
 }
