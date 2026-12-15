@@ -76,6 +76,7 @@ func resolvePaths(
 	ctx context.Context,
 	paths []string,
 	dirs []string,
+	readOnly bool,
 ) (map[string]string, []string, error) {
 	resolved := make(map[string]string, len(paths))
 	pending := slices.Clone(paths)
@@ -96,15 +97,17 @@ func resolvePaths(
 	}
 
 	for _, moduleDir := range dirs {
-		if len(pending) == 0 {
-			break
-		}
-
-		pkgs, loadErr := packages.Load(&packages.Config{
+		cfg := &packages.Config{
 			Mode:    packages.NeedName | packages.NeedFiles,
 			Context: ctx,
 			Dir:     moduleDir,
-		}, pending...)
+		}
+
+		if readOnly {
+			cfg.BuildFlags = []string{"-mod=readonly"}
+		}
+
+		pkgs, loadErr := packages.Load(cfg, pending...)
 		if loadErr != nil {
 			lastErr = loadErr
 			continue
@@ -125,6 +128,10 @@ func resolvePaths(
 		pending = next
 	}
 
+	if len(pending) == 0 {
+		return resolved, nil, nil
+	}
+
 	return resolved, pending, lastErr
 }
 
@@ -136,7 +143,7 @@ func resolveRulePaths(ctx context.Context, matched []*rule.InstRuleSet, moduleDi
 	required := rulePaths(matched)
 	candidates := candidateRulePaths(matched)
 
-	resolved, pending, err := resolvePaths(ctx, required, dirs)
+	resolved, pending, err := resolvePaths(ctx, required, dirs, false)
 	if len(pending) > 0 {
 		return ex.Wrapf(err, "failed to resolve import path %q", pending[0])
 	}
@@ -153,7 +160,7 @@ func resolveRulePaths(ctx context.Context, matched []*rule.InstRuleSet, moduleDi
 		}
 	}
 
-	optionalResolved, _, _ := resolvePaths(ctx, optional, dirs)
+	optionalResolved, _, _ := resolvePaths(ctx, optional, dirs, true)
 	for p, dir := range optionalResolved {
 		resolved[p] = dir
 	}

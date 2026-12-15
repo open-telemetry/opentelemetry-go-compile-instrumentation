@@ -242,3 +242,42 @@ func TestResolveRulePaths_UnresolvedCandidateDoesNotFail(t *testing.T) {
 	assert.Equal(t, hooksDir, matchedRule.ResolvedPath)
 	assert.Empty(t, candidateRule.ResolvedPath)
 }
+
+func TestResolveRulePaths_CandidateDoesNotModifyGoMod(t *testing.T) {
+	dir := t.TempDir()
+	goMod := filepath.Join(dir, "go.mod")
+	original := []byte("module example.com/test\n\ngo 1.25\n\nreplace example.com/hook => ./hook\n")
+	require.NoError(t, os.WriteFile(goMod, original, 0o644))
+
+	hookDir := filepath.Join(dir, "hook")
+	require.NoError(t, os.MkdirAll(hookDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(hookDir, "go.mod"),
+		[]byte("module example.com/hook\n\ngo 1.25\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(hookDir, "hook.go"),
+		[]byte("package hook\n"),
+		0o644,
+	))
+
+	t.Setenv("GOFLAGS", "-mod=mod")
+
+	candidate := &rule.InstFuncRule{Path: "example.com/hook"}
+	rs := &rule.InstRuleSet{
+		Candidates: &rule.InstRuleCandidates{
+			FuncRules: []*rule.InstFuncRule{candidate},
+		},
+	}
+
+	require.NoError(t, resolveRulePaths(
+		t.Context(),
+		[]*rule.InstRuleSet{rs},
+		map[string]bool{dir: true},
+	))
+
+	updated, err := os.ReadFile(goMod)
+	require.NoError(t, err)
+	assert.Equal(t, original, updated)
+}
