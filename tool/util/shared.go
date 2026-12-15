@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -202,6 +203,11 @@ func GetRulesDigestFile() string {
 func GetAddedImportsFileForProcess() string {
 	pid := os.Getpid()
 	return GetInvocationTemp(fmt.Sprintf("added_imports.%d.json", pid))
+}
+
+func StatsEnabled() bool {
+	stats, err := strconv.ParseBool(os.Getenv(EnvOtelcStats))
+	return err == nil && stats
 }
 
 // FormatBuildDeadline encodes deadline for EnvOtelcBuildDeadline.

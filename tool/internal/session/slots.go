@@ -59,7 +59,7 @@ func WithLoadSlot(ctx context.Context, fn func(context.Context) error) error {
 	defer release()
 	start := time.Now()
 	err = fn(context.WithValue(ctx, slotHeldKey{}, true))
-	if os.Getenv(util.EnvOtelcStats) != "" {
+	if util.StatsEnabled() {
 		util.LoggerFromContext(ctx).InfoContext(ctx, "setup load stats",
 			"slot_wait", wait, "duration", time.Since(start))
 	}

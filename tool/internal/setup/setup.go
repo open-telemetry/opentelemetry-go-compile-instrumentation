@@ -1371,7 +1371,7 @@ func runGoBuildLocked(
 		}
 	}()
 
-	statsEnabled := os.Getenv(util.EnvOtelcStats) != ""
+	statsEnabled := util.StatsEnabled()
 
 	// Setup forces GOFLAGS=-mod=mod when vendor/ exists without pinned and
 	// vendored instrumentation imports. forceMod is computed here too so
