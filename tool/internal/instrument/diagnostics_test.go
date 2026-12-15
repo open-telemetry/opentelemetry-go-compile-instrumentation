@@ -104,6 +104,13 @@ func TestInstrumentMatchDiagnosticsApplicationOutcome(t *testing.T) {
 	}
 	call := httpGetRule("traced({{ . }})")
 	call.Name = "candidate"
+	raw := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "candidate"},
+		Func:         "F",
+		Raw:          `println("raw")`,
+	}
+	lit := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "wraplog.Proxy({{ . }})"})
+	lit.Name = "candidate"
 	tests := []struct {
 		name    string
 		source  string
@@ -117,6 +124,11 @@ func TestInstrumentMatchDiagnosticsApplicationOutcome(t *testing.T) {
 			call, false, "ignored",
 		},
 		{
+			"call inside ignored function",
+			"package p\n\nimport \"net/http\"\n\n//otelc:ignore\nfunc Run() {\n\thttp.Get(\"x\")\n}\n",
+			call, false, "ignored",
+		},
+		{
 			"one call site ignored, one instrumented",
 			"package p\n\nimport \"net/http\"\n\nfunc Run() {\n\t//otelc:ignore\n\thttp.Get(\"x\")\n\thttp.Get(\"y\")\n}\n",
 			call,
@@ -124,9 +136,25 @@ func TestInstrumentMatchDiagnosticsApplicationOutcome(t *testing.T) {
 			"",
 		},
 		{
+			"raw rule targeting ignored function",
+			"package p\n\n//otelc:ignore\nfunc F() {}\n",
+			raw, false, "ignored",
+		},
+		{
+			"literal inside ignored function",
+			"package p\n\nimport \"net/http\"\n\n//otelc:ignore\n" +
+				"func F() *http.Transport {\n\treturn &http.Transport{Proxy: nil}\n}\n",
+			lit, false, "ignored",
+		},
+		{
 			"directive above a variable",
 			"package p\n\n//otelc:test\nvar x = 1\n",
 			directive, false, "no_joinpoint",
+		},
+		{
+			"directive above an ignored function",
+			"package p\n\n//otelc:ignore\n//otelc:test\nfunc F() {}\n",
+			directive, false, "ignored",
 		},
 		{
 			"directive above a function",

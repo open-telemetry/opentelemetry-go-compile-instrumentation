@@ -3865,3 +3865,101 @@ func run() {
 		assert.Contains(t, rendered, `"io"`)
 	})
 }
+
+func TestApplyCallRule_EnclosingFuncIgnoreDirective(t *testing.T) {
+	t.Run("replace skips calls inside ignored function while keeping non-ignored and stmt ignore", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() {
+	http.Get("ignored")
+	func() {
+		http.Get("nested")
+	}()
+}
+
+func kept() {
+	//otelc:ignore
+	http.Get("stmt-ignored")
+	http.Get("kept")
+}
+`)
+		r := httpGetRule("traced({{ . }})")
+
+		modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+
+		require.NoError(t, err)
+		assert.True(t, modified)
+
+		ignoredFn := findFuncDeclInFile(t, root, "ignored")
+		ignoredCall := ignoredFn.Body.List[0].(*dst.ExprStmt).X.(*dst.CallExpr)
+		_, isSel := ignoredCall.Fun.(*dst.SelectorExpr)
+		assert.True(t, isSel, "direct call in ignored function must stay bare http.Get")
+
+		nestedCallExpr := ignoredFn.Body.List[1].(*dst.ExprStmt).X.(*dst.CallExpr)
+		nestedLit := nestedCallExpr.Fun.(*dst.FuncLit)
+		nestedInner := nestedLit.Body.List[0].(*dst.ExprStmt).X.(*dst.CallExpr)
+		_, isNestedSel := nestedInner.Fun.(*dst.SelectorExpr)
+		assert.True(t, isNestedSel, "nested closure call in ignored function must stay bare http.Get")
+
+		keptFn := findFuncDeclInFile(t, root, "kept")
+		stmtIgnored := keptFn.Body.List[0].(*dst.ExprStmt).X.(*dst.CallExpr)
+		_, isStmtSel := stmtIgnored.Fun.(*dst.SelectorExpr)
+		assert.True(t, isStmtSel, "statement-level //otelc:ignore must still skip call")
+
+		keptCall := keptFn.Body.List[1].(*dst.ExprStmt).X.(*dst.CallExpr)
+		fnIdent, ok := keptCall.Fun.(*dst.Ident)
+		require.True(t, ok, "non-ignored call must be wrapped")
+		assert.Equal(t, "traced", fnIdent.Name)
+	})
+
+	t.Run("append_args skips calls inside ignored function", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() {
+	http.Get("ignored")
+}
+
+func kept() {
+	http.Get("kept")
+}
+`)
+		r := httpGetRule("")
+		r.AppendArgs = []string{"traced.Context()"}
+		r.Imports = map[string]string{"traced": "fmt"}
+
+		modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+
+		require.NoError(t, err)
+		assert.True(t, modified)
+		ignoredCall := findFuncDeclInFile(t, root, "ignored").Body.List[0].(*dst.ExprStmt).X.(*dst.CallExpr)
+		assert.Len(t, ignoredCall.Args, 1)
+		keptCall := findFuncDeclInFile(t, root, "kept").Body.List[0].(*dst.ExprStmt).X.(*dst.CallExpr)
+		assert.Len(t, keptCall.Args, 2)
+	})
+
+	t.Run("all calls in ignored function leaves file unmodified without imports", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() {
+	http.Get("ignored")
+}
+`)
+		r := httpGetRule("traced.Wrap({{ . }})")
+		r.Imports = map[string]string{"traced": "fmt"}
+
+		modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+
+		require.NoError(t, err)
+		assert.False(t, modified)
+		assert.Equal(t, 1, countImportSpecs(root), "rule import must not be injected")
+	})
+}

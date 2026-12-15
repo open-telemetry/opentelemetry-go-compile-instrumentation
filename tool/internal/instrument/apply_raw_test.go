@@ -1701,3 +1701,67 @@ func init() { println("second") }
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no statement matches the pattern")
 }
+
+func TestApplyRawRule_HonorsIgnoreDirective(t *testing.T) {
+	t.Run("skips ignored init while instrumenting non-ignored init", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+//otelc:ignore
+func init() { println("ignored") }
+
+func init() { println("kept") }
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "raw_init"},
+			Func:         "init",
+			Raw:          `println("injected")`,
+		}
+
+		err := newTestPhase().applyRawRule(context.Background(), r, root)
+
+		require.NoError(t, err)
+		assert.Equal(t, []int{1, 2}, initBodyLens(root))
+	})
+
+	t.Run("skips ignored target function without injecting imports", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+//otelc:ignore
+func ignored() {
+	println("body")
+}
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "raw_ignored",
+				Imports: map[string]string{"traced": "fmt"},
+			},
+			Func: "ignored",
+			Raw:  `traced.Println("injected")`,
+		}
+
+		err := newTestPhase().applyRawRule(context.Background(), r, root)
+
+		require.NoError(t, err)
+		fn := findFuncDeclInFile(t, root, "ignored")
+		assert.Len(t, fn.Body.List, 1, "ignored function body must stay unchanged")
+		assert.Zero(t, countImportSpecs(root), "imports must not be injected when target function is ignored")
+	})
+
+	t.Run("skips bodyless function with ignore directive", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+//otelc:ignore
+func Asm(x int) int
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "raw_asm_ignored"},
+			Func:         "Asm",
+			Raw:          `println("injected")`,
+		}
+
+		err := newTestPhase().applyRawRule(context.Background(), r, root)
+
+		require.NoError(t, err)
+	})
+}

@@ -269,6 +269,18 @@ func (e *noPatternMatchError) Error() string {
 // rule applies to each of them. When the rule has a pattern, an init that has
 // no matching statement is left alone as long as another one has.
 func (ip *instrumentPhase) applyRawRule(ctx context.Context, rule *rule.InstRawRule, root *dst.File) error {
+	_, err := ip.applyRawRuleStatus(ctx, rule, root)
+	return err
+}
+
+// applyRawRuleStatus applies rule like applyRawRule and also reports whether at
+// least one target function was instrumented (false when all matches were
+// skipped via //otelc:ignore).
+func (ip *instrumentPhase) applyRawRuleStatus(
+	ctx context.Context,
+	rule *rule.InstRawRule,
+	root *dst.File,
+) (bool, error) {
 	// Find the target functions to be instrumented
 	var reason string
 	var rejection *string
@@ -277,18 +289,23 @@ func (ip *instrumentPhase) applyRawRule(ctx context.Context, rule *rule.InstRawR
 	}
 	funcDecls, err := ast.FindFuncDeclsReporting(root, rule, ip.importNames, rejection)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(funcDecls) == 0 {
 		if rejection != nil {
 			ip.reportDecision(rule, reason)
 		}
-		return ex.Newf("can not find function %s", rule.Func)
+		return false, ex.Newf("can not find function %s", rule.Func)
 	}
 
 	applied := false
 	var patternErr error
 	for _, funcDecl := range funcDecls {
+		if ast.FuncLeadHasDirective(funcDecl, util.DirectiveIgnore) {
+			ip.ignoredSites++
+			ip.Debug("Skip raw rule due to //otelc:ignore", "func", rule.Func, "rule", rule.Name)
+			continue
+		}
 		err = ip.applyRawRuleTo(ctx, rule, root, funcDecl)
 		var noMatch *noPatternMatchError
 		if errors.As(err, &noMatch) && len(funcDecls) > 1 {
@@ -296,15 +313,15 @@ func (ip *instrumentPhase) applyRawRule(ctx context.Context, rule *rule.InstRawR
 			continue
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		applied = true
 	}
 	if !applied {
-		return patternErr
+		return false, patternErr
 	}
 	ip.Debug("Apply raw rule", "rule", rule)
-	return nil
+	return true, nil
 }
 
 // applyRawRuleTo injects the raw code of the rule into funcDecl.

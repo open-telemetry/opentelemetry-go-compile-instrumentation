@@ -840,3 +840,61 @@ func litFromReturn(t *testing.T, root *dst.File, funcName string) *dst.Composite
 	require.True(t, ok, "expected *dst.CompositeLit, got %T", unary.X)
 	return lit
 }
+
+func TestApplyLitRule_EnclosingFuncIgnoreDirective(t *testing.T) {
+	t.Run("skips literals inside ignored function while instrumenting non-ignored", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() *http.Transport {
+	return &http.Transport{Proxy: myProxy}
+}
+
+func kept() *http.Transport {
+	return &http.Transport{Proxy: myProxy}
+}
+`)
+		r := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "wraplog.Proxy({{ . }})"})
+		r.Pointer = "wraplog.Transport({{ . }})"
+		r.Imports = map[string]string{"wraplog": "log"}
+
+		modified, err := newTestPhase().applyLitRule(context.Background(), r, root)
+
+		require.NoError(t, err)
+		assert.True(t, modified)
+
+		ignoredLit := litFromReturn(t, root, "ignored")
+		ignoredKV := ignoredLit.Elts[0].(*dst.KeyValueExpr)
+		_, untouched := ignoredKV.Value.(*dst.Ident)
+		assert.True(t, untouched, "literal field inside ignored function must stay untouched")
+
+		keptFn := findFuncDeclInFile(t, root, "kept")
+		keptRet := keptFn.Body.List[0].(*dst.ReturnStmt)
+		wrapCall, ok := keptRet.Results[0].(*dst.CallExpr)
+		require.True(t, ok, "non-ignored literal must be wrapped")
+		assert.Contains(t, renderFile(t, root), "wraplog.Transport")
+		_ = wrapCall
+	})
+
+	t.Run("all literals in ignored function leaves file unmodified without imports", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() *http.Transport {
+	return &http.Transport{Proxy: myProxy}
+}
+`)
+		r := transportRule(&rule.InstLitField{Name: "Proxy", Value: "wraplog.DefaultProxy"})
+		r.Imports = map[string]string{"wraplog": "log"}
+
+		modified, err := newTestPhase().applyLitRule(context.Background(), r, root)
+
+		require.NoError(t, err)
+		assert.False(t, modified)
+		assert.Equal(t, 1, countImportSpecs(root), "rule import must not be injected")
+	})
+}
