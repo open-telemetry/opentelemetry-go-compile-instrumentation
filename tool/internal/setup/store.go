@@ -15,8 +15,8 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// rulePaths returns the deduplicated import paths referenced by the file and
-// function rules of every ruleset, including its package-level candidates.
+// rulePaths returns the deduplicated import paths referenced by matched
+// file and function rules.
 func rulePaths(matched []*rule.InstRuleSet) []string {
 	var paths []string
 	for _, ruleset := range matched {
@@ -26,6 +26,16 @@ func rulePaths(matched []*rule.InstRuleSet) []string {
 		for _, funcRule := range ruleset.AllFuncRules() {
 			paths = append(paths, funcRule.Path)
 		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
+// candidateRulePaths returns the deduplicated import paths referenced only
+// by package-level candidates.
+func candidateRulePaths(matched []*rule.InstRuleSet) []string {
+	var paths []string
+	for _, ruleset := range matched {
 		if c := ruleset.Candidates; c != nil {
 			for _, fileRule := range c.FileRules {
 				paths = append(paths, fileRule.Path)
@@ -60,18 +70,17 @@ func applyResolvedPaths(matched []*rule.InstRuleSet, resolved map[string]string)
 	}
 }
 
-// resolveRulePaths resolves the import paths referenced by function and file rules
-// to absolute filesystem paths.
-func resolveRulePaths(ctx context.Context, matched []*rule.InstRuleSet, moduleDirs map[string]bool) error {
-	dirs := slices.Sorted(maps.Keys(moduleDirs))
-
-	pending := rulePaths(matched)
-	resolved := make(map[string]string, len(pending))
+// resolvePaths resolves import paths to absolute filesystem paths.
+// Unresolved paths are returned to the caller.
+func resolvePaths(
+	ctx context.Context,
+	paths []string,
+	dirs []string,
+) (map[string]string, []string, error) {
+	resolved := make(map[string]string, len(paths))
+	pending := slices.Clone(paths)
 	var lastErr error
 
-	// findPackage returns the single package in pkgs matching importPath, nil if
-	// none matched (the caller retries it against the next module dir), or an
-	// error if importPath ambiguously matched more than one package.
 	findPackage := func(pkgs []*packages.Package, importPath string) (*packages.Package, error) {
 		var found *packages.Package
 		for _, pkg := range pkgs {
@@ -106,7 +115,7 @@ func resolveRulePaths(ctx context.Context, matched []*rule.InstRuleSet, moduleDi
 			pkg, err := findPackage(pkgs, p)
 			switch {
 			case err != nil:
-				return err
+				return resolved, pending, err
 			case pkg == nil:
 				next = append(next, p)
 			default:
@@ -116,17 +125,45 @@ func resolveRulePaths(ctx context.Context, matched []*rule.InstRuleSet, moduleDi
 		pending = next
 	}
 
+	return resolved, pending, lastErr
+}
+
+// resolveRulePaths resolves mandatory rule paths and best-effort candidate
+// paths. Candidate-only paths must not introduce build prerequisites.
+func resolveRulePaths(ctx context.Context, matched []*rule.InstRuleSet, moduleDirs map[string]bool) error {
+	dirs := slices.Sorted(maps.Keys(moduleDirs))
+
+	required := rulePaths(matched)
+	candidates := candidateRulePaths(matched)
+
+	resolved, pending, err := resolvePaths(ctx, required, dirs)
 	if len(pending) > 0 {
-		return ex.Wrapf(lastErr, "failed to resolve import path %q", pending[0])
+		return ex.Wrapf(err, "failed to resolve import path %q", pending[0])
+	}
+	if err != nil {
+		return err
+	}
+
+	// Resolve candidate-only paths best-effort. Paths already resolved as
+	// mandatory paths do not need to be loaded again.
+	var optional []string
+	for _, p := range candidates {
+		if _, ok := resolved[p]; !ok {
+			optional = append(optional, p)
+		}
+	}
+
+	optionalResolved, _, _ := resolvePaths(ctx, optional, dirs)
+	for p, dir := range optionalResolved {
+		resolved[p] = dir
 	}
 
 	applyResolvedPaths(matched, resolved)
-
 	return nil
 }
 
-// store stores the matched rules to the file
-// It's the pair of the InstrumentPhase.load
+// store stores the matched rules to the file.
+// It's the pair of the InstrumentPhase.load.
 func (sp *setupPhase) store(ctx context.Context, matched []*rule.InstRuleSet, moduleDirs map[string]bool) error {
 	if err := resolveRulePaths(ctx, matched, moduleDirs); err != nil {
 		return ex.Wrapf(err, "resolving rule paths")

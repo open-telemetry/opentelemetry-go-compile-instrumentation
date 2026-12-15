@@ -17,7 +17,7 @@ func TestInstRuleSetJSONRoundTripCandidates(t *testing.T) {
 	funcRule := &InstFuncRule{
 		InstBaseRule: InstBaseRule{
 			Name:    "hook-handler",
-			Target:  "example.com/svc",
+			Target:  NewTarget("example.com/svc"),
 			Version: "v1.0.0,v2.0.0",
 		},
 		Func:         "Handler",
@@ -28,7 +28,7 @@ func TestInstRuleSetJSONRoundTripCandidates(t *testing.T) {
 	fileRule := &InstFileRule{
 		InstBaseRule: InstBaseRule{
 			Name:   "add-file",
-			Target: "example.com/svc",
+			Target: NewTarget("example.com/svc"),
 		},
 		File:         "extra.go",
 		Path:         "example.com/hooks",
@@ -105,7 +105,7 @@ func TestSetCandidatesEmptyClearsField(t *testing.T) {
 		&InstFuncRule{
 			InstBaseRule: InstBaseRule{
 				Name:   "r",
-				Target: "example.com/svc",
+				Target: NewTarget("example.com/svc"),
 			},
 			Func:   "F",
 			Before: "B",
@@ -122,7 +122,7 @@ func TestSetCandidatesLitRule(t *testing.T) {
 	litRule := &InstLitRule{
 		InstBaseRule: InstBaseRule{
 			Name:   "mark-lit",
-			Target: "example.com/svc",
+			Target: NewTarget("example.com/svc"),
 		},
 		StructLiteral: "net/http.Transport",
 		ImportPath:    "net/http",

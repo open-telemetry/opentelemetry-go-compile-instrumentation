@@ -910,13 +910,13 @@ func TestRuntimeImportPathUsesBuildFlags(t *testing.T) {
 	tests := []struct {
 		name     string
 		hooksSrc string
-		args     func(moduleDir string) []string
+		args     func(t *testing.T, moduleDir string) []string
 		want     string
 	}{
 		{
 			name:     "build tags",
 			hooksSrc: "//go:build foo\n\npackage hooks\n",
-			args: func(moduleDir string) []string {
+			args: func(_ *testing.T, moduleDir string) []string {
 				return []string{"-C", moduleDir, "-tags", "foo", "hooks/hooks.go"}
 			},
 			want: "example.com/app/hooks",
@@ -925,7 +925,7 @@ func TestRuntimeImportPathUsesBuildFlags(t *testing.T) {
 			// A relative -modfile resolves against the -C directory of the build.
 			name:     "relative modfile",
 			hooksSrc: "package hooks\n",
-			args: func(moduleDir string) []string {
+			args: func(_ *testing.T, moduleDir string) []string {
 				return []string{"-C", moduleDir, "-modfile", "alt.mod", "hooks/hooks.go"}
 			},
 			want: "example.com/alt/hooks",
@@ -933,7 +933,7 @@ func TestRuntimeImportPathUsesBuildFlags(t *testing.T) {
 		{
 			name:     "symlinked build directory",
 			hooksSrc: "package hooks\n",
-			args: func(moduleDir string) []string {
+			args: func(t *testing.T, moduleDir string) []string {
 				link := filepath.Join(t.TempDir(), "link")
 				if err := os.Symlink(moduleDir, link); err != nil {
 					t.Skipf("cannot create symlink: %v", err)
@@ -951,7 +951,7 @@ func TestRuntimeImportPathUsesBuildFlags(t *testing.T) {
 			mustWriteFile(t, filepath.Join(moduleDir, "alt.mod"), "module example.com/alt\n\ngo 1.25.0\n")
 			mustWriteFile(t, filepath.Join(moduleDir, "hooks", "hooks.go"), tt.hooksSrc)
 
-			args := tt.args(moduleDir)
+			args := tt.args(t, moduleDir)
 			pkgs, err := getBuildPackages(t.Context(), args)
 			require.NoError(t, err)
 			require.Len(t, pkgs, 1)

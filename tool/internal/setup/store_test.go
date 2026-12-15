@@ -213,3 +213,32 @@ func TestResolveRulePaths_NotFound(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorContains(t, err, "failed to resolve import path")
 }
+
+func TestResolveRulePaths_UnresolvedCandidateDoesNotFail(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"),
+		[]byte("module example.com/test\n\ngo 1.25\n"), 0o644))
+
+	hooksDir := filepath.Join(dir, "hooks")
+	require.NoError(t, os.MkdirAll(hooksDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "hook.go"),
+		[]byte("package hooks\n"), 0o644))
+
+	matchedRule := &rule.InstFuncRule{Path: "example.com/test/hooks"}
+	candidateRule := &rule.InstFuncRule{Path: "example.com/test/unavailable"}
+
+	rs := &rule.InstRuleSet{
+		FuncRules: map[string][]*rule.InstFuncRule{
+			"foo": {matchedRule},
+		},
+		Candidates: &rule.InstRuleCandidates{
+			FuncRules: []*rule.InstFuncRule{candidateRule},
+		},
+	}
+
+	err := resolveRulePaths(t.Context(), []*rule.InstRuleSet{rs}, map[string]bool{dir: true})
+
+	require.NoError(t, err)
+	assert.Equal(t, hooksDir, matchedRule.ResolvedPath)
+	assert.Empty(t, candidateRule.ResolvedPath)
+}

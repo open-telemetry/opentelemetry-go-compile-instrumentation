@@ -1161,13 +1161,13 @@ func Target(value string) error { return nil }
 	matchingSig := rule.FuncSignature{Args: []string{"string"}, Returns: []string{"error"}}
 	nonMatchingSig := rule.FuncSignature{Args: []string{"int"}, Returns: []string{"error"}}
 	matchingRule := &rule.InstFuncRule{
-		InstBaseRule: rule.InstBaseRule{Name: "matching", Target: importPath},
+		InstBaseRule: rule.InstBaseRule{Name: "matching", Target: rule.NewTarget(importPath)},
 		Func:         "Target",
 		Before:       "BeforeTarget",
 		Signature:    &matchingSig,
 	}
 	nonMatchingRule := &rule.InstFuncRule{
-		InstBaseRule: rule.InstBaseRule{Name: "non-matching", Target: importPath},
+		InstBaseRule: rule.InstBaseRule{Name: "non-matching", Target: rule.NewTarget(importPath)},
 		Func:         "Target",
 		Before:       "BeforeTarget",
 		Signature:    &nonMatchingSig,
