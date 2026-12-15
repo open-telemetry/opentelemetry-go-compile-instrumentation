@@ -424,6 +424,141 @@ typo_payload:
 	require.ErrorContains(t, err, `did you mean "before"`)
 }
 
+func TestFileRulesDecodeErrorLocation(t *testing.T) {
+	const header = `version: v1.0.0
+
+# The first rule is valid.
+a_good:
+  target: main
+  where:
+    func: Run
+  do:
+    - inject_hooks:
+        before: BeforeRun
+        path: example.com/hooks
+
+b_bad:
+  target: main
+`
+	tests := []struct {
+		name string
+		path string
+		body string
+		want string
+	}{
+		{
+			name: "typo deep inside a later rule",
+			path: "rules/otelc.yaml",
+			body: `  where:
+    func: Run
+  do:
+    - inject_hooks:
+        path: example.com/hooks
+        xbefore: BeforeRun
+`,
+			want: `rules/otelc.yaml:20:9: rule "b_bad": field xbefore not found in type rule.InstFuncRule (did you mean "before"?)`,
+		},
+		{
+			name: "no path",
+			body: `  where:
+    func: Run
+  do:
+    - inject_hooks:
+        path: example.com/hooks
+        xbefore: BeforeRun
+`,
+			want: `line 20:9: rule "b_bad": field xbefore not found in type rule.InstFuncRule (did you mean "before"?)`,
+		},
+		{
+			name: "every unknown field has its own line",
+			path: "otelc.yaml",
+			body: `  where:
+    func: Run
+  do:
+    - inject_hooks:
+        pth: example.com/hooks
+
+        xbefore: BeforeRun
+`,
+			want: `otelc.yaml:19:9: rule "b_bad": field pth not found in type rule.InstFuncRule (did you mean "path"?)` + "\n" +
+				`otelc.yaml:21:9: rule "b_bad": field xbefore not found in type rule.InstFuncRule (did you mean "before"?)`,
+		},
+		{
+			name: "field valid in an earlier modifier",
+			path: "otelc.yaml",
+			body: `  where:
+    func: Run
+  do:
+    - inject_hooks:
+        before: BeforeRun
+        path: example.com/hooks
+    - inject_code:
+        raw: _ = 0
+        before: BeforeRun
+`,
+			want: `otelc.yaml:23:9: rule "b_bad": field before not found in type rule.InstRawRule`,
+		},
+		{
+			name: "selector not supported by the modifier",
+			path: "otelc.yaml",
+			body: `  where:
+    func: Run
+    kind: var
+  do:
+    - inject_hooks:
+        before: BeforeRun
+        path: example.com/hooks
+`,
+			want: `otelc.yaml:17:5: rule "b_bad": field kind not found in type rule.InstFuncRule`,
+		},
+		{
+			name: "flat rule",
+			path: "otelc.yaml",
+			body: `  func: Run
+  path: example.com/hooks
+  xbefore: BeforeRun
+`,
+			want: `otelc.yaml:17:3: rule "b_bad": field xbefore not found in type rule.InstFuncRule (did you mean "before"?)`,
+		},
+		{
+			name: "wrong value type uses the start of the rule",
+			path: "otelc.yaml",
+			body: `  where:
+    func: Run
+  do:
+    - inject_hooks:
+        before: [BeforeRun]
+        path: example.com/hooks
+`,
+			want: `otelc.yaml:14: rule "b_bad": cannot unmarshal !!seq into string`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := ParseFile([]byte(header + test.body))
+			require.NoError(t, err)
+			file.Path = test.path
+
+			_, err = file.Rules()
+			require.EqualError(t, err, test.want)
+		})
+	}
+}
+
+func TestFileRulesErrorNamesFileAndRule(t *testing.T) {
+	file, err := ParseFile(
+		[]byte("rule:\n  target: main\n  where:\n    fnc: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n"),
+	)
+	require.NoError(t, err)
+	file.Path = "rules/otelc.yaml"
+
+	_, err = file.Rules()
+	require.ErrorContains(t, err, `unsupported where key "fnc"`)
+	require.ErrorContains(t, err, "line 2")
+	require.ErrorContains(t, err, `rule "rule" in rules/otelc.yaml`)
+}
+
 func TestCheckVersion(t *testing.T) {
 	tests := []struct {
 		name     string

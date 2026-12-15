@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -28,6 +29,7 @@ type Entry struct {
 
 // File is a parsed rule file with entries sorted by name.
 type File struct {
+	Path           string
 	MinimumVersion string
 	Legacy         bool
 	Entries        []Entry
@@ -88,11 +90,54 @@ func (f File) Rules() ([]InstRule, error) {
 	for _, entry := range f.Entries {
 		entryRules, err := entry.rules()
 		if err != nil {
-			return nil, err
+			return nil, f.locateError(entry, err)
 		}
 		rules = append(rules, entryRules...)
 	}
 	return rules, nil
+}
+
+func (f File) locateError(entry Entry, err error) error {
+	decodeErr, ok := errors.AsType[*decodeError](err)
+	if !ok {
+		if f.Path == "" {
+			return err
+		}
+		return ex.Wrapf(err, "rule %q in %s", entry.Name, f.Path)
+	}
+
+	located := make([]string, len(decodeErr.messages))
+	for i, msg := range decodeErr.messages {
+		msg = decodeLinePattern.ReplaceAllString(msg, "")
+		diag := Diagnostic{
+			File:    f.Path,
+			Line:    entry.Node.Line,
+			Rule:    entry.Name,
+			Message: annotateUnknownField(msg),
+		}
+		if m := unknownFieldPattern.FindStringSubmatch(msg); m != nil {
+			pos := entry.locateField(m[2])
+			diag.Line, diag.Column = pos.Line, pos.Column
+		}
+		located[i] = diag.String()
+	}
+	return ex.New(strings.Join(located, "\n"))
+}
+
+func (e Entry) locateField(field string) Diagnostic {
+	node := resolveAlias(&e.Node)
+	entries := mappingEntries(node)
+	l := &fileLinter{}
+	l.lintStructuredRule(e.Name, node, entries, indexEntries(entries))
+	for _, d := range l.diags {
+		if strings.Contains(d.Message, strconv.Quote(field)) {
+			return d
+		}
+	}
+	if key := findNestedKeyNode(node, field); key != nil {
+		return Diagnostic{Line: key.Line, Column: key.Column}
+	}
+	return Diagnostic{Line: e.Node.Line}
 }
 
 func (e Entry) rules() ([]InstRule, error) {

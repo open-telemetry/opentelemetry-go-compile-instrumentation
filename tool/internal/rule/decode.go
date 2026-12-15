@@ -20,6 +20,8 @@ import (
 // "line <N>: field <name> not found in type <pkg>.<Type>".
 var unknownFieldPattern = regexp.MustCompile(`^(line \d+: )?field (\S+) not found in type ([^\s]+)$`)
 
+var decodeLinePattern = regexp.MustCompile(`^line \d+: `)
+
 // decodeRuleYAML unmarshals YAML data into dst using KnownFields(true) so typos
 // or unsupported keys inside rule payloads and nested filter blocks fail fast
 // instead of being silently discarded. Empty inputs are treated as a no-op,
@@ -40,11 +42,19 @@ func formatYAMLDecodeError(err error) error {
 		return ex.Wrap(err)
 	}
 
-	formatted := make([]string, len(typeErr.Errors))
-	for i, msg := range typeErr.Errors {
+	return &decodeError{messages: typeErr.Errors}
+}
+
+type decodeError struct {
+	messages []string
+}
+
+func (e *decodeError) Error() string {
+	formatted := make([]string, len(e.messages))
+	for i, msg := range e.messages {
 		formatted[i] = annotateUnknownField(msg)
 	}
-	return ex.New(strings.Join(formatted, "\n"))
+	return strings.Join(formatted, "\n")
 }
 
 func annotateUnknownField(msg string) string {

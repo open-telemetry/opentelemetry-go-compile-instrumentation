@@ -457,6 +457,7 @@ func validateRuleFiles(ctx context.Context, ruleFiles []string) error {
 		if err = checkRuleFileVersion(ctx, ruleFile, doc, util.Version); err != nil {
 			return err
 		}
+		doc.Path = ruleFile
 		if _, err = doc.Rules(); err != nil {
 			return err
 		}
