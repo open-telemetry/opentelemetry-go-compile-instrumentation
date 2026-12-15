@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 // applyDirectiveRule finds all functions and function literals annotated with
@@ -43,7 +44,13 @@ func (ip *instrumentPhase) applyDirectiveRule(
 	imports := ip.importAliasMap(root)
 	usedAliases := make(map[string]bool)
 
+	applied := false
 	for _, match := range matches {
+		if directiveMatchIgnored(match) {
+			ip.ignoredSites++
+			ip.Debug("Skip directive rule due to //otelc:ignore", "rule", r.Name)
+			continue
+		}
 		funcDecl, name := ip.directiveTarget(match)
 		if err = requireFuncBody(r.Name, funcDecl); err != nil {
 			return false, err
@@ -65,7 +72,11 @@ func (ip *instrumentPhase) applyDirectiveRule(
 		}
 		mergeNamesInto(usedAliases, ruleAliases)
 		funcDecl.Body.List = append(stmts, funcDecl.Body.List...)
+		applied = true
 		ip.Debug("Apply directive rule", "rule", r, "func", name)
+	}
+	if !applied {
+		return false, nil
 	}
 
 	if importErr := ip.addRuleImports(
@@ -78,6 +89,19 @@ func (ip *instrumentPhase) applyDirectiveRule(
 	}
 
 	return true, nil
+}
+
+// directiveMatchIgnored reports whether a directive match is opted out by
+// //otelc:ignore on the matched function or on its enclosing function
+// declaration.
+func directiveMatchIgnored(match ast.FuncDirectiveMatch) bool {
+	if match.Func != nil {
+		return ast.FuncLeadHasDirective(match.Func, util.DirectiveIgnore)
+	}
+	if enclosing, ok := match.Enclosing.(*dst.FuncDecl); ok && enclosing != nil {
+		return ast.FuncLeadHasDirective(enclosing, util.DirectiveIgnore)
+	}
+	return false
 }
 
 // directiveTarget returns the function that match annotates, and its name

@@ -971,3 +971,72 @@ func foo(traced sink) {}
 		assert.Contains(t, err.Error(), "rule import alias conflict")
 	})
 }
+
+func TestApplyDirectiveRule_HonorsIgnoreDirective(t *testing.T) {
+	t.Run("skips ignored function while instrumenting non-ignored function", func(t *testing.T) {
+		root, err := ast.NewAstParser().ParseSource(`package main
+
+//otelc:ignore
+//otelc:span
+func ignored() {
+	println("ignored")
+}
+
+//otelc:span
+func kept() {
+	println("kept")
+}
+`)
+		require.NoError(t, err)
+
+		r := &rule.InstDirectiveRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "span_directive",
+				Imports: map[string]string{"traced": "fmt"},
+			},
+			Directive: "otelc:span",
+			Template:  `traced.Println("span start: {{.FuncName}}")`,
+		}
+
+		modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+
+		require.NoError(t, err)
+		assert.True(t, modified)
+		assert.Len(t, findFuncDeclInFile(t, root, "ignored").Body.List, 1)
+		assert.Len(t, findFuncDeclInFile(t, root, "kept").Body.List, 2)
+		assert.Equal(t, 1, countImportSpecs(root))
+	})
+
+	t.Run("all matching functions ignored leaves file unmodified without imports", func(t *testing.T) {
+		root, err := ast.NewAstParser().ParseSource(`package main
+
+//otelc:ignore
+//otelc:span
+func ignored() {
+	//otelc:span
+	f := func() {
+		println("inner")
+	}
+	f()
+}
+`)
+		require.NoError(t, err)
+
+		r := &rule.InstDirectiveRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "span_directive",
+				Imports: map[string]string{"traced": "fmt"},
+			},
+			Directive: "otelc:span",
+			Template:  `traced.Println("span start")`,
+		}
+
+		modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+
+		require.NoError(t, err)
+		assert.False(t, modified)
+		assert.Len(t, findFuncDeclInFile(t, root, "ignored").Body.List, 2)
+		assert.Len(t, funcLitAt(t, root, "ignored", 0).Body.List, 1)
+		assert.Zero(t, countImportSpecs(root))
+	})
+}

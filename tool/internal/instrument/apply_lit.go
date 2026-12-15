@@ -39,13 +39,7 @@ func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule
 		}
 	}
 
-	var matched []litWithEnclosingFunc
-	walkLiteralsWithEnclosingFunc(root, func(lit *dst.CompositeLit, enclosing *dst.FuncDecl) bool {
-		if MatchesLitRule(lit, r, importAliases) {
-			matched = append(matched, litWithEnclosingFunc{lit: lit, enclosing: enclosing})
-		}
-		return true
-	})
+	matched := ip.collectMatchedLiterals(r, root, importAliases)
 
 	modified := false
 	usedAliases := make(map[string]bool)
@@ -100,6 +94,29 @@ func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule
 	ip.Debug("Apply literal rule", "rule", r)
 
 	return true, nil
+}
+
+// collectMatchedLiterals returns every composite literal in root matching r,
+// skipping literals enclosed in a function carrying //otelc:ignore.
+func (ip *instrumentPhase) collectMatchedLiterals(
+	r *rule.InstLitRule,
+	root *dst.File,
+	importAliases map[string]string,
+) []litWithEnclosingFunc {
+	var matched []litWithEnclosingFunc
+	walkLiteralsWithEnclosingFunc(root, func(lit *dst.CompositeLit, enclosing *dst.FuncDecl) bool {
+		if !MatchesLitRule(lit, r, importAliases) {
+			return true
+		}
+		if enclosing != nil && ast.FuncLeadHasDirective(enclosing, util.DirectiveIgnore) {
+			ip.ignoredSites++
+			ip.Debug("Skip literal due to function //otelc:ignore", "rule", r.Name, "func", enclosing.Name.Name)
+			return true
+		}
+		matched = append(matched, litWithEnclosingFunc{lit: lit, enclosing: enclosing})
+		return true
+	})
+	return matched
 }
 
 // litWithEnclosingFunc pairs a matched composite literal with the top-level

@@ -141,6 +141,27 @@ type matchedCall struct {
 	enclosing callEnclosure
 }
 
+// shouldIgnoreCallSite reports whether a matching call is opted out by
+// //otelc:ignore on its enclosing function declaration or on its statement.
+func (ip *instrumentPhase) shouldIgnoreCallSite(
+	ruleName string,
+	enclosing callEnclosure,
+	stmt dst.Stmt,
+) bool {
+	if enclosing.funcDecl != nil && ast.FuncLeadHasDirective(enclosing.funcDecl, util.DirectiveIgnore) {
+		ip.ignoredSites++
+		ip.Debug("Skip call site due to function //otelc:ignore",
+			"rule", ruleName, "func", enclosing.funcDecl.Name.Name)
+		return true
+	}
+	if ast.HasLeadingDirective(stmt, util.DirectiveIgnore) {
+		ip.ignoredSites++
+		ip.Debug("Skip call site due to //otelc:ignore", "rule", ruleName)
+		return true
+	}
+	return false
+}
+
 // applyCallReplace applies replacement wrapping to all matching calls in root using a
 // two-pass approach to avoid re-matching wrapped nodes.
 // Returns true if any replacement was made.
@@ -174,9 +195,7 @@ func (ip *instrumentPhase) applyCallReplace(
 		if !ip.matchesRule(ctx, call, r, importAliases) {
 			return true
 		}
-		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
-			ip.ignoredCallSites++
-			ip.Debug("Skip call site due to //otelc:ignore", "rule", r.Name)
+		if ip.shouldIgnoreCallSite(r.Name, enclosing, stmts[call]) {
 			return true
 		}
 		candidates[call] = candidate{enclosing: enclosing, site: callSite{
@@ -383,9 +402,7 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 		if !ip.matchesRule(ctx, call, r, importAliases) {
 			return true
 		}
-		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
-			ip.ignoredCallSites++
-			ip.Debug("Skip call site due to //otelc:ignore", "rule", r.Name)
+		if ip.shouldIgnoreCallSite(r.Name, enclosing, stmts[call]) {
 			return true
 		}
 		aliases := argAliases
