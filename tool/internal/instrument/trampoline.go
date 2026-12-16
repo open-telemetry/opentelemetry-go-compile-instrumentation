@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"fmt"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -623,7 +624,7 @@ func (ip *instrumentPhase) checkBeforeHookDecl(
 	if targetParams != nil && ip.targetFunc != nil {
 		genericTypes = ip.targetFunc.Type.TypeParams
 		if ip.target != nil {
-			genericTypes = findTargetGenericType(ip.target, ip.targetFunc)
+			genericTypes = ip.findTargetGenericType(ip.target, ip.targetFunc)
 		}
 	}
 	for i, trampField := range beforeTrampParams.List {
@@ -666,7 +667,7 @@ func (ip *instrumentPhase) callBeforeHook(t *rule.InstFuncRule) error {
 	}
 	hookParams := ast.SplitMultiNameFields(hookFunc.Type.Params)
 	targetParams := findTargetParamType(ip.targetFunc)
-	genericTypes := findTargetGenericType(ip.target, ip.targetFunc)
+	genericTypes := ip.findTargetGenericType(ip.target, ip.targetFunc)
 	isEllipsis := func(i int) bool {
 		return ast.IsEllipsis(targetParams.List[i].Type) &&
 			!containsTypeParameter(targetParams.List[i].Type, genericTypes)
@@ -958,42 +959,89 @@ func findTargetResultType(targetFunc *dst.FuncDecl) *dst.FieldList {
 // ->
 // [K, V]
 func findTargetGenericType(file *dst.File, targetFunc *dst.FuncDecl) *dst.FieldList {
-	var trampolineTypeParams *dst.FieldList
-	if ast.HasReceiver(targetFunc) {
-		receiverTypeParams := extractReceiverTypeParams(file, targetFunc.Recv.List[0].Type)
-		if receiverTypeParams != nil {
-			trampolineTypeParams = receiverTypeParams
-		}
-	}
-	if targetFunc.Type.TypeParams != nil {
-		if trampolineTypeParams == nil {
-			trampolineTypeParams = targetFunc.Type.TypeParams
-		} else {
-			combined := &dst.FieldList{List: make([]*dst.Field, 0)}
-			combined.List = append(combined.List, trampolineTypeParams.List...)
-			combined.List = append(combined.List, targetFunc.Type.TypeParams.List...)
-			trampolineTypeParams = combined
-		}
-	}
+	return extractTargetGenericType(file, targetFunc)
+}
 
-	if trampolineTypeParams != nil {
-		clone := dst.Clone(trampolineTypeParams)
-		trampolineTypeParams = util.AssertType[*dst.FieldList](clone)
+func (ip *instrumentPhase) findTargetGenericType(file *dst.File, targetFunc *dst.FuncDecl) *dst.FieldList {
+	return mergeTypeParamLists(ip.extractReceiverParams(file, targetFunc), targetFunc.Type.TypeParams)
+}
+
+func (ip *instrumentPhase) extractReceiverParams(file *dst.File, targetFunc *dst.FuncDecl) *dst.FieldList {
+	if !ast.HasReceiver(targetFunc) {
+		return nil
 	}
-	return trampolineTypeParams
+	params, _ := extractReceiverTypeParamsWithLookup(
+		file,
+		targetFunc.Recv.List[0].Type,
+		ip.findSiblingGenericTypeDecl,
+	)
+	return params
+}
+
+func extractTargetGenericType(file *dst.File, targetFunc *dst.FuncDecl) *dst.FieldList {
+	var recvParams *dst.FieldList
+	if ast.HasReceiver(targetFunc) {
+		recvParams = extractReceiverTypeParams(file, targetFunc.Recv.List[0].Type)
+	}
+	return mergeTypeParamLists(recvParams, targetFunc.Type.TypeParams)
+}
+
+func mergeTypeParamLists(recvParams, funcParams *dst.FieldList) *dst.FieldList {
+	var combined *dst.FieldList
+	switch {
+	case recvParams != nil && funcParams != nil:
+		list := make([]*dst.Field, 0, len(recvParams.List)+len(funcParams.List))
+		list = append(list, recvParams.List...)
+		list = append(list, funcParams.List...)
+		combined = &dst.FieldList{List: list}
+	case recvParams != nil:
+		combined = recvParams
+	case funcParams != nil:
+		combined = funcParams
+	default:
+		return nil
+	}
+	return util.AssertType[*dst.FieldList](dst.Clone(combined))
 }
 
 func (ip *instrumentPhase) buildTrampSignature(before bool) {
+	_ = ip.buildTrampSignatureWithContext(context.Background(), "", before)
+}
+
+func (ip *instrumentPhase) buildTrampSignatureWithContext(
+	ctx context.Context,
+	ruleName string,
+	before bool,
+) error {
+	var recvParams *dst.FieldList
+	if ast.HasReceiver(ip.targetFunc) {
+		var siblingImports map[string]string
+		recvParams, siblingImports = extractReceiverTypeParamsWithLookup(
+			ip.target,
+			ip.targetFunc.Recv.List[0].Type,
+			ip.findSiblingGenericTypeDecl,
+		)
+		if recvParams != nil {
+			recvParams = util.AssertType[*dst.FieldList](dst.Clone(recvParams))
+		}
+		if len(siblingImports) > 0 && recvParams != nil {
+			if err := ip.resolveSiblingConstraintImports(ctx, ruleName, recvParams, siblingImports); err != nil {
+				return err
+			}
+		}
+	}
+	typeParams := mergeTypeParamLists(recvParams, ip.targetFunc.Type.TypeParams)
+
 	var fields *dst.FieldList
 	if before {
 		beforeTramp := ip.beforeTrampFunc
 		beforeTramp.Type.Params = findTargetParamType(ip.targetFunc)
-		beforeTramp.Type.TypeParams = findTargetGenericType(ip.target, ip.targetFunc)
+		beforeTramp.Type.TypeParams = typeParams
 		fields = beforeTramp.Type.Params
 	} else {
 		afterTramp := ip.afterTrampFunc
 		afterTramp.Type.Params = findTargetResultType(ip.targetFunc)
-		afterTramp.Type.TypeParams = findTargetGenericType(ip.target, ip.targetFunc)
+		afterTramp.Type.TypeParams = typeParams
 		fields = afterTramp.Type.Params
 	}
 	// All types should be replaced with dereferenced types, so that the trampoline
@@ -1008,6 +1056,7 @@ func (ip *instrumentPhase) buildTrampSignature(before bool) {
 	if !before {
 		addHookContext(fields)
 	}
+	return nil
 }
 
 func (ip *instrumentPhase) buildHookSignature(
@@ -1034,7 +1083,7 @@ func (ip *instrumentPhase) buildHookSignature(
 	addHookContext(paramTypes)
 
 	// Replace type parameters with interface{}
-	genericTypes = findTargetGenericType(ip.target, ip.targetFunc)
+	genericTypes = ip.findTargetGenericType(ip.target, ip.targetFunc)
 	for _, field := range paramTypes.List {
 		field.Type = replaceTypeParamsWithAny(field.Type, genericTypes)
 	}
@@ -1234,6 +1283,13 @@ func setReturnValClause(idx int, t dst.Expr) *dst.CaseClause {
 	return setValue(trampolineReturnValsIdentifier, idx, t)
 }
 
+type siblingGenericTypeDecl struct {
+	typeParams    *dst.FieldList
+	importAliases map[string]string
+}
+
+type genericTypeLookup func(typeName string) (*dst.FieldList, map[string]string)
+
 // extractReceiverTypeParams extracts type parameters from a receiver type expression
 // For example: *GenStruct[T] or GenStruct[T, U] -> FieldList with T and U as type parameters
 //
@@ -1246,25 +1302,34 @@ func setReturnValClause(idx int, t dst.Expr) *dst.CaseClause {
 // Go; U is still constrained by comparable). If no matching declaration is found in
 // file, the constraint falls back to any, as before.
 func extractReceiverTypeParams(file *dst.File, recvType dst.Expr) *dst.FieldList {
+	params, _ := extractReceiverTypeParamsWithLookup(file, recvType, nil)
+	return params
+}
+
+func extractReceiverTypeParamsWithLookup(
+	file *dst.File,
+	recvType dst.Expr,
+	siblingLookup genericTypeLookup,
+) (*dst.FieldList, map[string]string) {
 	switch t := recvType.(type) {
 	case *dst.StarExpr:
 		// *GenStruct[T] - recurse into X
-		return extractReceiverTypeParams(file, t.X)
+		return extractReceiverTypeParamsWithLookup(file, t.X, siblingLookup)
 	case *dst.IndexExpr:
 		// GenStruct[T] - single type parameter
 		if ident, ok := t.Index.(*dst.Ident); ok {
-			original := findGenericTypeDecl(file, receiverBaseTypeName(t.X))
+			original, siblingImports := lookupGenericTypeDecl(file, receiverBaseTypeName(t.X), siblingLookup)
 			nameMap := receiverNameMap(original, []dst.Expr{t.Index})
 			return &dst.FieldList{
 				List: []*dst.Field{{
 					Names: []*dst.Ident{ident},
 					Type:  remapConstraintNames(receiverConstraintAt(original, 0), nameMap),
 				}},
-			}
+			}, siblingImports
 		}
 	case *dst.IndexListExpr:
 		// GenStruct[T, U, ...] - multiple type parameters
-		original := findGenericTypeDecl(file, receiverBaseTypeName(t.X))
+		original, siblingImports := lookupGenericTypeDecl(file, receiverBaseTypeName(t.X), siblingLookup)
 		nameMap := receiverNameMap(original, t.Indices)
 		fields := make([]*dst.Field, 0, len(t.Indices))
 		for i, idx := range t.Indices {
@@ -1276,10 +1341,24 @@ func extractReceiverTypeParams(file *dst.File, recvType dst.Expr) *dst.FieldList
 			}
 		}
 		if len(fields) > 0 {
-			return &dst.FieldList{List: fields}
+			return &dst.FieldList{List: fields}, siblingImports
 		}
 	}
-	return nil
+	return nil, nil
+}
+
+func lookupGenericTypeDecl(
+	file *dst.File,
+	typeName string,
+	siblingLookup genericTypeLookup,
+) (*dst.FieldList, map[string]string) {
+	if decl := findGenericTypeDecl(file, typeName); decl != nil {
+		return decl, nil
+	}
+	if siblingLookup != nil {
+		return siblingLookup(typeName)
+	}
+	return nil, nil
 }
 
 // receiverNameMap maps a generic type declaration's parameter names to the
@@ -1388,8 +1467,7 @@ func receiverBaseTypeName(x dst.Expr) string {
 // findGenericTypeDecl searches file's top-level declarations for a generic type
 // declaration named typeName and returns its type parameter list (with each
 // parameter's real constraint, not any), or nil if no such declaration is found in
-// file. The declaration may live in a different file of the same package; that case
-// is not resolved today, so it falls through to the caller's any fallback.
+// file.
 func findGenericTypeDecl(file *dst.File, typeName string) *dst.FieldList {
 	if file == nil || typeName == "" {
 		return nil
@@ -1407,6 +1485,200 @@ func findGenericTypeDecl(file *dst.File, typeName string) *dst.FieldList {
 		}
 	}
 	return nil
+}
+
+func (ip *instrumentPhase) findSiblingGenericTypeDecl(typeName string) (*dst.FieldList, map[string]string) {
+	if ip == nil || typeName == "" || len(ip.compileArgs) == 0 {
+		return nil, nil
+	}
+	ip.loadSiblingGenericTypeDecls()
+	if decl, ok := ip.genericTypeDecls[typeName]; ok {
+		return decl.typeParams, decl.importAliases
+	}
+	return nil, nil
+}
+
+func (ip *instrumentPhase) loadSiblingGenericTypeDecls() {
+	if ip.genericTypeDecls == nil {
+		ip.genericTypeDecls = make(map[string]*siblingGenericTypeDecl)
+	}
+	if ip.loadedGenericFiles == nil {
+		ip.loadedGenericFiles = make(map[string]bool)
+	}
+	for _, srcFile := range packageSourceFiles(ip.compileArgs) {
+		clean := filepath.Clean(srcFile)
+		if ip.loadedGenericFiles[clean] {
+			continue
+		}
+		if ip.currentSourceFile != "" && clean == ip.currentSourceFile {
+			continue
+		}
+		ip.loadedGenericFiles[clean] = true
+		parsed, err := ast.NewAstParser().Parse(clean, 0)
+		if err != nil {
+			ip.Debug("Skipping sibling file in generic type lookup", "file", clean, "error", err)
+			continue
+		}
+		importAliases := ast.ImportAliasMap(parsed, ip.importNames)
+		recordFileGenericTypeDecls(parsed, importAliases, ip.genericTypeDecls)
+	}
+}
+
+func recordFileGenericTypeDecls(
+	file *dst.File,
+	importAliases map[string]string,
+	out map[string]*siblingGenericTypeDecl,
+) {
+	for _, decl := range file.Decls {
+		genDecl, ok := decl.(*dst.GenDecl)
+		if !ok || genDecl.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range genDecl.Specs {
+			typeSpec, isTypeSpec := spec.(*dst.TypeSpec)
+			if !isTypeSpec || typeSpec.TypeParams == nil || len(typeSpec.TypeParams.List) == 0 {
+				continue
+			}
+			out[typeSpec.Name.Name] = &siblingGenericTypeDecl{
+				typeParams:    typeSpec.TypeParams,
+				importAliases: importAliases,
+			}
+		}
+	}
+}
+
+func (ip *instrumentPhase) resolveSiblingConstraintImports(
+	ctx context.Context,
+	ruleName string,
+	typeParams *dst.FieldList,
+	siblingImports map[string]string,
+) error {
+	var selectors []*dst.SelectorExpr
+	for _, field := range typeParams.List {
+		if field.Type == nil {
+			continue
+		}
+		dst.Inspect(field.Type, func(node dst.Node) bool {
+			if sel, ok := node.(*dst.SelectorExpr); ok {
+				selectors = append(selectors, sel)
+			}
+			return true
+		})
+	}
+	if len(selectors) == 0 {
+		return nil
+	}
+
+	existingAliases, err := imports.Existing(ctx, ip.target)
+	if err != nil {
+		return ex.Wrapf(err, "inspecting target imports for %s", ruleName)
+	}
+	takenNames := collectTargetConstraintTakenNames(ip.target, ip.targetFunc, typeParams, existingAliases)
+
+	pendingByPath := make(map[string]string)
+	pendingByAlias := make(map[string]string)
+	for _, sel := range selectors {
+		pkgIdent, ok := sel.X.(*dst.Ident)
+		if !ok {
+			continue
+		}
+		importPath, imported := siblingImports[pkgIdent.Name]
+		if !imported || pkgIdent.Name == "_" || pkgIdent.Name == "." {
+			continue
+		}
+		if existing := existingAliasForPath(existingAliases, importPath); existing != "" {
+			pkgIdent.Name = existing
+			continue
+		}
+		if pending, exists := pendingByPath[importPath]; exists {
+			pkgIdent.Name = pending
+			continue
+		}
+		alias := freeConstraintImportAlias(pkgIdent.Name, takenNames)
+		takenNames[alias] = true
+		pendingByPath[importPath] = alias
+		pendingByAlias[alias] = importPath
+		pkgIdent.Name = alias
+	}
+	if len(pendingByAlias) == 0 {
+		return nil
+	}
+	return ip.addRuleImports(ctx, ip.target, pendingByAlias, ruleName)
+}
+
+func existingAliasForPath(existingAliases map[string]string, importPath string) string {
+	for _, alias := range slices.Sorted(maps.Keys(existingAliases)) {
+		if alias != "_" && alias != "." && existingAliases[alias] == importPath {
+			return alias
+		}
+	}
+	return ""
+}
+
+func freeConstraintImportAlias(preferred string, taken map[string]bool) string {
+	if preferred != "" && preferred != "_" && preferred != "." && !taken[preferred] {
+		return preferred
+	}
+	base := "otelc_" + preferred
+	if preferred == "" || preferred == "_" || preferred == "." {
+		base = "otelc_pkg"
+	}
+	if !taken[base] {
+		return base
+	}
+	for i := 1; ; i++ {
+		candidate := base + strconv.Itoa(i)
+		if !taken[candidate] {
+			return candidate
+		}
+	}
+}
+
+func collectTargetConstraintTakenNames(
+	target *dst.File,
+	targetFunc *dst.FuncDecl,
+	typeParams *dst.FieldList,
+	existingAliases map[string]string,
+) map[string]bool {
+	taken := make(map[string]bool)
+	for alias := range existingAliases {
+		if alias != "_" && alias != "." {
+			taken[alias] = true
+		}
+	}
+	if target != nil {
+		for _, decl := range target.Decls {
+			recordTopLevelDeclNames(decl, taken)
+		}
+	}
+	if targetFunc != nil {
+		mergeNamesInto(taken, signatureNames(targetFunc))
+		if targetFunc.Type != nil {
+			mergeNamesInto(taken, fieldListNames(targetFunc.Type.TypeParams))
+		}
+	}
+	mergeNamesInto(taken, fieldListNames(typeParams))
+	return taken
+}
+
+func recordTopLevelDeclNames(decl dst.Decl, names map[string]bool) {
+	switch d := decl.(type) {
+	case *dst.FuncDecl:
+		if d.Recv == nil {
+			addLocalName(names, d.Name)
+		}
+	case *dst.GenDecl:
+		for _, spec := range d.Specs {
+			switch s := spec.(type) {
+			case *dst.ValueSpec:
+				for _, name := range s.Names {
+					addLocalName(names, name)
+				}
+			case *dst.TypeSpec:
+				addLocalName(names, s.Name)
+			}
+		}
+	}
 }
 
 // receiverConstraintAt returns a clone of the constraint type at position idx in
@@ -1513,7 +1785,7 @@ func (ip *instrumentPhase) rewriteHookContextMethods() {
 
 	// Type parameters aren't in scope in the non-generic HookContextImpl methods.
 	// Only slots that reference them must panic.
-	genericTypes := findTargetGenericType(ip.target, ip.targetFunc)
+	genericTypes := ip.findTargetGenericType(ip.target, ip.targetFunc)
 
 	// nil handling now lives inside each case, so the type switch is always the
 	// first statement of every Get/Set method.
@@ -1701,14 +1973,18 @@ func (ip *instrumentPhase) createTrampoline(ctx context.Context, t *rule.InstFun
 	// trampoline function are the same as the target function.
 	// Generate calls to real hook functions
 	if t.Before != "" {
-		ip.buildTrampSignature(trampolineBefore)
+		if err = ip.buildTrampSignatureWithContext(ctx, t.Name, trampolineBefore); err != nil {
+			return err
+		}
 		err = ip.callHookFunc(ctx, t, trampolineBefore)
 		if err != nil {
 			return err
 		}
 	}
 	if t.After != "" {
-		ip.buildTrampSignature(trampolineAfter)
+		if err = ip.buildTrampSignatureWithContext(ctx, t.Name, trampolineAfter); err != nil {
+			return err
+		}
 		err = ip.callHookFunc(ctx, t, trampolineAfter)
 		if err != nil {
 			return err

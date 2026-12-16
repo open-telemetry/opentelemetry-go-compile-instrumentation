@@ -2089,3 +2089,143 @@ func TestAddHookDecl_PreservesNonEmptyInterfaceTypes(t *testing.T) {
 	assert.Contains(t, src, "func "+beforeStub+"(hookContext OtelHookContext, param0 interface{ Tag() string })")
 	assert.Contains(t, src, "func "+afterStub+"(hookContext OtelHookContext, arg0 interface{ Tag() string })")
 }
+
+func TestBuildTrampSignature_SiblingGenericReceiverConstraints(t *testing.T) {
+	pkgDir := t.TempDir()
+	hookDir := t.TempDir()
+
+	typesFile := filepath.Join(pkgDir, "types.go")
+	methodsFile := filepath.Join(pkgDir, "methods.go")
+	aliasFile := filepath.Join(pkgDir, "alias_methods.go")
+	otherBoxFile := filepath.Join(pkgDir, "other_box.go")
+
+	require.NoError(t, os.WriteFile(typesFile, []byte(`package lib
+
+import "cmp"
+
+type Box[K comparable, V cmp.Ordered] struct{}
+`), 0o600))
+	methodsSrc := `package lib
+
+func (b *Box[A, cmp]) Match(a A, c cmp) bool { return false }
+
+func (b *Box[X, Y]) Inspect(x X, y Y) {}
+`
+	require.NoError(t, os.WriteFile(methodsFile, []byte(methodsSrc), 0o600))
+	aliasSrc := `package lib
+
+import mycmp "cmp"
+
+func (b *Box[A, B]) Compare(a A, bVal B) int { return 0 }
+`
+	require.NoError(t, os.WriteFile(aliasFile, []byte(aliasSrc), 0o600))
+	otherSrc := `package lib
+
+type Local[T comparable] struct{}
+
+func (l *Local[T]) Ok() {}
+`
+	require.NoError(t, os.WriteFile(otherBoxFile, []byte(otherSrc), 0o600))
+
+	require.NoError(t, os.WriteFile(filepath.Join(hookDir, "hooks.go"), []byte(`package hooks
+
+func BeforeMatch(ctx HookContext, recv any, a any, c any) {}
+func BeforeInspect(ctx HookContext, recv any, x any, y any) {}
+func BeforeCompare(ctx HookContext, recv any, a any, b any) {}
+`), 0o600))
+
+	t.Run("recovers constraints and avoids shadowing renamed cmp parameter", func(t *testing.T) {
+		root := parseFile(t, methodsSrc)
+		ip := newTestPhase()
+		ip.compileArgs = []string{"-o", "lib.a", typesFile, methodsFile, otherBoxFile}
+		ip.currentSourceFile = filepath.Clean(methodsFile)
+
+		matchRule := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_match"},
+			Func:         "Match",
+			Recv:         "*Box",
+			Before:       "BeforeMatch",
+			Path:         "example.com/app/hooks",
+			ResolvedPath: hookDir,
+		}
+		applyHookRule(t, ip, root, "Match", matchRule)
+
+		inspectRule := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_inspect"},
+			Func:         "Inspect",
+			Recv:         "*Box",
+			Before:       "BeforeInspect",
+			Path:         "example.com/app/hooks",
+			ResolvedPath: hookDir,
+		}
+		applyHookRule(t, ip, root, "Inspect", inspectRule)
+
+		src := renderFile(t, root)
+		// Type parameter renamed to "cmp" forces an aliased import for sibling's "cmp".
+		assert.Contains(t, src, `otelc_cmp "cmp"`)
+		assert.Contains(
+			t,
+			src,
+			"OtelBeforeTrampoline_Match"+matchRule.Identity()+"[A comparable, cmp otelc_cmp.Ordered]",
+		)
+		// Subsequent method without a shadowing parameter reuses the newly added otelc_cmp alias.
+		assert.Contains(
+			t,
+			src,
+			"OtelBeforeTrampoline_Inspect"+inspectRule.Identity()+"[X comparable, Y otelc_cmp.Ordered]",
+		)
+		assert.Equal(t, 1, strings.Count(src, `"cmp"`), "both trampolines share one added cmp import")
+	})
+
+	t.Run("reuses existing alias for constraint import in target file", func(t *testing.T) {
+		root := parseFile(t, aliasSrc)
+		ip := newTestPhase()
+		ip.compileArgs = []string{"-o", "lib.a", typesFile, aliasFile}
+		ip.currentSourceFile = filepath.Clean(aliasFile)
+
+		compareRule := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_compare"},
+			Func:         "Compare",
+			Recv:         "*Box",
+			Before:       "BeforeCompare",
+			Path:         "example.com/app/hooks",
+			ResolvedPath: hookDir,
+		}
+		applyHookRule(t, ip, root, "Compare", compareRule)
+
+		src := renderFile(t, root)
+		assert.Equal(t, 1, strings.Count(src, `"cmp"`), "existing alias for cmp must be reused without duplicating")
+		assert.Contains(
+			t,
+			src,
+			"OtelBeforeTrampoline_Compare"+compareRule.Identity()+"[A comparable, B mycmp.Ordered]",
+		)
+	})
+
+	t.Run("active declaring file still populates later sibling lookups", func(t *testing.T) {
+		// Step 1: compile typesFile first while it triggers sibling scan (looking for MissingType).
+		ip := newTestPhase()
+		ip.compileArgs = []string{"-o", "lib.a", typesFile, aliasFile}
+		ip.currentSourceFile = filepath.Clean(typesFile)
+		decl, _ := ip.findSiblingGenericTypeDecl("MissingType")
+		assert.Nil(t, decl)
+
+		// Step 2: now instrument aliasFile in the same instrumentPhase; Box from typesFile must still load.
+		aliasRoot := parseFile(t, aliasSrc)
+		ip.currentSourceFile = filepath.Clean(aliasFile)
+		compareRule := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_compare"},
+			Func:         "Compare",
+			Recv:         "*Box",
+			Before:       "BeforeCompare",
+			Path:         "example.com/app/hooks",
+			ResolvedPath: hookDir,
+		}
+		applyHookRule(t, ip, aliasRoot, "Compare", compareRule)
+		assert.Contains(
+			t,
+			renderFile(t, aliasRoot),
+			"OtelBeforeTrampoline_Compare"+compareRule.Identity()+"[A comparable, B mycmp.Ordered]",
+		)
+	})
+}
