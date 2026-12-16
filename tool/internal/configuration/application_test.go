@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	otelconfx "go.opentelemetry.io/contrib/otelconf/x"
+	"go.opentelemetry.io/otelc/tool/internal/configuration/otelschema"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -1279,7 +1279,7 @@ func TestOverlayEnvironmentValuesRejectsInvalidNormalizedShapes(t *testing.T) {
 }
 
 func TestOverlayEnvironmentValuesRejectsNonMappingSource(t *testing.T) {
-	var parsed otelconfx.OpenTelemetryConfiguration
+	var parsed otelschema.OpenTelemetryConfiguration
 	require.NoError(t, yaml.Unmarshal([]byte("file_format: '1.2'\n"), &parsed))
 
 	err := overlayEnvironmentValues(&yaml.Node{Kind: yaml.ScalarNode}, &parsed, "app.yaml")
