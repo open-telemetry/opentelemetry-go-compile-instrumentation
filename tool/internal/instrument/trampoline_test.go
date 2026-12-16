@@ -2350,4 +2350,64 @@ func (p *Pair[X, Y]) Dup(x X, y Y) {}
 			"OtelBeforeTrampoline_Compare"+compareRule.Identity()+"[A comparable, B mycmp.Ordered]",
 		)
 	})
+
+	t.Run("covers constraint import edge cases and error propagation", func(t *testing.T) {
+		assert.Equal(t, "otelc_pkg", freeConstraintImportAlias("", map[string]bool{}))
+		assert.Equal(t, "otelc_pkg", freeConstraintImportAlias("_", map[string]bool{}))
+
+		ip := newTestPhase()
+		ip.target = parseFile(t, "package lib\n")
+		ip.targetFunc = &dst.FuncDecl{Name: dst.NewIdent("M"), Type: &dst.FuncType{}}
+		tp := &dst.FieldList{List: []*dst.Field{
+			{Names: []*dst.Ident{dst.NewIdent("A")}},
+			{
+				Names: []*dst.Ident{dst.NewIdent("B")},
+				Type:  &dst.SelectorExpr{X: &dst.ParenExpr{X: dst.NewIdent("cmp")}, Sel: dst.NewIdent("Ordered")},
+			},
+			{
+				Names: []*dst.Ident{dst.NewIdent("C")},
+				Type:  &dst.SelectorExpr{X: dst.NewIdent("other"), Sel: dst.NewIdent("Constraint")},
+			},
+		}}
+		require.NoError(t, ip.resolveSiblingConstraintImports(t.Context(), "edge_rule", tp, map[string]string{
+			"cmp": "cmp",
+		}))
+
+		// Propagate imports.Existing / addRuleImports errors via Before and After createTrampoline paths.
+		errPhase := newTestPhase()
+		errPhase.target = parseFile(t, "package lib\nimport \"example.com/missing/pkg\"\n")
+		errPhase.targetFunc = &dst.FuncDecl{Name: dst.NewIdent("M"), Type: &dst.FuncType{}}
+		require.Error(t, errPhase.resolveSiblingConstraintImports(t.Context(), "missing_import_target", &dst.FieldList{
+			List: []*dst.Field{{
+				Names: []*dst.Ident{dst.NewIdent("A")},
+				Type:  &dst.SelectorExpr{X: dst.NewIdent("cmp"), Sel: dst.NewIdent("Ordered")},
+			}},
+		}, map[string]string{"cmp": "cmp"}))
+
+		badFlagSrc := `package lib
+import "example.com/missing/pkg"
+func (b *Box[A, B]) Compare(a A, bVal B) int { return 0 }
+`
+		for _, isBefore := range []bool{true, false} {
+			root := parseFile(t, badFlagSrc)
+			failIP := newTestPhase()
+			failIP.target = root
+			failIP.compileArgs = []string{"-o", "lib.a", "-C", filepath.Join(pkgDir, "missing-dir"), typesFile}
+			failIP.currentSourceFile = filepath.Clean(aliasFile)
+			failIP.targetFunc = root.Decls[1].(*dst.FuncDecl)
+			r := &rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{Name: "fail_rule"},
+				Func:         "Compare",
+				Recv:         "*Box",
+				Path:         "example.com/app/hooks",
+				ResolvedPath: hookDir,
+			}
+			if isBefore {
+				r.Before = "BeforeCompare"
+			} else {
+				r.After = "AfterCompare"
+			}
+			require.Error(t, failIP.createTrampoline(t.Context(), r))
+		}
+	})
 }
