@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -84,6 +85,31 @@ func TestRules(t *testing.T) {
 	assert.Equal(t, GLSFileName, fr.File)
 	assert.Equal(t, util.InternalPath, fr.Path)
 	assert.Empty(t, fr.ResolvedPath)
+}
+
+func TestRawRuleClonesBeforeDefer(t *testing.T) {
+	body := strings.ReplaceAll(RawRule().Raw, "{{.FuncReturn 0}}", "newg")
+	file, err := parser.ParseFile(token.NewFileSet(), "proc.go", "package runtime\nfunc newproc1() {\n"+body+"\n}", 0)
+	require.NoError(t, err)
+
+	stmts := file.Decls[0].(*goast.FuncDecl).Body.List
+	require.Len(t, stmts, 3)
+	countClones := func(stmt goast.Stmt) int {
+		clones := 0
+		goast.Inspect(stmt, func(n goast.Node) bool {
+			if ident, ok := n.(*goast.Ident); ok && ident.Name == "propagateGoroutineContext" {
+				clones++
+			}
+			return true
+		})
+		return clones
+	}
+	for _, stmt := range stmts[:2] {
+		assert.IsType(t, &goast.AssignStmt{}, stmt)
+		assert.Equal(t, 1, countClones(stmt))
+	}
+	assert.IsType(t, &goast.DeferStmt{}, stmts[2])
+	assert.Zero(t, countClones(stmts[2]))
 }
 
 func TestGLSRules(t *testing.T) {
