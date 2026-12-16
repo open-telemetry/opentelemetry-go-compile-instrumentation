@@ -171,7 +171,7 @@ func rsetHasMethodCallRule(rset *rule.InstRuleSet) bool {
 func callLitSymbolName(r rule.InstRule) (string, bool) {
 	switch rt := r.(type) {
 	case *rule.InstCallRule:
-		return rt.FuncName, rt.MethodCall == "" && rt.FuncName != ""
+		return rt.FuncName, rt.FuncName != ""
 	case *rule.InstLitRule:
 		return rt.TypeName, rt.TypeName != ""
 	default:
