@@ -650,21 +650,30 @@ func callMainFn(m mainHelper) string
 		singleFile := filepath.Join(f.modDir, "standalone.go")
 		writeFile(t, singleFile, `package main
 
+import "time"
+
 type soloHelper struct {
 	N int
 }
 
 func soloTarget(h soloHelper) int { return h.N }
-func main() {}
+func soloTimeTarget(t time.Time) int { return t.Second() }
+func main() { _ = time.Now() }
 `)
 		writeFile(t, filepath.Join(f.rulesDir, "solo_bridge.go"), `//go:build ignore
 
 package ignored
 
-import _ "unsafe"
+import (
+	"time"
+	_ "unsafe"
+)
 
 //go:linkname callSolo main.soloTarget
 func callSolo(h soloHelper) int
+
+//go:linkname callSoloTime main.soloTimeTarget
+func callSoloTime(t time.Time) int
 `)
 		rs := rule.NewInstRuleSet(pkgload.CommandLineArgumentsPackage)
 		rs.PackageName = mainPackagePath
@@ -681,6 +690,20 @@ func callSolo(h soloHelper) int
 			GoFiles: []string{singleFile},
 		}}
 		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs))
+
+		// Verify a real mismatch on an imported named type still fails cleanly.
+		writeFile(t, filepath.Join(f.rulesDir, "solo_bridge.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callSoloTime main.soloTimeTarget
+func callSoloTime(t string) int
+`)
+		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "signature mismatch")
 	})
 
 	t.Run("internal and external test hosts with duplicate rules", func(t *testing.T) {
@@ -1025,7 +1048,7 @@ func callTarget(x int) string
 		err = spBadFlag.validateAddFileLinknames(cancelledCtx, []*rule.InstRuleSet{rs}, nil)
 		require.Error(t, err)
 
-		// Cover loadCmdLineHostPackage & resolveMainPackageTargets fallback branches.
+		// Cover loadCmdLineHostSyntax, typeCheckCmdLineHostPackage, and resolveMainPackageTargets fallback branches.
 		spGood := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
 		byPath := make(map[string]*packages.Package)
 		allPkgs := []*packages.Package{
@@ -1034,9 +1057,40 @@ func callTarget(x int) string
 			{Name: mainPackagePath, PkgPath: pkgload.CommandLineArgumentsPackage},
 		}
 		_ = resolveMainPackageTargets(allPkgs)
-		require.NoError(t, spGood.loadCmdLineHostPackage(t.Context(), nil, allPkgs, byPath))
+		cmdPkg, found, err := spGood.loadCmdLineHostSyntax(t.Context(), nil, allPkgs)
+		require.NoError(t, err)
+		require.False(t, found)
+		require.Nil(t, cmdPkg)
 		badCmdLineSp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
-		require.Error(t, badCmdLineSp.loadCmdLineHostPackage(cancelledCtx, []string{"nonexistent.go"}, nil, byPath))
+		_, _, err = badCmdLineSp.loadCmdLineHostSyntax(cancelledCtx, []string{"nonexistent.go"}, nil)
+		require.Error(t, err)
+
+		// Cover mergeCmdLineImports, import aliases, and typeCheckCmdLineHostPackage error recording.
+		badFile := token.NewFileSet()
+		badSrc := "package p\nimport \"missing/alias\"\nvar _ = broken\n"
+		parsedBad, parseErr := parser.ParseFile(badFile, "bad.go", badSrc, 0)
+		require.NoError(t, parseErr)
+		syntheticCmd := &packages.Package{
+			PkgPath: pkgload.CommandLineArgumentsPackage,
+			Fset:    badFile,
+			Syntax:  []*goast.File{parsedBad},
+			Module:  &packages.Module{GoVersion: "1.25.0"},
+			Imports: map[string]*packages.Package{
+				"missing/alias": {PkgPath: "example.com/real"},
+				"unsafe":        {PkgPath: "unsafe"},
+			},
+		}
+		merged := mergeCmdLineImports([]string{"time"}, syntheticCmd)
+		assert.Equal(t, []string{"example.com/real", "time"}, merged)
+		assert.Equal(t, []string{"time"}, mergeCmdLineImports([]string{"time"}, nil))
+		aliasedPkg, aliasErr := linknameImporterFuncWithAliases(
+			map[string]*packages.Package{"example.com/real": {Types: types.NewPackage("example.com/real", "real")}},
+			map[string]string{"missing/alias": "example.com/real"},
+		).Import("missing/alias")
+		require.NoError(t, aliasErr)
+		assert.Equal(t, "real", aliasedPkg.Name())
+		typeCheckCmdLineHostPackage(syntheticCmd, byPath, types.NewContext())
+		require.NotEmpty(t, syntheticCmd.Errors)
 
 		// Cover loadTestHostPackages cancellation & missing-test fallback to byPath.
 		hostKey := linknameHostKey{importPath: "example.com/linktest/hooks", isTest: true}

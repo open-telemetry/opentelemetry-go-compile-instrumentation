@@ -44,6 +44,17 @@ const (
 		packages.NeedSyntax |
 		packages.NeedImports |
 		packages.NeedDeps
+
+	// linknameCmdLineSyntaxMode loads command-line file targets without NeedTypes
+	// so they can be type-checked against the same loaded package map (byPath)
+	// as bridge imports and target packages.
+	linknameCmdLineSyntaxMode = packages.NeedName |
+		packages.NeedFiles |
+		packages.NeedModule |
+		packages.NeedTypesSizes |
+		packages.NeedSyntax |
+		packages.NeedImports |
+		packages.NeedDeps
 )
 
 type linknameKind uint8
@@ -126,12 +137,12 @@ func (sp *setupPhase) validateAddFileLinknames(
 		return nil
 	}
 
-	loaded, err := sp.loadLinknamePackages(ctx, bundles, allPkgs)
+	typeCtx := types.NewContext()
+	loaded, err := sp.loadLinknamePackages(ctx, bundles, allPkgs, typeCtx)
 	if err != nil {
 		return err
 	}
 
-	typeCtx := types.NewContext()
 	for _, bundle := range bundles {
 		if err = validateBundleLinknames(bundle, loaded, typeCtx); err != nil {
 			return err
@@ -537,9 +548,23 @@ func (sp *setupPhase) loadLinknamePackages(
 	ctx context.Context,
 	bundles []*linknameHostBundle,
 	allPkgs []*packages.Package,
+	typeCtx *types.Context,
 ) (*linknameLoadedPackages, error) {
 	mainTargets := resolveMainPackageTargets(allPkgs)
 	patterns, testTargets, needCmdLine := collectLinknameLoadPlan(bundles, mainTargets)
+
+	var cmdPkg *packages.Package
+	if needCmdLine {
+		var found bool
+		var err error
+		cmdPkg, found, err = sp.loadCmdLineHostSyntax(ctx, mainTargets.cmdLineFiles, allPkgs)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			patterns = mergeCmdLineImports(patterns, cmdPkg)
+		}
+	}
 
 	byPath := make(map[string]*packages.Package)
 	if len(patterns) > 0 {
@@ -550,9 +575,10 @@ func (sp *setupPhase) loadLinknamePackages(
 		recordLoadedPackagesByPath(loaded, byPath)
 	}
 
-	if needCmdLine {
-		if err := sp.loadCmdLineHostPackage(ctx, mainTargets.cmdLineFiles, allPkgs, byPath); err != nil {
-			return nil, err
+	if cmdPkg != nil {
+		typeCheckCmdLineHostPackage(cmdPkg, byPath, typeCtx)
+		if _, exists := byPath[pkgload.CommandLineArgumentsPackage]; !exists {
+			byPath[pkgload.CommandLineArgumentsPackage] = cmdPkg
 		}
 	}
 
@@ -684,12 +710,11 @@ func recordLoadedPackagesByPath(loaded []*packages.Package, byPath map[string]*p
 	})
 }
 
-func (sp *setupPhase) loadCmdLineHostPackage(
+func (sp *setupPhase) loadCmdLineHostSyntax(
 	ctx context.Context,
 	cmdLineFiles []string,
 	allPkgs []*packages.Package,
-	byPath map[string]*packages.Package,
-) error {
+) (*packages.Package, bool, error) {
 	goFiles := cmdLineFiles
 	if len(goFiles) == 0 {
 		for _, pkg := range allPkgs {
@@ -700,21 +725,84 @@ func (sp *setupPhase) loadCmdLineHostPackage(
 		}
 	}
 	if len(goFiles) == 0 {
-		return nil
+		return nil, false, nil
 	}
-	loaded, err := pkgload.LoadPackages(ctx, linknameLoadMode, sp.buildFlags, false, goFiles...)
+	loaded, err := pkgload.LoadPackages(ctx, linknameCmdLineSyntaxMode, sp.buildFlags, false, goFiles...)
 	if err != nil {
-		return ex.Wrapf(err, "loading file target package for //go:linkname validation")
+		return nil, false, ex.Wrapf(err, "loading file target package for //go:linkname validation")
 	}
 	for _, pkg := range loaded {
-		if pkg.PkgPath == pkgload.CommandLineArgumentsPackage {
-			if _, exists := byPath[pkgload.CommandLineArgumentsPackage]; !exists {
-				byPath[pkgload.CommandLineArgumentsPackage] = pkg
-			}
-			break
+		if pkg != nil && pkg.PkgPath == pkgload.CommandLineArgumentsPackage {
+			return pkg, true, nil
 		}
 	}
-	return nil
+	return nil, false, nil
+}
+
+func mergeCmdLineImports(patterns []string, cmdPkg *packages.Package) []string {
+	if cmdPkg == nil || len(cmdPkg.Imports) == 0 {
+		return patterns
+	}
+	seen := make(map[string]struct{}, len(patterns)+len(cmdPkg.Imports))
+	merged := make([]string, 0, len(patterns)+len(cmdPkg.Imports))
+	for _, p := range patterns {
+		seen[p] = struct{}{}
+		merged = append(merged, p)
+	}
+	for _, impPkg := range cmdPkg.Imports {
+		if impPkg == nil || impPkg.PkgPath == "" ||
+			impPkg.PkgPath == unsafePackageName || impPkg.PkgPath == linknameCImport {
+			continue
+		}
+		if _, ok := seen[impPkg.PkgPath]; !ok {
+			seen[impPkg.PkgPath] = struct{}{}
+			merged = append(merged, impPkg.PkgPath)
+		}
+	}
+	slices.Sort(merged)
+	return merged
+}
+
+func typeCheckCmdLineHostPackage(
+	cmdPkg *packages.Package,
+	byPath map[string]*packages.Package,
+	typeCtx *types.Context,
+) {
+	if cmdPkg == nil || len(cmdPkg.Syntax) == 0 {
+		return
+	}
+	pkgName := cmdPkg.Name
+	if pkgName == "" {
+		pkgName = mainPackagePath
+	}
+	importAliases := make(map[string]string)
+	for impPath, impPkg := range cmdPkg.Imports {
+		if impPkg != nil && impPkg.PkgPath != "" && impPath != impPkg.PkgPath {
+			importAliases[impPath] = impPkg.PkgPath
+		}
+	}
+	pkg := types.NewPackage(pkgload.CommandLineArgumentsPackage, pkgName)
+	var checkErrors []packages.Error
+	cfg := newLinknameTypesConfig(
+		typeCtx,
+		cmdPkg,
+		byPath,
+		importAliases,
+		func(err error) {
+			if typeErr, ok := errors.AsType[types.Error](err); ok {
+				checkErrors = append(checkErrors, packages.Error{
+					Pos:  cmdPkg.Fset.Position(typeErr.Pos).String(),
+					Msg:  typeErr.Msg,
+					Kind: packages.TypeError,
+				})
+			}
+		},
+	)
+	_ = types.NewChecker(cfg, cmdPkg.Fset, pkg, nil).Files(cmdPkg.Syntax)
+	cmdPkg.Types = pkg
+	if len(cmdPkg.Errors) == 0 && len(checkErrors) > 0 {
+		cmdPkg.Errors = checkErrors
+	}
 }
 
 func (sp *setupPhase) loadTestHostPackages(
@@ -778,22 +866,15 @@ func validateBundleLinknames(
 		Defs: make(map[*goast.Ident]types.Object),
 	}
 	var checkErrors []error
-	cfg := &types.Config{
-		Context:                  typeCtx,
-		IgnoreFuncBodies:         true,
-		FakeImportC:              true,
-		DisableUnusedImportCheck: true,
-		Importer:                 linknameImporterFunc(loaded.byPath),
-		Error: func(err error) {
+	cfg := newLinknameTypesConfig(
+		typeCtx,
+		basePkg,
+		loaded.byPath,
+		nil,
+		func(err error) {
 			checkErrors = append(checkErrors, err)
 		},
-	}
-	if basePkg != nil {
-		cfg.Sizes = basePkg.TypesSizes
-		if basePkg.Module != nil && basePkg.Module.GoVersion != "" {
-			cfg.GoVersion = "go" + strings.TrimPrefix(basePkg.Module.GoVersion, "go")
-		}
-	}
+	)
 
 	checker := types.NewChecker(cfg, bundle.fset, synthPkg, info)
 	if typeErr := checker.Files(bundle.files); typeErr != nil && len(checkErrors) == 0 {
@@ -935,8 +1016,42 @@ func containsInvalidStructuredType(t types.Type, seen map[types.Type]bool) bool 
 	return false
 }
 
+func newLinknameTypesConfig(
+	typeCtx *types.Context,
+	basePkg *packages.Package,
+	byPath map[string]*packages.Package,
+	importAliases map[string]string,
+	onErr func(error),
+) *types.Config {
+	cfg := &types.Config{
+		Context:                  typeCtx,
+		IgnoreFuncBodies:         true,
+		FakeImportC:              true,
+		DisableUnusedImportCheck: true,
+		Importer:                 linknameImporterFuncWithAliases(byPath, importAliases),
+		Error:                    onErr,
+	}
+	if basePkg != nil {
+		cfg.Sizes = basePkg.TypesSizes
+		if basePkg.Module != nil && basePkg.Module.GoVersion != "" {
+			cfg.GoVersion = "go" + strings.TrimPrefix(basePkg.Module.GoVersion, "go")
+		}
+	}
+	return cfg
+}
+
 func linknameImporterFunc(byPath map[string]*packages.Package) importerFunc {
+	return linknameImporterFuncWithAliases(byPath, nil)
+}
+
+func linknameImporterFuncWithAliases(
+	byPath map[string]*packages.Package,
+	importAliases map[string]string,
+) importerFunc {
 	return func(path string) (*types.Package, error) {
+		if mapped, ok := importAliases[path]; ok {
+			path = mapped
+		}
 		if path == unsafePackageName {
 			return types.Unsafe, nil
 		}
