@@ -689,3 +689,39 @@ r_flat_bad_lang:
 		assert.Contains(t, joined, "lang")
 	})
 }
+
+func TestLint_OmitsRuleConstructorWrapper(t *testing.T) {
+	tests := []struct {
+		name    string
+		fields  string
+		wantMsg string
+	}{
+		{"func", "func: Run\n  before: B\n  path: \"\"", "path cannot be empty"},
+		{"raw", "func: Run\n  raw: _ = 0\n  placement: sideways", "invalid placement value"},
+		{"call", "function_call: net/http.Get\n  replace: nope()", "replace must contain a"},
+		{"literal", "struct_literal: net/http.Server\n  value: nope", "value must contain"},
+		{"decl", "identifier: X\n  kind: bogus", `kind "bogus" is invalid`},
+		{"struct", "struct: S\n  new_field:\n    - name: 1bad\n      type: int", "is not a valid Go identifier"},
+		{"file", "file: ../a.go\n  path: example.com/h", "cannot contain parent-directory traversal"},
+		{"directive", "directive: \"\"\n  template: _ = 0", "directive cannot be empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diags := rule.Lint([]byte("r:\n  target: main\n  " + tt.fields + "\n"))
+			require.Len(t, diags, 1)
+			assert.Equal(t, "r", diags[0].Rule)
+			assert.Contains(t, diags[0].Message, tt.wantMsg)
+			assert.NotContains(t, diags[0].Message, "invalid "+tt.name+" rule")
+		})
+	}
+
+	t.Run("keeps the diagnostic position", func(t *testing.T) {
+		diags := rule.Lint(
+			[]byte("r:\n  target: main\n  do:\n    - add_file:\n        file: a.go\n        path: \"\"\n"),
+		)
+		require.Len(t, diags, 1)
+		assert.Equal(t, 5, diags[0].Line)
+		assert.Equal(t, 9, diags[0].Column)
+		assert.NotContains(t, diags[0].Message, "invalid file rule")
+	})
+}

@@ -87,7 +87,7 @@ func NewInstFuncRule(data []byte, name string) (*InstFuncRule, error) {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid func rule %q", name)
+		return nil, ex.Wrapf(err, "invalid func rule")
 	}
 	return &r, nil
 }

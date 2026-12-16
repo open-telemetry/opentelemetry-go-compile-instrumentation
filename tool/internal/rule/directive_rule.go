@@ -32,7 +32,7 @@ func NewInstDirectiveRule(data []byte, name string) (*InstDirectiveRule, error) 
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid directive rule %q", name)
+		return nil, ex.Wrapf(err, "invalid directive rule")
 	}
 	return &r, nil
 }

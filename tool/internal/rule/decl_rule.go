@@ -53,7 +53,7 @@ func NewInstDeclRule(data []byte, name string) (*InstDeclRule, error) {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid decl rule %q", name)
+		return nil, ex.Wrapf(err, "invalid decl rule")
 	}
 	return &r, nil
 }

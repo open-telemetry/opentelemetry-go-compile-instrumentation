@@ -1879,6 +1879,31 @@ func TestParseRuleFile(t *testing.T) {
 	})
 }
 
+func TestLoadCustomRulesDecodeErrorLocation(t *testing.T) {
+	path := writeCustomRules(t, "bad.otelc.yaml", `version: v1.0.0
+
+first_rule:
+  target: main
+  where:
+    func: Hello
+  do:
+    - inject_code:
+        raw: _ = 0
+
+second_rule:
+  target: main
+  where:
+    func: Hello
+  do:
+    - inject_hooks:
+        path: example.com/app/hooks
+        xbefore: BeforeHello
+`)
+
+	_, _, err := loadCustomRules(t.Context(), path, util.Version)
+	require.ErrorContains(t, err, path+`:18:9: rule "second_rule": field xbefore not found`)
+}
+
 func TestLoadCustomRulesDeterministicOrder(t *testing.T) {
 	content := `zebra:
   target: main
