@@ -727,3 +727,54 @@ func TestCheckRuleImportCycles_MethodCall(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkCheckRuleImportCycles_MethodCall_ColdCache(b *testing.B) {
+	tmpDir := b.TempDir()
+	files := map[string]string{
+		"go.mod": "module example.com/bench\n\ngo 1.21\n",
+		"target/a.go": "package target\n\nimport \"net/http\"\n\n" +
+			"type worker struct{}\n\nfunc (*worker) Do() int { return http.StatusOK }\n\n" +
+			"func RunA() int { return (&worker{}).Do() }\n",
+		"target/b.go": "package target\n\nfunc RunB() int { return (&worker{}).Do() }\n",
+		"target/target_test.go": "package target\n\nimport \"testing\"\n\n" +
+			"func TestRun(t *testing.T) { _ = RunA() + RunB() }\n",
+		"rulepkg/rulepkg.go": "package rulepkg\n\nimport \"example.com/bench/target\"\n\n" +
+			"func Wrap(v int) int { return v + target.RunA() + target.RunB() }\n",
+	}
+	for name, content := range files {
+		path := filepath.Join(tmpDir, name)
+		require.NoError(b, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(b, os.WriteFile(path, []byte(content), 0o644))
+	}
+	b.Chdir(tmpDir)
+
+	r := &rule.InstCallRule{
+		InstBaseRule: baseRule("wrap_http_do", map[string]string{"rulepkg": "example.com/bench/rulepkg"}),
+		MethodCall:   "net/http.*Client.Do",
+		ImportPath:   "net/http",
+		FuncName:     "Do",
+		RecvType:     "*Client",
+		Replace:      "rulepkg.Wrap({{ . }})",
+	}
+	set := rule.NewInstRuleSet("example.com/bench/target")
+	set.AddCallRule(filepath.Join(tmpDir, "target", "a.go"), r)
+	set.AddCallRule(filepath.Join(tmpDir, "target", "b.go"), r)
+	matched := []*rule.InstRuleSet{set}
+	ctx := b.Context()
+
+	for b.Loop() {
+		b.StopTimer()
+		buildPkgs, allPkgs, err := getBuildPackages(ctx, subcmdTest, []string{"./..."})
+		require.NoError(b, err)
+		b.Setenv("GOCACHE", b.TempDir())
+		sp := &setupPhase{
+			logger:       slog.New(slog.DiscardHandler),
+			testMode:     true,
+			testPackages: testPackages(buildPkgs, allPkgs),
+		}
+		b.StartTimer()
+
+		err = sp.checkRuleImportCycles(ctx, matched, allPkgs)
+		require.NoError(b, err)
+	}
+}
