@@ -381,22 +381,27 @@ func emitUnresolvedSkipWarnings(
 // on it, since a skipped tidy leaves nothing else behind.
 const skipTidyMessage = "tool file and go.mod unchanged, skipping go mod tidy"
 
-func updateToolFile(ctx context.Context, toolFile string, prunedImports map[string]bool, opts PinOptions) error {
+func updateToolFile(
+	ctx context.Context,
+	toolFile string,
+	prunedImports map[string]bool,
+	opts PinOptions,
+) (bool, error) {
 	original, readErr := os.ReadFile(toolFile)
 	if readErr != nil {
-		return ex.Wrap(readErr)
+		return false, ex.Wrap(readErr)
 	}
 
 	p := ast.NewAstParser()
 
 	f, parseErr := p.Parse(toolFile, parser.ParseComments)
 	if parseErr != nil {
-		return parseErr
+		return false, parseErr
 	}
 
 	if len(prunedImports) > 0 {
 		if removeErr := removeImports(f, prunedImports); removeErr != nil {
-			return removeErr
+			return false, removeErr
 		}
 	}
 
@@ -404,20 +409,20 @@ func updateToolFile(ctx context.Context, toolFile string, prunedImports map[stri
 
 	updated, printErr := ast.RenderFile(f)
 	if printErr != nil {
-		return printErr
+		return false, printErr
 	}
 
 	toolFileChanged := !bytes.Equal(updated, original)
 	if toolFileChanged {
 		if writeErr := util.WriteFileAtomic(toolFile, updated); writeErr != nil {
-			return writeErr
+			return false, writeErr
 		}
 	}
 
 	moduleDir := filepath.Dir(toolFile)
 	goModChanged, ensureErr := ensureOtelcRequire(modFilePath(ctx, moduleDir), util.Version)
 	if ensureErr != nil {
-		return ensureErr
+		return false, ensureErr
 	}
 
 	// go mod tidy loads the whole module graph, so only run it when otelc
@@ -430,18 +435,23 @@ func updateToolFile(ctx context.Context, toolFile string, prunedImports map[stri
 		// vendor/ even when only go.mod changed (e.g. a bumped require version):
 		// needsModMod() only checks package names, so check full manifest sync.
 		if opts.Vendor && vendorSyncNeeded(ctx, moduleDir) {
-			return syncVendor(ctx, moduleDir)
+			if err := syncVendor(ctx, moduleDir); err != nil {
+				return false, err
+			}
+			return true, nil
 		}
-		return nil
+		return false, nil
 	}
 
 	if err := runModTidy(ctx, moduleDir); err != nil {
-		return err
+		return false, err
 	}
 	if opts.Vendor && vendoringActive(ctx, moduleDir) {
-		return syncVendor(ctx, moduleDir)
+		if err := syncVendor(ctx, moduleDir); err != nil {
+			return false, err
+		}
 	}
-	return nil
+	return true, nil
 }
 
 func validateRuleFiles(ctx context.Context, ruleFiles []string) error {
@@ -522,13 +532,16 @@ func updatePinnedProjects(
 		return nil, walkErr
 	}
 
+	depsUpdated := false
 	for _, toolFile := range toolFiles {
-		if err := updateToolFile(ctx, toolFile, prunedImports[toolFile], opts); err != nil {
+		updated, err := updateToolFile(ctx, toolFile, prunedImports[toolFile], opts)
+		if err != nil {
 			return nil, err
 		}
+		depsUpdated = depsUpdated || updated
 	}
 
-	return &PinResult{}, nil
+	return &PinResult{DepsUpdated: depsUpdated}, nil
 }
 
 func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOptions) (*PinResult, error) {
@@ -586,7 +599,8 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 
 	// Generate otel.instrumentation.go file with imports for all matched rules.
 	f := generateOtelInstrumentationGo(imports, opts)
-	for _, moduleDir := range normalizeModuleDirs(moduleDirs) {
+	normalizedDirs := normalizeModuleDirs(moduleDirs)
+	for _, moduleDir := range normalizedDirs {
 		path := filepath.Join(moduleDir, toolFileCanonical)
 		if writeErr := ast.WriteFileAtomic(path, f); writeErr != nil {
 			return nil, ex.Wrapf(writeErr, "writing %s", path)
@@ -617,7 +631,7 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 	// Intentionally return an empty PinResult
 	// Since we ran syncDeps, the dependencies may have been updated
 	// Therefore, we want to ensure we rerun findDeps in setup phase.
-	return &PinResult{}, nil
+	return &PinResult{DepsUpdated: len(normalizedDirs) > 0}, nil
 }
 
 type PinOptions struct {
@@ -648,7 +662,8 @@ type PinResult struct {
 	// AllDeps is a list of all dependencies found in the project (not just those with instrumentation).
 	// It may not be always present, this can be used by later stages (setup) instead of
 	// re-parsing compile commands again.
-	AllDeps []*Dependency
+	AllDeps     []*Dependency
+	DepsUpdated bool
 }
 
 // Pin generates or updates otel.instrumentation.go to pin instrumentation packages for the current module.

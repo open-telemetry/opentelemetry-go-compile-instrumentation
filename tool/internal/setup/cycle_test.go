@@ -508,7 +508,7 @@ func TestFindRuleImportCycle(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sp := &setupPhase{logger: slog.New(slog.DiscardHandler)}
-			err := sp.findRuleImportCycle(t.Context(), tt.graph, collectRuleImports(tt.matched))
+			err := sp.findRuleImportCycle(t.Context(), tt.graph, collectRuleImports(tt.matched), nil)
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 				return
@@ -529,7 +529,7 @@ func TestFindRuleImportCycle_UnreadableCallFile(t *testing.T) {
 	}
 
 	sp := &setupPhase{logger: slog.New(slog.DiscardHandler)}
-	err := sp.findRuleImportCycle(t.Context(), graph, collectRuleImports([]*rule.InstRuleSet{set}))
+	err := sp.findRuleImportCycle(t.Context(), graph, collectRuleImports([]*rule.InstRuleSet{set}), nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "missing.go")
 }
