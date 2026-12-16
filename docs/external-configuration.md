@@ -276,6 +276,7 @@ packages that applications activate with a single blank import.
 
 ## See Also
 
+- [Instrumentation Registry](registry.md) — official Sigstore-verified registry resolution, caching, and `OTELC_REGISTRY_JSON`.
 - [Instrumentation Rules](rules.md) — rule schema, `target`, `where`, `do` reference.
 - [Configuration and Fine-Tuning](configuration.md) — how to scope and filter instrumentation.
 - [ADR-0003: Structured Rule Schema](adr/0003-structured-rule-schema.md) — the frozen

@@ -1,0 +1,292 @@
+{
+  "schema_version": 1,
+  "instrumentations": [
+    {
+      "name": "instrumentation-database-sql-otelcsql",
+      "target_module": "database/sql",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/database/sql/otelcsql",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-anthropics-anthropic-sdk-go-otelcanthropic",
+      "target_module": "github.com/anthropics/anthropic-sdk-go",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/anthropics/anthropic-sdk-go/otelcanthropic",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-apache-cassandra-gocql-driver-v2-otelcgocql",
+      "target_module": "github.com/apache/cassandra-gocql-driver/v2",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/apache/cassandra-gocql-driver/v2/otelcgocql",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-aws-aws-sdk-go-v2-otelcaws",
+      "target_module": "github.com/aws/aws-sdk-go-v2/config",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelcaws",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-clickhouse-clickhouse-go-v2-otelcclickhouse",
+      "target_module": "github.com/ClickHouse/clickhouse-go/v2",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/ClickHouse/clickhouse-go/v2/otelcclickhouse",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-gin-gonic-gin-otelcgin",
+      "target_module": "github.com/gin-gonic/gin",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/gin-gonic/gin/otelcgin",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-gofiber-fiber-v2-otelcfiber",
+      "target_module": "github.com/gofiber/fiber/v2",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/gofiber/fiber/v2/otelcfiber",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-labstack-echo-v4-otelcecho",
+      "target_module": "github.com/labstack/echo/v4",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/labstack/echo/v4/otelcecho",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-linode-linodego-v2-otelclinodego",
+      "target_module": "github.com/linode/linodego/v2",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/linode/linodego/v2/otelclinodego",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-olivere-elastic-v7-otelcelastic",
+      "target_module": "github.com/olivere/elastic/v7",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/olivere/elastic/v7/otelcelastic",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-openai-openai-go-otelcopenai",
+      "target_module": "github.com/openai/openai-go",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/openai/openai-go/otelcopenai",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-openai-openai-go-v2-otelcopenai",
+      "target_module": "github.com/openai/openai-go/v2",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/openai/openai-go/v2/otelcopenai",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-openai-openai-go-v3-otelcopenai",
+      "target_module": "github.com/openai/openai-go/v3",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/openai/openai-go/v3/otelcopenai",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-opensearch-project-opensearch-go-v5-otelcopensearch",
+      "target_module": "github.com/opensearch-project/opensearch-go/v5",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/opensearch-project/opensearch-go/v5/otelcopensearch",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-rabbitmq-amqp091-go-otelcamqp091",
+      "target_module": "github.com/rabbitmq/amqp091-go",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/rabbitmq/amqp091-go/otelcamqp091",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-redis-go-redis-v9-otelcredis",
+      "target_module": "github.com/redis/go-redis/v9",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/redis/go-redis/v9/otelcredis",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-segmentio-kafka-go-otelckafka-consumer",
+      "target_module": "github.com/segmentio/kafka-go",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/segmentio/kafka-go/otelckafka/consumer",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-segmentio-kafka-go-otelckafka-producer",
+      "target_module": "github.com/segmentio/kafka-go",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/segmentio/kafka-go/otelckafka/producer",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-sirupsen-logrus-otelclogrus",
+      "target_module": "github.com/sirupsen/logrus",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/sirupsen/logrus/otelclogrus",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-stripe-stripe-go-v81-otelcstripe",
+      "target_module": "github.com/stripe/stripe-go/v81",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/stripe/stripe-go/v81/otelcstripe",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-github-com-stripe-stripe-go-v82-otelcstripe",
+      "target_module": "github.com/stripe/stripe-go/v82",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/github.com/stripe/stripe-go/v82/otelcstripe",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-go-mongodb-org-mongo-driver-mongo-otelcmongo",
+      "target_module": "go.mongodb.org/mongo-driver/mongo",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/go.mongodb.org/mongo-driver/mongo/otelcmongo",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-go-mongodb-org-mongo-driver-v2-mongo-otelcmongo",
+      "target_module": "go.mongodb.org/mongo-driver/v2/mongo",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelcmongo",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-go-opentelemetry-io-otel-init",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/go.opentelemetry.io/otel/init",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-go-opentelemetry-io-otel-otelcotel",
+      "target_module": "go.opentelemetry.io/otel",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/go.opentelemetry.io/otel/otelcotel",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-go-opentelemetry-io-otel-sdk-trace-otelctrace",
+      "target_module": "go.opentelemetry.io/otel/sdk/trace",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/go.opentelemetry.io/otel/sdk/trace/otelctrace",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-go-opentelemetry-io-otel-trace-otelctrace",
+      "target_module": "go.opentelemetry.io/otel/trace",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/go.opentelemetry.io/otel/trace/otelctrace",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-go-uber-org-zap-otelczap",
+      "target_module": "go.uber.org/zap/zapcore",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/go.uber.org/zap/otelczap",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-google-golang-org-genai-otelcgenai",
+      "target_module": "google.golang.org/genai",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/google.golang.org/genai/otelcgenai",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-google-golang-org-grpc-otelcgrpc-client",
+      "target_module": "google.golang.org/grpc",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/google.golang.org/grpc/otelcgrpc/client",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-google-golang-org-grpc-otelcgrpc-server",
+      "target_module": "google.golang.org/grpc",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/google.golang.org/grpc/otelcgrpc/server",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-k8s-io-client-go-otelcclientgo",
+      "target_module": "k8s.io/client-go/tools/cache",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/k8s.io/client-go/otelcclientgo",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-log-otelclog",
+      "target_module": "log",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/log/otelclog",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-log-slog-otelcslog",
+      "target_module": "log/slog",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/log/slog/otelcslog",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-net-http-otelchttp-client",
+      "target_module": "net/http",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/net/http/otelchttp/client",
+        "version": "v0.1.0"
+      }
+    },
+    {
+      "name": "instrumentation-net-http-otelchttp-server",
+      "target_module": "net/http",
+      "module": {
+        "path": "go.opentelemetry.io/otelc-contrib/instrumentation/net/http/otelchttp/server",
+        "version": "v0.1.0"
+      }
+    }
+  ]
+}

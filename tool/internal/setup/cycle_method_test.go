@@ -686,6 +686,10 @@ func TestBuildDeps_TracksAutoPinInvalidation(t *testing.T) {
 	assert.False(t, updated)
 	assert.NotEmpty(t, deps)
 
+	emptyRegistry := filepath.Join(t.TempDir(), "empty-registry.json")
+	require.NoError(t, os.WriteFile(emptyRegistry, []byte(`{"schema_version":1,"instrumentations":[]}`), 0o600))
+	t.Setenv(util.EnvOtelcRegistryJSON, emptyRegistry)
+
 	spNoMatch := newDebugSetupPhase(&logs)
 	ctx := ensureStateManager(t.Context())
 	depsNoMatch, updatedNoMatch, err := spNoMatch.buildDeps(ctx, []string{tmpDir}, subcmdBuild, nil, allPkgs)

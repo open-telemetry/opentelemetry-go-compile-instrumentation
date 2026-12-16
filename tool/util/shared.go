@@ -28,6 +28,7 @@ const (
 	EnvOtelcInvocationDir = "OTELC_INVOCATION_DIR"
 	EnvOtelcRules         = "OTELC_RULES"
 	EnvOtelcExtraRules    = "OTELC_EXTRA_RULES"
+	EnvOtelcRegistryJSON  = "OTELC_REGISTRY_JSON"
 	EnvOtelcBuildFlags    = "OTELC_BUILD_FLAGS"
 	// EnvOtelcStats enables per-toolexec timing stats when set to "1".
 	// Set automatically when --stats is used; propagated to child processes.

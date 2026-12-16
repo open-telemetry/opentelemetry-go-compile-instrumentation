@@ -21,10 +21,32 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
+	"go.opentelemetry.io/otelc/tool/data"
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/setup"
 	"go.opentelemetry.io/otelc/tool/util"
 )
+
+func TestMain(m *testing.M) {
+	var cleanup func()
+	if os.Getenv(util.EnvOtelcRegistryJSON) == "" {
+		if f, err := os.CreateTemp("", "otelc-bundled-registry-*.json"); err == nil {
+			_, wErr := f.Write(data.GetBundledRegistryJSON())
+			cErr := f.Close()
+			if wErr == nil && cErr == nil {
+				_ = os.Setenv(util.EnvOtelcRegistryJSON, f.Name())
+				cleanup = func() { _ = os.Remove(f.Name()) }
+			} else {
+				_ = os.Remove(f.Name())
+			}
+		}
+	}
+	code := m.Run()
+	if cleanup != nil {
+		cleanup()
+	}
+	os.Exit(code)
+}
 
 func TestInitLogger(t *testing.T) {
 	runWithFlags := func(t *testing.T, workDir string, debug bool) (context.Context, string) {

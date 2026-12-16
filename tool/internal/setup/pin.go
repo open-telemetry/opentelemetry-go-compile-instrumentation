@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	goversion "go/version"
 	"io"
 	"io/fs"
 	"os"
@@ -26,7 +27,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
-	"go.opentelemetry.io/otelc/tool/internal/manifest"
+	"go.opentelemetry.io/otelc/tool/internal/registry"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -292,89 +293,24 @@ func ensureInstrumentationRequires(
 
 func matchInstrumentationImports(
 	deps []*Dependency,
-	entries []manifest.Entry,
-	warn func(msg string, args ...any),
+	entries []registry.Instrumentation,
 ) map[string]bool {
 	imports := make(map[string]bool)
 
-	// Record the first unresolved-version skip per instrumentation module.
-	// Warnings are emitted after matching so we only complain when the module
-	// was not imported by any other rule/dep (avoids false positives).
-	skipped := make(map[string]unresolvedSkip)
-
-	// Root targets apply to the main module build itself, not to a
-	// dependency, so they are always added regardless of deps -- including
-	// when deps is empty. They are further matched in setup.
 	for _, entry := range entries {
-		target := rule.NewTarget(entry.Target)
-		if target.IncludesRoot() {
-			imports[entry.ModulePath] = true
-		}
-	}
-
-	// Match the rest only on target + version.
-	for _, dep := range deps {
-		for _, entry := range entries {
-			target := rule.NewTarget(entry.Target)
-			if target.IncludesRoot() {
-				continue
-			}
-			if !target.Matches(dep.ImportPath, nil) {
-				continue
-			}
-
-			if !util.VersionInRange(dep.Version, entry.VersionRange) {
-				recordUnresolvedSkip(skipped, entry.ModulePath, dep, entry.VersionRange)
-				continue
-			}
-
-			imports[entry.ModulePath] = true
-		}
-	}
-
-	emitUnresolvedSkipWarnings(warn, imports, skipped)
-	return imports
-}
-
-type unresolvedSkip struct {
-	dep          string
-	versionRange string
-}
-
-func recordUnresolvedSkip(
-	skipped map[string]unresolvedSkip,
-	modPath string,
-	dep *Dependency,
-	versionRange string,
-) {
-	if !unresolvedVersionSkip(dep.Version, versionRange) {
-		return
-	}
-	if _, ok := skipped[modPath]; ok {
-		return
-	}
-	skipped[modPath] = unresolvedSkip{
-		dep:          dep.ImportPath,
-		versionRange: versionRange,
-	}
-}
-
-func emitUnresolvedSkipWarnings(
-	warn func(msg string, args ...any),
-	imports map[string]bool,
-	skipped map[string]unresolvedSkip,
-) {
-	if warn == nil {
-		return
-	}
-	for modPath, s := range skipped {
-		if imports[modPath] {
+		if entry.TargetModule == "" {
+			imports[entry.Module.Path] = true
 			continue
 		}
-		warnUnresolvedVersionSkip(warn, s.dep, s.versionRange,
-			"instrumentation", modPath,
-		)
+		for _, dep := range deps {
+			if dep.ImportPath == entry.TargetModule || (dep.ModulePath != "" && dep.ModulePath == entry.TargetModule) {
+				imports[entry.Module.Path] = true
+				break
+			}
+		}
 	}
+
+	return imports
 }
 
 // skipTidyMessage is logged when updateToolFile skips go mod tidy. Tests match
@@ -545,6 +481,24 @@ func updatePinnedProjects(
 	return &PinResult{DepsUpdated: depsUpdated}, nil
 }
 
+func detectMinProjectGoVersion(ctx context.Context, moduleDirs []string, fallbackDir string) string {
+	dirs := moduleDirs
+	if len(dirs) == 0 {
+		dirs = []string{fallbackDir}
+	}
+	var minVer string
+	for _, dir := range dirs {
+		v := registry.DetectProjectGoVersion(ctx, dir)
+		if v == "" || !goversion.IsValid("go"+v) {
+			continue
+		}
+		if minVer == "" || goversion.Compare("go"+v, "go"+minVer) < 0 {
+			minVer = v
+		}
+	}
+	return minVer
+}
+
 func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOptions) (*PinResult, error) {
 	logger := util.LoggerFromContext(ctx)
 	subcommand := opts.Subcommand
@@ -553,32 +507,39 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 	}
 
 	// No tool file found? Try generating one.
-	var deps []*Dependency
-	if len(opts.Packages) > 0 {
-		deps = depsFromPackages(opts.Packages)
-	} else {
-		var findDepsErr error
-		deps, findDepsErr = findDeps(ctx, subcommand, opts.Args, true)
-		if findDepsErr != nil {
-			return nil, findDepsErr
+	pkgs := opts.Packages
+	if len(pkgs) == 0 {
+		var loadErr error
+		_, pkgs, loadErr = getBuildPackages(ctx, subcommand, opts.Args)
+		if loadErr != nil {
+			return nil, loadErr
 		}
 	}
+	deps := depsFromPackages(pkgs)
 
-	entries, err := manifest.Load()
+	projectGoVersion := detectMinProjectGoVersion(ctx, moduleDirs, buildDir(subcommand, opts.Args))
+	resolved, err := registry.Resolve(ctx, registry.ResolveOptions{
+		OtelcVersion:         util.Version,
+		ProjectGoVersion:     projectGoVersion,
+		AllowBundledFallback: true,
+	})
 	if err != nil {
-		return nil, ex.Wrapf(err, "loading instrumentation manifest")
+		return nil, ex.Wrapf(err, "resolving instrumentation registry")
 	}
-	moduleVersions := make(map[string]string, len(entries))
-	for _, entry := range entries {
-		if entry.Version != "" {
-			moduleVersions[entry.ModulePath] = entry.Version
+	for _, w := range resolved.Warnings {
+		_, _ = fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
+		logger.WarnContext(ctx, w)
+	}
+
+	moduleVersions := make(map[string]string, len(resolved.Instrumentations))
+	for _, entry := range resolved.Instrumentations {
+		if entry.Module.Version != "" {
+			moduleVersions[entry.Module.Path] = entry.Module.Version
 		}
 	}
 
 	// We expect every built-in instrumentation module to be importable
-	imports := matchInstrumentationImports(deps, entries, func(msg string, args ...any) {
-		logger.WarnContext(ctx, msg, args...)
-	})
+	imports := matchInstrumentationImports(deps, resolved.Instrumentations)
 
 	// Nothing to instrument? Warn and skip generating tool file.
 	if len(imports) == 0 {
@@ -590,11 +551,6 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 		)
 		logger.WarnContext(ctx, "no instrumentations matched, skipping generating tool file")
 
-		// Ok to re-use deps here only when they came from findDeps (with
-		// Sources/CgoFiles/IsTest populated) and we did not run "go mod tidy".
-		if len(opts.Packages) == 0 {
-			return &PinResult{AllDeps: deps}, nil
-		}
 		return &PinResult{}, nil
 	}
 
@@ -781,8 +737,11 @@ func depsFromPackages(pkgs []*packages.Package) []*Dependency {
 			return
 		}
 		seen[pkg.PkgPath] = true
-		var version string
+		var version, modulePath string
 		if pkg.Module != nil {
+			// Always use the logical Module.Path (never Replace.Path) so local replace directives
+			// do not break target module matching.
+			modulePath = pkg.Module.Path
 			version = pkg.Module.Version
 			if pkg.Module.Replace != nil {
 				version = pkg.Module.Replace.Version
@@ -790,6 +749,7 @@ func depsFromPackages(pkgs []*packages.Package) []*Dependency {
 		}
 		deps = append(deps, &Dependency{
 			ImportPath: pkg.PkgPath,
+			ModulePath: modulePath,
 			Version:    version,
 		})
 	})

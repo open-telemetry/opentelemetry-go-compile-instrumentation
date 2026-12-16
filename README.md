@@ -64,6 +64,7 @@ make test
 - [Configuration and Fine-Tuning](./docs/configuration.md) - Scope, filter, and tune instrumentation
 - [Troubleshooting](./docs/troubleshooting.md) - Diagnose why instrumentation was not applied
 - [External Configuration Sources](./docs/external-configuration.md) - Declare instrumentations via `otel.instrumentation.go`
+- [Instrumentation Registry](./docs/registry.md) - Official Sigstore-verified registry resolution and `OTELC_REGISTRY_JSON`
 - [Testing](./docs/testing.md) - Testing strategy, categories, and how to run tests
 - [Compile-Time Instrumentations](https://github.com/open-telemetry/opentelemetry-go-compile-contrib) - First-party hooks, supported libraries, and hook development guide
 
