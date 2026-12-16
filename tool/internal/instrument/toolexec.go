@@ -371,7 +371,7 @@ func (ip *instrumentPhase) updateImportConfig(ctx context.Context, newImports ma
 	var candidates, memoHits, goListCalls int
 	start := time.Now()
 	defer func() {
-		if candidates == 0 || os.Getenv(util.EnvOtelcStats) == "" {
+		if candidates == 0 || !util.StatsEnabled() {
 			return
 		}
 		ip.Info("rule-added import resolution",
@@ -1008,7 +1008,7 @@ func resolveRuleAddedImportsCore(
 	}
 	start := time.Now()
 	defer func() {
-		if os.Getenv(util.EnvOtelcStats) == "" {
+		if !util.StatsEnabled() {
 			return
 		}
 		util.LoggerFromContext(ctx).InfoContext(ctx, "rule-added import resolution",
@@ -1748,8 +1748,8 @@ func Toolexec(ctx context.Context, args []string, nested bool) error {
 	}
 
 	// Run the command
-	if os.Getenv(util.EnvOtelcStats) == "" {
-		return util.RunCmd(ctx, args...)
+	if !util.StatsEnabled() {
+		return util.WrapExitCode(util.RunCmd(ctx, args...))
 	}
 	tool := filepath.Base(args[0])
 	pkg := util.FindFlagValue(args, "-p")
@@ -1761,7 +1761,7 @@ func Toolexec(ctx context.Context, args []string, nested bool) error {
 		"package", pkg,
 		"duration", elapsed,
 	)
-	return err
+	return util.WrapExitCode(err)
 }
 
 // interceptToolCommand rewrites the compile, link, and vet commands otelc cares

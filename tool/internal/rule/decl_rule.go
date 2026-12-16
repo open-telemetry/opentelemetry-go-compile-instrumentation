@@ -9,7 +9,6 @@ import (
 
 	"github.com/valyala/fasttemplate"
 	"go.opentelemetry.io/otelc/tool/ex"
-	"go.yaml.in/yaml/v3"
 )
 
 // InstDeclRule represents a rule that matches a named top-level declaration
@@ -47,8 +46,8 @@ type InstDeclRule struct {
 // NewInstDeclRule loads and validates an InstDeclRule from YAML data.
 func NewInstDeclRule(data []byte, name string) (*InstDeclRule, error) {
 	var r InstDeclRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name

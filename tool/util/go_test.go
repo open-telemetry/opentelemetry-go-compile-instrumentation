@@ -961,6 +961,32 @@ func TestStripJSONFromGoflags(t *testing.T) {
 	}
 }
 
+func TestStripModfileFromGoflags(t *testing.T) {
+	tests := []struct {
+		name     string
+		goflags  string
+		expected string
+		modfile  string
+	}{
+		{name: "empty"},
+		{name: "no modfile flag", goflags: "-mod=mod -race", expected: "-mod=mod -race"},
+		{name: "modfile flag", goflags: "-modfile=alt.mod -race", expected: "-race", modfile: "alt.mod"},
+		{name: "double-dash modfile flag", goflags: "--modfile=alt.mod", modfile: "alt.mod"},
+		{name: "quoted modfile flag", goflags: "'-modfile=a b.mod' -race", expected: "-race", modfile: "a b.mod"},
+		{name: "last modfile flag wins", goflags: "-modfile=a.mod -modfile=b.mod", modfile: "b.mod"},
+		{name: "empty modfile flag resets", goflags: "-modfile=a.mod -modfile="},
+		{name: "flag without a value is kept", goflags: "-modfile", expected: "-modfile"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, modfile := StripModfileFromGoflags(tt.goflags)
+			assert.Equal(t, tt.expected, got)
+			assert.Equal(t, tt.modfile, modfile)
+		})
+	}
+}
+
 func TestUserBuildTags(t *testing.T) {
 	tests := []struct {
 		name       string

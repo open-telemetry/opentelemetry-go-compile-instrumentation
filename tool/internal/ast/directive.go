@@ -5,6 +5,8 @@ package ast
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -161,14 +163,48 @@ func scanArgs(input string) ([]DirectiveArg, error) {
 	return args, nil
 }
 
+const directiveScanBufSize = 16 * 1024
+
 // FileContainsDirectiveText reports whether the raw bytes of the file at path
 // hold the literal text "//" + directive anywhere in the file.
 func FileContainsDirectiveText(path, directive string) (bool, error) {
-	content, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return false, err
 	}
-	return bytes.Contains(content, []byte("//"+directive)), nil
+	defer file.Close()
+
+	needle := []byte("//" + directive)
+	if len(needle) >= directiveScanBufSize {
+		content, readErr := io.ReadAll(file)
+		if readErr != nil {
+			return false, readErr
+		}
+		return bytes.Contains(content, needle), nil
+	}
+
+	var buf [directiveScanBufSize]byte
+	overlap := len(needle) - 1
+	start := 0
+	for {
+		n, readErr := file.Read(buf[start:])
+		total := start + n
+		if total > 0 && bytes.Contains(buf[:total], needle) {
+			return true, nil
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return false, nil
+			}
+			return false, readErr
+		}
+		if total > overlap {
+			copy(buf[:overlap], buf[total-overlap:total])
+			start = overlap
+		} else {
+			start = total
+		}
+	}
 }
 
 // FileHasDirective reports whether any node decoration in the file matches the

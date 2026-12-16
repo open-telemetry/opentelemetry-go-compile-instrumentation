@@ -11,7 +11,6 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
-	"go.yaml.in/yaml/v3"
 )
 
 // InstRawRule represents a rule that allows raw Go source code injection into
@@ -77,8 +76,8 @@ const (
 // NewInstRawRule loads and validates an InstRawRule from YAML data.
 func NewInstRawRule(data []byte, name string) (*InstRawRule, error) {
 	var r InstRawRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name
@@ -127,8 +126,8 @@ func (r *InstRawRule) validateSelectors() error {
 		return ex.Newf("invalid kind %q, must be %q or %q", r.Kind, FuncKindDecl, FuncKindLiteral)
 	}
 	if r.Func != "" {
-		if strings.TrimSpace(r.Func) == "" {
-			return ex.Newf("func cannot be empty")
+		if err := validateFuncName(r.Func, r.Recv); err != nil {
+			return err
 		}
 		if r.Kind == FuncKindLiteral {
 			return ex.Newf("kind %q cannot be combined with func, because a function literal has no name",

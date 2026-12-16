@@ -1,0 +1,10 @@
+# One rule wraps calls to two different functions.
+wrap_unsafe_calls:
+  target: main
+  where:
+    one-of:
+      - function_call: unsafe.Sizeof
+      - function_call: unsafe.Alignof
+  do:
+    - wrap_call:
+        replace: "Wrapper({{ . }})"

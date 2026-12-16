@@ -204,6 +204,18 @@ param: context.Context
 			},
 		},
 		{
+			name:    "func with a leading space",
+			ruleID:  "raw-func-space",
+			yaml:    "target: main\nfunc: \" Bar\"\nraw: println()",
+			wantErr: true,
+		},
+		{
+			name:    "recv with type parameters",
+			ruleID:  "raw-recv-generic",
+			yaml:    "target: main\nfunc: Bar\nrecv: \"Pair[K, V]\"\nraw: println()",
+			wantErr: true,
+		},
+		{
 			name:    "invalid lang rejected",
 			ruleID:  "raw-lang-invalid",
 			yaml:    "target: main\nfunc: Bar\nraw: println()\nlang: invalid-version",
@@ -286,7 +298,7 @@ func TestNewInstRawRuleSelectsBySignature(t *testing.T) {
 		{
 			name:    "blank func",
 			yaml:    "target: main\nfunc: \"  \"\nresult: error\nraw: println()",
-			wantErr: "func cannot be empty",
+			wantErr: "is not a valid Go identifier",
 		},
 		{
 			name:    "recv without func",

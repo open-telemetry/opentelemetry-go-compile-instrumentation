@@ -1467,6 +1467,21 @@ func TestExtractBuildFlags(t *testing.T) {
 			args:     []string{"-cover", "-covermode", "atomic", "-coverpkg=./...", "./cmd"},
 			expected: []string{"-covermode", "atomic", "-coverpkg=./...", "-cover"},
 		},
+		{
+			name:     "covermode re-enables coverage after cover=false",
+			args:     []string{"-cover=false", "-covermode=atomic", "./cmd"},
+			expected: []string{"-covermode=atomic", "-cover"},
+		},
+		{
+			name:     "cover=false overrides earlier covermode",
+			args:     []string{"-covermode=atomic", "-cover=false", "./cmd"},
+			expected: []string{"-covermode=atomic", "-cover=false"},
+		},
+		{
+			name:     "dangling covermode without value does not enable cover",
+			args:     []string{"-covermode"},
+			expected: nil,
+		},
 		// go test tail preservation tests
 		{
 			name:       "test delimiter dash-dash ignores tags in tail",
@@ -2648,6 +2663,38 @@ func TestNestedCoverFlags(t *testing.T) {
 	}{
 		{name: "no coverage", forwarded: []string{"-tags=foo"}},
 		{name: "cover flag", forwarded: []string{"-cover"}, expected: []string{coverPkgWork}},
+		{
+			name:      "covermode implies cover",
+			forwarded: []string{"-covermode=atomic"},
+			expected:  []string{coverPkgWork},
+		},
+		{
+			name:      "separated covermode",
+			forwarded: []string{"--covermode", "count"},
+			expected:  []string{coverPkgWork},
+		},
+		{
+			name:     "covermode from GOFLAGS",
+			goflags:  []string{"-covermode=set"},
+			expected: []string{coverPkgWork},
+		},
+		{
+			name:      "disable implied cover",
+			goflags:   []string{"-covermode=set"},
+			forwarded: []string{"-cover=false"},
+		},
+		{
+			name:      "covermode with explicit packages",
+			forwarded: []string{"-covermode=atomic", "-coverpkg=./..."},
+		},
+		{
+			name:      "flag-like covermode value ignored",
+			forwarded: []string{"-tags", "-covermode"},
+		},
+		{
+			name:      "flag-like cover value ignored",
+			forwarded: []string{"-tags", "-cover"},
+		},
 		{name: "cover from GOFLAGS", goflags: []string{"-cover"}, expected: []string{coverPkgWork}},
 		{name: "quoted cover from GOFLAGS", goflags: []string{"'-cover=true'"}, expected: []string{coverPkgWork}},
 		{name: "double dash cover", forwarded: []string{"--cover"}, expected: []string{coverPkgWork}},

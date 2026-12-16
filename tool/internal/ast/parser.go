@@ -251,11 +251,18 @@ func RenderFile(root *dst.File) ([]byte, error) {
 // ParsePackageName parses only the package name from a file, skipping
 // DST decoration for efficiency.
 func ParsePackageName(filePath string) (string, error) {
-	f, err := NewAstParser().Parse(filePath, parser.PackageClauseOnly)
+	file, err := os.Open(filePath)
 	if err != nil {
-		return "", err
+		return "", ex.Wrapf(err, "failed to open file %s", filePath)
 	}
-	return f.Name.Name, nil
+	defer file.Close()
+
+	fset := token.NewFileSet()
+	astFile, err := parser.ParseFile(fset, filepath.Base(filePath), file, parser.PackageClauseOnly)
+	if err != nil {
+		return "", ex.Wrapf(err, "failed to parse file %s", filePath)
+	}
+	return astFile.Name.Name, nil
 }
 
 // ParseFileFast parses the AST from a file, including comments as node
@@ -269,10 +276,19 @@ func ParseFileFast(filePath string) (*dst.File, error) {
 // decorations, avoiding re-reading the file from disk when the caller already
 // has its bytes.
 func ParseBytesFast(filePath string, src []byte) (*dst.File, error) {
+	return parseBytesFastMode(filePath, src, parser.SkipObjectResolution|parser.ParseComments)
+}
+
+// ParseBytesFastNoComments parses Go source bytes into a dst.File without
+// comment decorations. Use only when the caller does not inspect directive
+// comments on the resulting tree.
+func ParseBytesFastNoComments(filePath string, src []byte) (*dst.File, error) {
+	return parseBytesFastMode(filePath, src, parser.SkipObjectResolution)
+}
+
+func parseBytesFastMode(filePath string, src []byte, mode parser.Mode) (*dst.File, error) {
 	ap := NewAstParser()
-	astFile, err := parser.ParseFile(
-		ap.fset, filepath.Base(filePath), src, parser.SkipObjectResolution|parser.ParseComments,
-	)
+	astFile, err := parser.ParseFile(ap.fset, filepath.Base(filePath), src, mode)
 	if err != nil {
 		return nil, ex.Wrapf(err, "failed to parse file %s", filePath)
 	}

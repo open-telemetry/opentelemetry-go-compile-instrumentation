@@ -254,9 +254,13 @@ func (sp *setupPhase) runMatch(
 		return set, nil
 	}
 
-	// filter rules by version
-	filteredRules := make([]rule.InstRule, 0, len(relevantRules))
-	for _, r := range relevantRules {
+	filteredRules := sp.filterCandidateRules(dep, relevantRules)
+	return sp.matchFilteredRules(ctx, dep, filteredRules, set)
+}
+
+func (sp *setupPhase) filterCandidateRules(dep *Dependency, rules []rule.InstRule) []rule.InstRule {
+	filteredRules := make([]rule.InstRule, 0, len(rules))
+	for _, r := range rules {
 		if !matchVersion(dep, r) {
 			sp.reportDecision("", r, "version_mismatch")
 			if unresolvedVersionSkip(dep.Version, r.GetVersion()) {
@@ -273,12 +277,38 @@ func (sp *setupPhase) runMatch(
 		}
 		filteredRules = append(filteredRules, r)
 	}
+	return filteredRules
+}
 
+func (sp *setupPhase) matchFilteredRules(
+	ctx context.Context,
+	dep *Dependency,
+	filteredRules []rule.InstRule,
+	set *rule.InstRuleSet,
+) (*rule.InstRuleSet, error) {
 	// Separate file rules from rules that need precise matching
 	preciseRules := make([]rule.InstRule, 0, len(filteredRules))
+	var trees []*dst.File
+	parseTrees := func() ([]*dst.File, error) {
+		if trees == nil {
+			var err error
+			trees, err = parsePackageSources(ctx, dep)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return trees, nil
+	}
 	for _, r := range filteredRules {
-		// If the rule is a file rule, it is always applicable
 		if fr, ok := r.(*rule.InstFileRule); ok {
+			applies, matchErr := fileRuleApplies(dep, fr, parseTrees)
+			if matchErr != nil {
+				return nil, matchErr
+			}
+			if !applies {
+				sp.Debug("Skip file rule, where clause did not match", "rule", fr, "dep", dep)
+				continue
+			}
 			set.AddFileRule(fr)
 			sp.reportDecision("", r, "")
 			sp.Debug("Match file rule", "rule", fr, "dep", dep)
@@ -304,7 +334,7 @@ func (sp *setupPhase) runMatch(
 			return nil, err
 		}
 		if !set.IsEmpty() && len(dep.Sources) > 0 {
-			name, parseErr := ast.ParsePackageName(dep.Sources[0])
+			name, parseErr := packageNameForSet(dep, trees)
 			if parseErr != nil {
 				return nil, parseErr
 			}
@@ -314,7 +344,52 @@ func (sp *setupPhase) runMatch(
 		return set, nil
 	}
 
-	return sp.preciseMatchingWithFilters(ctx, dep, ruleFilters, set)
+	return sp.preciseMatchingWithFilters(ctx, dep, ruleFilters, set, trees)
+}
+
+// packageNameForSet reuses the parsed package clause when available.
+func packageNameForSet(dep *Dependency, trees []*dst.File) (string, error) {
+	if len(trees) > 0 {
+		return trees[0].Name.Name, nil
+	}
+	return ast.ParsePackageName(dep.Sources[0])
+}
+
+func parsePackageSources(ctx context.Context, dep *Dependency) ([]*dst.File, error) {
+	trees := make([]*dst.File, 0, len(dep.Sources))
+	for _, source := range dep.Sources {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		tree, err := ast.ParseFileFast(source)
+		if err != nil {
+			return nil, err
+		}
+		trees = append(trees, tree)
+	}
+	return trees, nil
+}
+
+// fileRuleApplies evaluates a file rule's where clause across the package.
+// parseTrees supplies the ASTs lazily so a pure is_test clause needs no parse.
+func fileRuleApplies(dep *Dependency, fr *rule.InstFileRule, parseTrees func() ([]*dst.File, error)) (bool, error) {
+	if fr.GetWhere() == nil {
+		return true, nil
+	}
+	f, err := build(fr.GetWhere())
+	if err != nil {
+		return false, ex.Wrapf(err, "build where filter for rule %q", fr.GetName())
+	}
+	if f == nil {
+		return true, nil
+	}
+	var trees []*dst.File
+	if needsPackage(f) {
+		if trees, err = parseTrees(); err != nil {
+			return false, err
+		}
+	}
+	return f.Match(&matchContext{IsTest: dep.IsTest || util.IsTestBuild(dep.Sources), Package: trees}), nil
 }
 
 // ruleFilter pairs a rule with its pre-compiled where filter (if any).
@@ -373,11 +448,13 @@ type fileCallLiterals struct {
 }
 
 type preciseMatchEnv struct {
-	dep         *Dependency
-	ruleFilters []ruleFilter
-	isTest      bool
-	known       map[string]bool
-	set         *rule.InstRuleSet
+	dep              *Dependency
+	ruleFilters      []ruleFilter
+	isTest           bool
+	hasCallLitRules  bool
+	hasPkgNameFilter bool
+	known            map[string]bool
+	set              *rule.InstRuleSet
 }
 
 func goastWithoutTypeArguments(expr goast.Expr) goast.Expr {
@@ -478,7 +555,7 @@ func (sp *setupPhase) matchCallLitFile(env *preciseMatchEnv, source string) erro
 	}
 	env.set.SetPackageName(impFile.Name.Name)
 
-	if bytes.Contains(src, []byte(util.DirectivePrefix)) {
+	if bytes.Contains(src, []byte("//"+util.DirectivePrefix)) {
 		dstTree, parseErr := ast.ParseBytesFast(source, src)
 		if parseErr != nil {
 			return parseErr
@@ -652,7 +729,7 @@ func (sp *setupPhase) preciseMatching(
 	if err != nil {
 		return nil, err
 	}
-	return sp.preciseMatchingWithFilters(ctx, dep, ruleFilters, set)
+	return sp.preciseMatchingWithFilters(ctx, dep, ruleFilters, set, nil)
 }
 
 func (sp *setupPhase) preciseMatchingWithFilters(
@@ -660,6 +737,7 @@ func (sp *setupPhase) preciseMatchingWithFilters(
 	dep *Dependency,
 	ruleFilters []ruleFilter,
 	set *rule.InstRuleSet,
+	trees []*dst.File,
 ) (*rule.InstRuleSet, error) {
 	if len(dep.Sources) == 0 {
 		for _, rf := range ruleFilters {
@@ -673,41 +751,352 @@ func (sp *setupPhase) preciseMatchingWithFilters(
 		ruleFilters: ruleFilters,
 		// IsTest is a property of the whole compile (every file in a test build
 		// shares it), so compute it once and reuse it across each file's context.
-		isTest: util.IsTestBuild(dep.Sources),
-		known:  knownDirectiveNames(ruleFilters),
-		set:    set,
+		isTest:           dep.IsTest || util.IsTestBuild(dep.Sources),
+		hasCallLitRules:  hasDirectImportRules(ruleFilters),
+		hasPkgNameFilter: hasPackageNameFilters(ruleFilters),
+		known:            knownDirectiveNames(ruleFilters),
+		set:              set,
 	}
 
 	if len(set.FileRules) == 0 && canUseFastCallLitPath(ruleFilters) {
 		return sp.matchCallLitFast(ctx, env)
 	}
 
-	for _, source := range dep.Sources {
+	for i, source := range dep.Sources {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := sp.matchGeneralFile(env, source); err != nil {
+		var tree *dst.File
+		if trees != nil {
+			tree = trees[i]
+		}
+		if err := sp.matchGeneralFile(env, source, tree); err != nil {
 			return nil, err
 		}
 	}
 	return set, nil
 }
 
-func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string) error {
+func hasPackageNameFilters(ruleFilters []ruleFilter) bool {
+	for _, rf := range ruleFilters {
+		if filterUsesPackageName(rf.where) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDirectImportRules(ruleFilters []ruleFilter) bool {
+	for _, rf := range ruleFilters {
+		if _, ok := directImportRequirement(rf.rule); ok {
+			return true
+		}
+	}
+	return false
+}
+
+type astRequirement uint8
+
+const (
+	astNotNeeded astRequirement = iota
+	astWithoutComments
+	astWithComments
+)
+
+func (sp *setupPhase) ruleNeedsAST(
+	rf ruleFilter,
+	mctx *matchContext,
+	src []byte,
+	imported map[string]bool,
+) astRequirement {
+	whereState := evalWhereNoAST(rf.where, mctx, src)
+	if whereState == whereFalse {
+		return astNotNeeded
+	}
+	if sp.decision == nil {
+		if impPath, needsImport := directImportRequirement(rf.rule); needsImport &&
+			imported != nil && !imported[impPath] {
+			return astNotNeeded
+		}
+	}
+	ruleReq := sp.ruleItselfNeedsAST(rf.rule, src)
+	if whereState == whereUnknown {
+		if sp.decision != nil || ruleReq != astNotNeeded || isCallOrLitRule(rf.rule) {
+			if filterUsesDirective(rf.where) || ruleReq == astWithComments {
+				return astWithComments
+			}
+			return astWithoutComments
+		}
+		return astNotNeeded
+	}
+	return ruleReq
+}
+
+func isCallOrLitRule(r rule.InstRule) bool {
+	switch r.(type) {
+	case *rule.InstCallRule, *rule.InstLitRule:
+		return true
+	default:
+		return false
+	}
+}
+
+func (sp *setupPhase) ruleItselfNeedsAST(r rule.InstRule, src []byte) astRequirement {
+	switch rt := r.(type) {
+	case *rule.InstFuncRule:
+		if !bytes.Contains(src, []byte(rt.Func)) {
+			return astNotNeeded
+		}
+		if sp.decision == nil && rt.Recv != "" && !bytes.Contains(src, []byte(strings.TrimLeft(rt.Recv, "*"))) {
+			return astNotNeeded
+		}
+		return astWithoutComments
+	case *rule.InstRawRule:
+		if !bytes.Contains(src, []byte(rt.Func)) {
+			return astNotNeeded
+		}
+		if sp.decision == nil && rt.Recv != "" && !bytes.Contains(src, []byte(strings.TrimLeft(rt.Recv, "*"))) {
+			return astNotNeeded
+		}
+		return astWithoutComments
+	case *rule.InstStructRule:
+		if !bytes.Contains(src, []byte(rt.Struct)) {
+			return astNotNeeded
+		}
+		return astWithoutComments
+	case *rule.InstDeclRule:
+		if !bytes.Contains(src, []byte(rt.Identifier)) {
+			return astNotNeeded
+		}
+		return astWithoutComments
+	case *rule.InstDirectiveRule:
+		if !bytes.Contains(src, []byte("//"+rt.Directive)) {
+			return astNotNeeded
+		}
+		return astWithComments
+	case *rule.InstCallRule, *rule.InstLitRule:
+		return astNotNeeded
+	default:
+		return astWithoutComments
+	}
+}
+
+func (sp *setupPhase) generalFileASTRequirement(
+	ruleFilters []ruleFilter,
+	mctx *matchContext,
+	src []byte,
+	imported map[string]bool,
+) astRequirement {
+	req := astNotNeeded
+	for _, rf := range ruleFilters {
+		ruleReq := sp.ruleNeedsAST(rf, mctx, src, imported)
+		if ruleReq == astWithComments {
+			return astWithComments
+		}
+		if ruleReq == astWithoutComments {
+			req = astWithoutComments
+		}
+	}
+	return req
+}
+
+func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string, tree *dst.File) error {
 	src, err := os.ReadFile(source)
 	if err != nil {
 		return ex.Wrapf(err, "failed to read file %s", source)
 	}
 
-	tree, err := ast.ParseBytesFast(source, src)
+	if tree != nil {
+		return sp.matchParsedGeneralFile(env, source, src, tree, true)
+	}
+	if bytes.Contains(src, []byte("//"+util.DirectivePrefix)) {
+		return sp.matchGeneralFileAST(env, source, src, true)
+	}
+
+	mctx := matchContext{
+		IsTest:        env.isTest,
+		SourceFile:    source,
+		ResolvedNames: sp.resolvedNames,
+	}
+	var fset *token.FileSet
+	var aliases map[string]string
+	var imported map[string]bool
+	if env.hasCallLitRules || env.hasPkgNameFilter {
+		parseMode := parser.PackageClauseOnly
+		if env.hasCallLitRules {
+			parseMode = parser.ImportsOnly
+		}
+		fset = token.NewFileSet()
+		hdrFile, parseErr := parser.ParseFile(fset, filepath.Base(source), src, parseMode)
+		if parseErr != nil {
+			return ex.Wrapf(parseErr, "failed to parse file %s", source)
+		}
+		env.set.SetPackageName(hdrFile.Name.Name)
+		mctx.PackageName = hdrFile.Name.Name
+		if env.hasCallLitRules {
+			aliases, imported = ast.GoASTImportAliasMap(hdrFile, sp.resolvedNames)
+		}
+	}
+
+	req := sp.generalFileASTRequirement(env.ruleFilters, &mctx, src, imported)
+	if req != astNotNeeded {
+		return sp.matchGeneralFileAST(env, source, src, req == astWithComments)
+	}
+	if fset == nil {
+		fset = token.NewFileSet()
+		hdrFile, parseErr := parser.ParseFile(fset, filepath.Base(source), src, parser.PackageClauseOnly)
+		if parseErr != nil {
+			return ex.Wrapf(parseErr, "failed to parse file %s", source)
+		}
+		env.set.SetPackageName(hdrFile.Name.Name)
+		mctx.PackageName = hdrFile.Name.Name
+	}
+	return sp.matchGeneralFileNoAST(env, &generalFileScan{
+		source:   source,
+		src:      src,
+		fset:     fset,
+		mctx:     &mctx,
+		aliases:  aliases,
+		imported: imported,
+	})
+}
+
+type generalFileScan struct {
+	source   string
+	src      []byte
+	fset     *token.FileSet
+	mctx     *matchContext
+	aliases  map[string]string
+	imported map[string]bool
+}
+
+func (sp *setupPhase) matchGeneralFileNoAST(env *preciseMatchEnv, scan *generalFileScan) error {
+	var deferredCallLit []rule.InstRule
+	hasMethodCall := false
+	hasTextMatch := false
+
+	for _, rf := range env.ruleFilters {
+		if evalWhereNoAST(rf.where, scan.mctx, scan.src) == whereFalse {
+			sp.reportDecision(scan.source, rf.rule, "where_mismatch")
+			continue
+		}
+		switch rt := rf.rule.(type) {
+		case *rule.InstFuncRule, *rule.InstRawRule:
+			sp.reportDecision(scan.source, rf.rule, "function_not_found")
+		case *rule.InstStructRule:
+			sp.reportDecision(scan.source, rf.rule, "struct_not_found")
+		case *rule.InstDeclRule:
+			sp.reportDecision(scan.source, rf.rule, "declaration_not_found")
+		case *rule.InstDirectiveRule:
+			sp.reportDecision(scan.source, rf.rule, "directive_not_found")
+		case *rule.InstCallRule:
+			if rt.MethodCall != "" {
+				hasMethodCall = true
+				deferredCallLit = append(deferredCallLit, rt)
+				continue
+			}
+			if !scan.imported[rt.ImportPath] {
+				sp.reportDecision(scan.source, rt, "import_not_found")
+				continue
+			}
+			deferredCallLit = append(deferredCallLit, rt)
+			if !hasTextMatch && bytes.Contains(scan.src, []byte(rt.FuncName)) {
+				hasTextMatch = true
+			}
+		case *rule.InstLitRule:
+			if !scan.imported[rt.ImportPath] {
+				sp.reportDecision(scan.source, rt, "import_not_found")
+				continue
+			}
+			deferredCallLit = append(deferredCallLit, rt)
+			if !hasTextMatch && bytes.Contains(scan.src, []byte(rt.TypeName)) {
+				hasTextMatch = true
+			}
+		case *rule.InstFileRule:
+		default:
+			util.ShouldNotReachHere()
+		}
+	}
+
+	if len(deferredCallLit) == 0 {
+		return nil
+	}
+	return sp.applyCallLitNoAST(env, scan, deferredCallLit, hasMethodCall, hasTextMatch)
+}
+
+func (sp *setupPhase) applyCallLitNoAST(
+	env *preciseMatchEnv,
+	scan *generalFileScan,
+	deferredCallLit []rule.InstRule,
+	hasMethodCall, hasTextMatch bool,
+) error {
+	if hasMethodCall || len(env.set.FileRules) > 0 {
+		for _, r := range deferredCallLit {
+			switch rt := r.(type) {
+			case *rule.InstCallRule:
+				env.set.AddCallRule(scan.source, rt)
+				sp.Debug("Match call rule", "rule", rt, "dep", env.dep)
+				sp.reportDecision(scan.source, rt, "")
+			case *rule.InstLitRule:
+				env.set.AddLitRule(scan.source, rt)
+				sp.Debug("Match literal rule", "rule", rt, "dep", env.dep)
+				sp.reportDecision(scan.source, rt, "")
+			}
+		}
+		return nil
+	}
+	if !hasTextMatch {
+		for _, r := range deferredCallLit {
+			switch r.(type) {
+			case *rule.InstCallRule:
+				sp.reportDecision(scan.source, r, "call_not_found")
+			case *rule.InstLitRule:
+				sp.reportDecision(scan.source, r, "literal_not_found")
+			}
+		}
+		return nil
+	}
+
+	fullFile, err := parser.ParseFile(scan.fset, filepath.Base(scan.source), scan.src, 0)
+	if err != nil {
+		return ex.Wrapf(err, "failed to parse file %s", scan.source)
+	}
+	found := collectGoASTCallsAndLiterals(fullFile, scan.aliases)
+	sp.applyCallLitMatches(env, scan.source, deferredCallLit, found)
+	return nil
+}
+
+func (sp *setupPhase) matchGeneralFileAST(
+	env *preciseMatchEnv,
+	source string,
+	src []byte,
+	withComments bool,
+) error {
+	var tree *dst.File
+	var err error
+	if withComments {
+		tree, err = ast.ParseBytesFast(source, src)
+	} else {
+		tree, err = ast.ParseBytesFastNoComments(source, src)
+	}
 	if err != nil {
 		return err
 	}
+	return sp.matchParsedGeneralFile(env, source, src, tree, withComments)
+}
+
+func (sp *setupPhase) matchParsedGeneralFile(
+	env *preciseMatchEnv,
+	source string,
+	src []byte,
+	tree *dst.File,
+	withComments bool,
+) error {
 	// All files in a Go package share the same declared package name, so
 	// this is idempotent across iterations; SetPackageName asserts non-empty.
 	env.set.SetPackageName(tree.Name.Name)
 
-	if bytes.Contains(src, []byte(util.DirectivePrefix)) {
+	if withComments && bytes.Contains(src, []byte("//"+util.DirectivePrefix)) {
 		sp.warnUnknownDirectives(source, tree, env.known)
 		if bytes.Contains(src, []byte("//"+util.DirectiveIgnore)) &&
 			ast.FileHasIgnoredCall(tree, util.DirectiveIgnore) {
@@ -746,7 +1135,7 @@ func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string) erro
 			deferredCallLit = append(deferredCallLit, rt)
 			continue
 		}
-		if err = sp.matchOneRule(tree, source, rf.rule, env.set, env.dep); err != nil {
+		if err := sp.matchOneRule(tree, source, rf.rule, env.set, env.dep); err != nil {
 			return err
 		}
 	}

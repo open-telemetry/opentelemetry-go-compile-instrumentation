@@ -175,10 +175,11 @@ const (
 	// flagGcflags is forwarded to `go list` only with a package pattern; see
 	// forwardedValueFlag.
 	flagGcflags = "-gcflags"
-	// flagCover and flagCoverpkg select the packages a build collects
-	// coverage for; see nestedCoverFlags.
-	flagCover    = "-cover"
-	flagCoverpkg = "-coverpkg"
+	// Coverage flags affect the archives selected by nested builds; see
+	// nestedCoverFlags.
+	flagCover     = "-cover"
+	flagCovermode = "-covermode"
+	flagCoverpkg  = "-coverpkg"
 	// flagExec names the program that go run and go test run the binary with.
 	flagExec = "-exec"
 )
@@ -653,6 +654,11 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		logger.InfoContext(ctx, "vendored project with pinned instrumentations detected; preserving -mod=vendor")
 	}
 
+	ctx, err = contextWithModfile(ctx, subcommand, args)
+	if err != nil {
+		return err
+	}
+
 	if isSetup() {
 		logger.InfoContext(ctx, "Setup has already been completed, skipping setup.")
 		return nil
@@ -755,7 +761,7 @@ func setupCommandArgs(ctx context.Context, cmd *cli.Command) (string, []string, 
 	args := cmd.Args().Slice()
 	if cmd.Name == "go" {
 		goSubcommandName, goArgs := goSubcommand(args)
-		return goSubcommandName, goArgs, nil
+		return goSubcommandName, WithGoflagsModfile(ctx, goArgs), nil
 	}
 	if err := truncateDebugLog(ctx); err != nil {
 		util.LoggerFromContext(ctx).WarnContext(ctx, "failed to truncate debug log", "error", err)
@@ -768,7 +774,7 @@ func setupCommandArgs(ctx context.Context, cmd *cli.Command) (string, []string, 
 		// as it prepares the environment for a subsequent toolexec build.
 		return "", nil, ex.Wrapf(err, "cleaning debug artifacts")
 	}
-	return subcmdBuild, args, nil
+	return subcmdBuild, WithGoflagsModfile(ctx, args), nil
 }
 
 // recordResolutionScope writes the export memo's resolution scope. The memo
@@ -849,7 +855,13 @@ func extractBuildFlags(subcommand string, args []string) []string {
 		}
 
 		if isBuildContextFlagWithValue(a.FlagName) {
-			valueFlags = append(valueFlags, forwardedValueFlag(classified, i)...)
+			tokens := forwardedValueFlag(classified, i)
+			valueFlags = append(valueFlags, tokens...)
+			// cmd/go sets -cover when it parses either flag. Preserve that
+			// ordering before moving boolean flags after value flags.
+			if len(tokens) > 0 && (a.FlagName == flagCovermode || a.FlagName == flagCoverpkg) {
+				boolFlagState[flagCover] = boolFlagValue{set: true, value: true}
+			}
 			continue
 		}
 
@@ -916,17 +928,29 @@ const coverPkgWork = "-coverpkg=work"
 // extractBuildFlags returned; a forwarded flag overrides GOFLAGS.
 func nestedCoverFlags(goflags, forwarded []string) []string {
 	cover, coverPkg := false, false
-	for _, tok := range slices.Concat(goflags, forwarded) {
-		name, value, hasValue := strings.Cut(util.UnquoteGoflagsToken(tok), "=")
-		switch flagName(name) {
+	applyFlag := func(name, value string, hasValue bool) {
+		switch name {
 		case flagCover:
 			cover = !hasValue
 			if hasValue {
 				cover, _ = strconv.ParseBool(value)
 			}
+		case flagCovermode:
+			// GOFLAGS or CLI can enable coverage without an explicit -cover.
+			cover = true
 		case flagCoverpkg:
 			coverPkg = true
 		}
+	}
+	for _, tok := range goflags {
+		name, value, hasValue := strings.Cut(util.UnquoteGoflagsToken(tok), "=")
+		applyFlag(flagName(name), value, hasValue)
+	}
+	for _, arg := range classifyArgs(subcmdBuild, forwarded) {
+		if arg.Kind != ArgBuildFlag {
+			continue
+		}
+		applyFlag(arg.FlagName, arg.Value, arg.HasValue)
 	}
 	if !cover || coverPkg {
 		return nil
@@ -1098,6 +1122,7 @@ func JSONOutputFromContext(ctx context.Context) bool {
 // args and forwarded flags below.
 func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, extraFlags ...string) error {
 	args := cmd.Args().Slice()
+	args = append(args[:1:1], WithGoflagsModfile(ctx, args[1:])...)
 	logger := util.LoggerFromContext(ctx)
 
 	// Add -toolexec=otelc to the original build command and run it
@@ -1166,7 +1191,7 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 	if subcommand == subcmdRun {
 		return runProgram(ctx, env, newArgs)
 	}
-	return wrapExitCode(runBuildCmd(ctx, env, newArgs...))
+	return util.WrapExitCode(runBuildCmd(ctx, env, newArgs...))
 }
 
 // startBuildServerForBuild starts a per-build in-memory server serving this
@@ -1346,7 +1371,7 @@ func runGoBuildLocked(
 		}
 	}()
 
-	statsEnabled := os.Getenv(util.EnvOtelcStats) != ""
+	statsEnabled := util.StatsEnabled()
 
 	// Setup forces GOFLAGS=-mod=mod when vendor/ exists without pinned and
 	// vendored instrumentation imports. forceMod is computed here too so

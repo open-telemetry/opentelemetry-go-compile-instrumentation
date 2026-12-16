@@ -157,6 +157,43 @@ last_result_implements: error
 			wantErr: true,
 		},
 		{
+			name: "pointer receiver",
+			yaml: "func: MyFunc\nrecv: \"*MyType\"\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg",
+			check: func(t *testing.T, r *InstFuncRule) {
+				assert.Equal(t, "*MyType", r.Recv)
+			},
+		},
+		{
+			name:    "func with a trailing space",
+			yaml:    "func: \"MyFunc \"\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg",
+			wantErr: true,
+		},
+		{
+			name:    "func qualified with its receiver",
+			yaml:    "func: DB.Exec\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg",
+			wantErr: true,
+		},
+		{
+			name:    "recv with type parameters",
+			yaml:    "func: MyFunc\nrecv: \"*MyType[T]\"\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg",
+			wantErr: true,
+		},
+		{
+			name:    "recv qualified with its package",
+			yaml:    "func: MyFunc\nrecv: \"*sql.DB\"\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg",
+			wantErr: true,
+		},
+		{
+			name:    "recv written as in a method expression",
+			yaml:    "func: MyFunc\nrecv: \"(*MyType)\"\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg",
+			wantErr: true,
+		},
+		{
+			name:    "recv that is only a star",
+			yaml:    "func: MyFunc\nrecv: \"*\"\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg",
+			wantErr: true,
+		},
+		{
 			name:    "missing func field",
 			yaml:    `target: example.com/pkg\nbefore: MyBefore`,
 			wantErr: true,

@@ -319,7 +319,7 @@ func waitForLockFile(ctx context.Context, path string, parentLocks, taken []stri
 	var self waitRecord
 	if checkDeadlock {
 		var unregister func()
-		self, unregister = registerWait(ctx, path, holds)
+		self, unregister = registerWait(ctx, waitRecord{lock: path, since: waitStart.UnixNano(), holds: holds})
 		defer unregister()
 		if err := deadlockError(ctx, self); err != nil {
 			return nil, false, err

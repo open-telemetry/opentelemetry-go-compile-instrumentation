@@ -13,6 +13,8 @@ import (
 	"github.com/rhysd/actionlint"
 )
 
+const workflowsDir = "../../.github/workflows"
+
 // releaseWorkflows pairs each release workflow with the job that ships it.
 var releaseWorkflows = map[string]string{
 	"release.yml":         "release",
@@ -21,7 +23,7 @@ var releaseWorkflows = map[string]string{
 
 func loadWorkflow(t *testing.T, name string) *actionlint.Workflow {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("../../.github/workflows", name))
+	data, err := os.ReadFile(filepath.Join(workflowsDir, name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +139,7 @@ func TestReleasePreparePullRequestConfiguration(t *testing.T) {
 // Request so it documents the actual peter-evans/create-pull-request defaults:
 // workflow-triggering user as author and github-actions[bot] as committer.
 func TestReleasePrepareCommitIdentityComment(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("../../.github/workflows", "release-prepare.yml"))
+	data, err := os.ReadFile(filepath.Join(workflowsDir, "release-prepare.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
