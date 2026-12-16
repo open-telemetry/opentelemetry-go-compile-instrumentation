@@ -604,31 +604,6 @@ func (sp *setupPhase) validateAndStoreSelectedConfigurationMetadata(matched []*r
 	return nil
 }
 
-// buildDeps returns the dependencies of the build. Auto-pin, which also
-// generates or updates the otel.instrumentation.go file, returns them when it
-// runs. Otherwise they come from the build plan.
-func (sp *setupPhase) buildDeps(
-	ctx context.Context,
-	moduleDirs []string,
-	subcommand string,
-	args []string,
-	pkgs []*packages.Package,
-) ([]*Dependency, error) {
-	// When instrumentation imports are already pinned and vendored, skip autoPin
-	// so otelc does not edit go.mod, run go mod tidy (which fails offline), or
-	// break vendor/modules.txt consistency. Rules are still loaded read-only.
-	if !sp.vendor.vendored && sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
-		pinResult, err := autoPin(ctx, moduleDirs, subcommand, args, pkgs)
-		if err != nil {
-			return nil, err
-		}
-		if pinResult.AllDeps != nil {
-			return pinResult.AllDeps, nil
-		}
-	}
-	return findDeps(ctx, subcommand, args)
-}
-
 func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	subcommand, args, err := setupCommandArgs(ctx, cmd)
 	if err != nil {
@@ -700,7 +675,16 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	// Ensure a state manager is available in the context
 	ctx = ensureStateManager(ctx)
 
-	deps, err := sp.buildDeps(ctx, moduleDirs, subcommand, args, allPkgs)
+	// When instrumentation imports are already pinned and vendored, skip autoPin
+	// so otelc does not edit go.mod, run go mod tidy (which fails offline), or
+	// break vendor/modules.txt consistency. Rules are still loaded read-only.
+	if !sp.vendor.vendored && sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
+		if pinErr := autoPin(ctx, moduleDirs, subcommand, args, allPkgs); pinErr != nil {
+			return pinErr
+		}
+	}
+
+	deps, err := findDeps(ctx, subcommand, args)
 	if err != nil {
 		return err
 	}

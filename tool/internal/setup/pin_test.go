@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"go/token"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,10 +29,10 @@ import (
 	"golang.org/x/tools/go/packages"
 	"gotest.tools/v3/golden"
 
+	"go.opentelemetry.io/otelc/tool/data"
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
-	"go.opentelemetry.io/otelc/tool/internal/manifest"
-	"go.opentelemetry.io/otelc/tool/internal/rule"
+	"go.opentelemetry.io/otelc/tool/internal/registry"
 	"go.opentelemetry.io/otelc/tool/util"
 )
 
@@ -580,22 +583,40 @@ func TestMatchInstrumentationImports(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		deps    []*Dependency
-		entries []manifest.Entry
+		entries []registry.Instrumentation
 		want    map[string]bool
 	}{
 		{
-			name: "single match",
+			name: "single match by import path",
 			deps: []*Dependency{
 				{
 					ImportPath: "example.com/foo",
 					Version:    "v1.2.3",
 				},
 			},
-			entries: []manifest.Entry{
+			entries: []registry.Instrumentation{
 				{
-					ModulePath:   "example.com/instrumentation/foo",
-					Target:       "example.com/foo",
-					VersionRange: "v1.2.3",
+					TargetModule: "example.com/foo",
+					Module:       registry.Module{Path: "example.com/instrumentation/foo", Version: "v0.1.0"},
+				},
+			},
+			want: map[string]bool{
+				"example.com/instrumentation/foo": true,
+			},
+		},
+		{
+			name: "match by logical ModulePath",
+			deps: []*Dependency{
+				{
+					ImportPath: "example.com/foo/subpkg",
+					ModulePath: "example.com/foo",
+					Version:    "v1.2.3",
+				},
+			},
+			entries: []registry.Instrumentation{
+				{
+					TargetModule: "example.com/foo",
+					Module:       registry.Module{Path: "example.com/instrumentation/foo", Version: "v0.1.0"},
 				},
 			},
 			want: map[string]bool{
@@ -610,151 +631,26 @@ func TestMatchInstrumentationImports(t *testing.T) {
 					Version:    "v1.2.3",
 				},
 			},
-			entries: []manifest.Entry{
+			entries: []registry.Instrumentation{
 				{
-					ModulePath:   "example.com/instrumentation/bar",
-					Target:       "example.com/bar",
-					VersionRange: "v1.2.3",
+					TargetModule: "example.com/bar",
+					Module:       registry.Module{Path: "example.com/instrumentation/bar", Version: "v0.1.0"},
 				},
 			},
 			want: map[string]bool{},
 		},
 		{
-			name: "version mismatch",
-			deps: []*Dependency{
-				{
-					ImportPath: "example.com/foo",
-					Version:    "v1.2.3",
-				},
-			},
-			entries: []manifest.Entry{
-				{
-					ModulePath:   "example.com/instrumentation/foo",
-					Target:       "example.com/foo",
-					VersionRange: "v1.2.4",
-				},
-			},
-			want: map[string]bool{},
-		},
-		{
-			name: "empty dependency version skips version-gated rule",
-			deps: []*Dependency{
-				{
-					ImportPath: "example.com/foo",
-					Version:    "", // replace/local path: findModVersion returns empty
-				},
-			},
-			entries: []manifest.Entry{
-				{
-					ModulePath:   "example.com/instrumentation/foo",
-					Target:       "example.com/foo",
-					VersionRange: "v1.0.0",
-				},
-			},
-			want: map[string]bool{},
-		},
-		{
-			name: "empty dependency version still matches when rule has no version range",
-			deps: []*Dependency{
-				{
-					ImportPath: "example.com/foo",
-					Version:    "",
-				},
-			},
-			entries: []manifest.Entry{
-				{
-					ModulePath:   "example.com/instrumentation/foo",
-					Target:       "example.com/foo",
-					VersionRange: "",
-				},
-			},
-			want: map[string]bool{
-				"example.com/instrumentation/foo": true,
-			},
-		},
-		{
-			name: "glob target",
-			deps: []*Dependency{
-				{
-					ImportPath: "example.com/foo",
-					Version:    "v1.2.3",
-				},
-			},
-			entries: []manifest.Entry{
-				{
-					ModulePath:   "example.com/instrumentation/foo",
-					Target:       "example.com/*",
-					VersionRange: "v1.2.3",
-				},
-			},
-			want: map[string]bool{
-				"example.com/instrumentation/foo": true,
-			},
-		},
-		{
-			name: "glob target mismatch",
-			deps: []*Dependency{
-				{
-					ImportPath: "other.com/foo",
-					Version:    "v1.2.3",
-				},
-			},
-			entries: []manifest.Entry{
-				{
-					ModulePath:   "example.com/instrumentation/foo",
-					Target:       "example.com/*",
-					VersionRange: "v1.2.3",
-				},
-			},
-			want: map[string]bool{},
-		},
-		{
-			name: "root target",
-			deps: []*Dependency{
-				{
-					ImportPath: "example.com/foo",
-				},
-			},
-			entries: []manifest.Entry{
-				{
-					ModulePath: "example.com/instrumentation/foo",
-					Target:     rule.TargetRoot,
-				},
-			},
-			want: map[string]bool{
-				"example.com/instrumentation/foo": true,
-			},
-		},
-		{
-			name: "root target with no dependencies",
+			name: "empty target_module applies to every build",
 			deps: nil,
-			entries: []manifest.Entry{
+			entries: []registry.Instrumentation{
 				{
-					ModulePath: "example.com/instrumentation/foo",
-					Target:     rule.TargetRoot,
+					TargetModule: "",
+					Module:       registry.Module{Path: "example.com/instrumentation/global", Version: "v0.1.0"},
 				},
 			},
 			want: map[string]bool{
-				"example.com/instrumentation/foo": true,
+				"example.com/instrumentation/global": true,
 			},
-		},
-		{
-			name: "target list including root",
-			deps: []*Dependency{{ImportPath: "example.com/foo"}},
-			entries: []manifest.Entry{
-				{ModulePath: "example.com/instrumentation/foo", Target: rule.TargetRoot},
-				{ModulePath: "example.com/instrumentation/foo", Target: "main"},
-			},
-			want: map[string]bool{"example.com/instrumentation/foo": true},
-		},
-		{
-			name: "multiple target entries",
-			deps: []*Dependency{{ImportPath: "example.com/bar"}},
-			entries: []manifest.Entry{
-				{ModulePath: "example.com/instrumentation/foo", Target: "example.com/foo"},
-				{ModulePath: "example.com/instrumentation/foo", Target: "example.com/bar"},
-			},
-			want: map[string]bool{"example.com/instrumentation/foo": true},
 		},
 		{
 			name: "multiple matches",
@@ -764,20 +660,19 @@ func TestMatchInstrumentationImports(t *testing.T) {
 					Version:    "v1.0.0",
 				},
 				{
-					ImportPath: "example.com/bar",
+					ImportPath: "example.com/bar/sub",
+					ModulePath: "example.com/bar",
 					Version:    "v2.0.0",
 				},
 			},
-			entries: []manifest.Entry{
+			entries: []registry.Instrumentation{
 				{
-					ModulePath:   "example.com/instrumentation/foo",
-					Target:       "example.com/foo",
-					VersionRange: "v1.0.0",
+					TargetModule: "example.com/foo",
+					Module:       registry.Module{Path: "example.com/instrumentation/foo", Version: "v0.1.0"},
 				},
 				{
-					ModulePath:   "example.com/instrumentation/bar",
-					Target:       "example.com/bar",
-					VersionRange: "v2.0.0",
+					TargetModule: "example.com/bar",
+					Module:       registry.Module{Path: "example.com/instrumentation/bar", Version: "v0.1.0"},
 				},
 			},
 			want: map[string]bool{
@@ -787,99 +682,31 @@ func TestMatchInstrumentationImports(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := matchInstrumentationImports(tt.deps, tt.entries, nil)
+			got := matchInstrumentationImports(tt.deps, tt.entries)
 			require.Equal(t, tt.want, got)
 		})
 	}
 }
 
-func TestMatchInstrumentationImports_WarnsOnUnresolvedVersion(t *testing.T) {
-	t.Run("warns when instrumentation is fully skipped", func(t *testing.T) {
-		deps := []*Dependency{{
-			ImportPath: "example.com/foo",
-			Version:    "",
-		}}
-		entries := []manifest.Entry{
-			{
-				ModulePath:   "example.com/instrumentation/foo",
-				Target:       "example.com/foo",
-				VersionRange: "v1.0.0",
+func TestDepsFromPackages_LogicalModulePathWithReplace(t *testing.T) {
+	pkgs := []*packages.Package{
+		{
+			PkgPath: "github.com/gin-gonic/gin/binding",
+			Module: &packages.Module{
+				Path:    "github.com/gin-gonic/gin",
+				Version: "v1.9.0",
+				Replace: &packages.Module{
+					Path:    "./local-gin",
+					Version: "v0.0.0",
+				},
 			},
-		}
-
-		var warned bool
-		var warnedMsg string
-		got := matchInstrumentationImports(deps, entries, func(msg string, args ...any) {
-			warned = true
-			warnedMsg = msg
-			_ = args
-		})
-
-		require.Empty(t, got)
-		require.True(t, warned)
-		require.Contains(t, warnedMsg, "unresolved")
-	})
-
-	t.Run("no warn when another rule still imports the module", func(t *testing.T) {
-		// One dep fails version gate (empty version); another dep under the
-		// same instrumentation module matches an unversioned rule. The module
-		// must be imported and must not emit a skip warning.
-		deps := []*Dependency{
-			{ImportPath: "example.com/foo/v1", Version: ""},
-			{ImportPath: "example.com/foo/v1/sub", Version: "v1.0.0"},
-		}
-		entries := []manifest.Entry{
-			{
-				ModulePath:   "example.com/instrumentation/foo",
-				Target:       "example.com/foo/v1",
-				VersionRange: "v1.0.0",
-			},
-			{
-				ModulePath:   "example.com/instrumentation/foo",
-				Target:       "example.com/foo/v1/sub",
-				VersionRange: "",
-			},
-		}
-
-		var warned bool
-		got := matchInstrumentationImports(deps, entries, func(msg string, args ...any) {
-			warned = true
-			_ = msg
-			_ = args
-		})
-
-		require.Equal(t, map[string]bool{"example.com/instrumentation/foo": true}, got)
-		require.False(t, warned)
-	})
-
-	t.Run("warns once per instrumentation module", func(t *testing.T) {
-		deps := []*Dependency{{
-			ImportPath: "example.com/foo",
-			Version:    "",
-		}}
-		entries := []manifest.Entry{
-			{
-				ModulePath:   "example.com/instrumentation/foo",
-				Target:       "example.com/foo",
-				VersionRange: "v1.0.0",
-			},
-			{
-				ModulePath:   "example.com/instrumentation/foo",
-				Target:       "example.com/foo",
-				VersionRange: "v2.0.0",
-			},
-		}
-
-		warnCount := 0
-		got := matchInstrumentationImports(deps, entries, func(msg string, args ...any) {
-			warnCount++
-			_ = msg
-			_ = args
-		})
-
-		require.Empty(t, got)
-		require.Equal(t, 1, warnCount)
-	})
+		},
+	}
+	deps := depsFromPackages(pkgs)
+	require.Len(t, deps, 1)
+	assert.Equal(t, "github.com/gin-gonic/gin/binding", deps[0].ImportPath)
+	assert.Equal(t, "github.com/gin-gonic/gin", deps[0].ModulePath)
+	assert.Equal(t, "v0.0.0", deps[0].Version)
 }
 
 func TestValidateRuleFiles(t *testing.T) {
@@ -1251,7 +1078,7 @@ func TestUpdatePinnedProjects_NoInstrumentation(t *testing.T) {
 		nil,
 	)
 
-	_, err := updatePinnedProjects(t.Context(), []string{toolFile}, PinOptions{
+	err := updatePinnedProjects(t.Context(), []string{toolFile}, PinOptions{
 		Prune: true,
 	})
 
@@ -1287,7 +1114,7 @@ replace example.com/foo => %s
 		"example.com/foo",
 	)
 
-	_, err := updatePinnedProjects(
+	err := updatePinnedProjects(
 		t.Context(),
 		[]string{filepath.Join(root, toolFileCanonical)},
 		PinOptions{},
@@ -1330,7 +1157,7 @@ func TestUpdatePinnedProjects_InvalidRule(t *testing.T) {
 		0o644,
 	))
 
-	_, err := updatePinnedProjects(
+	err := updatePinnedProjects(
 		t.Context(),
 		[]string{toolFile},
 		PinOptions{
@@ -1345,6 +1172,27 @@ func TestUpdatePinnedProjects_InvalidRule(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotContains(t, string(data), "example.com/foo")
+}
+
+func TestMain(m *testing.M) {
+	var cleanup func()
+	if os.Getenv(util.EnvOtelcRegistryJSON) == "" {
+		if f, err := os.CreateTemp("", "otelc-bundled-registry-*.json"); err == nil {
+			_, wErr := f.Write(data.GetBundledRegistryJSON())
+			cErr := f.Close()
+			if wErr == nil && cErr == nil {
+				_ = os.Setenv(util.EnvOtelcRegistryJSON, f.Name())
+				cleanup = func() { _ = os.Remove(f.Name()) }
+			} else {
+				_ = os.Remove(f.Name())
+			}
+		}
+	}
+	code := m.Run()
+	if cleanup != nil {
+		cleanup()
+	}
+	os.Exit(code)
 }
 
 func TestGeneratePinnedProjects(t *testing.T) {
@@ -1392,16 +1240,12 @@ func main() {
 		0o644,
 	))
 
-	result, err := generatePinnedProjects(
+	err := generatePinnedProjects(
 		t.Context(),
 		[]string{dir},
 		PinOptions{},
 	)
 	require.NoError(t, err)
-
-	// syncDeps should have run, so PinResult should be empty.
-	require.NotNil(t, result)
-	require.Nil(t, result.AllDeps)
 
 	toolFile := filepath.Join(dir, toolFileCanonical)
 
@@ -1422,6 +1266,93 @@ func main() {
 	// Verify tool is pinned in go.mod
 	require.Contains(t, string(goMod), "go.opentelemetry.io/otelc/tool/cmd/otelc")
 	require.Contains(t, string(goMod), "go.opentelemetry.io/otelc")
+}
+
+func TestGeneratePinnedProjects_HTTPRegistry(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/registry.json" {
+			http.NotFound(w, r)
+			return
+		}
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{
+  "schema_version": 1,
+  "instrumentations": [
+    {
+      "name": "otel-dep",
+      "target_module": "example.com/dep",
+      "module": {
+        "path": "example.com/otel/dep",
+        "version": "v0.2.0"
+      }
+    }
+  ]
+}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	t.Setenv(util.EnvOtelcWorkDir, dir)
+	t.Setenv(util.EnvOtelcRegistryJSON, srv.URL+"/registry.json")
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "go.mod"),
+		[]byte(`module example.com/app
+
+go 1.25
+
+require example.com/dep v1.0.0
+replace example.com/dep => ./dep
+replace example.com/otel/dep => ./inst
+`),
+		0o644,
+	))
+
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "dep"), 0o755))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(dir, "dep", "go.mod"), []byte("module example.com/dep\n\ngo 1.25\n"), 0o644),
+	)
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(dir, "dep", "dep.go"), []byte("package dep\n\nfunc Hello() {}\n"), 0o644),
+	)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "inst"), 0o755))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(dir, "inst", "go.mod"), []byte("module example.com/otel/dep\n\ngo 1.25\n"), 0o644),
+	)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "inst", "inst.go"), []byte("package dep\n"), 0o644))
+
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "main.go"),
+		[]byte("package main\n\nimport \"example.com/dep\"\n\nfunc main() { dep.Hello() }\n"),
+		0o644,
+	))
+
+	err := generatePinnedProjects(t.Context(), []string{dir}, PinOptions{Args: []string{"-C", dir, "."}})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), hits.Load())
+
+	toolData, err := os.ReadFile(filepath.Join(dir, toolFileCanonical))
+	require.NoError(t, err)
+	assert.Contains(t, string(toolData), `"example.com/otel/dep"`)
+
+	goModData, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	require.NoError(t, err)
+	parsedMod, err := modfile.Parse("go.mod", goModData, nil)
+	require.NoError(t, err)
+	var foundReq bool
+	for _, req := range parsedMod.Require {
+		if req.Mod.Path == "example.com/otel/dep" && req.Mod.Version == "v0.2.0" {
+			foundReq = true
+			break
+		}
+	}
+	assert.True(t, foundReq, "expected require example.com/otel/dep v0.2.0 in go.mod:\n%s", string(goModData))
 }
 
 func TestPrepareVendoredBuild_NotVendored(t *testing.T) {
@@ -1504,7 +1435,7 @@ func TestPinLocked_UpdatesExistingToolFile(t *testing.T) {
 		nil,
 	)
 
-	_, err := pinLocked(t.Context(), PinOptions{
+	err := pinLocked(t.Context(), PinOptions{
 		Prune:      true,
 		ModuleDirs: []string{tmp},
 	})
@@ -1555,12 +1486,11 @@ func TestPinLocked_UnsortedDuplicateModuleDirs(t *testing.T) {
 	callerDirs := []string{modB, modA, modB, modA}
 	callerOrig := append([]string(nil), callerDirs...)
 
-	result, err := pinLocked(ctx, PinOptions{
+	err := pinLocked(ctx, PinOptions{
 		Prune:      true,
 		ModuleDirs: callerDirs,
 	})
 	require.NoError(t, err)
-	require.NotNil(t, result)
 
 	// Caller slice must remain unchanged
 	assert.Equal(t, callerOrig, callerDirs, "caller slice must not be mutated")
@@ -1599,7 +1529,7 @@ func TestPinLocked_DiscoversModuleDirs(t *testing.T) {
 		0o644,
 	))
 
-	_, err := pinLocked(t.Context(), PinOptions{})
+	err := pinLocked(t.Context(), PinOptions{})
 	require.NoError(t, err)
 
 	// A tool file is generated for the discovered module.
@@ -1628,7 +1558,7 @@ func TestPinLocked_StandaloneRestoresOnFailure(t *testing.T) {
 	t.Setenv("GOPROXY", "off")
 	t.Setenv("GOTOOLCHAIN", "local")
 
-	_, err := pinLocked(t.Context(), PinOptions{Prune: true, Args: []string{"."}})
+	err := pinLocked(t.Context(), PinOptions{Prune: true, Args: []string{"."}})
 	require.Error(t, err)
 
 	after, readErr := os.ReadFile(filepath.Join(root, "go.mod"))
@@ -1752,7 +1682,7 @@ func TestPinLocked_StandaloneToolFile(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			root := newPinRoot(t, tt.files)
 
-			_, err := pinLocked(t.Context(), PinOptions{Prune: true, Args: tt.args})
+			err := pinLocked(t.Context(), PinOptions{Prune: true, Args: tt.args})
 			require.NoError(t, err)
 
 			for _, dir := range tt.want {
@@ -1786,7 +1716,7 @@ func TestPinLocked_ImportCycleRoot(t *testing.T) {
 
 			var pinned []byte
 			if tt.pinnedFirst {
-				_, err := pinLocked(t.Context(), PinOptions{Prune: true})
+				err := pinLocked(t.Context(), PinOptions{Prune: true})
 				require.NoError(t, err)
 				pinned, err = os.ReadFile(toolFile)
 				require.NoError(t, err)
@@ -1795,7 +1725,7 @@ func TestPinLocked_ImportCycleRoot(t *testing.T) {
 			mustWriteFile(t, filepath.Join(root, "a", "a.go"), "package a\n\nimport _ \"example.com/app/b\"\n")
 			mustWriteFile(t, filepath.Join(root, "b", "b.go"), "package b\n\nimport _ \"example.com/app/a\"\n")
 
-			_, err := pinLocked(t.Context(), PinOptions{Prune: true, Args: []string{"./a"}})
+			err := pinLocked(t.Context(), PinOptions{Prune: true, Args: []string{"./a"}})
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				assert.NoFileExists(t, toolFile)
@@ -1826,12 +1756,11 @@ func TestPin_UpdatesExistingToolFile(t *testing.T) {
 		nil,
 	)
 
-	result, err := Pin(t.Context(), PinOptions{
+	err := Pin(t.Context(), PinOptions{
 		Prune:      true,
 		ModuleDirs: []string{tmp},
 	})
 	require.NoError(t, err)
-	require.NotNil(t, result)
 
 	data, err := os.ReadFile(toolFile)
 	require.NoError(t, err)
@@ -1840,7 +1769,7 @@ func TestPin_UpdatesExistingToolFile(t *testing.T) {
 
 func TestAutoPin_NoStateManager(t *testing.T) {
 	// autoPin cannot track files to restore without a stateManager in context.
-	_, err := autoPin(t.Context(), []string{t.TempDir()}, subcmdBuild, nil, nil)
+	err := autoPin(t.Context(), []string{t.TempDir()}, subcmdBuild, nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "state manager not found")
 }
@@ -1866,7 +1795,7 @@ func TestAutoPin_TracksAndPins(t *testing.T) {
 	sm := newStateManager()
 	ctx := contextWithStateManager(t.Context(), sm)
 
-	_, err := autoPin(ctx, []string{tmp}, subcmdBuild, nil, nil)
+	err := autoPin(ctx, []string{tmp}, subcmdBuild, nil, nil)
 	require.NoError(t, err)
 
 	// getBackupFiles tracks go.mod, go.sum, and the tool file together for
@@ -1916,7 +1845,7 @@ func TestPrepareVendoredBuild(t *testing.T) {
 }
 
 func TestPinLocked_GetBuildPackagesError(t *testing.T) {
-	_, err := Pin(t.Context(), PinOptions{
+	err := Pin(t.Context(), PinOptions{
 		Args: []string{"-o"}, // missing required flag value
 	})
 	require.Error(t, err)
@@ -1938,7 +1867,7 @@ func TestAutoPin_TrackAllError(t *testing.T) {
 	sm := newStateManager()
 	ctx := contextWithStateManager(t.Context(), sm)
 
-	_, err := autoPin(ctx, []string{modDir}, "build", []string{"."}, nil)
+	err := autoPin(ctx, []string{modDir}, "build", []string{"."}, nil)
 	require.Error(t, err)
 }
 
@@ -1969,7 +1898,7 @@ func TestAutoPin_GetBackupFilesError(t *testing.T) {
 	sm := newStateManager()
 	ctx = contextWithStateManager(ctx, sm)
 
-	_, err := autoPin(ctx, []string{"/some/dir"}, "build", []string{"."}, nil)
+	err := autoPin(ctx, []string{"/some/dir"}, "build", []string{"."}, nil)
 	require.Error(t, err)
 }
 
@@ -1977,7 +1906,7 @@ func TestGeneratePinnedProjects_FindDepsError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel() // canceled context causes findDeps to fail
 
-	_, err := generatePinnedProjects(ctx, []string{"/some/dir"}, PinOptions{})
+	err := generatePinnedProjects(ctx, []string{"/some/dir"}, PinOptions{})
 	require.Error(t, err)
 }
 
@@ -1990,7 +1919,7 @@ func TestPinLocked_FindModuleDirsError(t *testing.T) {
 	mainFile := filepath.Join(tmp, "main.go")
 	mustWriteFile(t, mainFile, "package main\nfunc main() {}\n")
 
-	_, err := Pin(t.Context(), PinOptions{Args: []string{mainFile}})
+	err := Pin(t.Context(), PinOptions{Args: []string{mainFile}})
 	require.Error(t, err)
 }
 
@@ -2015,7 +1944,7 @@ require (
 		),
 	)
 
-	_, err := generatePinnedProjects(t.Context(), []string{tempDir}, PinOptions{
+	err := generatePinnedProjects(t.Context(), []string{tempDir}, PinOptions{
 		Args: []string{"."},
 	})
 	require.Error(t, err)
@@ -2040,7 +1969,7 @@ go 1.21
 	// Corrupt go.mod so ensureOtelcRequire fails in generatePinnedProjects
 	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "go.mod"), []byte("invalid go.mod {"), 0o644))
 
-	_, err := generatePinnedProjects(t.Context(), []string{tempDir}, PinOptions{})
+	err := generatePinnedProjects(t.Context(), []string{tempDir}, PinOptions{})
 	require.Error(t, err)
 }
 
@@ -2238,7 +2167,7 @@ replace (
 	t.Setenv(util.EnvOtelcWorkDir, appDir)
 	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
 	readStderr := captureStderr(t)
-	_, err = Pin(t.Context(), PinOptions{Args: []string{"-C", appDir, "."}, Vendor: true})
+	err = Pin(t.Context(), PinOptions{Args: []string{"-C", appDir, "."}, Vendor: true})
 	require.NoError(t, err)
 	assert.Contains(t, readStderr(), "manual edits in vendor/ will be overwritten")
 
@@ -2345,14 +2274,14 @@ func TestPin_RefreshesStaleVendorAfterGoModBump(t *testing.T) {
 
 	// Steady-state with go.sum and matching vendor/modules.txt skips syncVendor.
 	readStderr := captureStderr(t)
-	_, err = Pin(t.Context(), PinOptions{Args: []string{"-C", appDir, "."}, Vendor: true})
+	err = Pin(t.Context(), PinOptions{Args: []string{"-C", appDir, "."}, Vendor: true})
 	require.NoError(t, err)
 	assert.NotContains(t, readStderr(), "manual edits in vendor/ will be overwritten")
 
 	// Bump require version in go.mod without re-vendoring (vendor/modules.txt is now stale).
 	writeGoMod("v1.1.0", "../dep-v2")
 
-	_, err = Pin(t.Context(), PinOptions{Args: []string{"-C", appDir, "."}, Vendor: true})
+	err = Pin(t.Context(), PinOptions{Args: []string{"-C", appDir, "."}, Vendor: true})
 	require.NoError(t, err)
 
 	modulesTxt, err := os.ReadFile(filepath.Join(appDir, "vendor", "modules.txt"))
@@ -2425,7 +2354,7 @@ func TestGeneratePinnedProjects_SkipsBuildPlanDryRunWhenPackagesProvided(t *test
 	}
 
 	generate := false
-	result, err := pinLocked(t.Context(), PinOptions{
+	err = pinLocked(t.Context(), PinOptions{
 		Prune:      true,
 		Generate:   &generate,
 		Subcommand: subcmdBuild,
@@ -2435,7 +2364,6 @@ func TestGeneratePinnedProjects_SkipsBuildPlanDryRunWhenPackagesProvided(t *test
 	})
 	require.NoError(t, err)
 	assert.Zero(t, dryRunCalls, "expected no build-plan dry run when packages are provided")
-	assert.Nil(t, result.AllDeps, "expected nil AllDeps when findDeps was skipped")
 	require.FileExists(t, filepath.Join(dir, toolFileCanonical))
 }
 
@@ -2477,4 +2405,61 @@ func TestDepsFromPackages(t *testing.T) {
 	}
 	assert.Len(t, deps, len(want))
 	assert.Equal(t, want, got)
+}
+
+func TestDetectMinProjectGoVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell script")
+	}
+
+	root := t.TempDir()
+	dir126 := filepath.Join(root, "m1")
+	require.NoError(t, os.MkdirAll(dir126, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir126, goModFileName),
+		[]byte("module example.com/m1\n\ngo 1.26.1\n"),
+		0o644,
+	))
+	dir124 := filepath.Join(root, "m2")
+	require.NoError(t, os.MkdirAll(dir124, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir124, goModFileName),
+		[]byte("module example.com/m2\n\ngo 1.24.0\n"),
+		0o644,
+	))
+
+	fakeBin := t.TempDir()
+	fakeScript := "#!/bin/sh\ncase \"$(pwd)\" in\n  */m1) echo go1.26.1 ;;\n" +
+		"  */m2) echo go1.24.0 ;;\n  *) exit 1 ;;\nesac\n"
+	require.NoError(t, os.WriteFile(filepath.Join(fakeBin, "go"), []byte(fakeScript), 0o755))
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	assert.Equal(t, "1.24.0", detectMinProjectGoVersion(t.Context(), []string{dir126, dir124}, ""))
+}
+
+func TestDetectMinProjectGoVersion_SkipsInvalidVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell script")
+	}
+
+	root := t.TempDir()
+	dirInvalid := filepath.Join(root, "invalid")
+	require.NoError(t, os.MkdirAll(dirInvalid, 0o755))
+	dirValid := filepath.Join(root, "valid")
+	require.NoError(t, os.MkdirAll(dirValid, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dirValid, goModFileName),
+		[]byte("module example.com/m2\n\ngo 1.24.0\n"),
+		0o644,
+	))
+
+	fakeBin := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(fakeBin, "go"),
+		[]byte("#!/bin/sh\ncase \"$(pwd)\" in\n  */invalid) echo invalid-go-version ;;\n  *) exit 1 ;;\nesac\n"),
+		0o755,
+	))
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	assert.Equal(t, "1.24.0", detectMinProjectGoVersion(t.Context(), []string{dirInvalid, dirValid}, ""))
 }

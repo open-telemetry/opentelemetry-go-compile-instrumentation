@@ -90,8 +90,7 @@ var commandPin = cli.Command{
 			opts.Generate = &generate
 		}
 
-		_, err := setup.Pin(ctx, opts)
-		return err
+		return setup.Pin(ctx, opts)
 	},
 }
 

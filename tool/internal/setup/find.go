@@ -28,6 +28,7 @@ var execCommandContext = exec.CommandContext
 
 type Dependency struct {
 	ImportPath string
+	ModulePath string
 	Version    string
 	Sources    []string
 	CgoFiles   map[string]string

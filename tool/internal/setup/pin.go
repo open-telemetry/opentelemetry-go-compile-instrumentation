@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	goversion "go/version"
 	"io"
 	"io/fs"
 	"os"
@@ -26,7 +27,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
-	"go.opentelemetry.io/otelc/tool/internal/manifest"
+	"go.opentelemetry.io/otelc/tool/internal/registry"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -292,89 +293,24 @@ func ensureInstrumentationRequires(
 
 func matchInstrumentationImports(
 	deps []*Dependency,
-	entries []manifest.Entry,
-	warn func(msg string, args ...any),
+	entries []registry.Instrumentation,
 ) map[string]bool {
 	imports := make(map[string]bool)
 
-	// Record the first unresolved-version skip per instrumentation module.
-	// Warnings are emitted after matching so we only complain when the module
-	// was not imported by any other rule/dep (avoids false positives).
-	skipped := make(map[string]unresolvedSkip)
-
-	// Root targets apply to the main module build itself, not to a
-	// dependency, so they are always added regardless of deps -- including
-	// when deps is empty. They are further matched in setup.
 	for _, entry := range entries {
-		target := rule.NewTarget(entry.Target)
-		if target.IncludesRoot() {
-			imports[entry.ModulePath] = true
-		}
-	}
-
-	// Match the rest only on target + version.
-	for _, dep := range deps {
-		for _, entry := range entries {
-			target := rule.NewTarget(entry.Target)
-			if target.IncludesRoot() {
-				continue
-			}
-			if !target.Matches(dep.ImportPath, nil) {
-				continue
-			}
-
-			if !util.VersionInRange(dep.Version, entry.VersionRange) {
-				recordUnresolvedSkip(skipped, entry.ModulePath, dep, entry.VersionRange)
-				continue
-			}
-
-			imports[entry.ModulePath] = true
-		}
-	}
-
-	emitUnresolvedSkipWarnings(warn, imports, skipped)
-	return imports
-}
-
-type unresolvedSkip struct {
-	dep          string
-	versionRange string
-}
-
-func recordUnresolvedSkip(
-	skipped map[string]unresolvedSkip,
-	modPath string,
-	dep *Dependency,
-	versionRange string,
-) {
-	if !unresolvedVersionSkip(dep.Version, versionRange) {
-		return
-	}
-	if _, ok := skipped[modPath]; ok {
-		return
-	}
-	skipped[modPath] = unresolvedSkip{
-		dep:          dep.ImportPath,
-		versionRange: versionRange,
-	}
-}
-
-func emitUnresolvedSkipWarnings(
-	warn func(msg string, args ...any),
-	imports map[string]bool,
-	skipped map[string]unresolvedSkip,
-) {
-	if warn == nil {
-		return
-	}
-	for modPath, s := range skipped {
-		if imports[modPath] {
+		if entry.TargetModule == "" {
+			imports[entry.Module.Path] = true
 			continue
 		}
-		warnUnresolvedVersionSkip(warn, s.dep, s.versionRange,
-			"instrumentation", modPath,
-		)
+		for _, dep := range deps {
+			if dep.ImportPath == entry.TargetModule || (dep.ModulePath != "" && dep.ModulePath == entry.TargetModule) {
+				imports[entry.Module.Path] = true
+				break
+			}
+		}
 	}
+
+	return imports
 }
 
 // skipTidyMessage is logged when updateToolFile skips go mod tidy. Tests match
@@ -468,7 +404,7 @@ func updatePinnedProjects(
 	ctx context.Context,
 	toolFiles []string,
 	opts PinOptions,
-) (*PinResult, error) {
+) error {
 	logger := util.LoggerFromContext(ctx)
 	prunedImports := make(map[string]map[string]bool, len(toolFiles))
 
@@ -519,19 +455,37 @@ func updatePinnedProjects(
 		},
 	)
 	if walkErr != nil {
-		return nil, walkErr
+		return walkErr
 	}
 
 	for _, toolFile := range toolFiles {
 		if err := updateToolFile(ctx, toolFile, prunedImports[toolFile], opts); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
-	return &PinResult{}, nil
+	return nil
 }
 
-func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOptions) (*PinResult, error) {
+func detectMinProjectGoVersion(ctx context.Context, moduleDirs []string, fallbackDir string) string {
+	dirs := moduleDirs
+	if len(dirs) == 0 {
+		dirs = []string{fallbackDir}
+	}
+	var minVer string
+	for _, dir := range dirs {
+		v := registry.DetectProjectGoVersion(ctx, dir)
+		if v == "" || !goversion.IsValid("go"+v) {
+			continue
+		}
+		if minVer == "" || goversion.Compare("go"+v, "go"+minVer) < 0 {
+			minVer = v
+		}
+	}
+	return minVer
+}
+
+func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOptions) error {
 	logger := util.LoggerFromContext(ctx)
 	subcommand := opts.Subcommand
 	if subcommand == "" {
@@ -539,32 +493,39 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 	}
 
 	// No tool file found? Try generating one.
-	var deps []*Dependency
-	if len(opts.Packages) > 0 {
-		deps = depsFromPackages(opts.Packages)
-	} else {
-		var findDepsErr error
-		deps, findDepsErr = findDeps(ctx, subcommand, opts.Args)
-		if findDepsErr != nil {
-			return nil, findDepsErr
+	pkgs := opts.Packages
+	if len(pkgs) == 0 {
+		var loadErr error
+		_, pkgs, loadErr = getBuildPackages(ctx, subcommand, opts.Args)
+		if loadErr != nil {
+			return loadErr
 		}
 	}
+	deps := depsFromPackages(pkgs)
 
-	entries, err := manifest.Load()
+	projectGoVersion := detectMinProjectGoVersion(ctx, moduleDirs, buildDir(subcommand, opts.Args))
+	resolved, err := registry.Resolve(ctx, registry.ResolveOptions{
+		OtelcVersion:         util.Version,
+		ProjectGoVersion:     projectGoVersion,
+		AllowBundledFallback: true,
+	})
 	if err != nil {
-		return nil, ex.Wrapf(err, "loading instrumentation manifest")
+		return ex.Wrapf(err, "resolving instrumentation registry")
 	}
-	moduleVersions := make(map[string]string, len(entries))
-	for _, entry := range entries {
-		if entry.Version != "" {
-			moduleVersions[entry.ModulePath] = entry.Version
+	for _, w := range resolved.Warnings {
+		_, _ = fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
+		logger.WarnContext(ctx, w)
+	}
+
+	moduleVersions := make(map[string]string, len(resolved.Instrumentations))
+	for _, entry := range resolved.Instrumentations {
+		if entry.Module.Version != "" {
+			moduleVersions[entry.Module.Path] = entry.Module.Version
 		}
 	}
 
 	// We expect every built-in instrumentation module to be importable
-	imports := matchInstrumentationImports(deps, entries, func(msg string, args ...any) {
-		logger.WarnContext(ctx, msg, args...)
-	})
+	imports := matchInstrumentationImports(deps, resolved.Instrumentations)
 
 	// Nothing to instrument? Warn and skip generating tool file.
 	if len(imports) == 0 {
@@ -576,48 +537,40 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 		)
 		logger.WarnContext(ctx, "no instrumentations matched, skipping generating tool file")
 
-		// Ok to re-use deps here only when they came from findDeps (with
-		// Sources/CgoFiles/IsTest populated) and we did not run "go mod tidy".
-		if len(opts.Packages) == 0 {
-			return &PinResult{AllDeps: deps}, nil
-		}
-		return &PinResult{}, nil
+		return nil
 	}
 
 	// Generate otel.instrumentation.go file with imports for all matched rules.
 	f := generateOtelInstrumentationGo(imports, opts)
-	for _, moduleDir := range normalizeModuleDirs(moduleDirs) {
+	for _, moduleDir := range moduleDirs {
 		path := filepath.Join(moduleDir, toolFileCanonical)
 		if writeErr := ast.WriteFileAtomic(path, f); writeErr != nil {
-			return nil, ex.Wrapf(writeErr, "writing %s", path)
+			return ex.Wrapf(writeErr, "writing %s", path)
 		}
 
 		if _, ensureErr := ensureOtelcRequire(modFilePath(ctx, moduleDir), util.Version); ensureErr != nil {
-			return nil, ensureErr
+			return ensureErr
 		}
 
 		ensureErr := ensureInstrumentationRequires(modFilePath(ctx, moduleDir), imports, moduleVersions)
 		if ensureErr != nil {
-			return nil, ensureErr
+			return ensureErr
 		}
 
 		if syncErr := syncDeps(ctx, moduleDir); syncErr != nil {
-			return nil, syncErr
+			return syncErr
 		}
 
 		if opts.Vendor && vendoringActive(ctx, moduleDir) {
 			if vendorErr := syncVendor(ctx, moduleDir); vendorErr != nil {
-				return nil, vendorErr
+				return vendorErr
 			}
 		}
 
 		keepForDebug(ctx, path, "")
 	}
 
-	// Intentionally return an empty PinResult
-	// Since we ran syncDeps, the dependencies may have been updated
-	// Therefore, we want to ensure we rerun findDeps in setup phase.
-	return &PinResult{}, nil
+	return nil
 }
 
 type PinOptions struct {
@@ -644,26 +597,12 @@ type PinOptions struct {
 	Packages []*packages.Package
 }
 
-type PinResult struct {
-	// AllDeps is a list of all dependencies found in the project (not just those with instrumentation).
-	// It may not be always present, this can be used by later stages (setup) instead of
-	// re-parsing compile commands again.
-	AllDeps []*Dependency
-}
-
 // Pin generates or updates otel.instrumentation.go to pin instrumentation packages for the current module.
-// It also returns a PinResult, which may optionally include a list of all dependencies found in the project
-// (not just those with instrumentation). The PinResult can be used by later stages (setup) instead of
-// re-parsing compile commands again.
-func Pin(ctx context.Context, opts PinOptions) (*PinResult, error) {
-	var result *PinResult
+func Pin(ctx context.Context, opts PinOptions) error {
 	dir, _ := leadingDirFlag(opts.Args)
-	err := withBuildLock(ctx, dir, func(ctx context.Context) error {
-		var pinErr error
-		result, pinErr = pinLocked(ctx, opts)
-		return pinErr
+	return withBuildLock(ctx, dir, func(ctx context.Context) error {
+		return pinLocked(ctx, opts)
 	})
-	return result, err
 }
 
 func resolvePinModuleDirs(ctx context.Context, opts *PinOptions) (context.Context, []string, error) {
@@ -688,14 +627,14 @@ func resolvePinModuleDirs(ctx context.Context, opts *PinOptions) (context.Contex
 	return ctx, moduleDirs, err
 }
 
-func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
+func pinLocked(ctx context.Context, opts PinOptions) error {
 	subcommand := opts.Subcommand
 	if subcommand == "" {
 		subcommand = subcmdBuild
 	}
 	ctx, modfileErr := contextWithModfile(ctx, subcommand, opts.Args)
 	if modfileErr != nil {
-		return nil, modfileErr
+		return modfileErr
 	}
 	moduleDirs := normalizeModuleDirs(opts.ModuleDirs)
 	if len(moduleDirs) > 0 {
@@ -708,14 +647,14 @@ func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
 
 // pinStandalone pins the modules that opts.Args builds and restores the
 // files it changed when it fails.
-func pinStandalone(ctx context.Context, opts PinOptions) (*PinResult, error) {
+func pinStandalone(ctx context.Context, opts PinOptions) error {
 	if opts.Subcommand == "" {
 		opts.Subcommand = subcmdBuild
 	}
 	// Use opts.Args to find module directories.
 	ctx, moduleDirs, err := resolvePinModuleDirs(ctx, &opts)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// A standalone pin keeps its edits. When it fails partway, put the files
@@ -726,21 +665,21 @@ func pinStandalone(ctx context.Context, opts PinOptions) (*PinResult, error) {
 	// cleanup.
 	backup, err := backupPinFiles(ctx, buildDir(opts.Subcommand, opts.Args), moduleDirs)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	result, err := pinModules(ctx, moduleDirs, opts)
+	err = pinModules(ctx, moduleDirs, opts)
 	if err != nil {
-		return nil, backup.restoreAfter(ctx, os.Stderr, err)
+		return backup.restoreAfter(ctx, os.Stderr, err)
 	}
-	return result, nil
+	return nil
 }
 
 // pinModules updates the tool files of moduleDirs, or generates them when
 // there are none.
-func pinModules(ctx context.Context, moduleDirs []string, opts PinOptions) (*PinResult, error) {
+func pinModules(ctx context.Context, moduleDirs []string, opts PinOptions) error {
 	toolFiles, findToolErr := findToolFiles(moduleDirs)
 	if findToolErr != nil {
-		return nil, findToolErr
+		return findToolErr
 	}
 
 	// Existing otel.instrumentation.go / otelc.tool.go files found?
@@ -765,8 +704,11 @@ func depsFromPackages(pkgs []*packages.Package) []*Dependency {
 			return
 		}
 		seen[pkg.PkgPath] = true
-		var version string
+		var version, modulePath string
 		if pkg.Module != nil {
+			// Always use the logical Module.Path (never Replace.Path) so local replace directives
+			// do not break target module matching.
+			modulePath = pkg.Module.Path
 			version = pkg.Module.Version
 			if pkg.Module.Replace != nil {
 				version = pkg.Module.Replace.Version
@@ -774,6 +716,7 @@ func depsFromPackages(pkgs []*packages.Package) []*Dependency {
 		}
 		deps = append(deps, &Dependency{
 			ImportPath: pkg.PkgPath,
+			ModulePath: modulePath,
 			Version:    version,
 		})
 	})
@@ -788,21 +731,21 @@ func autoPin(
 	subcommand string,
 	args []string,
 	pkgs []*packages.Package,
-) (*PinResult, error) {
+) error {
 	stateManager, found := stateManagerFromContext(ctx)
 	if !found {
-		return nil, ex.New("state manager not found in context")
+		return ex.New("state manager not found in context")
 	}
 
 	backupFiles, getBackupErr := getBackupFiles(ctx, buildDir(subcommand, args), moduleDirs)
 	if getBackupErr != nil {
-		return nil, getBackupErr
+		return getBackupErr
 	}
 	if trackErr := stateManager.TrackAll(backupFiles...); trackErr != nil {
-		return nil, trackErr
+		return trackErr
 	}
 
-	pinResult, pinErr := Pin(ctx, PinOptions{
+	pinErr := Pin(ctx, PinOptions{
 		Prune:      true,
 		Args:       args,
 		Subcommand: subcommand,
@@ -810,7 +753,7 @@ func autoPin(
 		Packages:   pkgs,
 	})
 
-	return pinResult, pinErr
+	return pinErr
 }
 
 // pinFile is a file a standalone pin may change, as it was before the pin.
