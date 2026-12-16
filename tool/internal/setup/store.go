@@ -97,6 +97,9 @@ func resolvePaths(
 	}
 
 	for _, moduleDir := range dirs {
+		if len(pending) == 0 {
+			break
+		}
 		cfg := &packages.Config{
 			Mode:    packages.NeedName | packages.NeedFiles,
 			Context: ctx,

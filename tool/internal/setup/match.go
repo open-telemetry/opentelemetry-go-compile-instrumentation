@@ -563,7 +563,7 @@ func (sp *setupPhase) matchDeps(
 			if err1 != nil {
 				return err1
 			}
-			if !m.IsEmpty() {
+			if !m.IsEmpty() || m.Candidates != nil {
 				mu.Lock()
 				matched = append(matched, m)
 				mu.Unlock()

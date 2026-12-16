@@ -1527,6 +1527,45 @@ func TestMatchDeps_GlobTargetSplit(t *testing.T) {
 	require.False(t, matchedPaths["example.com/other"], "unrelated package must not match")
 }
 
+func TestMatchDeps_RetainsASTRejectedCandidates(t *testing.T) {
+	dir := t.TempDir()
+	ruleFile := filepath.Join(dir, "candidate.yaml")
+
+	err := os.WriteFile(ruleFile, []byte(`absent_hook:
+  target: example.com/svc
+  func: Absent
+  before: BeforeAbsent
+  path: "example.com/hooks"
+`), 0o644)
+	require.NoError(t, err)
+
+	srcFile := writeGoSource(t, "svc.go", "package svc\n\nfunc Present() {}\n")
+
+	sp := newTestSetupPhase()
+	sp.ruleConfig = ruleFile
+
+	deps := []*Dependency{
+		{
+			ImportPath: "example.com/svc",
+			Sources:    []string{srcFile},
+			CgoFiles:   map[string]string{},
+		},
+	}
+
+	matched, err := sp.matchDeps(t.Context(), deps, nil)
+	require.NoError(t, err)
+
+	require.Len(t, matched, 1, "candidate-bearing package must be retained")
+
+	set := matched[0]
+	require.NotNil(t, set.Candidates)
+	require.Len(t, set.Candidates.FuncRules, 1)
+	assert.Equal(t, "Absent", set.Candidates.FuncRules[0].Func)
+
+	assert.Empty(t, set.FuncRules, "AST-rejected function must not become an applied rule")
+	assert.True(t, set.IsEmpty(), "candidate-only set must remain empty under legacy instrumentation semantics")
+}
+
 func TestMatchDeps_RootTargetExpandsToRootModuleGlob(t *testing.T) {
 	dir := t.TempDir()
 	ruleFile := filepath.Join(dir, "root.yaml")
