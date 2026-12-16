@@ -36,7 +36,8 @@ type setupPhase struct {
 	decisionMu    *sync.Mutex
 	decision      func(source string, r rule.InstRule, reason string)
 	logger        *slog.Logger
-	ruleConfig    string
+	ruleConfig      string
+	extraRuleConfig string
 	buildPackages []*packages.Package
 	buildFlags    []string
 	// pgo is the build's effective -pgo value; see pgoValue.
@@ -666,7 +667,8 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 
 	sp := &setupPhase{
 		logger:     logger,
-		ruleConfig: cmd.String("rules"),
+		ruleConfig:      cmd.String("rules"),
+		extraRuleConfig: cmd.String("extra-rules"),
 		buildFlags: extractBuildFlags(subcommand, args),
 		pgo:        pgoValue(subcommand, args),
 		testMode:   subcommand == subcmdTest,
