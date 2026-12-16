@@ -52,6 +52,14 @@ import "errors"
 
 type DB struct{}
 
+type QueryError struct{}
+
+func (*QueryError) Error() string { return "query failed" }
+
+func Query() (*QueryError, error) {
+	return nil, errors.New("no connection")
+}
+
 func Open(name string) error {
 	if name == "" {
 		return errors.New("empty name")
@@ -105,6 +113,8 @@ func main() {
 	fmt.Println("get:", err)
 	_, err = store.First[int](nil)
 	fmt.Println("first:", err)
+	_, err = store.Query()
+	fmt.Println("query:", err)
 	fmt.Println("check:", store.Check())
 	fmt.Println("run:", store.Run())
 	fmt.Println("local:", local())
@@ -128,11 +138,13 @@ func main() {
   do:
     - inject_code:
         raw: |-
+          {{- with .FuncReturnOfType "error" }}
           defer func() {
-            if {{ .FuncReturnThatImplements "error" }} != nil {
-              {{ .FuncReturnThatImplements "error" }} = otelcfmt.Errorf("wrapped: %w", {{ .FuncReturnThatImplements "error" }})
+            if {{ . }} != nil {
+              {{ . }} = otelcfmt.Errorf("wrapped: %w", {{ . }})
             }
           }()
+          {{- end }}
   imports:
     otelcfmt: fmt
 `)
@@ -152,6 +164,7 @@ func main() {
 		"open: wrapped: empty name",
 		"get: wrapped: not found",
 		"first: wrapped: no elements",
+		"query: wrapped: no connection",
 		"check: wrapped: check failed",
 		// inner and Run both return the error.
 		"run: wrapped: wrapped: inner failed",

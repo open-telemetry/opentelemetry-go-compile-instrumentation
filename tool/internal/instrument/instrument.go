@@ -114,7 +114,10 @@ func (ip *instrumentPhase) applyOneRule(ctx context.Context, r rule.InstRule, ro
 	case *rule.InstDeclRule:
 		return ruleResult{needsGlobals: false, modified: true}, ip.applyDeclRule(ctx, rt, root)
 	case *rule.InstRawRule:
-		return ruleResult{needsGlobals: true, modified: true}, ip.applyRawRule(ctx, rt, root)
+		// applyRawRuleReporting reports whether it injected code. A rule without func
+		// can find nothing to change.
+		applied, err := ip.applyRawRuleReporting(ctx, rt, root)
+		return ruleResult{needsGlobals: applied, modified: applied, noJoinpoint: err == nil && !applied}, err
 	case *rule.InstCallRule:
 		modified, err := ip.applyCallRule(ctx, rt, root)
 		return ruleResult{needsGlobals: false, modified: modified}, err

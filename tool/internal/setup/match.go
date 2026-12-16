@@ -832,6 +832,63 @@ func (sp *setupPhase) ruleNeedsAST(
 	return ruleReq
 }
 
+// signatureFiltersMayMatch reports whether src can hold a function body that
+// passes the signature filters of r, a rule without func. A type written in
+// source holds the last identifier of the type name, whatever the import
+// alias, so a file without it cannot match.
+func signatureFiltersMayMatch(r *rule.InstRawRule, src []byte) bool {
+	if !bytes.Contains(src, []byte("func")) {
+		return false
+	}
+	has := func(typeName string) bool {
+		name := lastTypeIdentifier(typeName)
+		return name == "" || bytes.Contains(src, []byte(name))
+	}
+	for _, typeName := range []string{r.Result, r.LastResult, r.Param} {
+		if typeName != "" && !has(typeName) {
+			return false
+		}
+	}
+	if sig := r.Signature; sig != nil {
+		for _, typeName := range slices.Concat(sig.Args, sig.Returns) {
+			if !has(typeName) {
+				return false
+			}
+		}
+	}
+	if sig := r.SignatureContains; sig != nil {
+		types := slices.Concat(sig.Args, sig.Returns)
+		if len(types) > 0 && !slices.ContainsFunc(types, has) {
+			return false
+		}
+	}
+	return true
+}
+
+// lastTypeIdentifier returns the last identifier of typeName, such as Context
+// for context.Context or Request for *net/http.Request. It returns "" when
+// the type can match source that does not hold it: any and interface{} match
+// each other.
+func lastTypeIdentifier(typeName string) string {
+	isIdent := func(c byte) bool {
+		return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+	}
+	end := len(typeName)
+	for end > 0 && !isIdent(typeName[end-1]) {
+		end--
+	}
+	start := end
+	for start > 0 && isIdent(typeName[start-1]) {
+		start--
+	}
+	switch name := typeName[start:end]; name {
+	case "any", "interface":
+		return ""
+	default:
+		return name
+	}
+}
+
 func isCallOrLitRule(r rule.InstRule) bool {
 	switch r.(type) {
 	case *rule.InstCallRule, *rule.InstLitRule:
@@ -852,6 +909,12 @@ func (sp *setupPhase) ruleItselfNeedsAST(r rule.InstRule, src []byte) astRequire
 		}
 		return astWithoutComments
 	case *rule.InstRawRule:
+		if rt.Func == "" {
+			if !signatureFiltersMayMatch(rt, src) {
+				return astNotNeeded
+			}
+			return astWithoutComments
+		}
 		if !bytes.Contains(src, []byte(rt.Func)) {
 			return astNotNeeded
 		}

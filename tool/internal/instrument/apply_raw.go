@@ -294,6 +294,17 @@ func (e *noPatternMatchError) Error() string {
 // only to the ones in the original source, not to code that other rules
 // injected. Finding no such body is not an error.
 func (ip *instrumentPhase) applyRawRule(ctx context.Context, rule *rule.InstRawRule, root *dst.File) error {
+	_, err := ip.applyRawRuleReporting(ctx, rule, root)
+	return err
+}
+
+// applyRawRuleReporting is applyRawRule, and also reports whether it injected
+// code.
+func (ip *instrumentPhase) applyRawRuleReporting(
+	ctx context.Context,
+	rule *rule.InstRawRule,
+	root *dst.File,
+) (bool, error) {
 	// Find the target functions to be instrumented
 	var reason string
 	var rejection *string
@@ -302,23 +313,24 @@ func (ip *instrumentPhase) applyRawRule(ctx context.Context, rule *rule.InstRawR
 	}
 	bodies, err := ast.FindFuncBodiesReporting(root, rule, ip.importNames, rejection)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if rule.Func == "" {
 		bodies = ip.originalFuncBodies(bodies)
+		if len(bodies) == 0 {
+			// A rule without func names no function that could be missing.
+			// Another rule can remove the body setup matched, for example a
+			// call rule that drops a literal argument, and the bodies that
+			// match can all be injected code. The caller reports no_joinpoint.
+			ip.Debug("No function matches raw rule", "rule", rule.Name)
+			return false, nil
+		}
 	}
 	if len(bodies) == 0 {
 		if rejection != nil {
 			ip.reportDecision(rule, reason)
 		}
-		if rule.Func == "" {
-			// A rule without func names no function that could be missing.
-			// Another rule can remove the body setup matched, for example a
-			// call rule that drops a literal argument.
-			ip.Debug("No function matches raw rule", "rule", rule.Name)
-			return nil
-		}
-		return ex.Newf("can not find function %s", rule.Func)
+		return false, ex.Newf("can not find function %s", rule.Func)
 	}
 
 	applied := false
@@ -334,20 +346,20 @@ func (ip *instrumentPhase) applyRawRule(ctx context.Context, rule *rule.InstRawR
 			continue
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		applied = true
 	}
 	if !applied {
-		return patternErr
+		return false, patternErr
 	}
 	// Add the imports once for the whole file, since a rule without func can
 	// apply to every function in it.
 	if err = ip.addRuleImports(ctx, root, selectedRuleImports(rule.Imports, usedAliases), rule.Name); err != nil {
-		return err
+		return false, err
 	}
 	ip.Debug("Apply raw rule", "rule", rule)
-	return nil
+	return true, nil
 }
 
 // originalFuncBodies returns the bodies that are in the source file ip
@@ -404,7 +416,7 @@ func (ip *instrumentPhase) applyRawRuleTo(
 	if seen := ip.appliedRawIdentities[node]; seen != nil {
 		if _, dup := seen[key]; dup {
 			ip.Debug("Skipping duplicate raw rule", "rule", rule.Name, "func", target.name)
-			return nil, nil
+			return map[string]bool{}, nil
 		}
 	}
 

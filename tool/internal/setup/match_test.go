@@ -5337,3 +5337,65 @@ func TestMatchGeneralFile_NoASTLiteralsAndErrors(t *testing.T) {
 		require.ErrorContains(t, err, "failed to read file")
 	})
 }
+
+// TestRuleItselfNeedsASTWithoutFunc checks that setup skips parsing a file
+// that cannot hold a function body a rule without func would match.
+func TestRuleItselfNeedsASTWithoutFunc(t *testing.T) {
+	sp := newTestSetupPhase()
+	const withError = "package p\n\nfunc F() error { return nil }\n"
+	const withoutError = "package p\n\nfunc F() int { return 0 }\n"
+	const noFunc = "package p\n\nvar x error\n"
+	contains := func(types ...string) *rule.FuncSignature { return &rule.FuncSignature{Returns: types} }
+
+	tests := []struct {
+		name string
+		rule *rule.InstRawRule
+		src  string
+		want astRequirement
+	}{
+		{"last_result present", &rule.InstRawRule{LastResult: "error"}, withError, astWithoutComments},
+		{"last_result absent", &rule.InstRawRule{LastResult: "error"}, withoutError, astNotNeeded},
+		{"no func keyword", &rule.InstRawRule{LastResult: "error"}, noFunc, astNotNeeded},
+		{
+			"qualified type uses its last name",
+			&rule.InstRawRule{Param: "context.Context"},
+			"package p\n\nimport c \"context\"\n\nfunc F(c.Context) {}\n",
+			astWithoutComments,
+		},
+		{
+			"signature_contains needs one type",
+			&rule.InstRawRule{SignatureContains: contains("string", "error")},
+			withError,
+			astWithoutComments,
+		},
+		{
+			"signature_contains with none",
+			&rule.InstRawRule{SignatureContains: contains("string", "bool")},
+			withoutError,
+			astNotNeeded,
+		},
+		{
+			"signature needs every type",
+			&rule.InstRawRule{Signature: &rule.FuncSignature{Args: []string{"string"}, Returns: []string{"error"}}},
+			withError,
+			astNotNeeded,
+		},
+		{
+			"any also matches interface{}",
+			&rule.InstRawRule{Param: "any"},
+			"package p\n\nfunc F(v interface{}) {}\n",
+			astWithoutComments,
+		},
+		{
+			"interface{} also matches any",
+			&rule.InstRawRule{Param: "interface{}"},
+			"package p\n\nfunc F(v any) {}\n",
+			astWithoutComments,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, sp.ruleItselfNeedsAST(tt.rule, []byte(tt.src)))
+		})
+	}
+}

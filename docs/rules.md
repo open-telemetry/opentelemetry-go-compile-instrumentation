@@ -912,11 +912,13 @@ wrap_errors:
   do:
     - inject_code:
         raw: |-
+          {{- with .FuncReturnOfType "error" }}
           defer func() {
-            if {{ .FuncReturnThatImplements "error" }} != nil {
-              {{ .FuncReturnThatImplements "error" }} = otelcfmt.Errorf("wrapped: %w", {{ .FuncReturnThatImplements "error" }})
+            if {{ . }} != nil {
+              {{ . }} = otelcfmt.Errorf("wrapped: %w", {{ . }})
             }
           }()
+          {{- end }}
   imports:
     otelcfmt: fmt
 ```
