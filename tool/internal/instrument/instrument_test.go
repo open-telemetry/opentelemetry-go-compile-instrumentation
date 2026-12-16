@@ -1188,3 +1188,42 @@ func BenchmarkInstrumentFile_CallRuleNoMatch(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkInstrumentFile_MethodCallRuleNoMatch(b *testing.B) {
+	workDir := b.TempDir()
+	var sb strings.Builder
+	sb.WriteString("package pkg\n\n")
+	for i := range 40 {
+		fmt.Fprintf(&sb, "func Helper%d(x int) int { return x + %d }\n", i, i)
+	}
+	src := filepath.Join(workDir, "no_match.go")
+	if err := os.WriteFile(src, []byte(sb.String()), 0o600); err != nil {
+		b.Fatal(err)
+	}
+
+	rules := []rule.InstRule{
+		&rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "wrap-zap-debug"},
+			MethodCall:   "go.uber.org/zap.(*Logger).Debug",
+			ImportPath:   "go.uber.org/zap",
+			RecvType:     "*Logger",
+			FuncName:     "Debug",
+			Replace:      "wrap({{ .Call }})",
+		},
+	}
+
+	ip := &instrumentPhase{
+		logger:      slog.Default(),
+		workDir:     workDir,
+		compileArgs: []string{"compile", "-p", "example.com/pkg", "-o", filepath.Join(workDir, "_pkg_.a")},
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		ip.target = nil
+		ip.parser = nil
+		if _, err := ip.instrumentFile(b.Context(), src, rules); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
