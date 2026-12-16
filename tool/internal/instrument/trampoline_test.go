@@ -1798,6 +1798,26 @@ func TestHookGuardCond_InsideRuntimePackageItselfIsUnqualified(t *testing.T) {
 	assert.Equal(t, "HooksSuppressed", ident.Name)
 }
 
+func TestEnsureRuntimeLinknameDecl_Guards(t *testing.T) {
+	ensureUnsafeImportIn(nil)
+
+	ip := &instrumentPhase{compileArgs: []string{"-p", "main"}}
+	ip.ensureRuntimeLinknameDecl(nil, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	assert.Empty(t, ip.emittedHookDecls)
+
+	runtimeIP := &instrumentPhase{compileArgs: []string{"-p", "runtime"}}
+	runtimeFile := parseFile(t, "package runtime\n")
+	runtimeIP.ensureRuntimeLinknameDecl(runtimeFile, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	assert.Empty(t, runtimeIP.emittedHookDecls)
+	assert.NotContains(t, renderFile(t, runtimeFile), hooksSuppressedLinkName)
+
+	existingFile := parseFile(t, "package main\nfunc otelc_HooksSuppressed() bool\n")
+	ip.ensureRuntimeLinknameDecl(existingFile, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	rendered := renderFile(t, existingFile)
+	assert.Equal(t, 1, strings.Count(rendered, "func otelc_HooksSuppressed()"))
+	assert.NotContains(t, rendered, `_ "unsafe"`)
+}
+
 // TestExtractReceiverTypeParamsConstraint_RenamedInterParam covers a receiver
 // that renames the type parameters while a constraint refers to a sibling
 // parameter. type M[K any, V ~[]K] used as func (m M[A, B]) must recover V's
