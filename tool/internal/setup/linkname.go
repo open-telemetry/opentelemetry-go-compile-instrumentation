@@ -693,7 +693,7 @@ func (sp *setupPhase) loadCmdLineHostPackage(
 	goFiles := cmdLineFiles
 	if len(goFiles) == 0 {
 		for _, pkg := range allPkgs {
-			if pkg.PkgPath == pkgload.CommandLineArgumentsPackage && len(pkg.GoFiles) > 0 {
+			if pkg != nil && pkg.PkgPath == pkgload.CommandLineArgumentsPackage && len(pkg.GoFiles) > 0 {
 				goFiles = pkg.GoFiles
 				break
 			}

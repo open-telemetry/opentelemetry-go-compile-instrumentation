@@ -4,6 +4,11 @@
 package setup
 
 import (
+	"context"
+	goast "go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/tools/go/packages"
 
+	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 )
@@ -733,5 +739,331 @@ func callExt(c hooks.Config)
 		assert.NotNil(t, pkg)
 		_, err = imp.Import("example.com/not/loaded")
 		require.Error(t, err)
+	})
+}
+
+func TestValidateAddFileLinknames_EdgeAndErrorPaths(t *testing.T) {
+	t.Run("collection filters, deferred siblings, and build/parse errors", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+
+		// Non-matching candidate host + missing rules + blank identifier declarations.
+		writeFile(t, filepath.Join(f.rulesDir, "ignored_sibling.go"), `//go:build windows
+
+package ignored
+
+var siblingIgnored int
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "blank_decl.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+type Box[T any] struct{ V T }
+
+const ignoredConst = 1
+
+var (
+	typedWithVal int = 1
+	_            int
+)
+
+//go:linkname _ example.com/linktest/hooks.HookTarget
+func _() {
+	//go:linkname insideBody example.com/linktest/hooks.HookTarget
+}
+
+//go:linkname validBlankSibling example.com/linktest/hooks.HookTarget
+func validBlankSibling(x int) string
+`)
+		// 1. Candidate missing source file.
+		missingRS := rule.NewInstRuleSet("example.com/linktest/app")
+		missingRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "does_not_exist.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		require.Error(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{nil, missingRS}, nil))
+
+		// 2. Linkname file with invalid //go:build constraint.
+		writeFile(t, filepath.Join(f.rulesDir, "bad_constraint.go"), `//go:build (broken
+
+package ignored
+
+//go:linkname callBad example.com/linktest/hooks.HookTarget
+func callBad(x int) string
+`)
+		badConstrRS := rule.NewInstRuleSet("example.com/linktest/app")
+		badConstrRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "bad_constraint.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		require.Error(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{badConstrRS}, nil))
+
+		// 3. Linkname file with Go syntax error.
+		writeFile(t, filepath.Join(f.rulesDir, "bad_syntax.go"), `package ignored
+
+//go:linkname callSyntax example.com/linktest/hooks.HookTarget
+func callSyntax(
+`)
+		badSyntaxRS := rule.NewInstRuleSet("example.com/linktest/app")
+		badSyntaxRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "bad_syntax.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		require.Error(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{badSyntaxRS}, nil))
+
+		// 4. Deferred sibling with bad build constraint & bad syntax on a host that has linknames.
+		writeFile(t, filepath.Join(f.rulesDir, "bad_sibling_constr.go"), "//go:build (broken\n\npackage ignored\n")
+		writeFile(t, filepath.Join(f.rulesDir, "bad_sibling_syntax.go"), "package ignored\nfunc broken(\n")
+		hostRS := rule.NewInstRuleSet("example.com/linktest/app")
+		hostRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "blank_decl.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		hostRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "bad_sibling_constr.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		require.Error(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hostRS}, nil))
+
+		hostRS2 := rule.NewInstRuleSet("example.com/linktest/app")
+		hostRS2.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "blank_decl.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		hostRS2.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "bad_sibling_syntax.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		require.Error(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hostRS2}, nil))
+
+		// 5. Valid bundle with empty first PackageName, non-empty second, ignored sibling, and non-linkname second host.
+		otherHostRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		otherHostRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "ignored_sibling.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		validRS := rule.NewInstRuleSet("example.com/linktest/app")
+		validRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "ignored_sibling.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		validRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "blank_decl.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		validRS2 := rule.NewInstRuleSet("example.com/linktest/app")
+		validRS2.PackageName = "app"
+		validRS2.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "valid_extra.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		writeFile(t, filepath.Join(f.rulesDir, "valid_extra.go"), "package ignored\nvar typedWithInit = 42\n")
+		bundles, err := sp.collectLinknameBundles([]*rule.InstRuleSet{otherHostRS, validRS, validRS2})
+		require.NoError(t, err)
+		require.Len(t, bundles, 1)
+		assert.Equal(t, "app", bundles[0].pkgName)
+	})
+
+	t.Run("containsInvalidType embedded interface, named type arg, and helpers", func(t *testing.T) {
+		fset := token.NewFileSet()
+		src := `package p
+type BadIface interface { UnknownEmbedded }
+type Box[T any] struct{ V T }
+var badGeneric Box[UnknownArg]
+func okFunc()
+`
+		parsed, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
+		require.NoError(t, err)
+		bundle := &linknameHostBundle{
+			host:   linknameHostKey{importPath: "example.com/p"},
+			fset:   fset,
+			files:  []*goast.File{parsed},
+			checks: []*linknameCheck{{ruleName: "r", sourceFile: "p.go", line: 4}},
+		}
+		assert.Equal(t, mainPackagePath, resolveBundlePkgName(bundle, nil))
+		bundle.pkgName = "custompkg"
+		assert.Equal(t, "custompkg", resolveBundlePkgName(bundle, nil))
+
+		// Populate scope helper covers non-nil pkg scope.
+		hostPkgType := types.NewPackage("example.com/p", "p")
+		hostPkgType.Scope().Insert(types.NewVar(token.NoPos, hostPkgType, "HostExport", types.Typ[types.Int]))
+		synth := types.NewPackage("example.com/p", "p")
+		populateScopeFromHostPkg(synth, &packages.Package{Types: hostPkgType})
+		assert.NotNil(t, synth.Scope().Lookup("HostExport"))
+		populateScopeFromHostPkg(synth, nil)
+
+		// Verify containsInvalidType covers embedded interfaces & generic type args.
+		badEmbedded := types.NewInterfaceType(nil, []types.Type{types.Typ[types.Invalid]})
+		badEmbedded.Complete()
+		assert.True(t, containsInvalidType(badEmbedded, make(map[types.Type]bool)))
+		genericParam := types.NewTypeParam(
+			types.NewTypeName(token.NoPos, nil, "T", nil),
+			types.Universe.Lookup("any").Type(),
+		)
+		genericNamed := types.NewNamed(
+			types.NewTypeName(token.NoPos, synth, "GenericBox", nil),
+			types.Typ[types.Int],
+			nil,
+		)
+		genericNamed.SetTypeParams([]*types.TypeParam{genericParam})
+		inst, err := types.Instantiate(nil, genericNamed, []types.Type{types.Typ[types.Invalid]}, false)
+		require.NoError(t, err)
+		assert.True(t, containsInvalidType(inst, make(map[types.Type]bool)))
+
+		// Verify pickCheckError fallback paths and checkNoescapeCompatibility / missing target package.
+		require.NoError(t, pickCheckError(fset, nil, &linknameCheck{sourceFile: "p.go", line: 1}))
+		otherErr := pickCheckError(fset, []error{
+			types.Error{Fset: fset, Pos: parsed.Pos(), Msg: "same file different line"},
+		}, &linknameCheck{sourceFile: "p.go", line: 999})
+		require.Error(t, otherErr)
+		fallbackErr := pickCheckError(
+			fset,
+			[]error{ex.New("plain error")},
+			&linknameCheck{sourceFile: "other.go", line: 1},
+		)
+		require.Error(t, fallbackErr)
+
+		// validateBundleLinknames hits unresolved-type error when checker produces an error.
+		var declIdent *goast.Ident
+		for _, d := range parsed.Decls {
+			if gd, ok := d.(*goast.GenDecl); ok && gd.Tok == token.VAR {
+				declIdent = gd.Specs[0].(*goast.ValueSpec).Names[0]
+			}
+		}
+		bundle.checks = []*linknameCheck{{
+			ruleName:   "bad_rule",
+			localName:  "badGeneric",
+			sourceFile: "p.go",
+			line:       1,
+			declIdent:  declIdent,
+		}}
+		err = validateBundleLinknames(bundle, &linknameLoadedPackages{
+			byPath:   map[string]*packages.Package{},
+			hostPkgs: map[linknameHostKey]*packages.Package{},
+		}, types.NewContext())
+		require.Error(t, err)
+
+		// checkTargetMatch when target pkg is missing in byPath.
+		err = checkTargetMatch(
+			&linknameCheck{
+				ruleName:   "r",
+				localName:  "fn",
+				sourceFile: "p.go",
+				line:       1,
+				target:     linknameTarget{pkg: "example.com/missing", sym: "Fn"},
+			},
+			nil,
+			map[string]*packages.Package{},
+		)
+		require.ErrorContains(t, err, "could not be loaded")
+
+		// checkNoescapeCompatibility when extPkg has no matching top-level FuncDecl.
+		require.NoError(t, checkNoescapeCompatibility(
+			&linknameCheck{
+				ruleName:   "r",
+				localName:  "fn",
+				sourceFile: "p.go",
+				line:       1,
+				target:     linknameTarget{pkg: "example.com/p", sym: "MissingFunc"},
+			},
+			&packages.Package{Syntax: []*goast.File{parsed}},
+		))
+		assert.Equal(t, "symbol", describeTargetKind(nil))
+	})
+
+	t.Run("package load failure, test fallback, and cmdline resolution paths", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		cancelledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		spBadFlag := &setupPhase{
+			logger:     slog.New(slog.DiscardHandler),
+			buildFlags: []string{"-not-a-valid-go-build-flag"},
+		}
+		writeFile(t, filepath.Join(f.rulesDir, "load_err.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callTarget example.com/linktest/hooks.HookTarget
+func callTarget(x int) string
+`)
+		rs := rule.NewInstRuleSet("example.com/linktest/app")
+		rs.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "load_err.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		_, err := spBadFlag.collectLinknameBundles([]*rule.InstRuleSet{rs})
+		require.NoError(t, err)
+		err = spBadFlag.validateAddFileLinknames(cancelledCtx, []*rule.InstRuleSet{rs}, nil)
+		require.Error(t, err)
+
+		// Cover loadCmdLineHostPackage & resolveMainPackageTargets fallback branches.
+		spGood := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		byPath := make(map[string]*packages.Package)
+		allPkgs := []*packages.Package{
+			nil,
+			{Name: mainPackagePath, PkgPath: ""},
+			{Name: mainPackagePath, PkgPath: pkgload.CommandLineArgumentsPackage},
+		}
+		_ = resolveMainPackageTargets(allPkgs)
+		require.NoError(t, spGood.loadCmdLineHostPackage(t.Context(), nil, allPkgs, byPath))
+		badCmdLineSp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		require.Error(t, badCmdLineSp.loadCmdLineHostPackage(cancelledCtx, []string{"nonexistent.go"}, nil, byPath))
+
+		// Cover loadTestHostPackages cancellation & missing-test fallback to byPath.
+		hostKey := linknameHostKey{importPath: "example.com/linktest/hooks", isTest: true}
+		require.Error(
+			t,
+			badCmdLineSp.loadTestHostPackages(
+				cancelledCtx,
+				[]linknameHostKey{hostKey},
+				byPath,
+				map[linknameHostKey]*packages.Package{},
+			),
+		)
+		fallbackPkg := &packages.Package{PkgPath: "example.com/linktest/missing_test"}
+		testHosts := make(map[linknameHostKey]*packages.Package)
+		err = spGood.loadTestHostPackages(
+			t.Context(),
+			[]linknameHostKey{{importPath: "example.com/linktest/missing_test", isTest: true}},
+			map[string]*packages.Package{
+				"example.com/linktest/missing_test": fallbackPkg,
+			},
+			testHosts,
+		)
+		require.NoError(t, err)
+		assert.Equal(
+			t,
+			fallbackPkg,
+			testHosts[linknameHostKey{importPath: "example.com/linktest/missing_test", isTest: true}],
+		)
 	})
 }
