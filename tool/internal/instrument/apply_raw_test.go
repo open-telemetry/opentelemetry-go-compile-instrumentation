@@ -1447,6 +1447,79 @@ func fastPath() {}
 	})
 }
 
+func TestApplyRawRule_NosplitSiblingTypesAndEdgeCases(t *testing.T) {
+	tmpDir := t.TempDir()
+	siblingPath := filepath.Join(tmpDir, "sibling.go")
+	missingPath := filepath.Join(tmpDir, "missing.go")
+	currentPath := filepath.Join(tmpDir, "current.go")
+	siblingSrc := `package runtime
+
+type g struct{}
+type box[T any] struct{}
+type pair[T, U any] struct{}
+
+func init() {}
+func _() {}
+
+func newBox[T any]() (*box[T])
+func newPair() pair[int, string]
+func (box[T]) step() {}
+func (pair[T, U]) pairStep() {}
+func (*g) asmMethod()
+func newWorker() *g
+
+//go:nosplit
+func (gp *g) fastSibling() {}
+
+func (gp *g) slowSibling() {}
+`
+	require.NoError(t, os.WriteFile(siblingPath, []byte(siblingSrc), 0o600))
+
+	currentSrc := `package runtime
+
+//go:nosplit
+func fastPath() {}
+`
+	require.NoError(t, os.WriteFile(currentPath, []byte(currentSrc), 0o600))
+	root := parseFile(t, currentSrc)
+
+	ip := newTestPhase()
+	ip.currentSourceFile = currentPath
+	ip.compileArgs = []string{"compile", currentPath, siblingPath, missingPath}
+
+	allowRule := &rule.InstRawRule{
+		Func: "fastPath",
+		Raw:  `var fn = func(local func()) { local(); newWorker().fastSibling() }; fn(nil)`,
+	}
+	require.NoError(t, ip.applyRawRule(t.Context(), allowRule, root))
+
+	rootCall := parseFile(t, currentSrc)
+	callMethodErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
+		Func: "fastPath",
+		Raw:  `newBox[int]().step()`,
+	}, rootCall)
+	require.Error(t, callMethodErr)
+	assert.Contains(t, callMethodErr.Error(), "box.step")
+	assert.Contains(t, callMethodErr.Error(), `"inject_code"`)
+
+	rootPair := parseFile(t, currentSrc)
+	pairErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
+		Func: "fastPath",
+		Raw:  `newPair().pairStep()`,
+	}, rootPair)
+	require.Error(t, pairErr)
+	assert.Contains(t, pairErr.Error(), "pair.pairStep")
+
+	rootSibling := parseFile(t, currentSrc)
+	workerErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "worker_call"},
+		Func:         "fastPath",
+		Raw:          `newWorker().slowSibling()`,
+	}, rootSibling)
+	require.Error(t, workerErr)
+	assert.Contains(t, workerErr.Error(), "g.slowSibling")
+}
+
 func TestApplyRawRule_DotImportConflictSurfacesAsAnError(t *testing.T) {
 	root := parseFile(t, `package main
 

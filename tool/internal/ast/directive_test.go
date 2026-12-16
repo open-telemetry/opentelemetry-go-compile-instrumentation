@@ -1173,6 +1173,8 @@ func Documented() {}
 //go:nosplit
 
 func Detached() {}
+
+func Plain() {}
 `
 	root, err := NewAstParser().ParseSource(src)
 	require.NoError(t, err)
@@ -1201,4 +1203,5 @@ func Detached() {}
 	assert.True(t, CommentGroupHasDirective(docByName["Direct"].Doc, "go:nosplit"))
 	assert.True(t, CommentGroupHasDirective(docByName["Documented"].Doc, "go:nosplit"))
 	assert.False(t, CommentGroupHasDirective(docByName["Detached"].Doc, "go:nosplit"))
+	assert.False(t, FuncAttachedDirective(byName["Plain"], "go:nosplit"))
 }
