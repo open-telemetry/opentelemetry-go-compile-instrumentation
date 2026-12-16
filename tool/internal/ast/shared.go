@@ -369,9 +369,17 @@ func IsEllipsis(t dst.Expr) bool {
 // alias, or named non-struct type). Unlike findTypeDecl it resolves the specific
 // spec by name, so it is correct for grouped `type ( ... )` blocks.
 func FindStructType(root *dst.File, name string) *dst.StructType {
+	_, st := FindStructTypeSpec(root, name)
+	return st
+}
+
+// FindStructTypeSpec finds the package-level struct type name in root and
+// returns its type spec and struct type. Both are nil when there is no such
+// type or when it is not a struct.
+func FindStructTypeSpec(root *dst.File, name string) (*dst.TypeSpec, *dst.StructType) {
 	gen := findTypeDecl(root, name)
 	if gen == nil {
-		return nil
+		return nil, nil
 	}
 	for _, spec := range gen.Specs {
 		ts, ok := spec.(*dst.TypeSpec)
@@ -380,11 +388,11 @@ func FindStructType(root *dst.File, name string) *dst.StructType {
 		}
 		st, ok := ts.Type.(*dst.StructType)
 		if !ok {
-			return nil
+			return nil, nil
 		}
-		return st
+		return ts, st
 	}
-	return nil
+	return nil, nil
 }
 
 // funcDeclMatchesFilters reports whether funcDecl satisfies all signature

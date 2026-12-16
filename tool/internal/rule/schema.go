@@ -127,6 +127,7 @@ const (
 	fieldPointer      = "pointer"
 	fieldValue        = "value"
 	fieldType         = "type"
+	fieldAccessors    = "accessors"
 	fieldVariadicType = "variadic_type"
 	fieldAppendArgs   = "append_args"
 )
@@ -354,7 +355,7 @@ func signatureKeys() []string {
 }
 
 func structFieldKeys() []string {
-	return []string{keyName, fieldType}
+	return []string{keyName, fieldType, fieldAccessors}
 }
 
 func litFieldKeys() []string {

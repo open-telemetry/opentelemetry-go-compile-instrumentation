@@ -768,6 +768,8 @@ This rule adds one or more new fields to a specified struct type.
 - `new_field` (list of objects, required): A list of new fields to add to the struct. Each object in the list must contain:
   - `name` (string, required): The name of the new field. It must be a valid Go identifier.
   - `type` (string, required): The Go type of the new field.
+  - `accessors` (bool, optional): Also add a getter and a setter for the field that a hook package
+    can call. See [Field accessors for hooks](#field-accessors-for-hooks).
 
 **Example:**
 
@@ -802,6 +804,47 @@ add_context_field:
   imports:
     context: "context"
 ```
+
+#### Field accessors for hooks
+
+A hook package compiles against the uninstrumented target package, so it cannot see a field that
+`add_struct_fields` adds. Set `accessors: true` on the field and otelc also adds two functions to
+the target package, `otelcGet_<Struct>_<Field>` and `otelcSet_<Struct>_<Field>`, each marked with
+`//go:linkname`. The hook package declares them without a body and links to them by name:
+
+```yaml
+conn_state:
+  target: example.com/lib
+  where:
+    struct: Conn
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+            accessors: true
+```
+
+```go
+package hooks
+
+import (
+	_ "unsafe" // for go:linkname
+
+	"example.com/lib"
+)
+
+//go:linkname connState example.com/lib.otelcGet_Conn_otelState
+func connState(c *lib.Conn) any
+
+//go:linkname setConnState example.com/lib.otelcSet_Conn_otelState
+func setConnState(c *lib.Conn, v any)
+```
+
+This gives hooks per-instance state without a global side table keyed by the object. Use a type
+that needs no import, such as `any`, so the rule also works for packages in the module cache, which
+must not get new imports. The hook declarations must match the field type exactly. Accessors are not
+supported on generic structs or on a `_` field.
 
 ### 3. Raw Code Injection Rule
 

@@ -5,6 +5,8 @@ package instrument
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/dave/dst"
 
@@ -14,7 +16,7 @@ import (
 )
 
 func (ip *instrumentPhase) applyStructRule(ctx context.Context, rule *rule.InstStructRule, root *dst.File) error {
-	structType := ast.FindStructType(root, rule.Struct)
+	typeSpec, structType := ast.FindStructTypeSpec(root, rule.Struct)
 	if structType == nil {
 		return ex.Newf("can not find struct %q (missing, or not a struct type)", rule.Struct)
 	}
@@ -52,6 +54,10 @@ func (ip *instrumentPhase) applyStructRule(ctx context.Context, rule *rule.InstS
 		}
 	}
 
+	if err := addStructFieldAccessors(rule, typeSpec, root); err != nil {
+		return err
+	}
+
 	// Handle imports if specified in the rule
 	usedAliases := injectedRuleAliases(rule.Imports, injectedNodes...)
 	if err := ip.addRuleImports(ctx, root, selectedRuleImports(rule.Imports, usedAliases), rule.Name); err != nil {
@@ -83,4 +89,51 @@ func embeddedFieldName(typeExpr dst.Expr) string {
 	default:
 		return ""
 	}
+}
+
+// addStructFieldAccessors adds a getter and a setter to root for every new
+// field of r that asks for accessors. Each one carries a one-argument
+// //go:linkname so that a hook package can pull it by its symbol name,
+// <import path>.<name>, without the target package importing anything new:
+//
+//	//go:linkname getState example.com/lib.otelcGet_Conn_otelState
+//	func getState(c *lib.Conn) any
+//
+// The field's type is written out as the rule spells it, so the accessors
+// need no imports beyond the ones the field itself needs.
+func addStructFieldAccessors(r *rule.InstStructRule, typeSpec *dst.TypeSpec, root *dst.File) error {
+	var src strings.Builder
+	for _, field := range r.NewField {
+		if !field.Accessors {
+			continue
+		}
+		if typeSpec.TypeParams != nil && len(typeSpec.TypeParams.List) > 0 {
+			return ex.Newf("struct %q is generic, so otelc cannot add accessors for field %q", r.Struct, field.Name)
+		}
+		getter := rule.StructFieldGetterName(r.Struct, field.Name)
+		setter := rule.StructFieldSetterName(r.Struct, field.Name)
+		for _, name := range []string{getter, setter} {
+			if ast.FindNamedDecl(root, name, "") != nil {
+				return ex.Newf("cannot add accessor %s for field %q of struct %q: %s is already declared",
+					name, field.Name, r.Struct, name)
+			}
+		}
+		fmt.Fprintf(&src, `
+//go:linkname %[1]s
+func %[1]s(otelcRecv *%[3]s) %[4]s { return otelcRecv.%[5]s }
+
+//go:linkname %[2]s
+func %[2]s(otelcRecv *%[3]s, otelcVal %[4]s) { otelcRecv.%[5]s = otelcVal }
+`, getter, setter, r.Struct, field.Type, field.Name)
+	}
+	if src.Len() == 0 {
+		return nil
+	}
+	parsed, err := ast.NewAstParser().ParseSource("package " + root.Name.Name + "\n" + src.String())
+	if err != nil {
+		return ex.Wrapf(err, "generating field accessors for struct %q", r.Struct)
+	}
+	root.Decls = append(root.Decls, parsed.Decls...)
+	ensureUnsafeImport(root)
+	return nil
 }
