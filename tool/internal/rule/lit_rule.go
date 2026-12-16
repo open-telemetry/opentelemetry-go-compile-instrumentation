@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
+
 	"go.opentelemetry.io/otelc/tool/ex"
 )
 
@@ -59,15 +61,36 @@ type InstLitRule struct {
 // mirroring funcNamePattern. Group 1 is the import path, group 2 the type name.
 var typeNamePattern = regexp.MustCompile(`^(.+)\.([^\d\W]\w*)$`)
 
-// NewInstLitRule loads and validates an InstLitRule from YAML data.
-func NewInstLitRule(data []byte, name string) (*InstLitRule, error) {
-	var r InstLitRule
-	if err := decodeRuleYAML(data, &r); err != nil {
+type litWhere struct {
+	StructLiteral string `yaml:"struct_literal"`
+}
+
+// NewInstLitRule constructs and validates an InstLitRule from the shared base
+// metadata, the rule's where selectors, and the set_fields payload.
+func NewInstLitRule(base InstBaseRule, where *yaml.Node, action *SetFieldsAction) (*InstLitRule, error) {
+	return finalizeLitRule(InstLitRule{
+		InstBaseRule: base,
+		Field:        action.Field,
+	}, where, modifierSetFields)
+}
+
+// NewInstWrapLiteralRule constructs and validates an InstLitRule from the
+// shared base metadata, the rule's where selectors, and the wrap_literal
+// payload.
+func NewInstWrapLiteralRule(base InstBaseRule, where *yaml.Node, action *WrapLiteralAction) (*InstLitRule, error) {
+	return finalizeLitRule(InstLitRule{
+		InstBaseRule: base,
+		Pointer:      action.Pointer,
+		Value:        action.Value,
+	}, where, modifierWrapLiteral)
+}
+
+func finalizeLitRule(r InstLitRule, where *yaml.Node, mod modifier) (*InstLitRule, error) {
+	var w litWhere
+	if err := decodeWhereSelectors(where, mod, &w); err != nil {
 		return nil, err
 	}
-	if r.Name == "" {
-		r.Name = name
-	}
+	r.StructLiteral = w.StructLiteral
 
 	// Parse the qualified type name once at creation.
 	matches := typeNamePattern.FindStringSubmatch(r.StructLiteral)
@@ -78,7 +101,7 @@ func NewInstLitRule(data []byte, name string) (*InstLitRule, error) {
 	r.TypeName = matches[2]
 
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid literal rule %q", name)
+		return nil, ex.Wrapf(err, "invalid literal rule %q", r.Name)
 	}
 	return &r, nil
 }

@@ -679,9 +679,12 @@ r_lit_bad_field_type:
             value: 1
 r_flat_bad_lang:
   target: main
-  func: Run
-  raw: _ = 0
-  lang: invalid-go
+  where:
+    func: Run
+  do:
+    - inject_code:
+        raw: _ = 0
+        lang: invalid-go
 `))
 		joined := joinDiagnostics(diags)
 		assert.Contains(t, joined, "where.file.all-of cannot be combined")

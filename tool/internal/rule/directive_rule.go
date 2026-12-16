@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
+
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -22,17 +24,26 @@ type InstDirectiveRule struct {
 	Template  string `json:"template"  yaml:"template"`
 }
 
-// NewInstDirectiveRule loads and validates an InstDirectiveRule from YAML data.
-func NewInstDirectiveRule(data []byte, name string) (*InstDirectiveRule, error) {
-	var r InstDirectiveRule
-	if err := decodeRuleYAML(data, &r); err != nil {
+type directiveWhere struct {
+	Directive string `yaml:"directive"`
+}
+
+// NewInstDirectiveRule constructs and validates an InstDirectiveRule from the
+// shared base metadata, the rule's where selectors, and the expand_directive
+// payload.
+func NewInstDirectiveRule(base InstBaseRule, where *yaml.Node, action *DirectiveAction) (*InstDirectiveRule, error) {
+	var w directiveWhere
+	if err := decodeWhereSelectors(where, modifierExpandDirective, &w); err != nil {
 		return nil, err
 	}
-	if r.Name == "" {
-		r.Name = name
+	base.Order = action.Order
+	r := InstDirectiveRule{
+		InstBaseRule: base,
+		Directive:    w.Directive,
+		Template:     action.Template,
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid directive rule %q", name)
+		return nil, ex.Wrapf(err, "invalid directive rule %q", base.Name)
 	}
 	return &r, nil
 }

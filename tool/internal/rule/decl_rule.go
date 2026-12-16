@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/valyala/fasttemplate"
+	"go.yaml.in/yaml/v3"
+
 	"go.opentelemetry.io/otelc/tool/ex"
 )
 
@@ -43,17 +45,27 @@ type InstDeclRule struct {
 	Wrap       string `json:"wrap,omitempty" yaml:"wrap,omitempty"`
 }
 
-// NewInstDeclRule loads and validates an InstDeclRule from YAML data.
-func NewInstDeclRule(data []byte, name string) (*InstDeclRule, error) {
-	var r InstDeclRule
-	if err := decodeRuleYAML(data, &r); err != nil {
+type declWhere struct {
+	Kind       string `yaml:"kind"`
+	Identifier string `yaml:"identifier"`
+}
+
+// NewInstDeclRule constructs and validates an InstDeclRule from the shared
+// base metadata, the rule's where selectors, and the assign_value payload.
+func NewInstDeclRule(base InstBaseRule, where *yaml.Node, action *DeclAction) (*InstDeclRule, error) {
+	var w declWhere
+	if err := decodeWhereSelectors(where, modifierAssignValue, &w); err != nil {
 		return nil, err
 	}
-	if r.Name == "" {
-		r.Name = name
+	r := InstDeclRule{
+		InstBaseRule: base,
+		Kind:         w.Kind,
+		Identifier:   w.Identifier,
+		Replace:      action.Replace,
+		Wrap:         action.Wrap,
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid decl rule %q", name)
+		return nil, ex.Wrapf(err, "invalid decl rule %q", base.Name)
 	}
 	return &r, nil
 }

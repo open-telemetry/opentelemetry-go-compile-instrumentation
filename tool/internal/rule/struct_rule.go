@@ -7,6 +7,8 @@ import (
 	"go/token"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
+
 	"go.opentelemetry.io/otelc/tool/ex"
 )
 
@@ -32,17 +34,24 @@ type InstStructRule struct {
 	NewField []*InstStructField `json:"new_field" yaml:"new_field"`
 }
 
-// NewInstStructRule loads and validates an InstStructRule from YAML data.
-func NewInstStructRule(data []byte, name string) (*InstStructRule, error) {
-	var r InstStructRule
-	if err := decodeRuleYAML(data, &r); err != nil {
+type structWhere struct {
+	Struct string `yaml:"struct"`
+}
+
+// NewInstStructRule constructs and validates an InstStructRule from the shared
+// base metadata, the rule's where selectors, and the add_struct_fields payload.
+func NewInstStructRule(base InstBaseRule, where *yaml.Node, action *StructAction) (*InstStructRule, error) {
+	var w structWhere
+	if err := decodeWhereSelectors(where, modifierAddStructFields, &w); err != nil {
 		return nil, err
 	}
-	if r.Name == "" {
-		r.Name = name
+	r := InstStructRule{
+		InstBaseRule: base,
+		Struct:       w.Struct,
+		NewField:     action.NewField,
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid struct rule %q", name)
+		return nil, ex.Wrapf(err, "invalid struct rule %q", base.Name)
 	}
 	return &r, nil
 }

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
+
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -77,17 +79,44 @@ type InstFuncRule struct {
 	Instance int `json:"-" yaml:"-"`
 }
 
-// NewInstFuncRule loads and validates an InstFuncRule from YAML data.
-func NewInstFuncRule(data []byte, name string) (*InstFuncRule, error) {
-	var r InstFuncRule
-	if err := decodeRuleYAML(data, &r); err != nil {
+type funcWhere struct {
+	Func                 string         `yaml:"func"`
+	Recv                 string         `yaml:"recv"`
+	Signature            *FuncSignature `yaml:"signature"`
+	SignatureContains    *FuncSignature `yaml:"signature_contains"`
+	Result               string         `yaml:"result"`
+	LastResult           string         `yaml:"last_result"`
+	Param                string         `yaml:"param"`
+	ParamImplements      string         `yaml:"param_implements"`
+	ResultImplements     string         `yaml:"result_implements"`
+	LastResultImplements string         `yaml:"last_result_implements"`
+}
+
+// NewInstFuncRule constructs and validates an InstFuncRule from the shared
+// base metadata, the rule's where selectors, and the inject_hooks payload.
+func NewInstFuncRule(base InstBaseRule, where *yaml.Node, action *HookAction) (*InstFuncRule, error) {
+	var w funcWhere
+	if err := decodeWhereSelectors(where, modifierInjectHooks, &w); err != nil {
 		return nil, err
 	}
-	if r.Name == "" {
-		r.Name = name
+	r := InstFuncRule{
+		InstBaseRule:         base,
+		Func:                 w.Func,
+		Recv:                 w.Recv,
+		Before:               action.Before,
+		After:                action.After,
+		Path:                 action.Path,
+		Signature:            w.Signature,
+		SignatureContains:    w.SignatureContains,
+		Result:               w.Result,
+		LastResult:           w.LastResult,
+		Param:                w.Param,
+		ParamImplements:      w.ParamImplements,
+		ResultImplements:     w.ResultImplements,
+		LastResultImplements: w.LastResultImplements,
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid func rule %q", name)
+		return nil, ex.Wrapf(err, "invalid func rule %q", base.Name)
 	}
 	return &r, nil
 }

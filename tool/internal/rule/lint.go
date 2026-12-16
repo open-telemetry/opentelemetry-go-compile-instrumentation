@@ -302,11 +302,7 @@ func (l *fileLinter) lintRuleEntry(name string, ruleKey, ruleVal *yaml.Node) {
 	entries := mappingEntries(ruleVal)
 	byKey := indexEntries(entries)
 
-	_, hasWhere := byKey[keyWhere]
-	_, hasDo := byKey[keyDo]
-	if hasWhere || hasDo {
-		l.lintStructuredRule(name, ruleKey, entries, byKey)
-	}
+	l.lintStructuredRule(name, ruleKey, entries, byKey)
 
 	if len(l.diags) > beforeCount {
 		// Avoid cascading constructor errors after structural typos in the same rule.

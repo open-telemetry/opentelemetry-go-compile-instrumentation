@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
+
 	"go.opentelemetry.io/otelc/tool/ex"
 )
 
@@ -28,17 +30,21 @@ type InstFileRule struct {
 	ResolvedPath string `json:"resolved_path" yaml:"-"` // local dir Path resolves to
 }
 
-// NewInstFileRule loads and validates an InstFileRule from YAML data.
-func NewInstFileRule(data []byte, name string) (*InstFileRule, error) {
-	var r InstFileRule
-	if err := decodeRuleYAML(data, &r); err != nil {
-		return nil, err
+// NewInstFileRule constructs and validates an InstFileRule from the shared
+// base metadata, optional where node, and the add_file payload.
+func NewInstFileRule(base InstBaseRule, where *yaml.Node, action *FileAction) (*InstFileRule, error) {
+	if where != nil {
+		if err := checkWhereAllowedForModifier(where, modifierAddFile); err != nil {
+			return nil, err
+		}
 	}
-	if r.Name == "" {
-		r.Name = name
+	r := InstFileRule{
+		InstBaseRule: base,
+		File:         action.File,
+		Path:         action.Path,
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid file rule %q", name)
+		return nil, ex.Wrapf(err, "invalid file rule %q", base.Name)
 	}
 	return &r, nil
 }

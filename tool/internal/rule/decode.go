@@ -4,103 +4,111 @@
 package rule
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	"io"
-	"regexp"
-	"strings"
+	"slices"
 
 	"go.yaml.in/yaml/v3"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 )
 
-// unknownFieldPattern matches yaml.v3's KnownFields diagnostic:
-// "line <N>: field <name> not found in type <pkg>.<Type>".
-var unknownFieldPattern = regexp.MustCompile(`^(line \d+: )?field (\S+) not found in type ([^\s]+)$`)
-
-// decodeRuleYAML unmarshals YAML data into dst using KnownFields(true) so typos
-// or unsupported keys inside rule payloads and nested filter blocks fail fast
-// instead of being silently discarded. Empty inputs are treated as a no-op,
-// matching yaml.Unmarshal.
-func decodeRuleYAML(data []byte, dst any) error {
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	err := dec.Decode(dst)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return formatYAMLDecodeError(err)
+// checkDuplicateMappingKeys rejects duplicate scalar keys inside a YAML mapping node.
+func checkDuplicateMappingKeys(node *yaml.Node, scope string) error {
+	resolved := resolveAlias(node)
+	if resolved == nil || resolved.Kind != yaml.MappingNode {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(resolved.Content)/keyValuePairLen)
+	for i := 0; i+1 < len(resolved.Content); i += keyValuePairLen {
+		keyNode := resolved.Content[i]
+		if isMergeKey(keyNode) {
+			continue
+		}
+		key := keyNode.Value
+		if _, dup := seen[key]; dup {
+			if scope != "" {
+				return ex.Newf("line %d: mapping key %q already defined in %s", keyNode.Line, key, scope)
+			}
+			return ex.Newf("line %d: mapping key %q already defined", keyNode.Line, key)
+		}
+		seen[key] = struct{}{}
 	}
 	return nil
 }
 
-func formatYAMLDecodeError(err error) error {
-	typeErr, ok := errors.AsType[*yaml.TypeError](err)
-	if !ok {
-		return ex.Wrap(err)
-	}
-
-	formatted := make([]string, len(typeErr.Errors))
-	for i, msg := range typeErr.Errors {
-		formatted[i] = annotateUnknownField(msg)
-	}
-	return ex.New(strings.Join(formatted, "\n"))
-}
-
-func annotateUnknownField(msg string) string {
-	m := unknownFieldPattern.FindStringSubmatch(msg)
-	if m == nil {
-		return msg
-	}
-	field, typeName := m[2], m[3]
-	candidates := knownYAMLFieldsForType(typeName)
-	if len(candidates) == 0 {
-		return msg
-	}
-	suggestion := suggestName(field, candidates)
-	if suggestion == "" {
-		return msg
-	}
-	return fmt.Sprintf("%s (did you mean %q?)", msg, suggestion)
-}
-
-func knownYAMLFieldsForType(typeName string) []string {
-	base := []string{keyName, keyTarget, keyVersion, keyImports, keyWhere, orderField}
-	switch {
-	case strings.HasSuffix(typeName, ".InstFuncRule"):
-		return append(base,
-			selFunc, selRecv, fieldBefore, fieldAfter, fieldPath,
-			selSignature, selSignatureContains, selResult, selLastResult, selParam,
-			selParamImplements, selResultImplements, selLastResultImplements,
-		)
-	case strings.HasSuffix(typeName, ".InstRawRule"):
-		return append(base,
-			selFunc, selRecv, rawField, selPattern, selPlacement,
-			selSignature, selSignatureContains, selResult, selLastResult, selParam, fieldLang,
-		)
-	case strings.HasSuffix(typeName, ".InstCallRule"):
-		return append(base, selFunctionCall, selMethodCall, fieldReplace, fieldAppendArgs, fieldVariadicType)
-	case strings.HasSuffix(typeName, ".InstLitRule"):
-		return append(base, selStructLiteral, fieldField, fieldPointer, fieldValue)
-	case strings.HasSuffix(typeName, ".InstDeclRule"):
-		return append(base, selKind, selIdentifier, fieldReplace, fieldWrap)
-	case strings.HasSuffix(typeName, ".InstStructRule"):
-		return append(base, selStruct, fieldNewField)
-	case strings.HasSuffix(typeName, ".InstFileRule"):
-		return append(base, whereFile, fieldPath)
-	case strings.HasSuffix(typeName, ".InstDirectiveRule"):
-		return append(base, selDirective, fieldTemplate)
-	case strings.HasSuffix(typeName, ".FilterDef"):
-		return allWhereFileKeys()
-	case strings.HasSuffix(typeName, ".WhereDef"):
-		return validWhereSelectorStrings()
-	case strings.HasSuffix(typeName, ".FuncSignature"):
-		return signatureKeys()
-	case strings.HasSuffix(typeName, ".InstStructField"):
-		return structFieldKeys()
-	case strings.HasSuffix(typeName, ".InstLitField"):
-		return litFieldKeys()
-	default:
+// checkMappingKeys verifies that every key in a YAML mapping node is listed in
+// allowed. Unknown keys fail fast with their YAML line number and a closest
+// match suggestion when available.
+func checkMappingKeys(node *yaml.Node, allowed []string, typeName string) error {
+	resolved := resolveAlias(node)
+	if resolved == nil || resolved.Kind != yaml.MappingNode {
 		return nil
 	}
+	if err := checkDuplicateMappingKeys(resolved, ""); err != nil {
+		return err
+	}
+	for _, entry := range mappingEntries(resolved) {
+		key := entry.key.Value
+		if slices.Contains(allowed, key) {
+			continue
+		}
+		return formatUnknownFieldError(entry.key.Line, key, typeName, allowed)
+	}
+	return nil
+}
+
+// checkSequenceItemKeys validates every mapping item in a YAML sequence against
+// allowed keys.
+func checkSequenceItemKeys(seq *yaml.Node, allowed []string, typeName string) error {
+	resolved := resolveAlias(seq)
+	if resolved == nil || resolved.Kind != yaml.SequenceNode {
+		return nil
+	}
+	for _, item := range resolved.Content {
+		if err := checkMappingKeys(item, allowed, typeName); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkFilterDefKeys recursively validates keys inside a where.file FilterDef node.
+func checkFilterDefKeys(node *yaml.Node) error {
+	resolved := resolveAlias(node)
+	if resolved == nil || resolved.Kind != yaml.MappingNode {
+		return nil
+	}
+	allowed := allWhereFileKeys()
+	if err := checkMappingKeys(resolved, allowed, "rule.FilterDef"); err != nil {
+		return err
+	}
+	for _, entry := range mappingEntries(resolved) {
+		switch entry.key.Value {
+		case combAllOf, combOneOf:
+			seq := resolveAlias(entry.val)
+			if seq != nil && seq.Kind == yaml.SequenceNode {
+				for _, child := range seq.Content {
+					if err := checkFilterDefKeys(child); err != nil {
+						return err
+					}
+				}
+			}
+		case combNot:
+			if err := checkFilterDefKeys(entry.val); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func formatUnknownFieldError(line int, field, typeName string, candidates []string) error {
+	msg := fmt.Sprintf("field %s not found in type %s", field, typeName)
+	if line > 0 {
+		msg = fmt.Sprintf("line %d: %s", line, msg)
+	}
+	if suggestion := suggestName(field, candidates); suggestion != "" {
+		msg = fmt.Sprintf("%s (did you mean %q?)", msg, suggestion)
+	}
+	return ex.New(msg)
 }

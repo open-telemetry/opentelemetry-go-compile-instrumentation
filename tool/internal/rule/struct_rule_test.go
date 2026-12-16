@@ -213,7 +213,11 @@ new_field:
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := NewInstStructRule([]byte(tt.yaml), tt.ruleID)
+			base, where, action, err := splitFlatRule[StructAction](tt.yaml, tt.ruleID, "new_field")
+			var r *InstStructRule
+			if err == nil {
+				r, err = NewInstStructRule(base, where, action)
+			}
 			if tt.wantErr {
 				require.Error(t, err)
 				if tt.errContains != "" {
