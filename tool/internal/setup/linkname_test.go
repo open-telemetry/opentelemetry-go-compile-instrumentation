@@ -11,7 +11,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/packages"
 
+	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 )
 
@@ -108,6 +110,37 @@ func unexportedTarget(s *LocalState) int {
 }
 `)
 
+	writeFile(t, filepath.Join(modDir, "app", "app_test.go"), `package app
+
+import "testing"
+
+type internalTestHelper struct {
+	Code int
+}
+
+func TestDummy(t *testing.T) {}
+`)
+
+	writeFile(t, filepath.Join(modDir, "app", "app_ext_test.go"), `package app_test
+
+import "testing"
+
+func TestExtDummy(t *testing.T) {}
+`)
+
+	writeFile(t, filepath.Join(modDir, "cmd", "main.go"), `package main
+
+type mainHelper struct {
+	Label string
+}
+
+func mainTarget(m mainHelper) string {
+	return m.Label
+}
+
+func main() {}
+`)
+
 	writeFile(t, filepath.Join(modDir, "hooks", "hooks.go"), `package hooks
 
 import (
@@ -115,6 +148,12 @@ import (
 	"io"
 	"net/http"
 )
+
+const ConstVal = 1
+
+type GenericBox[T any] struct {
+	V T
+}
 
 type Config struct {
 	Name string
@@ -470,6 +509,82 @@ func badTagged(wrong int)
 			buildTag: "custom_linkname_tag",
 			wantErr:  "signature mismatch",
 		},
+		{
+			name: "func declaration inside function body comment is ignored and empty file skips",
+			files: map[string]string{
+				"body_comment.go": `//go:build ignore
+
+package ignored
+
+func unrelated() {
+	//go:linkname hidden example.com/linktest/hooks.DoesNotExist
+	_ = 1
+}
+`,
+			},
+		},
+		{
+			name: "const target rejected with target kind description",
+			files: map[string]string{
+				"const_target.go": `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname c example.com/linktest/hooks.ConstVal
+var c int
+`,
+			},
+			wantErr: "is a const",
+		},
+		{
+			name: "type target rejected with target kind description",
+			files: map[string]string{
+				"type_target.go": `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname fn example.com/linktest/hooks.Config
+func fn()
+`,
+			},
+			wantErr: "is a type",
+		},
+		{
+			name: "deferred excluded sibling file and invalid composite types",
+			files: map[string]string{
+				"excluded_sibling.go": `//go:build ignore && never_enabled_tag
+
+package ignored
+
+type ShouldNotLoad UndefinedSibling
+`,
+				"const_and_composite.go": `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+const localConst = 1
+
+//go:linkname badComposite example.com/linktest/hooks.HookConfig
+func badComposite(
+	p *[localConst]chan map[string]interface {
+		M([]hooks.GenericBox[MissingGenericArg])
+		MissingEmbeddedIface
+	},
+)
+`,
+			},
+			order:   []string{"excluded_sibling.go", "const_and_composite.go"},
+			wantErr: "type-checking //go:linkname declaration badComposite",
+		},
 	}
 
 	for _, tt := range tests {
@@ -498,4 +613,125 @@ func badTagged(wrong int)
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
+}
+
+func TestValidateAddFileLinknames_HostVariants(t *testing.T) {
+	t.Run("main package host and target", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		writeFile(t, filepath.Join(f.rulesDir, "main_bridge.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callMainFn main.mainTarget
+func callMainFn(m mainHelper) string
+`)
+		rs := rule.NewInstRuleSet(mainPackagePath)
+		rs.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "main_rule", Target: rule.NewTarget("main")},
+			File:         "main_bridge.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		allPkgs := []*packages.Package{{Name: mainPackagePath, PkgPath: "example.com/linktest/cmd"}}
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs))
+	})
+
+	t.Run("command-line-arguments file target", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		singleFile := filepath.Join(f.modDir, "standalone.go")
+		writeFile(t, singleFile, `package main
+
+type soloHelper struct {
+	N int
+}
+
+func soloTarget(h soloHelper) int { return h.N }
+func main() {}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "solo_bridge.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callSolo main.soloTarget
+func callSolo(h soloHelper) int
+`)
+		rs := rule.NewInstRuleSet(pkgload.CommandLineArgumentsPackage)
+		rs.PackageName = mainPackagePath
+		rs.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "solo_rule", Target: rule.NewTarget("main")},
+			File:         "solo_bridge.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		allPkgs := []*packages.Package{{
+			Name:    mainPackagePath,
+			PkgPath: pkgload.CommandLineArgumentsPackage,
+			GoFiles: []string{singleFile},
+		}}
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs))
+	})
+
+	t.Run("internal and external test hosts with duplicate rules", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		writeFile(t, filepath.Join(f.rulesDir, "internal_test_bridge.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callCfg example.com/linktest/hooks.HookConfig
+func callCfg(c struct{ _ internalTestHelper })
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "ext_test_bridge.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname callExt example.com/linktest/hooks.HookConfig
+func callExt(c hooks.Config)
+`)
+		intRS := rule.NewInstRuleSet("example.com/linktest/app")
+		intRS.IsTest = true
+		frInt := &rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("**")},
+			File:         "internal_test_bridge.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		}
+		intRS.AddFileRule(frInt)
+		intRS.AddFileRule(frInt)
+
+		extRS := rule.NewInstRuleSet("example.com/linktest/app_test")
+		extRS.IsTest = true
+		extRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "ext_test_rule", Target: rule.NewTarget("**")},
+			File:         "ext_test_bridge.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{intRS, extRS}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "signature mismatch")
+	})
+
+	t.Run("importer Import delegates and errors cleanly on missing pkg", func(t *testing.T) {
+		imp := linknameImporterFunc(map[string]*packages.Package{})
+		pkg, err := imp.Import("unsafe")
+		require.NoError(t, err)
+		assert.NotNil(t, pkg)
+		_, err = imp.Import("example.com/not/loaded")
+		require.Error(t, err)
+	})
 }
