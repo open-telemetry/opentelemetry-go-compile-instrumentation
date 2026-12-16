@@ -175,8 +175,11 @@ func TestMatchInjectedDepsRespectsBuildFlags(t *testing.T) {
 	ruleFile := filepath.Join(dir, "rules.yaml")
 	mustWriteFile(t, ruleFile, `extraRule:
   target: example.com/injecttest2/extradep
-  func: ExtraFn
-  raw: "_ = 1"
+  where:
+    func: ExtraFn
+  do:
+    - inject_code:
+        raw: "_ = 1"
 `)
 
 	newSetupPhase := func() *setupPhase {
@@ -300,21 +303,30 @@ func TestMatchInjectedDeps_ReusesRuleIndexAcrossPasses(t *testing.T) {
 
 ruleApp:
   target: example.com/repro/app
-  func: Run
-  before: Hook1
-  path: example.com/repro/hook1
+  where:
+    func: Run
+  do:
+    - inject_hooks:
+        before: Hook1
+        path: example.com/repro/hook1
 
 ruleDep1:
   target: example.com/repro/dep1
-  func: Work1
-  before: Hook2
-  path: example.com/repro/hook2
+  where:
+    func: Work1
+  do:
+    - inject_hooks:
+        before: Hook2
+        path: example.com/repro/hook2
 
 ruleDep2:
   target: example.com/repro/dep2
-  func: Work2
-  before: Hook3
-  path: example.com/repro/hook3
+  where:
+    func: Work2
+  do:
+    - inject_hooks:
+        before: Hook3
+        path: example.com/repro/hook3
 `)
 
 			var logBuf bytes.Buffer
@@ -388,9 +400,12 @@ func Hook() {}
 	ruleFile := filepath.Join(dir, "rules.yaml")
 	mustWriteFile(t, ruleFile, `ruleApp:
   target: example.com/repro/app
-  func: Run
-  before: Hook
-  path: example.com/repro/hook
+  where:
+    func: Run
+  do:
+    - inject_hooks:
+        before: Hook
+        path: example.com/repro/hook
 wrapDo:
   target: "**"
   where:
@@ -640,8 +655,11 @@ func TestMatchInjectedDeps_AddFileSourceImports(t *testing.T) {
 	ruleFile := filepath.Join(dir, "rules.yaml")
 	mustWriteFile(t, ruleFile, `injectedRule:
   target: example.com/injecttest3/injecteddep
-  func: InjectedFn
-  raw: "_ = 1"
+  where:
+    func: InjectedFn
+  do:
+    - inject_code:
+        raw: "_ = 1"
 `)
 
 	sp := &setupPhase{logger: slog.New(slog.DiscardHandler), ruleConfig: ruleFile}
@@ -679,8 +697,11 @@ func TestMatchInjectedDeps_MatchError(t *testing.T) {
 	ruleFile := filepath.Join(dir, "rules.yaml")
 	mustWriteFile(t, ruleFile, `injectedRule:
   target: example.com/injecttest4/injecteddep
-  func: InjectedFn
-  raw: "_ = 1"
+  where:
+    func: InjectedFn
+  do:
+    - inject_code:
+        raw: "_ = 1"
 `)
 
 	sp := &setupPhase{logger: slog.New(slog.DiscardHandler), ruleConfig: ruleFile}
@@ -717,9 +738,12 @@ func TestMatchInjectedDeps_ResolveRulePathsError(t *testing.T) {
 	ruleFile := filepath.Join(dir, "rules.yaml")
 	mustWriteFile(t, ruleFile, `injectedRule:
   target: example.com/injecttest5/injecteddep
-  func: InjectedFn
-  path: example.com/unresolvable/nonexistent
-  after: OtelAfter
+  where:
+    func: InjectedFn
+  do:
+    - inject_hooks:
+        path: example.com/unresolvable/nonexistent
+        after: OtelAfter
 `)
 
 	sp := &setupPhase{logger: slog.New(slog.DiscardHandler), ruleConfig: ruleFile}

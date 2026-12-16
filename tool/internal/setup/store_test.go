@@ -813,15 +813,20 @@ func TestStoreRulesDigest_TargetIndependent(t *testing.T) {
 	ruleFile := filepath.Join(modDir, "rules.yaml")
 	mustWriteFile(t, ruleFile, `depaRule:
   target: example.com/app/depa
-  func: Foo
-  before: Before
-  path: example.com/app/hooks
+  where:
+    func: Foo
+  do:
+    - inject_hooks:
+        before: Before
+        path: example.com/app/hooks
   imports:
     extra: example.com/app/extra
 depbFileRule:
   target: example.com/app/depb
-  file: added.go
-  path: example.com/app/hooks
+  do:
+    - add_file:
+        file: added.go
+        path: example.com/app/hooks
 `)
 	t.Chdir(modDir)
 	t.Setenv("GOFLAGS", "")

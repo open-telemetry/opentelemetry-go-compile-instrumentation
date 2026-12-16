@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
 )
 
 func TestNewInstDirectiveRule(t *testing.T) {
@@ -109,14 +108,10 @@ template: "_ = 0"
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var fields map[string]any
-			err := yaml.Unmarshal([]byte(tt.yamlContent), &fields)
+			base, where, action, err := splitFlatRule[DirectiveAction](tt.yamlContent, tt.ruleName, "template", "order")
 			require.NoError(t, err)
 
-			data, err := yaml.Marshal(fields)
-			require.NoError(t, err)
-
-			r, err := NewInstDirectiveRule(data, tt.ruleName)
+			r, err := NewInstDirectiveRule(base, where, action)
 			if tt.expectError {
 				require.Error(t, err)
 				require.Nil(t, r)
@@ -131,9 +126,8 @@ template: "_ = 0"
 
 func directiveIdentity(t *testing.T, name string, flat map[string]any) string {
 	t.Helper()
-	data, err := yaml.Marshal(flat)
-	require.NoError(t, err)
-	r, err := NewInstDirectiveRule(data, name)
+	base, where, action := splitFlatMap[DirectiveAction](t, flat, name, "template", "order")
+	r, err := NewInstDirectiveRule(base, where, action)
 	require.NoError(t, err)
 	return r.Identity()
 }

@@ -13,162 +13,247 @@ import (
 func TestStrictDecodingRejectsUnknownFields(t *testing.T) {
 	tests := []struct {
 		name    string
-		loader  func([]byte) error
 		yaml    string
 		wantErr string
 	}{
 		{
 			name: "func rule unknown modifier field with suggestion",
-			loader: func(b []byte) error {
-				_, err := NewInstFuncRule(b, "r")
-				return err
-			},
-			yaml:    "target: net/http\nfunc: ServeHTTP\nxbefore: BeforeServe\npath: example.com/hooks\n",
+			yaml: `r:
+  target: net/http
+  where:
+    func: ServeHTTP
+  do:
+    - inject_hooks:
+        xbefore: BeforeServe
+        path: example.com/hooks
+`,
 			wantErr: `did you mean "before"`,
 		},
 		{
 			name: "func rule unknown signature key with suggestion",
-			loader: func(b []byte) error {
-				_, err := NewInstFuncRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\nfunc: Foo\nbefore: B\npath: example.com/h\nsignature:\n  arg: [context.Context]\n",
+			yaml: `r:
+  target: main
+  where:
+    func: Foo
+    signature:
+      arg: [context.Context]
+  do:
+    - inject_hooks:
+        before: B
+        path: example.com/h
+`,
 			wantErr: `did you mean "args"`,
 		},
 		{
 			name: "func rule unknown where.file key with suggestion",
-			loader: func(b []byte) error {
-				_, err := NewInstFuncRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\nfunc: Foo\nbefore: B\npath: example.com/h\nwhere:\n  file:\n    has_fnuc: init\n",
+			yaml: `r:
+  target: main
+  where:
+    func: Foo
+    file:
+      has_fnuc: init
+  do:
+    - inject_hooks:
+        before: B
+        path: example.com/h
+`,
 			wantErr: `did you mean "has_func"`,
 		},
 		{
+			name: "func rule unknown nested where.file all-of and not keys",
+			yaml: `r:
+  target: main
+  where:
+    func: Foo
+    file:
+      all-of:
+        - not:
+            has_strcut: S
+  do:
+    - inject_hooks:
+        before: B
+        path: example.com/h
+`,
+			wantErr: `did you mean "has_struct"`,
+		},
+		{
 			name: "raw rule unknown field",
-			loader: func(b []byte) error {
-				_, err := NewInstRawRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\nfunc: Foo\nraw: _ = 0\nlangg: go1.22\n",
+			yaml: `r:
+  target: main
+  where:
+    func: Foo
+  do:
+    - inject_code:
+        raw: _ = 0
+        langg: go1.22
+`,
 			wantErr: `did you mean "lang"`,
 		},
 		{
 			name: "call rule unknown field",
-			loader: func(b []byte) error {
-				_, err := NewInstCallRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\nfunction_call: fmt.Println\nrepalce: fmt.Println({{ . }})\n",
+			yaml: `r:
+  target: main
+  where:
+    function_call: fmt.Println
+  do:
+    - wrap_call:
+        repalce: fmt.Println({{ . }})
+`,
 			wantErr: `did you mean "replace"`,
 		},
 		{
 			name: "lit rule unknown item field",
-			loader: func(b []byte) error {
-				_, err := NewInstLitRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\nstruct_literal: net/http.Transport\nfield:\n  - name: Internal\n    val: \"true\"\n",
+			yaml: `r:
+  target: main
+  where:
+    struct_literal: net/http.Transport
+  do:
+    - set_fields:
+        field:
+          - name: Internal
+            val: "true"
+`,
 			wantErr: `field val not found`,
 		},
 		{
 			name: "decl rule unknown field",
-			loader: func(b []byte) error {
-				_, err := NewInstDeclRule(b, "r")
-				return err
-			},
-			yaml:    "target: net/http\nkind: var\nidentifier: DefaultTransport\nrepalce: nil\n",
+			yaml: `r:
+  target: net/http
+  where:
+    kind: var
+    identifier: DefaultTransport
+  do:
+    - assign_value:
+        repalce: nil
+`,
 			wantErr: `did you mean "replace"`,
 		},
 		{
 			name: "struct rule unknown field in new_field",
-			loader: func(b []byte) error {
-				_, err := NewInstStructRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\nstruct: S\nnew_field:\n  - xname: X\n    type: int\n",
+			yaml: `r:
+  target: main
+  where:
+    struct: S
+  do:
+    - add_struct_fields:
+        new_field:
+          - xname: X
+            type: int
+`,
 			wantErr: `did you mean "name"`,
 		},
 		{
 			name: "file rule unknown field",
-			loader: func(b []byte) error {
-				_, err := NewInstFileRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\nfile: hook.go\npath: example.com/h\nextra: true\n",
+			yaml: `r:
+  target: main
+  do:
+    - add_file:
+        file: hook.go
+        path: example.com/h
+        extra: true
+`,
 			wantErr: `field extra not found`,
 		},
 		{
 			name: "directive rule unknown field",
-			loader: func(b []byte) error {
-				_, err := NewInstDirectiveRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\ndirective: otelc:span\ntemplat: _ = 0\n",
+			yaml: `r:
+  target: main
+  where:
+    directive: otelc:span
+  do:
+    - expand_directive:
+        templat: _ = 0
+`,
 			wantErr: `did you mean "template"`,
 		},
 		{
 			name: "unknown field with no close suggestion keeps bare unknown field error",
-			loader: func(b []byte) error {
-				_, err := NewInstStructRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\nstruct: S\nzzzzzz_unknown_key: 1\n",
+			yaml: `r:
+  target: main
+  where:
+    struct: S
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: X
+            type: int
+        zzzzzz_unknown_key: 1
+`,
 			wantErr: `field zzzzzz_unknown_key not found`,
 		},
 		{
-			name: "literal rule unknown field",
-			loader: func(b []byte) error {
-				_, err := NewInstLitRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\nstruct_literal: example.com/p.S\nfield:\n  - name: X\n    value: 1\npointr: true\n",
+			name: "wrap_literal rule unknown field",
+			yaml: `r:
+  target: main
+  where:
+    struct_literal: example.com/p.S
+  do:
+    - wrap_literal:
+        pointr: wrap({{ . }})
+`,
 			wantErr: `did you mean "pointer"`,
 		},
 		{
 			name: "where.file type mismatch reports decode error",
-			loader: func(b []byte) error {
-				_, err := NewInstFileRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\nfile: hook.go\npath: example.com/h\nwhere:\n  file:\n    is_test: notabool\n",
+			yaml: `r:
+  target: main
+  where:
+    file:
+      is_test: notabool
+  do:
+    - add_file:
+        file: hook.go
+        path: example.com/h
+`,
 			wantErr: "cannot unmarshal",
 		},
 		{
-			name: "unknown key inside WhereDef uses WhereDef candidates",
-			loader: func(b []byte) error {
-				_, err := NewInstFuncRule(b, "r")
-				return err
-			},
-			yaml:    "target: main\nfunc: Foo\nbefore: B\npath: example.com/h\nwhere:\n  fnc: Foo\n",
+			name: "unknown key inside where uses selector candidates",
+			yaml: `r:
+  target: main
+  where:
+    fnc: Foo
+  do:
+    - inject_hooks:
+        before: B
+        path: example.com/h
+`,
 			wantErr: `did you mean "func"`,
+		},
+		{
+			name: "incompatible where selector for modifier rejected",
+			yaml: `r:
+  target: main
+  where:
+    struct: MyStruct
+  do:
+    - inject_hooks:
+        before: B
+        path: example.com/h
+`,
+			wantErr: `field struct not found`,
+		},
+		{
+			name: "unknown top-level key with suggestion",
+			yaml: `r:
+  traget: main
+  where:
+    func: Foo
+  do:
+    - inject_code:
+        raw: _ = 0
+`,
+			wantErr: `did you mean "target"`,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := tt.loader([]byte(tt.yaml))
+			f, err := ParseFile([]byte(tt.yaml))
+			require.NoError(t, err)
+			_, err = f.Rules()
 			require.Error(t, err)
-			require.ErrorContains(t, err, tt.wantErr)
+			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
-}
-
-func TestStrictDecodingEdgeInputsAndSuggestName(t *testing.T) {
-	_, err := NewInstFuncRule([]byte(""), "empty")
-	require.ErrorContains(t, err, "func cannot be empty")
-
-	_, err = NewInstFuncRule([]byte("target: ["), "syntax")
-	require.Error(t, err)
-
-	var v any
-	err = decodeRuleYAML([]byte("k: v"), &v)
-	require.NoError(t, err)
-	assert.Contains(t, annotateUnknownField("line 1: field bogus not found in type rule.Unknown"), "Unknown")
-
-	assert.Equal(t, "inject_hooks", suggestName("injectHooks", validModifierStrings()))
-	assert.Empty(t, suggestName("", validModifierStrings()))
-	assert.Empty(t, suggestName("x", nil))
-	assert.Equal(t, 2, levenshtein("", "ab"))
-	assert.Equal(t, 2, levenshtein("ab", ""))
 }

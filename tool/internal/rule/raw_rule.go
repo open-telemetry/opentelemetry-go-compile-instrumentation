@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
+
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -53,17 +55,42 @@ type InstRawRule struct {
 	Lang              string         `json:"lang,omitempty"               yaml:"lang,omitempty"`
 }
 
-// NewInstRawRule loads and validates an InstRawRule from YAML data.
-func NewInstRawRule(data []byte, name string) (*InstRawRule, error) {
-	var r InstRawRule
-	if err := decodeRuleYAML(data, &r); err != nil {
+type rawWhere struct {
+	Func              string         `yaml:"func"`
+	Recv              string         `yaml:"recv"`
+	Pattern           string         `yaml:"pattern"`
+	Placement         string         `yaml:"placement"`
+	Signature         *FuncSignature `yaml:"signature"`
+	SignatureContains *FuncSignature `yaml:"signature_contains"`
+	Result            string         `yaml:"result"`
+	LastResult        string         `yaml:"last_result"`
+	Param             string         `yaml:"param"`
+}
+
+// NewInstRawRule constructs and validates an InstRawRule from the shared
+// base metadata, the rule's where selectors, and the inject_code payload.
+func NewInstRawRule(base InstBaseRule, where *yaml.Node, action *CodeAction) (*InstRawRule, error) {
+	var w rawWhere
+	if err := decodeWhereSelectors(where, modifierInjectCode, &w); err != nil {
 		return nil, err
 	}
-	if r.Name == "" {
-		r.Name = name
+	base.Order = action.Order
+	r := InstRawRule{
+		InstBaseRule:      base,
+		Func:              w.Func,
+		Recv:              w.Recv,
+		Raw:               action.Raw,
+		Pattern:           w.Pattern,
+		Placement:         w.Placement,
+		Signature:         w.Signature,
+		SignatureContains: w.SignatureContains,
+		Result:            w.Result,
+		LastResult:        w.LastResult,
+		Param:             w.Param,
+		Lang:              action.Lang,
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid raw rule %q", name)
+		return nil, ex.Wrapf(err, "invalid raw rule %q", base.Name)
 	}
 	return &r, nil
 }

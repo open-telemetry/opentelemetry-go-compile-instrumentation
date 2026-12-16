@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/valyala/fasttemplate"
+	"go.yaml.in/yaml/v3"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 )
@@ -91,29 +92,38 @@ var callPartsPlaceholderPattern = regexp.MustCompile(`\{\{-?\s*\$?\.Call(Receive
 // callReceiverPattern matches a use of .CallReceiver anywhere in a template.
 var callReceiverPattern = regexp.MustCompile(`\.CallReceiver\b`)
 
-// NewInstCallRule loads and validates an InstCallRule from YAML data.
-func NewInstCallRule(data []byte, name string) (*InstCallRule, error) {
-	var r InstCallRule
-	if err := decodeRuleYAML(data, &r); err != nil {
+type callWhere struct {
+	FunctionCall string `yaml:"function_call"`
+	MethodCall   string `yaml:"method_call"`
+}
+
+// NewInstCallRule constructs and validates an InstCallRule from the shared
+// base metadata, the rule's where selectors, and the wrap_call payload.
+func NewInstCallRule(base InstBaseRule, where *yaml.Node, action *CallAction) (*InstCallRule, error) {
+	var w callWhere
+	if err := decodeWhereSelectors(where, modifierWrapCall, &w); err != nil {
 		return nil, err
 	}
-	if r.Name == "" {
-		r.Name = name
+	r := InstCallRule{
+		InstBaseRule: base,
+		FunctionCall: w.FunctionCall,
+		MethodCall:   w.MethodCall,
+		Replace:      action.Replace,
+		AppendArgs:   action.AppendArgs,
+		VariadicType: action.VariadicType,
 	}
 
 	if err := r.parseSelector(); err != nil {
 		return nil, err
 	}
 
-	// Validate other fields
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid call rule %q", name)
+		return nil, ex.Wrapf(err, "invalid call rule %q", base.Name)
 	}
 
-	// Validate replacement template syntax
 	if r.Replace != "" {
 		if _, err := fasttemplate.NewTemplate(r.Replace, "{{", "}}"); err != nil {
-			return nil, ex.Wrapf(err, "invalid replace syntax for rule %q", name)
+			return nil, ex.Wrapf(err, "invalid replace syntax for rule %q", base.Name)
 		}
 	}
 

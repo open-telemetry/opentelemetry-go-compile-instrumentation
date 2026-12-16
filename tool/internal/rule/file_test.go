@@ -4,6 +4,8 @@
 package rule
 
 import (
+	"cmp"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -140,63 +142,158 @@ func TestFileRules(t *testing.T) {
 	}{
 		{
 			name:     "struct",
-			content:  "rule:\n  target: example.com/pkg\n  struct: Server\n",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    struct: Server\n  do:\n    - add_struct_fields:\n        new_field:\n          - name: TraceID\n            type: string\n",
 			wantType: &InstStructRule{},
 		},
 		{
 			name:     "file",
-			content:  "rule:\n  target: example.com/pkg\n  file: hook.go\n  path: example.com/hooks\n",
+			content:  "rule:\n  target: example.com/pkg\n  do:\n    - add_file:\n        file: hook.go\n        path: example.com/hooks\n",
 			wantType: &InstFileRule{},
 		},
 		{
 			name:     "directive",
-			content:  "rule:\n  target: example.com/pkg\n  directive: otelc:span\n  template: _ = 0\n",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    directive: otelc:span\n  do:\n    - expand_directive:\n        template: _ = 0\n",
 			wantType: &InstDirectiveRule{},
 		},
 		{
 			name:     "raw",
-			content:  "rule:\n  target: example.com/pkg\n  func: Run\n  raw: _ = 0\n",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n",
 			wantType: &InstRawRule{},
 		},
 		{
 			name:     "function",
-			content:  "rule:\n  target: example.com/pkg\n  func: Run\n  before: BeforeRun\n  path: example.com/hooks\n",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n  do:\n    - inject_hooks:\n        before: BeforeRun\n        path: example.com/hooks\n",
 			wantType: &InstFuncRule{},
 		},
 		{
 			name:     "function call",
-			content:  "rule:\n  target: example.com/pkg\n  function_call: net/http.Get\n  replace: tracedGet({{ . }})\n",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    function_call: net/http.Get\n  do:\n    - wrap_call:\n        replace: tracedGet({{ . }})\n",
 			wantType: &InstCallRule{},
 		},
 		{
 			name:     "method call",
-			content:  "rule:\n  target: example.com/pkg\n  method_call: go.uber.org/zap.Logger.Info\n  replace: tracedInfo({{ . }})\n",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    method_call: go.uber.org/zap.Logger.Info\n  do:\n    - wrap_call:\n        replace: tracedInfo({{ . }})\n",
 			wantType: &InstCallRule{},
 		},
 		{
-			name:     "struct literal",
-			content:  "rule:\n  target: example.com/pkg\n  struct_literal: example.com/pkg.Client\n  field:\n    - name: Transport\n      value: tracedTransport\n",
+			name:     "struct literal set_fields",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    struct_literal: example.com/pkg.Client\n  do:\n    - set_fields:\n        field:\n          - name: Transport\n            value: tracedTransport\n",
+			wantType: &InstLitRule{},
+		},
+		{
+			name:     "struct literal wrap_literal",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    struct_literal: example.com/pkg.Client\n  do:\n    - wrap_literal:\n        pointer: wrapClient({{ . }})\n",
 			wantType: &InstLitRule{},
 		},
 		{
 			name:     "identifier",
-			content:  "rule:\n  target: example.com/pkg\n  identifier: DefaultClient\n  replace: tracedClient\n",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    identifier: DefaultClient\n  do:\n    - assign_value:\n        replace: tracedClient\n",
 			wantType: &InstDeclRule{},
 		},
 		{
-			name:    "normalize error",
+			name:    "where target rejected",
 			content: "rule:\n  target: example.com/pkg\n  where:\n    target: other.example/pkg\n  do:\n    inject_code:\n      raw: _ = 0\n",
 			wantErr: "target must be top-level",
 		},
 		{
+			name:    "where version rejected",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    version: v1.0.0,v2.0.0\n  do:\n    inject_code:\n      raw: _ = 0\n",
+			wantErr: "version must be top-level",
+		},
+		{
+			name:    "unknown where key rejected",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    bogus: foo\n  do:\n    inject_code:\n      raw: _ = 0\n",
+			wantErr: `unsupported where key "bogus"`,
+		},
+		{
+			name:    "non-map where rejected",
+			content: "rule:\n  target: example.com/pkg\n  where: Run\n  do:\n    inject_code:\n      raw: _ = 0\n",
+			wantErr: "where must be a map",
+		},
+		{
+			name:    "non-map where.file rejected",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    file: main.go\n  do:\n    inject_code:\n      raw: _ = 0\n",
+			wantErr: "where.file must be a map",
+		},
+		{
 			name:    "constructor error",
-			content: "rule:\n  target: example.com/pkg\n  directive: ''\n",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    directive: ''\n  do:\n    - expand_directive:\n        template: _ = 0\n",
 			wantErr: "directive",
 		},
 		{
-			name:    "unrecognized selector",
+			name:    "missing do",
 			content: "rule:\n  target: example.com/pkg\n",
-			wantErr: "no recognised selector",
+			wantErr: "missing do",
+		},
+		{
+			name:    "legacy flat rule rejected",
+			content: "rule:\n  target: example.com/pkg\n  func: Run\n  raw: _ = 0\n",
+			wantErr: `unsupported top-level key "func"`,
+		},
+		{
+			name:    "stray top-level flat field on structured rule rejected",
+			content: "rule:\n  target: example.com/pkg\n  func: Stray\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n",
+			wantErr: `unsupported top-level key "func"`,
+		},
+		{
+			name:    "empty do sequence",
+			content: "rule:\n  target: example.com/pkg\n  do: []\n",
+			wantErr: "do must not be empty",
+		},
+		{
+			name:    "empty do map",
+			content: "rule:\n  target: example.com/pkg\n  do: {}\n",
+			wantErr: "do must not be empty",
+		},
+		{
+			name:    "do scalar rejected",
+			content: "rule:\n  target: example.com/pkg\n  do: inject_code\n",
+			wantErr: "do must be a single-key map or a non-empty list",
+		},
+		{
+			name:    "do map with multiple modifiers rejected",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n  do:\n    inject_code:\n      raw: _ = 0\n    inject_hooks:\n      before: Before\n      path: example.com/hooks\n",
+			wantErr: "use the sequence form for multiple modifiers",
+		},
+		{
+			name:    "do sequence item with multiple modifiers rejected",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n      inject_hooks:\n        before: Before\n",
+			wantErr: "do[0]: must contain exactly one modifier key",
+		},
+		{
+			name:    "do sequence item non-map rejected",
+			content: "rule:\n  target: example.com/pkg\n  do:\n    - inject_code\n",
+			wantErr: "do[0]: must be a single-key modifier object",
+		},
+		{
+			name:    "unknown do modifier in sequence rejected",
+			content: "rule:\n  target: example.com/pkg\n  do:\n    - inject_hook:\n        before: Before\n",
+			wantErr: `do[0]: unsupported modifier "inject_hook"`,
+		},
+		{
+			name:    "unknown do modifier in map rejected",
+			content: "rule:\n  target: example.com/pkg\n  do:\n    inject_hook:\n      before: Before\n",
+			wantErr: `unsupported modifier "inject_hook"`,
+		},
+		{
+			name:    "non-map modifier payload rejected",
+			content: "rule:\n  target: example.com/pkg\n  do:\n    - inject_code: _ = 0\n",
+			wantErr: "do[0]: modifier payload must be a map",
+		},
+		{
+			name:    "duplicate top-level key rejected",
+			content: "rule:\n  target: example.com/a\n  target: example.com/b\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n",
+			wantErr: `mapping key "target" already defined`,
+		},
+		{
+			name:    "duplicate where key rejected",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    func: A\n    func: B\n  do:\n    - inject_code:\n        raw: _ = 0\n",
+			wantErr: `mapping key "func" already defined in where`,
+		},
+		{
+			name:    "duplicate modifier payload key rejected",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 1\n        raw: _ = 2\n",
+			wantErr: `mapping key "raw" already defined in inject_code`,
 		},
 		{
 			name:    "inject_code without func",
@@ -205,22 +302,22 @@ func TestFileRules(t *testing.T) {
 		},
 		{
 			name:    "empty target",
-			content: "rule:\n  target: '  '\n  func: Run\n  raw: _ = 0\n",
+			content: "rule:\n  target: '  '\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n",
 			wantErr: "empty target",
 		},
 		{
 			name:    "invalid glob",
-			content: "rule:\n  target: example.com/[pkg\n  func: Run\n  raw: _ = 0\n",
+			content: "rule:\n  target: example.com/[pkg\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n",
 			wantErr: "not a valid glob pattern",
 		},
 		{
 			name:     "struct with target list",
-			content:  "rule:\n  target:\n    - example.com/pkg\n    - not: example.com/pkg/internal\n  struct: Server\n",
+			content:  "rule:\n  target:\n    - example.com/pkg\n    - not: example.com/pkg/internal\n  where:\n    struct: Server\n  do:\n    - add_struct_fields:\n        new_field:\n          - name: TraceID\n            type: string\n",
 			wantType: &InstStructRule{},
 		},
 		{
 			name:     "function call with target list",
-			content:  "rule:\n  target: [$root, main]\n  function_call: net/http.Get\n  replace: tracedGet({{ . }})\n",
+			content:  "rule:\n  target: [$root, main]\n  where:\n    function_call: net/http.Get\n  do:\n    - wrap_call:\n        replace: tracedGet({{ . }})\n",
 			wantType: &InstCallRule{},
 		},
 		{
@@ -231,22 +328,22 @@ func TestFileRules(t *testing.T) {
 		},
 		{
 			name:    "target list with only not entries",
-			content: "rule:\n  target:\n    - not: example.com/pkg\n  func: Run\n  raw: _ = 0\n",
+			content: "rule:\n  target:\n    - not: example.com/pkg\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n",
 			wantErr: "selects no package",
 		},
 		{
 			name:    "target list with an invalid entry",
-			content: "rule:\n  target:\n    - skip: example.com/pkg\n  func: Run\n  raw: _ = 0\n",
+			content: "rule:\n  target:\n    - skip: example.com/pkg\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n",
 			wantErr: "must be a pattern or {not: pattern}",
 		},
 		{
 			name:    "target list with an invalid glob",
-			content: "rule:\n  target:\n    - example.com/pkg\n    - not: example.com/[pkg\n  func: Run\n  raw: _ = 0\n",
+			content: "rule:\n  target:\n    - example.com/pkg\n    - not: example.com/[pkg\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n",
 			wantErr: "not a valid glob pattern",
 		},
 		{
 			name:    "invalid version range",
-			content: "rule:\n  target: example.com/pkg\n  version: v1.0.0,\n  func: Run\n  raw: _ = 0\n",
+			content: "rule:\n  target: example.com/pkg\n  version: v1.0.0,\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n",
 			wantErr: "non-empty start and end bounds",
 		},
 	}
@@ -398,32 +495,6 @@ func TestFileRulesDecodeError(t *testing.T) {
 	require.ErrorContains(t, err, `parsing rule "rule"`)
 }
 
-func TestFileRulesIncludesLineAndRejectsUnknownPayloadKeys(t *testing.T) {
-	file, err := ParseFile([]byte(`good_rule:
-  target: main
-  where:
-    func: Run
-  do:
-    - inject_code:
-        raw: _ = 0
-
-typo_payload:
-  target: net/http
-  where:
-    func: ServeHTTP
-  do:
-    - inject_hooks:
-        xbefore: BeforeServeHTTP
-        path: example.com/hooks
-`))
-	require.NoError(t, err)
-
-	_, err = file.Rules()
-	require.ErrorContains(t, err, "line ")
-	require.ErrorContains(t, err, `field xbefore not found`)
-	require.ErrorContains(t, err, `did you mean "before"`)
-}
-
 func TestCheckVersion(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -467,4 +538,156 @@ func entryNames(entries []Entry) []string {
 		names[i] = entry.Name
 	}
 	return names
+}
+
+func TestFileRules_MultiModifierAndWhereFilter(t *testing.T) {
+	file, err := ParseFile([]byte(`
+multi_rule:
+  target: database/sql
+  version: v1.0.0,v2.0.0
+  imports:
+    fmt: fmt
+  where:
+    func: Open
+    recv: "*DB"
+    file:
+      has_func: init
+  do:
+    - inject_hooks:
+        before: BeforeOpen
+        path: example.com/hooks
+    - inject_code:
+        raw: _ = fmt.Sprint()
+        lang: go1.21
+        order: 5
+`))
+	require.NoError(t, err)
+
+	rules, err := file.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+
+	hookRule, ok := rules[0].(*InstFuncRule)
+	require.True(t, ok)
+	assert.Equal(t, "multi_rule", hookRule.GetName())
+	assert.Equal(t, "database/sql", hookRule.GetTarget().String())
+	assert.Equal(t, "v1.0.0,v2.0.0", hookRule.GetVersion())
+	assert.Equal(t, "Open", hookRule.Func)
+	assert.Equal(t, "*DB", hookRule.Recv)
+	assert.Equal(t, "BeforeOpen", hookRule.Before)
+	assert.Equal(t, "example.com/hooks", hookRule.Path)
+	require.NotNil(t, hookRule.GetWhere())
+	require.NotNil(t, hookRule.GetWhere().File)
+	assert.Equal(t, "init", hookRule.GetWhere().File.HasFunc)
+	// Point selectors must not leak into WhereDef.
+	assert.Empty(t, hookRule.GetWhere().Func)
+	assert.Empty(t, hookRule.GetWhere().Recv)
+
+	rawRule, ok := rules[1].(*InstRawRule)
+	require.True(t, ok)
+	assert.Equal(t, "multi_rule", rawRule.GetName())
+	assert.Equal(t, "Open", rawRule.Func)
+	assert.Equal(t, "*DB", rawRule.Recv)
+	assert.Equal(t, "_ = fmt.Sprint()", rawRule.Raw)
+	assert.Equal(t, "go1.21", rawRule.Lang)
+	assert.Equal(t, 5, rawRule.GetOrder())
+	assert.Equal(t, map[string]string{"fmt": "fmt"}, rawRule.Imports)
+	require.NotNil(t, rawRule.GetWhere())
+	require.NotNil(t, rawRule.GetWhere().File)
+	assert.Equal(t, "init", rawRule.GetWhere().File.HasFunc)
+}
+
+func TestFileRulesIncludesLineAndRejectsUnknownPayloadKeys(t *testing.T) {
+	file, err := ParseFile([]byte(`good_rule:
+  target: main
+  where:
+    func: Run
+  do:
+    - inject_code:
+        raw: _ = 0
+
+typo_payload:
+  target: net/http
+  where:
+    func: ServeHTTP
+  do:
+    - inject_hooks:
+        xbefore: BeforeServeHTTP
+        path: example.com/hooks
+`))
+	require.NoError(t, err)
+
+	_, err = file.Rules()
+	require.ErrorContains(t, err, "line ")
+	require.ErrorContains(t, err, `field xbefore not found`)
+	require.ErrorContains(t, err, `did you mean "before"`)
+}
+
+// splitFlatRule parses a flat rule YAML snippet into the base fields, where
+// selector node, and typed action payload expected by the structured
+// constructors. Production parsing only accepts the where/do shape (File.Rules);
+// this lets per-rule constructor tests exercise the structured constructors directly.
+func splitFlatRule[A any](yamlStr, name string, actionKeys ...string) (InstBaseRule, *yaml.Node, *A, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(yamlStr), &doc); err != nil {
+		return InstBaseRule{}, nil, nil, err
+	}
+	if len(doc.Content) == 0 {
+		return InstBaseRule{Name: name}, nil, new(A), nil
+	}
+	root := resolveAlias(doc.Content[0])
+	if root == nil || root.Kind != yaml.MappingNode {
+		return InstBaseRule{}, nil, nil, yaml.Unmarshal([]byte(yamlStr), &struct{}{})
+	}
+
+	baseNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	actionNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	whereNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+
+	for i := 0; i+1 < len(root.Content); i += keyValuePairLen {
+		k, v := root.Content[i], root.Content[i+1]
+		switch {
+		case k.Value == keyName || k.Value == selTarget || k.Value == selVersion || k.Value == keyImports:
+			baseNode.Content = append(baseNode.Content, k, v)
+		case slices.Contains(actionKeys, k.Value):
+			actionNode.Content = append(actionNode.Content, k, v)
+		default:
+			whereNode.Content = append(whereNode.Content, k, v)
+		}
+	}
+
+	var base InstBaseRule
+	if len(baseNode.Content) > 0 {
+		if err := baseNode.Decode(&base); err != nil {
+			return InstBaseRule{}, nil, nil, err
+		}
+	}
+	base.Name = cmp.Or(base.Name, name)
+
+	var action A
+	if len(actionNode.Content) > 0 {
+		if err := actionNode.Decode(&action); err != nil {
+			return InstBaseRule{}, nil, nil, err
+		}
+	}
+
+	if len(whereNode.Content) == 0 {
+		whereNode = nil
+	}
+	return base, whereNode, &action, nil
+}
+
+// splitFlatMap is like splitFlatRule for tests that assemble a flat map in Go.
+func splitFlatMap[A any](
+	t *testing.T,
+	flat map[string]any,
+	name string,
+	actionKeys ...string,
+) (InstBaseRule, *yaml.Node, *A) {
+	t.Helper()
+	data, err := yaml.Marshal(flat)
+	require.NoError(t, err)
+	base, where, action, err := splitFlatRule[A](string(data), name, actionKeys...)
+	require.NoError(t, err)
+	return base, where, action
 }

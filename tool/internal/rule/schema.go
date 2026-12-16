@@ -9,8 +9,8 @@ import (
 )
 
 // selector is a where-clause key recognized by the structured rule schema
-// (ADR-0003). Point selectors are hoisted to flat fields by Normalize; file
-// and combinator keys stay nested under where.
+// (ADR-0003). Point selectors are decoded directly by each rule constructor;
+// file and combinator keys populate InstBaseRule.Where.
 type selector string
 
 // modifier is a do-clause key that names the instrumentation action and,
@@ -61,9 +61,9 @@ const (
 	modifierWrapLiteral     modifier = "wrap_literal"
 )
 
-// String forms used as YAML / map keys. Existing call sites (normalize,
-// match) keep using these aliases so the registry is a single source of truth
-// without forcing every consumer onto the typed selector/modifier APIs.
+// String forms used as YAML / map keys. Call sites keep using these aliases so
+// the registry is a single source of truth without forcing every consumer onto
+// the typed selector/modifier APIs.
 const (
 	selTarget            = string(selectorTarget)
 	selVersion           = string(selectorVersion)
@@ -93,7 +93,7 @@ const (
 	combOneOf = string(selectorOneOf)
 	combNot   = string(selectorNot)
 
-	// rawField is the modifier-output key produced by normalize for raw rules.
+	// rawField is the payload key of the inject_code modifier.
 	rawField = "raw"
 
 	// orderField is the modifier key that sets the order in which a rule is
@@ -152,7 +152,7 @@ const (
 // selectors lists every key that may appear inside where (point selectors,
 // file group, and combinators). target/version are intentionally included so
 // isValidSelector can distinguish "known but misplaced" from "unknown";
-// normalizeWhere still rejects them inside where.
+// validateWhereEntry still rejects them inside where.
 
 //nolint:gochecknoglobals // lookup set derived from allSelectors(); intentionally package-level so isValidSelector can query it without reconstruction
 var selectors = toSet(allSelectors())
@@ -173,7 +173,7 @@ var modifiers = toSet(allModifiers())
 // isValidSelector reports whether s is part of the rule schema's selector
 // vocabulary. This includes target/version, which are valid selectors but
 // are rejected specifically when used inside a where block — see
-// normalizeWhere.
+// validateWhereEntry.
 func isValidSelector(s string) bool {
 	_, ok := selectors[selector(s)]
 	return ok

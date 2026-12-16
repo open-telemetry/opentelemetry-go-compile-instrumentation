@@ -49,9 +49,9 @@ func ParseFile(data []byte) (File, error) {
 
 	result := File{MinimumVersion: LegacyVersion, Legacy: true}
 	seen := make(map[string]struct{})
-	for i := 0; i < len(doc.Content); i += 2 {
+	for i := 0; i < len(doc.Content); i += keyValuePairLen {
 		key := doc.Content[i]
-		if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
+		if key.Kind != yaml.ScalarNode || key.Tag != yamlTagStr {
 			return File{}, ex.New("rule file mapping keys must be strings")
 		}
 		name := key.Value
@@ -61,12 +61,12 @@ func ParseFile(data []byte) (File, error) {
 		seen[name] = struct{}{}
 
 		value := doc.Content[i+1]
-		if name != "version" {
+		if name != keyVersion {
 			result.Entries = append(result.Entries, Entry{Name: name, Node: *value})
 			continue
 		}
 
-		if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
+		if value.Kind != yaml.ScalarNode || value.Tag != yamlTagStr {
 			return File{}, ex.New("minimum otelc version must be a string")
 		}
 		if !semver.IsValid(value.Value) || module.IsPseudoVersion(value.Value) {
@@ -82,9 +82,10 @@ func ParseFile(data []byte) (File, error) {
 	return result, nil
 }
 
-// Rules constructs the executable instrumentation rules in this file.
+// Rules constructs the executable instrumentation rules in this file,
+// dispatching each rule directly on its do modifier name.
 func (f File) Rules() ([]InstRule, error) {
-	rules := make([]InstRule, 0)
+	rules := make([]InstRule, 0, len(f.Entries))
 	for _, entry := range f.Entries {
 		entryRules, err := entry.rules()
 		if err != nil {
@@ -96,36 +97,158 @@ func (f File) Rules() ([]InstRule, error) {
 }
 
 func (e Entry) rules() ([]InstRule, error) {
-	var fields map[string]any
-	if err := e.Node.Decode(&fields); err != nil {
-		return nil, wrapEntryLine(ex.Wrapf(err, "parsing rule %q", e.Name), e.Node.Line)
-	}
-	flatRules, err := Normalize(fields)
+	rules, err := parseRuleEntry(e.Name, &e.Node)
 	if err != nil {
 		return nil, wrapEntryLine(err, e.Node.Line)
 	}
-	rules := make([]InstRule, 0, len(flatRules))
-	for _, flatFields := range flatRules {
-		raw, marshalErr := yaml.Marshal(flatFields)
-		if marshalErr != nil {
-			return nil, wrapEntryLine(ex.Wrap(marshalErr), e.Node.Line)
+	return rules, nil
+}
+
+type ruleEntryNodes struct {
+	where *yaml.Node
+	do    *yaml.Node
+}
+
+// parseRuleEntry parses a single named rule entry directly from its YAML AST,
+// expanding where.one-of alternatives and dispatching each do modifier on its
+// modifier name to the matching rule constructor.
+func parseRuleEntry(name string, body *yaml.Node) ([]InstRule, error) {
+	body = resolveAlias(body)
+	if body == nil || body.Kind != yaml.MappingNode {
+		return nil, ex.Newf("parsing rule %q: rule must be a mapping", name)
+	}
+
+	nodes, scanErr := scanRuleEntryKeys(name, body)
+	if scanErr != nil {
+		return nil, scanErr
+	}
+
+	var header struct {
+		Name    string            `yaml:"name"`
+		Target  Target            `yaml:"target"`
+		Version string            `yaml:"version"`
+		Imports map[string]string `yaml:"imports"`
+	}
+	if err := body.Decode(&header); err != nil {
+		return nil, ex.Wrapf(err, "parsing rule %q", name)
+	}
+
+	whereNodes, whereErr := validateAndExpandWhere(nodes.where)
+	if whereErr != nil {
+		return nil, ex.Wrapf(whereErr, "rule %q", name)
+	}
+
+	if nodes.do == nil {
+		return nil, ex.Newf("rule %q is missing do", name)
+	}
+	var do DoList
+	if err := nodes.do.Decode(&do); err != nil {
+		return nil, ex.Wrapf(err, "rule %q", name)
+	}
+
+	if header.Target.IsZero() {
+		return nil, ex.Newf("rule %q has an empty target; target is required", name)
+	}
+	if err := header.Target.Validate(); err != nil {
+		return nil, ex.Wrapf(err, "rule %q", name)
+	}
+	if err := util.ValidateVersionRange(header.Version); err != nil {
+		return nil, ex.Wrapf(err, "rule %q", name)
+	}
+
+	ruleName := header.Name
+	if ruleName == "" {
+		ruleName = name
+	}
+
+	rules := make([]InstRule, 0, len(whereNodes)*len(do))
+	for _, w := range whereNodes {
+		base := InstBaseRule{
+			Name:    ruleName,
+			Target:  header.Target,
+			Version: header.Version,
+			Imports: header.Imports,
 		}
-		r, ruleErr := newRule(raw, e.Name, flatFields)
-		if ruleErr != nil {
-			return nil, wrapEntryLine(ruleErr, e.Node.Line)
+		if filterErr := populateWhereFilter(&base, w); filterErr != nil {
+			return nil, ex.Wrapf(filterErr, "rule %q", name)
 		}
-		if r.GetTarget().IsZero() {
-			return nil, wrapEntryLine(ex.Newf("rule %q has an empty target; target is required", e.Name), e.Node.Line)
+		for i := range do {
+			r, buildErr := buildRule(base, w, &do[i])
+			if buildErr != nil {
+				return nil, buildErr
+			}
+			rules = append(rules, r)
 		}
-		if validateErr := r.GetTarget().Validate(); validateErr != nil {
-			return nil, wrapEntryLine(ex.Wrapf(validateErr, "rule %q", e.Name), e.Node.Line)
-		}
-		if validateErr := util.ValidateVersionRange(r.GetVersion()); validateErr != nil {
-			return nil, wrapEntryLine(ex.Wrapf(validateErr, "rule %q", e.Name), e.Node.Line)
-		}
-		rules = append(rules, r)
 	}
 	return rules, nil
+}
+
+// scanRuleEntryKeys validates top-level keys of a rule mapping and extracts its
+// raw where and do child nodes.
+func scanRuleEntryKeys(name string, body *yaml.Node) (ruleEntryNodes, error) {
+	if err := checkDuplicateMappingKeys(body, ""); err != nil {
+		return ruleEntryNodes{}, ex.Wrapf(err, "rule %q", name)
+	}
+
+	var nodes ruleEntryNodes
+	var unknownNode *yaml.Node
+	for _, entry := range mappingEntries(body) {
+		key := entry.key.Value
+		switch key {
+		case orderField:
+			return ruleEntryNodes{}, ex.Newf(
+				"rule %q: order must be set on a do modifier, not at the top level of the rule",
+				name,
+			)
+		case keyWhere:
+			nodes.where = entry.val
+		case keyDo:
+			nodes.do = entry.val
+		case keyName, keyTarget, keyVersion, keyImports:
+		default:
+			if unknownNode == nil {
+				unknownNode = entry.key
+			}
+		}
+	}
+	if unknownNode != nil {
+		if suggestion := suggestName(unknownNode.Value, allTopLevelKeys()); suggestion != "" {
+			return ruleEntryNodes{}, ex.Newf(
+				"rule %q: unsupported top-level key %q (did you mean %q?)",
+				name, unknownNode.Value, suggestion,
+			)
+		}
+		return ruleEntryNodes{}, ex.Newf("rule %q: unsupported top-level key %q", name, unknownNode.Value)
+	}
+	return nodes, nil
+}
+
+// buildRule dispatches on the single modifier set in do and constructs the
+// matching rule type from the shared base, the where selectors, and the typed
+// modifier payload.
+func buildRule(base InstBaseRule, where *yaml.Node, do *DoDef) (InstRule, error) {
+	switch {
+	case do.InjectHooks != nil:
+		return NewInstFuncRule(base, where, do.InjectHooks)
+	case do.InjectCode != nil:
+		return NewInstRawRule(base, where, do.InjectCode)
+	case do.WrapCall != nil:
+		return NewInstCallRule(base, where, do.WrapCall)
+	case do.AddStructFields != nil:
+		return NewInstStructRule(base, where, do.AddStructFields)
+	case do.AddFile != nil:
+		return NewInstFileRule(base, where, do.AddFile)
+	case do.ExpandDirective != nil:
+		return NewInstDirectiveRule(base, where, do.ExpandDirective)
+	case do.AssignValue != nil:
+		return NewInstDeclRule(base, where, do.AssignValue)
+	case do.SetFields != nil:
+		return NewInstLitRule(base, where, do.SetFields)
+	case do.WrapLiteral != nil:
+		return NewInstWrapLiteralRule(base, where, do.WrapLiteral)
+	default:
+		return nil, ex.Newf("rule %q has no recognised do modifier", base.Name)
+	}
 }
 
 func wrapEntryLine(err error, line int) error {
@@ -133,29 +256,6 @@ func wrapEntryLine(err error, line int) error {
 		return err
 	}
 	return ex.Wrapf(err, "line %d", line)
-}
-
-func newRule(raw []byte, name string, fields map[string]any) (InstRule, error) {
-	switch {
-	case fields[selStruct] != nil:
-		return NewInstStructRule(raw, name)
-	case fields[whereFile] != nil:
-		return NewInstFileRule(raw, name)
-	case fields[selDirective] != nil:
-		return NewInstDirectiveRule(raw, name)
-	case fields[rawField] != nil:
-		return NewInstRawRule(raw, name)
-	case fields[selFunc] != nil:
-		return NewInstFuncRule(raw, name)
-	case fields[selFunctionCall] != nil, fields[selMethodCall] != nil:
-		return NewInstCallRule(raw, name)
-	case fields[selStructLiteral] != nil:
-		return NewInstLitRule(raw, name)
-	case fields[selIdentifier] != nil:
-		return NewInstDeclRule(raw, name)
-	default:
-		return nil, ex.Newf("rule %q has no recognised selector", name)
-	}
 }
 
 func CheckVersion(current, required string) error {
