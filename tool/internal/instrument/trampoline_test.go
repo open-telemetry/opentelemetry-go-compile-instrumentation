@@ -1758,10 +1758,23 @@ func TestHookGuardCond_WithBuildWideIgnoreUsage(t *testing.T) {
 
 	call, ok := notSuppressed.X.(*dst.CallExpr)
 	require.True(t, ok)
-	sel, ok := call.Fun.(*dst.SelectorExpr)
-	require.True(t, ok, "expects a call qualified with the runtime package, got %T", call.Fun)
-	assert.Equal(t, "runtime", sel.X.(*dst.Ident).Name)
-	assert.Equal(t, "HooksSuppressed", sel.Sel.Name)
+	ident, ok := call.Fun.(*dst.Ident)
+	require.True(t, ok, "expects a call to the linknamed helper, got %T", call.Fun)
+	assert.Equal(t, "otelc_HooksSuppressed", ident.Name)
+
+	src := renderFile(t, ip.target)
+	assert.Contains(t, src, `_ "unsafe"`)
+	assert.Contains(t, src, "//go:linkname otelc_HooksSuppressed runtime.HooksSuppressed")
+	assert.Contains(t, src, "func otelc_HooksSuppressed() bool")
+	assert.NotContains(t, src, `"runtime"`)
+
+	// A second file in the same package must reuse otelc_HooksSuppressed without
+	// emitting a duplicate package-level declaration.
+	ip.target = parseFile(t, "package main\n")
+	_ = ip.hookGuardCond("HAfter")
+	secondSrc := renderFile(t, ip.target)
+	assert.NotContains(t, secondSrc, "func otelc_HooksSuppressed() bool")
+	assert.NotContains(t, secondSrc, `"unsafe"`)
 }
 
 func TestHookGuardCond_InsideRuntimePackageItselfIsUnqualified(t *testing.T) {

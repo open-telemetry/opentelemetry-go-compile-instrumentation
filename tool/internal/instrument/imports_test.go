@@ -856,19 +856,3 @@ func run() {}
 	assert.Contains(t, err.Error(), "needs_fmt")
 	assert.Contains(t, err.Error(), missing)
 }
-
-func TestSuppressHooksAlias_UnresolvableImport(t *testing.T) {
-	const missing = "go.opentelemetry.io/otelc/tool/internal/instrument/doesnotexist"
-	root := parseFile(t, `package main
-
-import "`+missing+`"
-
-func run() {}
-`)
-
-	alias, err := suppressHooksAlias(t.Context(), root)
-
-	require.Error(t, err)
-	assert.Empty(t, alias)
-	assert.Contains(t, err.Error(), missing)
-}

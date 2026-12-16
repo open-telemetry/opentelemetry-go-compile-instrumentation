@@ -10,7 +10,6 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +18,6 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
-	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -67,12 +65,12 @@ const (
 	trampolineAfter                 = false
 	unsafePackageName               = "unsafe"
 	suppressHooksPackage            = "runtime"
-	// suppressHooksReservedAlias names the runtime import in a file that
-	// already uses "runtime" for a different package.
-	suppressHooksReservedAlias = "otelcRuntime"
-	suppressHooksFuncName      = "SuppressHooks"
-	unsuppressHooksFuncName    = "UnsuppressHooks"
-	hooksSuppressedFuncName    = "HooksSuppressed"
+	suppressHooksFuncName           = "SuppressHooks"
+	unsuppressHooksFuncName         = "UnsuppressHooks"
+	hooksSuppressedFuncName         = "HooksSuppressed"
+	suppressHooksLinkName           = "otelc_SuppressHooks"
+	unsuppressHooksLinkName         = "otelc_UnsuppressHooks"
+	hooksSuppressedLinkName         = "otelc_HooksSuppressed"
 )
 
 // @@ Modification on this trampoline template should be cautious, as it imposes
@@ -93,10 +91,17 @@ func (ip *instrumentPhase) addDecl(decl dst.Decl) {
 	ip.target.Decls = append(ip.target.Decls, decl)
 }
 
-// ensureUnsafeImport ensures that the unsafe package is imported in the target file.
+// ensureUnsafeImport ensures that the unsafe package is imported in ip.target.
 // This is required when using //go:linkname directives.
 func (ip *instrumentPhase) ensureUnsafeImport() {
-	for _, decl := range ip.target.Decls {
+	ensureUnsafeImportIn(ip.target)
+}
+
+func ensureUnsafeImportIn(root *dst.File) {
+	if root == nil {
+		return
+	}
+	for _, decl := range root.Decls {
 		genDecl, ok := decl.(*dst.GenDecl)
 		if !ok || genDecl.Tok != token.IMPORT {
 			continue
@@ -109,7 +114,7 @@ func (ip *instrumentPhase) ensureUnsafeImport() {
 		}
 	}
 	unsafeImport := ast.ImportDecl(ast.IdentIgnore, unsafePackageName)
-	ip.target.Decls = append([]dst.Decl{unsafeImport}, ip.target.Decls...)
+	root.Decls = append([]dst.Decl{unsafeImport}, root.Decls...)
 }
 
 // parsedTemplateImpl parses the static impl.tmpl source once per process;
@@ -762,16 +767,15 @@ func (ip *instrumentPhase) hookGuardCond(fnName string) dst.Expr {
 	if !ip.buildUsesIgnoreDirective {
 		return notNil
 	}
-	qualifier := ip.suppressHooksQualifier
-	if qualifier == "" {
-		qualifier = suppressHooksPackage
-	}
+	callName := hooksSuppressedLinkName
 	if ip.isSuppressHooksPackage() {
-		qualifier = ""
+		callName = hooksSuppressedFuncName
+	} else {
+		ip.ensureRuntimeLinknameDecl(ip.target, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
 	}
 	notSuppressed := &dst.UnaryExpr{
 		Op: token.NOT,
-		X:  suppressHooksCall(hooksSuppressedFuncName, qualifier),
+		X:  ast.CallTo(callName, nil, nil),
 	}
 	return &dst.BinaryExpr{X: notNil, Op: token.LAND, Y: notSuppressed}
 }
@@ -782,40 +786,44 @@ func (ip *instrumentPhase) isSuppressHooksPackage() bool {
 	return util.FindFlagValue(ip.compileArgs, "-p") == suppressHooksPackage
 }
 
-// suppressHooksCall builds a call to funcName in the runtime package through
-// qualifier, or an unqualified call when qualifier is empty (the package being
-// compiled is runtime itself).
-func suppressHooksCall(funcName, qualifier string) *dst.CallExpr {
-	if qualifier == "" {
-		return ast.CallTo(funcName, nil, nil)
+// ensureRuntimeLinknameDecl emits a bodyless //go:linkname declaration linking
+// localName to runtime.<runtimeName> once per compiled package, along with a
+// blank import of unsafe on the file receiving the declaration.
+func (ip *instrumentPhase) ensureRuntimeLinknameDecl(
+	root *dst.File, localName, runtimeName string, returnsBool bool,
+) {
+	if root == nil || ip.isSuppressHooksPackage() {
+		return
 	}
-	return &dst.CallExpr{Fun: ast.SelectorExpr(ast.Ident(qualifier), funcName)}
-}
-
-// suppressHooksAlias returns the name the code generated in root uses for the
-// runtime package. A file can already use that name: it may import runtime
-// under its own alias, which is reused, or import a different package whose
-// name is runtime (k8s.io/apimachinery/pkg/runtime, for example), in which
-// case runtime is imported under a reserved alias instead.
-func suppressHooksAlias(ctx context.Context, root *dst.File) (string, error) {
-	existing, err := imports.Existing(ctx, root)
-	if err != nil {
-		return "", err
+	if ip.emittedHookDecls == nil {
+		ip.emittedHookDecls = make(map[string]struct{})
 	}
-	var own []string
-	for alias, path := range existing {
-		if path == suppressHooksPackage && alias != "_" && alias != "." {
-			own = append(own, alias)
-		}
+	if _, seen := ip.emittedHookDecls[localName]; seen {
+		return
 	}
-	if len(own) > 0 {
-		slices.Sort(own)
-		return own[0], nil
+	ip.emittedHookDecls[localName] = struct{}{}
+	if ast.FindFuncDeclWithoutRecv(root, localName) != nil {
+		return
 	}
-	if _, taken := existing[suppressHooksPackage]; taken {
-		return suppressHooksReservedAlias, nil
+	ensureUnsafeImportIn(root)
+	var results *dst.FieldList
+	if returnsBool {
+		results = &dst.FieldList{List: []*dst.Field{{Type: ast.Ident("bool")}}}
 	}
-	return suppressHooksPackage, nil
+	funcDecl := &dst.FuncDecl{
+		Name: ast.Ident(localName),
+		Type: &dst.FuncType{
+			Func:    false,
+			Params:  &dst.FieldList{},
+			Results: results,
+		},
+		Decs: dst.FuncDeclDecorations{
+			NodeDecs: ast.LineComments(
+				fmt.Sprintf("//go:linkname %s %s.%s", localName, suppressHooksPackage, runtimeName),
+			),
+		},
+	}
+	root.Decls = append(root.Decls, funcDecl)
 }
 
 func (ip *instrumentPhase) addHookDecl(t *rule.InstFuncRule, paramTypes *dst.FieldList, before bool) error {
