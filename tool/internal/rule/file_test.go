@@ -206,7 +206,12 @@ func TestFileRules(t *testing.T) {
 		{
 			name:    "inject_hooks with kind func_literal",
 			content: "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n    kind: func_literal\n  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n",
-			wantErr: "is not supported by inject_hooks",
+			wantErr: "field kind not found",
+		},
+		{
+			name:    "inject_hooks with kind var",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n    kind: var\n  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n",
+			wantErr: "field kind not found",
 		},
 		{
 			name:    "inject_code without func",

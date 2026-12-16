@@ -253,6 +253,34 @@ func scopeNamesBetween(enclosing, target dst.Node) map[string]bool {
 	return names
 }
 
+// scopeNamesAt returns, for each target within enclosing, the names that
+// scopeNamesBetween(enclosing, target) returns. It walks enclosing once, so
+// many targets in one declaration cost one walk.
+func scopeNamesAt(enclosing dst.Node, targets map[dst.Node]bool) map[dst.Node]map[string]bool {
+	found := make(map[dst.Node]map[string]bool, len(targets))
+	var stack []map[string]bool
+	dstutil.Apply(enclosing, func(cursor *dstutil.Cursor) bool {
+		node := cursor.Node()
+		if targets[node] {
+			names := make(map[string]bool)
+			for _, frame := range stack {
+				mergeNamesInto(names, frame)
+			}
+			found[node] = names
+		}
+		if frame, ok := scopeFrame(node); ok {
+			stack = append(stack, frame)
+		}
+		return true
+	}, func(cursor *dstutil.Cursor) bool {
+		if _, ok := scopeFrame(cursor.Node()); ok {
+			stack = stack[:len(stack)-1]
+		}
+		return true
+	})
+	return found
+}
+
 // scopeFrame returns the names bound by node for the scopes node introduces,
 // and reports whether node introduces a scope on the path from a function body
 // to an injection point. The frames cover every construct that binds names

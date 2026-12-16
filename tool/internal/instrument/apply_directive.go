@@ -135,6 +135,17 @@ func checkDirectiveRuleAliases(
 	return checkFuncBodyRuleAliases(ruleAliases, funcDecl, match.Lit, match.Enclosing)
 }
 
+// checkLiteralRuleAliases is checkFuncBodyRuleAliases for funcDecl, the view
+// of a function literal, with scope, the names in scope around the literal,
+// already found.
+func checkLiteralRuleAliases(ruleAliases map[string]bool, funcDecl *dst.FuncDecl, scope map[string]bool) error {
+	if err := checkRuleAliasShadowing(ruleAliases, funcDecl); err != nil {
+		return err
+	}
+	return reportRuleAliasConflict(ruleAliases, "a function literal", scope,
+		"a parameter or local around the function literal")
+}
+
 // checkFuncBodyRuleAliases reports an error when a local shadows one of
 // ruleAliases in code injected at the top of funcDecl. When funcDecl is the
 // view of the function literal lit (see funcLitDecl), the names in scope

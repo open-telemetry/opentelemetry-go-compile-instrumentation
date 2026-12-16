@@ -872,3 +872,49 @@ func run() {}
 	assert.Empty(t, alias)
 	assert.Contains(t, err.Error(), missing)
 }
+
+// TestScopeNamesAtMatchesScopeNamesBetween checks that one walk records, for
+// every target, the same names that scopeNamesBetween finds for it alone.
+func TestScopeNamesAtMatchesScopeNamesBetween(t *testing.T) {
+	root := parseFile(t, `package main
+
+func Run(a int) (err error) {
+	b := 1
+	f := func(c int) error {
+		if d := c; d > 0 {
+			g := func() error { e := d; _ = e; return nil }
+			return g()
+		}
+		for i, v := range []int{b} {
+			_ = func(w int) error { return nil }(i + v)
+		}
+		return nil
+	}
+	_ = f
+	return nil
+}
+
+var handler = func(x int) func() error {
+	y := x
+	return func() error { _ = y; return nil }
+}
+`)
+	for _, decl := range root.Decls {
+		var lits []dst.Node
+		dst.Inspect(decl, func(n dst.Node) bool {
+			if lit, ok := n.(*dst.FuncLit); ok {
+				lits = append(lits, lit)
+			}
+			return true
+		})
+		targets := make(map[dst.Node]bool, len(lits))
+		for _, lit := range lits {
+			targets[lit] = true
+		}
+		got := scopeNamesAt(decl, targets)
+		require.Len(t, got, len(lits))
+		for _, lit := range lits {
+			assert.Equal(t, scopeNamesBetween(decl, lit), got[lit])
+		}
+	}
+}

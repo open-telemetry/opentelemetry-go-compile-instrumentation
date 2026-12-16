@@ -75,7 +75,7 @@ func knownYAMLFieldsForType(typeName string) []string {
 		)
 	case strings.HasSuffix(typeName, ".InstRawRule"):
 		return append(base,
-			selFunc, selRecv, rawField, selPattern, selPlacement,
+			selFunc, selRecv, selKind, rawField, selPattern, selPlacement,
 			selSignature, selSignatureContains, selResult, selLastResult, selParam, fieldLang,
 		)
 	case strings.HasSuffix(typeName, ".InstCallRule"):

@@ -160,6 +160,9 @@ type rawTarget struct {
 	decl *dst.FuncDecl
 	// name names the function in logs and errors.
 	name string
+	// scope holds the names in scope around body.Lit in its enclosing
+	// declaration, or is nil to find them for this target alone.
+	scope map[string]bool
 }
 
 // insertRaw injects the raw code of r into the function declaration decl.
@@ -266,7 +269,12 @@ func insertRawCollecting(
 		return ruleAliases, nil
 	}
 
-	if err = checkFuncBodyRuleAliases(ruleAliases, decl, target.body.Lit, target.body.Enclosing); err != nil {
+	if target.scope != nil {
+		err = checkLiteralRuleAliases(ruleAliases, decl, target.scope)
+	} else {
+		err = checkFuncBodyRuleAliases(ruleAliases, decl, target.body.Lit, target.body.Enclosing)
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -333,12 +341,20 @@ func (ip *instrumentPhase) applyRawRuleReporting(
 		return false, ex.Newf("can not find function %s", rule.Func)
 	}
 
+	var scopes *literalScopes
+	if rule.Func == "" && len(rule.Imports) > 0 {
+		scopes = newLiteralScopes(bodies)
+	}
 	applied := false
 	var patternErr error
 	usedAliases := make(map[string]bool)
 	for _, body := range bodies {
+		target := ip.rawTarget(body)
+		if scopes != nil && body.Lit != nil {
+			target.scope = scopes.at(body)
+		}
 		var used map[string]bool
-		used, err = ip.applyRawRuleTo(ctx, rule, root, ip.rawTarget(body))
+		used, err = ip.applyRawRuleTo(ctx, rule, root, target)
 		maps.Copy(usedAliases, used)
 		var noMatch *noPatternMatchError
 		if errors.As(err, &noMatch) && len(bodies) > 1 {
@@ -360,6 +376,41 @@ func (ip *instrumentPhase) applyRawRuleReporting(
 	}
 	ip.Debug("Apply raw rule", "rule", rule)
 	return true, nil
+}
+
+// literalScopes finds the names in scope around each function literal that a
+// rule targets, walking each enclosing declaration once instead of once per
+// literal.
+type literalScopes struct {
+	targets map[dst.Decl]map[dst.Node]bool
+	names   map[dst.Node]map[string]bool
+}
+
+func newLiteralScopes(bodies []ast.FuncBody) *literalScopes {
+	s := &literalScopes{
+		targets: make(map[dst.Decl]map[dst.Node]bool),
+		names:   make(map[dst.Node]map[string]bool),
+	}
+	for _, body := range bodies {
+		if body.Lit == nil {
+			continue
+		}
+		if s.targets[body.Enclosing] == nil {
+			s.targets[body.Enclosing] = make(map[dst.Node]bool)
+		}
+		s.targets[body.Enclosing][body.Lit] = true
+	}
+	return s
+}
+
+// at returns the names in scope around body.Lit. The first call for a
+// declaration walks it.
+func (s *literalScopes) at(body ast.FuncBody) map[string]bool {
+	if targets, ok := s.targets[body.Enclosing]; ok {
+		maps.Copy(s.names, scopeNamesAt(body.Enclosing, targets))
+		delete(s.targets, body.Enclosing)
+	}
+	return s.names[body.Lit]
 }
 
 // originalFuncBodies returns the bodies that are in the source file ip

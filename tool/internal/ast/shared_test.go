@@ -1649,3 +1649,33 @@ func TestFindFuncBodiesReportingInvalidType(t *testing.T) {
 	_, err := FindFuncBodiesReporting(file, &rule.InstRawRule{LastResult: "map["}, nil, nil)
 	require.Error(t, err)
 }
+
+// TestFindFuncBodiesReportingSkipsCgoWrappers checks that the function
+// literals cgo writes around a C call are not targets: the user did not write
+// them.
+func TestFindFuncBodiesReportingSkipsCgoWrappers(t *testing.T) {
+	file := parseSource(t, `package p
+
+func WithErr(p unsafe.Pointer) (int, error) {
+	r, err := func() (_Ctype_int, error){ _cgo0 := p; _cgoCheckPointer(_cgo0, nil); return _C2func_setErr(_cgo0); }()
+	return int(r), err
+}
+
+func NoErr(p unsafe.Pointer) int {
+	return int(func() _Ctype_int{ _cgo0 := p; _cgoCheckPointer(_cgo0, nil); return _Cfunc_setErr(_cgo0); }())
+}
+
+func User() error {
+	f := func() error { return nil }
+	return f()
+}
+`)
+	bodies, err := FindFuncBodiesReporting(
+		file,
+		&rule.InstRawRule{SignatureContains: &rule.FuncSignature{Returns: []string{"error"}}},
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"WithErr", "User", "lit in User"}, funcBodyNames(t, bodies))
+}

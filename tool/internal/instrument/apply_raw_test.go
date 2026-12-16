@@ -1807,3 +1807,36 @@ var handler = func() error { return nil }
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "a function literal has no receiver")
 }
+
+// TestApplyRawRule_WithoutFuncAfterDeclWrap checks that a function literal of
+// the source is still a target after an assign_value wrap rewrote the
+// initializer that holds it.
+func TestApplyRawRule_WithoutFuncAfterDeclWrap(t *testing.T) {
+	ip := newTestPhase()
+	ip.parser = ast.NewAstParser()
+	root, err := ip.parser.ParseSource(`package main
+
+func identity(f func() error) func() error { return f }
+
+var Check = func() error { return nil }
+`)
+	require.NoError(t, err)
+
+	wrap := &rule.InstDeclRule{
+		InstBaseRule: rule.InstBaseRule{Name: "wrap_check"},
+		Identifier:   "Check",
+		Kind:         "var",
+		Wrap:         "identity({{ . }})",
+	}
+	require.NoError(t, ip.applyDeclRule(context.Background(), wrap, root))
+
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "literals"},
+		Kind:         rule.FuncKindLiteral,
+		LastResult:   "error",
+		Raw:          `println("injected")`,
+	}
+	applied, err := ip.applyRawRuleReporting(context.Background(), r, root)
+	require.NoError(t, err)
+	assert.True(t, applied, "the source literal moved by the wrap must still be instrumented")
+}

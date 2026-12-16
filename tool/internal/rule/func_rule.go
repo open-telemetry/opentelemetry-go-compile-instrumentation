@@ -73,10 +73,6 @@ type InstFuncRule struct {
 	ResultImplements     string `json:"result_implements,omitempty"      yaml:"result_implements"`
 	LastResultImplements string `json:"last_result_implements,omitempty" yaml:"last_result_implements"`
 
-	// Kind is only read to reject FuncKindLiteral, which inject_hooks does
-	// not support.
-	Kind string `json:"-" yaml:"kind"`
-
 	// Instance tells apart the init functions of one package that the rule instruments.
 	Instance int `json:"-" yaml:"-"`
 }
@@ -102,9 +98,6 @@ func (r *InstFuncRule) validate() error {
 	}
 	if err := validateFuncName(r.Func, r.Recv); err != nil {
 		return err
-	}
-	if r.Kind == FuncKindLiteral {
-		return ex.Newf("kind %q is not supported by inject_hooks", FuncKindLiteral)
 	}
 	if strings.TrimSpace(r.Before) == "" && strings.TrimSpace(r.After) == "" {
 		return ex.Newf("before or after must be set")

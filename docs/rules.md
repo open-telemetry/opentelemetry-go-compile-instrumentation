@@ -613,8 +613,6 @@ This is the most common rule type. It injects function calls at the beginning (`
 
 To hook several functions with one rule, list them as `func` alternatives under [`where.one-of`](#whereone-of).
 
-Function hook rules do not support function literals, so `kind: func_literal` is rejected.
-
 **Modifier (`do: - inject_hooks:`):**
 
 - `before` (string, optional): The name of the function to be called at the entry of the target function.

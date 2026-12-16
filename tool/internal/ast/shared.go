@@ -276,7 +276,7 @@ func FindFuncBodiesReporting(
 			}
 			body, ft = FuncBody{Decl: fn}, fn.Type
 		case *dst.FuncLit:
-			if !r.MatchesLiterals() {
+			if !r.MatchesLiterals() || isCgoCallWrapper(fn) {
 				return true
 			}
 			body, ft = FuncBody{Lit: fn, Enclosing: enclosing}, fn.Type
@@ -309,6 +309,27 @@ func FindFuncBodiesReporting(
 		}
 	}
 	return bodies, nil
+}
+
+// isCgoCallWrapper reports whether lit is a function literal that cgo writes
+// around a call to a C function, such as
+// func() (_Ctype_int, error) { ...; return _C2func_f(_cgo0) }(). Its last
+// statement returns a call to a _Cfunc_ or _C2func_ function, which only
+// cgo can declare.
+func isCgoCallWrapper(lit *dst.FuncLit) bool {
+	if lit.Body == nil || len(lit.Body.List) == 0 {
+		return false
+	}
+	ret, ok := lit.Body.List[len(lit.Body.List)-1].(*dst.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+	call, ok := ret.Results[0].(*dst.CallExpr)
+	if !ok {
+		return false
+	}
+	fun, ok := call.Fun.(*dst.Ident)
+	return ok && (strings.HasPrefix(fun.Name, "_Cfunc_") || strings.HasPrefix(fun.Name, "_C2func_"))
 }
 
 func listFuncDecls(root *dst.File) []*dst.FuncDecl {

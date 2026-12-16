@@ -248,20 +248,6 @@ func ruleIdentity(t *testing.T, name string, flat map[string]any) string {
 // of one do sequence, (b) never collide a rule named "<base>#<n>" with "<base>"
 // at do position n (issue #560), (c) collapse genuinely duplicate rules to one
 // identity (de-duplication), and (d) include signature filters.
-func TestNewInstFuncRuleKind(t *testing.T) {
-	const base = "func: MyFunc\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg\n"
-
-	_, err := NewInstFuncRule([]byte(base+"kind: func_literal\n"), "rule")
-	require.ErrorContains(t, err, `kind "func_literal" is not supported by inject_hooks`)
-
-	// Any other kind is ignored, as before.
-	for _, kind := range []string{"", "func", "var"} {
-		r, kindErr := NewInstFuncRule([]byte(base+"kind: "+kind+"\n"), "rule")
-		require.NoError(t, kindErr, "kind %q", kind)
-		assert.Equal(t, "MyFunc", r.Func)
-	}
-}
-
 func TestInstFuncRule_Identity(t *testing.T) {
 	base := func() map[string]any {
 		return map[string]any{"target": "main", "func": "Func1", "path": "example.com/h"}
