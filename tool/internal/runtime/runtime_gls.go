@@ -14,6 +14,8 @@
 
 package runtime
 
+import _ "unsafe"
+
 func GetTraceContextFromGLS() interface{} {
 	return getg().m.curg.otel_trace_context
 }
@@ -32,11 +34,15 @@ func SetBaggageContainerToGLS(baggageContainer interface{}) {
 
 // SuppressHooks turns off Before and After hooks on the current goroutine,
 // for calls made while the count stays above zero.
+//
+//go:linkname SuppressHooks
 func SuppressHooks() {
 	getg().m.curg.otel_ignored_call_count++
 }
 
 // UnsuppressHooks reverses one call to SuppressHooks.
+//
+//go:linkname UnsuppressHooks
 func UnsuppressHooks() {
 	getg().m.curg.otel_ignored_call_count--
 }
@@ -46,6 +52,8 @@ func UnsuppressHooks() {
 //
 // A goroutine started while the count is above zero starts at zero, so a
 // hook running on that new goroutine is not suppressed.
+//
+//go:linkname HooksSuppressed
 func HooksSuppressed() bool {
 	return getg().m.curg.otel_ignored_call_count > 0
 }

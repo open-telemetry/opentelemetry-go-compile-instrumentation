@@ -1724,32 +1724,35 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.Contains(
 		t,
 		src,
-		"runtime.SuppressHooks()\n"+
+		"otelc_SuppressHooks()\n"+
 			"\totelcIgnoreDone0 := false\n"+
 			"\tdefer func() {\n"+
 			"\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\truntime.UnsuppressHooks()\n"+
+			"\t\t\totelc_UnsuppressHooks()\n"+
 			"\t\t}\n"+
 			"\t}()\n"+
 			"\t//otelc:ignore\n"+
 			"\thttp.Get(\"ignored\")\n"+
 			"\totelcIgnoreDone0 = true\n"+
-			"\truntime.UnsuppressHooks()",
+			"\totelc_UnsuppressHooks()",
 	)
-	assert.NotContains(t, src, "runtime.SuppressHooks()\n\thttp.Get(\"kept\")")
+	assert.NotContains(t, src, "otelc_SuppressHooks()\n\thttp.Get(\"kept\")")
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
+	assert.Contains(t, src, "//go:linkname otelc_SuppressHooks runtime.SuppressHooks")
+	assert.Contains(t, src, "//go:linkname otelc_UnsuppressHooks runtime.UnsuppressHooks")
 }
 
-func TestApplyIgnoredCallSites_RuntimeNameTakenUsesReservedAlias(t *testing.T) {
+func TestApplyIgnoredCallSites_RuntimeNameTakenUsesLinknameWithoutCollision(t *testing.T) {
 	// k8s.io/apimachinery/pkg/runtime and github.com/go-openapi/runtime are
-	// both named runtime; importing the Go runtime as "runtime" next to them
-	// would not compile.
+	// both named runtime; using //go:linkname avoids importing Go runtime at all.
 	root := parseFile(t, `package main
 
 import runtime "example.com/app/runtime"
@@ -1760,18 +1763,19 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, `otelcRuntime "runtime"`)
-	assert.Contains(t, src, "otelcRuntime.SuppressHooks()\n")
-	assert.Contains(t, src, "otelcRuntime.UnsuppressHooks()")
+	assert.NotContains(t, src, "otelcRuntime")
+	assert.Contains(t, src, "otelc_SuppressHooks()\n")
+	assert.Contains(t, src, "otelc_UnsuppressHooks()")
 	assert.Contains(t, src, "\truntime.Start()\n", "the file's own runtime package stays as written")
-	assert.NotContains(t, src, "runtime.SuppressHooks()\n\totelcIgnoreDone0")
+	assert.Contains(t, src, `runtime "example.com/app/runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
 }
 
-func TestApplyIgnoredCallSites_ReusesFileAliasForRuntime(t *testing.T) {
+func TestApplyIgnoredCallSites_LeavesExistingRuntimeImportUntouched(t *testing.T) {
 	root := parseFile(t, `package main
 
 import rt "runtime"
@@ -1782,12 +1786,12 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "rt.SuppressHooks()\n")
-	assert.Contains(t, src, "rt.UnsuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()\n")
+	assert.Contains(t, src, "otelc_UnsuppressHooks()")
 	assert.Equal(t, 1, strings.Count(src, `"runtime"`), "runtime must not be imported a second time")
 }
 
@@ -1801,12 +1805,13 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.NotContains(t, src, "SuppressHooks")
 	assert.NotContains(t, src, `"runtime"`)
+	assert.NotContains(t, src, `"unsafe"`)
 }
 
 func TestApplyIgnoredCallSites_BracketsInsideNestedBlock(t *testing.T) {
@@ -1822,24 +1827,24 @@ func Run() {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.Contains(
 		t,
 		src,
-		"runtime.SuppressHooks()\n"+
+		"otelc_SuppressHooks()\n"+
 			"\t\totelcIgnoreDone0 := false\n"+
 			"\t\tdefer func() {\n"+
 			"\t\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\t\truntime.UnsuppressHooks()\n"+
+			"\t\t\t\totelc_UnsuppressHooks()\n"+
 			"\t\t\t}\n"+
 			"\t\t}()\n"+
 			"\t\t//otelc:ignore\n"+
 			"\t\thooked()\n"+
 			"\t\totelcIgnoreDone0 = true\n"+
-			"\t\truntime.UnsuppressHooks()",
+			"\t\totelc_UnsuppressHooks()",
 	)
 }
 
@@ -1854,7 +1859,7 @@ func Run() error {
 func hooked() error { return nil }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "returns, breaks, continues, or jumps out of")
 }
@@ -1874,7 +1879,7 @@ func Run() {
 func hooked() bool { return false }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "returns, breaks, continues, or jumps out of")
 }
@@ -1892,7 +1897,7 @@ func a() int                { return 1 }
 func b() int                { return 2 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "holds more than one call")
 }
@@ -1908,11 +1913,11 @@ func Run(w io.Writer, s string) {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()")
 }
 
 func TestApplyIgnoredCallSites_AllowsTypeConversionWithRealSecondCall(t *testing.T) {
@@ -1928,7 +1933,7 @@ func Run(w io.Writer, s string) {
 func id(s string) string { return s }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "holds more than one call")
 }
@@ -1947,11 +1952,11 @@ func wrap(f func() bool) {}
 func hooked() bool       { return false }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()")
 }
 
 func TestApplyIgnoredCallSites_PreservesAssignmentScope(t *testing.T) {
@@ -1967,7 +1972,7 @@ func Run() {
 func hooked() (int, error) { return 0, nil }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
@@ -1989,7 +1994,7 @@ func Run() {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
@@ -2020,11 +2025,11 @@ func Run() {
 	_, err := ip.applyCallRule(context.Background(), r, root)
 	require.NoError(t, err)
 
-	_, err = ip.applyIgnoredCallSites(context.Background(), root)
+	_, err = ip.applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()")
 	assert.NotContains(t, src, "Wrapper(")
 }
 
@@ -2042,12 +2047,13 @@ func Run() {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
-	assert.Contains(t, src, `"runtime"`)
+	assert.Contains(t, src, "otelc_SuppressHooks()")
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
 }
 
 func TestApplyIgnoredCallSites_BracketsSelectCommBody(t *testing.T) {
@@ -2064,12 +2070,13 @@ func Run(ch chan int) {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
-	assert.Contains(t, src, `"runtime"`)
+	assert.Contains(t, src, "otelc_SuppressHooks()")
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
 }
 
 func TestApplyIgnoredCallSites_SelfImportUsesUnqualifiedCalls(t *testing.T) {
@@ -2085,7 +2092,7 @@ func hooked() {}
 
 	ip := newTestPhase()
 	ip.compileArgs = []string{"-p", "runtime"}
-	_, err := ip.applyIgnoredCallSites(context.Background(), root)
+	_, err := ip.applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
@@ -2105,9 +2112,10 @@ func hooked() {}
 			"\tUnsuppressHooks()",
 	)
 	assert.NotContains(t, src, `"runtime"`)
+	assert.NotContains(t, src, `"unsafe"`)
 }
 
-func TestApplyIgnoredCallSites_PackageClauseNamedRuntimeAtOtherImportPathIsQualified(t *testing.T) {
+func TestApplyIgnoredCallSites_PackageClauseNamedRuntimeAtOtherImportPathUsesLinkname(t *testing.T) {
 	root := parseFile(t, `package runtime
 
 func Run() {
@@ -2120,26 +2128,66 @@ func hooked() {}
 
 	ip := newTestPhase()
 	ip.compileArgs = []string{"-p", "example.com/vendored/runtime"}
-	_, err := ip.applyIgnoredCallSites(context.Background(), root)
+	_, err := ip.applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.Contains(
 		t,
 		src,
-		"runtime.SuppressHooks()\n"+
+		"otelc_SuppressHooks()\n"+
 			"\totelcIgnoreDone0 := false\n"+
 			"\tdefer func() {\n"+
 			"\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\truntime.UnsuppressHooks()\n"+
+			"\t\t\totelc_UnsuppressHooks()\n"+
 			"\t\t}\n"+
 			"\t}()\n"+
 			"\t//otelc:ignore\n"+
 			"\thooked()\n"+
 			"\totelcIgnoreDone0 = true\n"+
-			"\truntime.UnsuppressHooks()",
+			"\totelc_UnsuppressHooks()",
 	)
-	assert.Contains(t, src, `"runtime"`)
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
+	assert.Contains(t, src, "//go:linkname otelc_SuppressHooks runtime.SuppressHooks")
+}
+
+func TestApplyIgnoredCallSites_DeduplicatesLinknameDeclsAcrossFiles(t *testing.T) {
+	ip := newTestPhase()
+	ip.compileArgs = []string{"-p", "example.com/app"}
+
+	file1 := parseFile(t, `package app
+
+func First() {
+	//otelc:ignore
+	helper()
+}
+
+func helper() {}
+`)
+	changed, err := ip.applyIgnoredCallSites(file1)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	src1 := renderFile(t, file1)
+	assert.Contains(t, src1, "func otelc_SuppressHooks()")
+	assert.Contains(t, src1, "func otelc_UnsuppressHooks()")
+	assert.Contains(t, src1, `_ "unsafe"`)
+
+	file2 := parseFile(t, `package app
+
+func Second() {
+	//otelc:ignore
+	helper()
+}
+`)
+	changed, err = ip.applyIgnoredCallSites(file2)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	src2 := renderFile(t, file2)
+	assert.Contains(t, src2, "otelc_SuppressHooks()")
+	assert.NotContains(t, src2, "func otelc_SuppressHooks()")
+	assert.NotContains(t, src2, "func otelc_UnsuppressHooks()")
+	assert.NotContains(t, src2, `"unsafe"`)
 }
 
 func TestHasEscapingControlFlow(t *testing.T) {
@@ -3673,7 +3721,7 @@ func main() {
 	assert.Equal(t, want, strings.ReplaceAll(string(output), "\r\n", "\n"))
 }
 
-func TestApplyIgnoredCallSites_UnresolvableImportIsReported(t *testing.T) {
+func TestApplyIgnoredCallSites_SucceedsWithoutResolvingExistingImports(t *testing.T) {
 	const missing = "go.opentelemetry.io/otelc/tool/internal/instrument/doesnotexist"
 	root := parseFile(t, `package main
 
@@ -3685,11 +3733,13 @@ func Run() {
 }
 `)
 
-	changed, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	changed, err := newTestPhase().applyIgnoredCallSites(root)
 
-	require.Error(t, err)
-	assert.False(t, changed)
-	assert.Contains(t, err.Error(), missing)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	src := renderFile(t, root)
+	assert.Contains(t, src, "otelc_SuppressHooks()")
+	assert.NotContains(t, src, `"runtime"`)
 }
 
 func TestApplyCallRule_UnrelatedFileAliasesAndTargetNamesExcluded(t *testing.T) {

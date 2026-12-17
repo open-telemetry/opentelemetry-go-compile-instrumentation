@@ -1142,27 +1142,19 @@ func buildEllipsisIIFE(spreadArg, varType dst.Expr, newArgs []dst.Expr) *dst.Cal
 
 // applyIgnoredCallSites brackets every call whose enclosing statement
 // carries //otelc:ignore. It reports whether it changed root.
-func (ip *instrumentPhase) applyIgnoredCallSites(ctx context.Context, root *dst.File) (bool, error) {
+func (ip *instrumentPhase) applyIgnoredCallSites(root *dst.File) (bool, error) {
 	marked := markedIgnoredStmts(root)
 	if len(marked) == 0 {
 		return false, nil
 	}
 
 	stmtLists := findStmtLists(root)
-
-	// Calls in package runtime itself stay unqualified.
-	qualifier := ""
-	if !ip.isSuppressHooksPackage() {
-		var err error
-		if qualifier, err = suppressHooksAlias(ctx, root); err != nil {
-			return false, ex.Wrapf(err, "choosing the runtime import for //otelc:ignore")
-		}
-	}
+	inRuntimePkg := ip.isSuppressHooksPackage()
 
 	bracketed := 0
 	nextFlag := 0
 	for _, list := range stmtLists {
-		n, err := bracketMarkedStmts(list, marked, qualifier, &nextFlag)
+		n, err := bracketMarkedStmts(list, marked, inRuntimePkg, &nextFlag)
 		if err != nil {
 			return false, err
 		}
@@ -1172,12 +1164,9 @@ func (ip *instrumentPhase) applyIgnoredCallSites(ctx context.Context, root *dst.
 		return false, nil
 	}
 
-	if qualifier == "" {
-		return true, nil
-	}
-	suppressImport := map[string]string{qualifier: suppressHooksPackage}
-	if err := ip.addRuleImports(ctx, root, suppressImport, "otelc:ignore"); err != nil {
-		return false, err
+	if !inRuntimePkg {
+		ip.ensureRuntimeLinknameDecl(root, suppressHooksLinkName, suppressHooksFuncName, false)
+		ip.ensureRuntimeLinknameDecl(root, unsuppressHooksLinkName, unsuppressHooksFuncName, false)
 	}
 	return true, nil
 }
@@ -1217,14 +1206,14 @@ func findStmtLists(root *dst.File) []*[]dst.Stmt {
 }
 
 // bracketMarkedStmts brackets every statement in *list that appears in
-// marked and reports how many it bracketed. qualifier is the name the inserted
-// calls use for the runtime package, empty for no qualifier. nextFlag numbers each inserted
-// guard variable so that two bracketed statements in the same function never
-// collide; callers share one counter across every list in the file.
+// marked and reports how many it bracketed. inRuntimePkg selects direct calls
+// inside package runtime rather than linknamed helpers. nextFlag numbers each
+// inserted guard variable so that two bracketed statements in the same function
+// never collide; callers share one counter across every list in the file.
 func bracketMarkedStmts(
 	list *[]dst.Stmt,
 	marked map[dst.Stmt]bool,
-	qualifier string,
+	inRuntimePkg bool,
 	nextFlag *int,
 ) (int, error) {
 	stmts := *list
@@ -1250,7 +1239,7 @@ func bracketMarkedStmts(
 					"for the other calls. Give each other call its own statement, then use " +
 					"its result here")
 		}
-		before, after := suppressHooksStmts(qualifier, *nextFlag)
+		before, after := suppressHooksStmts(inRuntimePkg, *nextFlag)
 		*nextFlag++
 		stmts = append(stmts[:i], append(before, stmts[i:]...)...)
 		i += len(before)
@@ -1268,12 +1257,18 @@ func bracketMarkedStmts(
 // A deferred statement also turns suppression off if the call panics.
 
 //nolint:revive // nonamedreturns conflicts with confusing-results
-func suppressHooksStmts(qualifier string, id int) ([]dst.Stmt, []dst.Stmt) {
+func suppressHooksStmts(inRuntimePkg bool, id int) ([]dst.Stmt, []dst.Stmt) {
 	flag := fmt.Sprintf("otelcIgnoreDone%d", id)
+	suppressName := suppressHooksLinkName
+	unsuppressName := unsuppressHooksLinkName
+	if inRuntimePkg {
+		suppressName = suppressHooksFuncName
+		unsuppressName = unsuppressHooksFuncName
+	}
 
 	fallback := &dst.IfStmt{
 		Cond: &dst.UnaryExpr{Op: token.NOT, X: ast.Ident(flag)},
-		Body: ast.Block(ast.ExprStmt(suppressHooksCall(unsuppressHooksFuncName, qualifier))),
+		Body: ast.Block(ast.ExprStmt(ast.CallTo(unsuppressName, nil, nil))),
 	}
 	deferFallback := ast.DeferStmt(&dst.CallExpr{
 		Fun: &dst.FuncLit{
@@ -1283,13 +1278,13 @@ func suppressHooksStmts(qualifier string, id int) ([]dst.Stmt, []dst.Stmt) {
 	})
 
 	before := []dst.Stmt{
-		ast.ExprStmt(suppressHooksCall(suppressHooksFuncName, qualifier)),
+		ast.ExprStmt(ast.CallTo(suppressName, nil, nil)),
 		ast.DefineStmts([]dst.Expr{ast.Ident(flag)}, []dst.Expr{ast.BoolFalse()}),
 		deferFallback,
 	}
 	after := []dst.Stmt{
 		ast.AssignStmt(ast.Ident(flag), ast.BoolTrue()),
-		ast.ExprStmt(suppressHooksCall(unsuppressHooksFuncName, qualifier)),
+		ast.ExprStmt(ast.CallTo(unsuppressName, nil, nil)),
 	}
 	return before, after
 }
