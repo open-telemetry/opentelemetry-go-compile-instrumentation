@@ -25,8 +25,10 @@ endif
 
 # Constant variables
 BINARY_NAME := otelc
+TOOLEXEC_BINARY_NAME := otelc-toolexec
 PLATFORMS := darwin/amd64 linux/amd64 windows/amd64 darwin/arm64 linux/arm64
 TOOL_DIR := tool/cmd/otelc
+TOOLEXEC_DIR := tool/cmd/otelc-toolexec
 API_SYNC_SOURCE = pkg/hook/context.go
 API_SYNC_TARGET = tool/internal/instrument/api.tmpl
 TOOLS_DIR = .tools
@@ -139,6 +141,7 @@ build: build/pkg ## Build the instrumentation tool
 	@cp $(API_SYNC_SOURCE) $(API_SYNC_TARGET)
 	@go mod tidy
 	@$(GO_BUILD_CMD) -o $(BINARY_NAME)$(EXT) ./$(TOOL_DIR)
+	@$(GO_BUILD_CMD) -o $(TOOLEXEC_BINARY_NAME)$(EXT) ./$(TOOLEXEC_DIR)
 	@./$(BINARY_NAME)$(EXT) version
 
 build-all: build/pkg ## Build the instrumentation tool for all platforms
@@ -160,7 +163,7 @@ install: ## Install otelc to $$GOPATH/bin
 	@echo "Installing otelc..."
 	@cp $(API_SYNC_SOURCE) $(API_SYNC_TARGET)
 	@go mod tidy
-	go install -ldflags "-X $(MODULE_PATH)/tool/util.Version=$(VERSION) -X $(MODULE_PATH)/tool/util.CommitHash=$(COMMIT_HASH) -X $(MODULE_PATH)/tool/util.BuildTime=$(BUILD_TIME)" ./$(TOOL_DIR)
+	go install -ldflags "-X $(MODULE_PATH)/tool/util.Version=$(VERSION) -X $(MODULE_PATH)/tool/util.CommitHash=$(COMMIT_HASH) -X $(MODULE_PATH)/tool/util.BuildTime=$(BUILD_TIME)" ./$(TOOL_DIR) ./$(TOOLEXEC_DIR)
 
 manifest: ## Generate the instrumentation manifest
 	@echo "Generating instrumentation manifest..."

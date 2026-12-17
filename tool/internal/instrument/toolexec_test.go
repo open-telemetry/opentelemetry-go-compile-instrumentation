@@ -30,7 +30,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/buildserver"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
-	"go.opentelemetry.io/otelc/tool/internal/configuration"
+	"go.opentelemetry.io/otelc/tool/internal/configuration/snapshot"
 	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -1164,13 +1164,13 @@ func writeAddedImports(t *testing.T, packages map[string]string) {
 func TestAppendConfigurationSnapshotLinkerFlag(t *testing.T) {
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
-	snapshot := []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
-	require.NoError(t, os.WriteFile(util.GetApplicationConfigurationFile(), snapshot, 0o600))
-	state, err := configuration.EncodeApplicationSnapshotState(snapshot)
+	snapshotData := []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+	require.NoError(t, os.WriteFile(util.GetApplicationConfigurationFile(), snapshotData, 0o600))
+	state, err := snapshot.EncodeApplicationSnapshotState(snapshotData)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(util.GetApplicationConfigurationStateFile(), state, 0o600))
 
-	wantSetting := util.ConfigurationSnapshotLinkerVariable + "=" + string(snapshot)
+	wantSetting := util.ConfigurationSnapshotLinkerVariable + "=" + string(snapshotData)
 	got, err := appendConfigurationSnapshotLinkerFlag([]string{"/go/link", "-buildid", "id", "main.o"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"/go/link", "-buildid", "id", "-X", wantSetting, "main.o"}, got)
@@ -1196,10 +1196,10 @@ func TestAppendConfigurationSnapshotLinkerFlag(t *testing.T) {
 }
 
 func TestAppendConfigurationSnapshotLinkerFlagArtifactStates(t *testing.T) {
-	snapshot := []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
-	state, err := configuration.EncodeApplicationSnapshotState(snapshot)
+	snapshotData := []byte(`{"version":1,"values":{"go.sample.enabled":true}}`)
+	state, err := snapshot.EncodeApplicationSnapshotState(snapshotData)
 	require.NoError(t, err)
-	emptyState, err := configuration.EncodeApplicationSnapshotState(nil)
+	emptyState, err := snapshot.EncodeApplicationSnapshotState(nil)
 	require.NoError(t, err)
 
 	args := []string{"/go/link", "-buildid", "id", "main.o"}
@@ -1268,7 +1268,7 @@ func TestAppendConfigurationSnapshotLinkerFlagArtifactStates(t *testing.T) {
 func TestAppendConfigurationSnapshotLinkerFlagRejectsCorruptSnapshot(t *testing.T) {
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
-	state, err := configuration.EncodeApplicationSnapshotState(
+	state, err := snapshot.EncodeApplicationSnapshotState(
 		[]byte(`{"version":1,"values":{"go.sample.enabled":true}}`),
 	)
 	require.NoError(t, err)

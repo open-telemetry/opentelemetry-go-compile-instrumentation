@@ -30,7 +30,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/buildserver"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
-	"go.opentelemetry.io/otelc/tool/internal/configuration"
+	"go.opentelemetry.io/otelc/tool/internal/configuration/snapshot"
 	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -865,13 +865,13 @@ func appendConfigurationSnapshotLinkerFlag(args []string) ([]string, error) {
 	if err != nil {
 		return nil, ex.Wrapf(err, "reading application configuration snapshot state")
 	}
-	snapshot, snapshotErr := os.ReadFile(snapshotPath)
+	snapshotData, snapshotErr := os.ReadFile(snapshotPath)
 	if os.IsNotExist(snapshotErr) || errors.Is(snapshotErr, syscall.ENOTDIR) {
-		snapshot = nil
+		snapshotData = nil
 	} else if snapshotErr != nil {
 		return nil, ex.Wrapf(snapshotErr, "reading application configuration snapshot")
 	}
-	present, err := configuration.VerifyApplicationSnapshotState(state, snapshot)
+	present, err := snapshot.VerifyApplicationSnapshotState(state, snapshotData)
 	if err != nil {
 		return nil, err
 	}
@@ -879,7 +879,7 @@ func appendConfigurationSnapshotLinkerFlag(args []string) ([]string, error) {
 		return args, nil
 	}
 	linkerVariable := util.ConfigurationSnapshotLinkerVariable
-	value := linkerVariable + "=" + string(snapshot)
+	value := linkerVariable + "=" + string(snapshotData)
 	updated := slices.Clone(args)
 	found := false
 	for i := 1; i < len(updated); i++ {
