@@ -1,7 +1,7 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-package configuration
+package snapshot
 
 import (
 	"crypto/sha256"
@@ -10,6 +10,16 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 )
+
+// Version is the wire version of the normalized JSON configuration snapshot
+// consumed by setup and toolexec.
+const Version = 1
+
+// Document is the normalized JSON configuration snapshot payload.
+type Document struct {
+	Version int            `json:"version"`
+	Values  map[string]any `json:"values"`
+}
 
 type applicationSnapshotState struct {
 	Version int    `json:"version"`
@@ -20,62 +30,62 @@ type applicationSnapshotState struct {
 // EncodeApplicationSnapshotState records whether a runtime snapshot exists and
 // its digest. Setup publishes this state after the snapshot so toolexec can
 // distinguish an intentionally absent configuration from a missing artifact.
-func EncodeApplicationSnapshotState(snapshot []byte) ([]byte, error) {
-	state := applicationSnapshotState{Version: SnapshotVersion}
-	if len(snapshot) > 0 {
-		if err := validateApplicationSnapshot(snapshot); err != nil {
+func EncodeApplicationSnapshotState(data []byte) ([]byte, error) {
+	state := applicationSnapshotState{Version: Version}
+	if len(data) > 0 {
+		if err := validateApplicationSnapshot(data); err != nil {
 			return nil, err
 		}
-		sum := sha256.Sum256(snapshot)
+		sum := sha256.Sum256(data)
 		state.Present = true
 		state.SHA256 = hex.EncodeToString(sum[:])
 	}
-	data, err := json.Marshal(state)
+	encoded, err := json.Marshal(state)
 	if err != nil {
 		return nil, ex.Wrapf(err, "encode application configuration snapshot state")
 	}
-	return data, nil
+	return encoded, nil
 }
 
 // VerifyApplicationSnapshotState reports whether a snapshot is expected and
 // verifies its payload when present. Missing, corrupt, or stale snapshots fail
 // closed rather than silently removing configuration from the binary.
-func VerifyApplicationSnapshotState(stateData, snapshot []byte) (bool, error) {
+func VerifyApplicationSnapshotState(stateData, data []byte) (bool, error) {
 	var state applicationSnapshotState
 	if err := json.Unmarshal(stateData, &state); err != nil {
 		return false, ex.Wrapf(err, "decode application configuration snapshot state")
 	}
-	if state.Version != SnapshotVersion {
+	if state.Version != Version {
 		return false, ex.Newf("unsupported application configuration snapshot state version %d", state.Version)
 	}
 	if state.Present != (state.SHA256 != "") {
 		return false, ex.New("inconsistent application configuration snapshot state")
 	}
 	if !state.Present {
-		if len(snapshot) != 0 {
+		if len(data) != 0 {
 			return false, ex.New("unexpected application configuration snapshot without state")
 		}
 		return false, nil
 	}
-	if len(snapshot) == 0 {
+	if len(data) == 0 {
 		return false, ex.New("required application configuration snapshot is missing")
 	}
-	if err := validateApplicationSnapshot(snapshot); err != nil {
+	if err := validateApplicationSnapshot(data); err != nil {
 		return false, err
 	}
-	sum := sha256.Sum256(snapshot)
+	sum := sha256.Sum256(data)
 	if hex.EncodeToString(sum[:]) != state.SHA256 {
 		return false, ex.New("application configuration snapshot digest mismatch")
 	}
 	return true, nil
 }
 
-func validateApplicationSnapshot(snapshot []byte) error {
-	var document applicationSnapshotDocument
-	if err := json.Unmarshal(snapshot, &document); err != nil {
+func validateApplicationSnapshot(data []byte) error {
+	var document Document
+	if err := json.Unmarshal(data, &document); err != nil {
 		return ex.Wrapf(err, "decode application configuration snapshot")
 	}
-	if document.Version != SnapshotVersion {
+	if document.Version != Version {
 		return ex.Newf("unsupported application configuration snapshot version %d", document.Version)
 	}
 	if len(document.Values) == 0 {

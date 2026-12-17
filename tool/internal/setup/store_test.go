@@ -19,7 +19,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/internal/buildserver"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
-	"go.opentelemetry.io/otelc/tool/internal/configuration"
+	"go.opentelemetry.io/otelc/tool/internal/configuration/snapshot"
 	"go.opentelemetry.io/otelc/tool/internal/instrument"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	toolruntime "go.opentelemetry.io/otelc/tool/internal/runtime"
@@ -64,7 +64,7 @@ func TestSetupPhaseStoreApplicationSnapshotAndClearsStaleSnapshot(t *testing.T) 
 	assert.Equal(t, sp.validatedApplicationConfig.Snapshot, stored)
 	state, err := os.ReadFile(util.GetApplicationConfigurationStateFile())
 	require.NoError(t, err)
-	present, err := configuration.VerifyApplicationSnapshotState(state, stored)
+	present, err := snapshot.VerifyApplicationSnapshotState(state, stored)
 	require.NoError(t, err)
 	assert.True(t, present)
 	info, err := os.Stat(util.GetApplicationConfigurationFile())
@@ -78,7 +78,7 @@ func TestSetupPhaseStoreApplicationSnapshotAndClearsStaleSnapshot(t *testing.T) 
 	assert.NoFileExists(t, util.GetApplicationConfigurationFile())
 	state, err = os.ReadFile(util.GetApplicationConfigurationStateFile())
 	require.NoError(t, err)
-	present, err = configuration.VerifyApplicationSnapshotState(state, nil)
+	present, err = snapshot.VerifyApplicationSnapshotState(state, nil)
 	require.NoError(t, err)
 	assert.False(t, present)
 }

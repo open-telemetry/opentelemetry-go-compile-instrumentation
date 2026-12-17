@@ -22,7 +22,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
-	"go.opentelemetry.io/otelc/tool/internal/configuration"
+	"go.opentelemetry.io/otelc/tool/internal/configuration/snapshot"
 	"go.opentelemetry.io/otelc/tool/internal/instrument"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -184,16 +184,16 @@ func (sp *setupPhase) store(matched []*rule.InstRuleSet) error {
 
 func (sp *setupPhase) storeApplicationConfiguration() error {
 	path := util.GetApplicationConfigurationFile()
-	snapshot := sp.validatedApplicationConfig.Snapshot
-	state, err := configuration.EncodeApplicationSnapshotState(snapshot)
+	snapshotData := sp.validatedApplicationConfig.Snapshot
+	state, err := snapshot.EncodeApplicationSnapshotState(snapshotData)
 	if err != nil {
 		return err
 	}
-	if len(snapshot) == 0 {
+	if len(snapshotData) == 0 {
 		if removeErr := os.Remove(path); removeErr != nil && !os.IsNotExist(removeErr) {
 			return ex.Wrapf(removeErr, "removing stale application configuration snapshot %s", path)
 		}
-	} else if writeErr := util.WriteFileAtomic(path, snapshot, applicationConfigurationSnapshotFileMode); writeErr != nil {
+	} else if writeErr := util.WriteFileAtomic(path, snapshotData, applicationConfigurationSnapshotFileMode); writeErr != nil {
 		return ex.Wrapf(writeErr, "writing application configuration snapshot %s", path)
 	}
 	if stateErr := util.WriteFileAtomic(

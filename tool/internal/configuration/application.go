@@ -18,6 +18,7 @@ import (
 
 	otelconfx "go.opentelemetry.io/contrib/otelconf/x"
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/internal/configuration/snapshot"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -30,7 +31,7 @@ const (
 
 // SnapshotVersion is the wire version of the normalized JSON configuration
 // embedded in instrumented applications.
-const SnapshotVersion = 1
+const SnapshotVersion = snapshot.Version
 
 // ApplicationConfiguration is the explicit source document retained until
 // setup classifies instrumentation options against matched-module metadata.
@@ -348,10 +349,7 @@ func resolveApplicationDefaults(selected map[string]Entry, values map[string]any
 	return resolved, nil
 }
 
-type applicationSnapshotDocument struct {
-	Version int            `json:"version"`
-	Values  map[string]any `json:"values"`
-}
+type applicationSnapshotDocument = snapshot.Document
 
 type applicationSnapshotResult struct {
 	Snapshot []byte

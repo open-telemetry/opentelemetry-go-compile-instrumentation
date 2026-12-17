@@ -1120,6 +1120,22 @@ func JSONOutputFromContext(ctx context.Context) bool {
 	return jsonOutput
 }
 
+const toolexecBinaryName = "otelc-toolexec"
+
+// toolexecExecutablePath returns the sibling otelc-toolexec binary when
+// present next to the running executable, falling back to executablePath().
+func toolexecExecutablePath() (string, error) {
+	execPath, err := executablePath()
+	if err != nil {
+		return "", err
+	}
+	candidate := filepath.Join(filepath.Dir(execPath), toolexecBinaryName+filepath.Ext(execPath))
+	if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+		return candidate, nil
+	}
+	return execPath, nil
+}
+
 // buildWithToolexec builds the project with the toolexec mode. vendored is
 // passed in by GoBuild: Setup already forced GOFLAGS=-mod=mod, but a CLI
 // -mod=vendor beats GOFLAGS, so it still has to be neutralized in the build
@@ -1129,8 +1145,8 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 	args = append(args[:1:1], WithGoflagsModfile(ctx, args[1:])...)
 	logger := util.LoggerFromContext(ctx)
 
-	// Add -toolexec=otelc to the original build command and run it
-	execPath, err := executablePath()
+	// Add -toolexec=otelc-toolexec (or otelc fallback) to the original build command and run it
+	execPath, err := toolexecExecutablePath()
 	if err != nil {
 		return ex.Wrapf(err, "failed to get executable path")
 	}
