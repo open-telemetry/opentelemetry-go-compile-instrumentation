@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"strconv"
 
 	"github.com/dave/dst"
 	"go.opentelemetry.io/otelc/tool/ex"
@@ -318,15 +319,211 @@ func (ip *instrumentPhase) wrapTJumpWithGate(tj *tJump) dst.Stmt {
 	if tj.rule == nil || tj.rule.EnableVar == "" {
 		return tj.ifStmt
 	}
+	preStmts := scopeGatedTJumpAddrs(tj.ifStmt, tj.rule.Identity())
+	bodyList := make([]dst.Stmt, 0, len(preStmts)+1)
+	bodyList = append(bodyList, preStmts...)
+	bodyList = append(bodyList, tj.ifStmt)
 	return &dst.IfStmt{
 		Cond: ip.hookGateExpr(tj.rule),
-		Body: ast.Block(tj.ifStmt),
+		Body: &dst.BlockStmt{List: bodyList},
 		Decs: dst.IfStmtDecorations{
 			NodeDecs: dst.NodeDecs{
 				Before: dst.NewLine,
 			},
 		},
 	}
+}
+
+type scopedAddrCopy struct {
+	orig string
+	copy string
+}
+
+// scopeGatedTJumpAddrs replaces &param / &retVal operands inside a gated tJump
+// with block-scoped copies so Go's escape analyzer keeps outer parameters and
+// return slots on the stack when the gate variable is false at runtime.
+func scopeGatedTJumpAddrs(ifStmt *dst.IfStmt, ruleID string) []dst.Stmt {
+	preStmts := scopeGatedBeforeInit(ifStmt, ruleID)
+
+	if ifStmt.Body != nil {
+		scopeGatedSkipAfter(ifStmt.Body, "_otelcGateSkipRet_"+ruleID+"_")
+	}
+	if elseBlock, okElse := ifStmt.Else.(*dst.BlockStmt); okElse {
+		paramDecls := scopeGatedElseDefer(elseBlock, ruleID)
+		preStmts = append(preStmts, paramDecls...)
+	}
+	return preStmts
+}
+
+func scopeGatedBeforeInit(ifStmt *dst.IfStmt, ruleID string) []dst.Stmt {
+	beforeAssign, ok := ifStmt.Init.(*dst.AssignStmt)
+	if !ok || len(beforeAssign.Rhs) != 1 {
+		return nil
+	}
+	call, isCall := beforeAssign.Rhs[0].(*dst.CallExpr)
+	if !isCall {
+		return nil
+	}
+	copies, decls := copyAddressOperands(call.Args, "_otelcGateArg_"+ruleID+"_")
+	if len(copies) == 0 {
+		return decls
+	}
+	ifStmt.Body.List = append(assignCopiesBack(copies), ifStmt.Body.List...)
+	if elseBlock, okElse := ifStmt.Else.(*dst.BlockStmt); okElse {
+		elseBlock.List = append(assignCopiesBack(copies), elseBlock.List...)
+	}
+	return decls
+}
+
+func scopeGatedSkipAfter(body *dst.BlockStmt, prefix string) {
+	for i, stmt := range body.List {
+		exprStmt, ok := stmt.(*dst.ExprStmt)
+		if !ok {
+			continue
+		}
+		call, ok := exprStmt.X.(*dst.CallExpr)
+		if !ok || len(call.Args) <= 1 {
+			continue
+		}
+		copies, decls := copyAddressOperands(call.Args[1:], prefix)
+		if len(copies) == 0 {
+			continue
+		}
+		replacement := make([]dst.Stmt, 0, len(decls)+1+len(copies))
+		replacement = append(replacement, decls...)
+		replacement = append(replacement, stmt)
+		replacement = append(replacement, assignCopiesBack(copies)...)
+		body.List = replaceOneStmtWithSlice(body.List, i, replacement)
+		return
+	}
+}
+
+func scopeGatedElseDefer(elseBlock *dst.BlockStmt, ruleID string) []dst.Stmt {
+	var paramDecls []dst.Stmt
+	for i, stmt := range elseBlock.List {
+		deferStmt, ok := stmt.(*dst.DeferStmt)
+		if !ok || len(deferStmt.Call.Args) == 0 {
+			continue
+		}
+		if ctxLit, isLit := unwrapHookContextComposite(deferStmt.Call.Args[0]); isLit {
+			paramDecls = scopeHookCtxFieldAddrs(ctxLit, trampolineParamsIdentifier, "_otelcGateCtxArg_"+ruleID+"_")
+		}
+		retCopies, retDecls := copyAddressOperands(deferStmt.Call.Args[1:], "_otelcGateRet_"+ruleID+"_")
+		if len(retCopies) == 0 {
+			break
+		}
+		if ctxLit, isLit := unwrapHookContextComposite(deferStmt.Call.Args[0]); isLit {
+			rewriteHookCtxRetAddrs(ctxLit, retCopies)
+		}
+		closureBody := make([]dst.Stmt, 0, len(retDecls)+1+len(retCopies))
+		closureBody = append(closureBody, retDecls...)
+		closureBody = append(closureBody, ast.ExprStmt(deferStmt.Call))
+		closureBody = append(closureBody, assignCopiesBack(retCopies)...)
+		elseBlock.List[i] = &dst.DeferStmt{
+			Call: &dst.CallExpr{
+				Fun: &dst.FuncLit{
+					Type: &dst.FuncType{},
+					Body: &dst.BlockStmt{List: closureBody},
+				},
+			},
+		}
+		break
+	}
+	return paramDecls
+}
+
+func copyAddressOperands(args []dst.Expr, prefix string) ([]scopedAddrCopy, []dst.Stmt) {
+	var copies []scopedAddrCopy
+	var decls []dst.Stmt
+	for i, arg := range args {
+		unary, ok := arg.(*dst.UnaryExpr)
+		if !ok || unary.Op != token.AND {
+			continue
+		}
+		ident, ok := unary.X.(*dst.Ident)
+		if !ok {
+			continue
+		}
+		copyName := prefix + strconv.Itoa(i)
+		unary.X = ast.Ident(copyName)
+		copies = append(copies, scopedAddrCopy{orig: ident.Name, copy: copyName})
+		decls = append(decls, ast.DefineStmts(ast.Exprs(ast.Ident(copyName)), ast.Exprs(ast.Ident(ident.Name))))
+	}
+	return copies, decls
+}
+
+func assignCopiesBack(copies []scopedAddrCopy) []dst.Stmt {
+	out := make([]dst.Stmt, 0, len(copies))
+	for _, c := range copies {
+		out = append(out, ast.AssignStmt(ast.Ident(c.orig), ast.Ident(c.copy)))
+	}
+	return out
+}
+
+func unwrapHookContextComposite(expr dst.Expr) (*dst.CompositeLit, bool) {
+	unary, ok := expr.(*dst.UnaryExpr)
+	if !ok || unary.Op != token.AND {
+		return nil, false
+	}
+	lit, ok := unary.X.(*dst.CompositeLit)
+	return lit, ok
+}
+
+func findHookCtxSliceLit(ctxLit *dst.CompositeLit, fieldName string) (*dst.CompositeLit, bool) {
+	for _, elt := range ctxLit.Elts {
+		kv, ok := elt.(*dst.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		key, ok := kv.Key.(*dst.Ident)
+		if !ok || key.Name != fieldName {
+			continue
+		}
+		sliceLit, ok := kv.Value.(*dst.CompositeLit)
+		return sliceLit, ok
+	}
+	return nil, false
+}
+
+func scopeHookCtxFieldAddrs(ctxLit *dst.CompositeLit, fieldName, prefix string) []dst.Stmt {
+	sliceLit, ok := findHookCtxSliceLit(ctxLit, fieldName)
+	if !ok {
+		return nil
+	}
+	_, decls := copyAddressOperands(sliceLit.Elts, prefix)
+	return decls
+}
+
+func rewriteHookCtxRetAddrs(ctxLit *dst.CompositeLit, retCopies []scopedAddrCopy) {
+	sliceLit, ok := findHookCtxSliceLit(ctxLit, trampolineReturnValsIdentifier)
+	if !ok {
+		return
+	}
+	byOrig := make(map[string]string, len(retCopies))
+	for _, c := range retCopies {
+		byOrig[c.orig] = c.copy
+	}
+	for _, elt := range sliceLit.Elts {
+		unary, isUnary := elt.(*dst.UnaryExpr)
+		if !isUnary || unary.Op != token.AND {
+			continue
+		}
+		ident, isIdent := unary.X.(*dst.Ident)
+		if !isIdent {
+			continue
+		}
+		if copyName, exists := byOrig[ident.Name]; exists {
+			unary.X = ast.Ident(copyName)
+		}
+	}
+}
+
+func replaceOneStmtWithSlice(list []dst.Stmt, idx int, replacement []dst.Stmt) []dst.Stmt {
+	out := make([]dst.Stmt, 0, len(list)-1+len(replacement))
+	out = append(out, list[:idx]...)
+	out = append(out, replacement...)
+	out = append(out, list[idx+1:]...)
+	return out
 }
 
 func detachChildTJump(parentIf, childIf *dst.IfStmt) bool {

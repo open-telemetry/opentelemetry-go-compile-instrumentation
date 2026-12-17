@@ -66,6 +66,11 @@ func AfterOnlyWork(arg string) string {
 
 //go:noinline
 func Ping() {}
+
+//go:noinline
+func WorkVal(id int) int {
+	return id * 2
+}
 `)
 
 	writeTestFile(t, moduleDir, filepath.Join("hooks", "hooks.go"), `// Copyright The OpenTelemetry Authors
@@ -120,6 +125,14 @@ func AfterPing(ctx hook.HookContext) {
 	_ = ctx
 	AfterCount++
 }
+
+func BeforeWorkVal(ctx hook.HookContext, id int) {
+	ctx.SetParam(0, id+10)
+}
+
+func AfterWorkVal(ctx hook.HookContext, ret int) {
+	ctx.SetReturnVal(0, ret+100)
+}
 `)
 
 	writeTestFile(t, moduleDir, "rules.yml", `gate_work:
@@ -170,6 +183,17 @@ gate_ping:
     - inject_hooks:
         before: BeforePing
         after: AfterPing
+        path: example.com/otelc-enable-gate/hooks
+        enable_var: HookEnabled
+
+gate_work_val:
+  target: example.com/otelc-enable-gate/dep
+  where:
+    func: WorkVal
+  do:
+    - inject_hooks:
+        before: BeforeWorkVal
+        after: AfterWorkVal
         path: example.com/otelc-enable-gate/hooks
         enable_var: HookEnabled
 `)
@@ -225,6 +249,16 @@ func main() {
 	assertEq("dual gated skipped", hooks.BeforeCount, 1)
 	assertEq("dual ungated ran", hooks.AlwaysCount, 1)
 
+	// 5. Gated hooks with parameters and return values preserve SetParam/SetReturnVal when enabled
+	// and keep zero allocations when disabled.
+	assertEq("workval disabled", dep.WorkVal(5), 10)
+	valAllocs := testing.AllocsPerRun(50, func() {
+		_ = dep.WorkVal(5)
+	})
+	assertEq("disabled workval allocs", valAllocs, float64(0))
+	hooks.HookEnabled = true
+	assertEq("workval enabled", dep.WorkVal(5), 130)
+
 	fmt.Println("PASS")
 }
 `)
@@ -259,9 +293,24 @@ func BenchmarkGatePing(b *testing.B) {
 		}
 	})
 }
+
+func BenchmarkGateWorkVal(b *testing.B) {
+	b.Run("disabled", func(b *testing.B) {
+		hooks.HookEnabled = false
+		for b.Loop() {
+			_ = dep.WorkVal(42)
+		}
+	})
+	b.Run("enabled", func(b *testing.B) {
+		hooks.HookEnabled = true
+		for b.Loop() {
+			_ = dep.WorkVal(42)
+		}
+	})
+}
 `)
-	plainBench := goOutput(t, moduleDir, "test", "-run", "^$", "-bench=BenchmarkGatePing/disabled", "-benchmem", "-benchtime=50ms", ".")
-	instrBench := runOtelcCommand(t, moduleDir, env, otelcPath, "go", "test", "-run", "^$", "-bench=BenchmarkGatePing", "-benchmem", "-benchtime=50ms", ".")
+	plainBench := goOutput(t, moduleDir, "test", "-run", "^$", "-bench=BenchmarkGate.*/disabled", "-benchmem", "-benchtime=50ms", ".")
+	instrBench := runOtelcCommand(t, moduleDir, env, otelcPath, "go", "test", "-run", "^$", "-bench=BenchmarkGate", "-benchmem", "-benchtime=50ms", ".")
 	t.Logf("uninstrumented:\n%s\ninstrumented:\n%s", plainBench, instrBench)
 	require.Contains(t, instrBench, "0 B/op")
 	require.Contains(t, instrBench, "0 allocs/op")

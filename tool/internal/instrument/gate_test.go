@@ -628,6 +628,54 @@ func TestApplyHookGates_MixedTargetsAndFallbacks(t *testing.T) {
 	}))
 }
 
+func TestApplyHookGates_ScopesArgsAndReturnsInsideGate(t *testing.T) {
+	hookDir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(hookDir, "hook.go"),
+		[]byte("package hooks\n\nvar Enabled bool\n\n"+
+			"func BeforeVal(ctx HookContext, x int) {\n"+
+			"\tctx.SetParam(0, x+1)\n"+
+			"\tif x < 0 { ctx.SetSkipCall(true) }\n"+
+			"}\n"+
+			"func AfterVal(ctx HookContext, r int) { ctx.SetReturnVal(0, r+1) }\n"),
+		0o600,
+	))
+
+	ip := newTestPhase()
+	root := parseFile(
+		t,
+		"package lib\n\nfunc Pair(x int) int {\n\treturn x\n}\n"+
+			"func AfterOnly(x int) int {\n\treturn x\n}\n",
+	)
+	applyHookRule(t, ip, root, "Pair", &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "pair"},
+		Func:         "Pair",
+		Before:       "BeforeVal",
+		After:        "AfterVal",
+		Path:         "example.com/hooks",
+		EnableVar:    "Enabled",
+		ResolvedPath: hookDir,
+	})
+	applyHookRule(t, ip, root, "AfterOnly", &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "after_only"},
+		Func:         "AfterOnly",
+		After:        "AfterVal",
+		Path:         "example.com/hooks",
+		EnableVar:    "Enabled",
+		ResolvedPath: hookDir,
+	})
+	require.NoError(t, ip.optimizeTJumps())
+
+	src := renderFile(t, root)
+	assert.Contains(t, src, "_otelcGateArg_")
+	assert.Contains(t, src, "_otelcGateSkipRet_")
+	assert.Contains(t, src, "_otelcGateRet_")
+	assert.Contains(t, src, "_otelcGateCtxArg_")
+	assert.Contains(t, src, "defer func() {")
+	_, parseErr := parser.ParseFile(token.NewFileSet(), "scoped.go", src, 0)
+	require.NoError(t, parseErr)
+}
+
 func BenchmarkApplyHookGates(b *testing.B) {
 	gateRule := &rule.InstFuncRule{
 		InstBaseRule: rule.InstBaseRule{Name: "bench_gate"},
