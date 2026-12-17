@@ -997,22 +997,91 @@ func TestInstrumentFileFastSkip(t *testing.T) {
 		assert.NotNil(t, ip.target)
 	})
 
-	t.Run("does not skip method_call rule", func(t *testing.T) {
+	t.Run("fast-skips method_call rule when method name is absent", func(t *testing.T) {
 		workDir := t.TempDir()
 		src := writeSrc(t, workDir, "method.go", "package pkg\n\nfunc Hello() {}\n")
 		ip := newIP(t, workDir)
 		methodRule := &rule.InstCallRule{
 			InstBaseRule: rule.InstBaseRule{Name: "method-rule"},
-			MethodCall:   "database/sql.DB.Query",
+			MethodCall:   "database/sql.*DB.Query",
 			ImportPath:   "database/sql",
 			FuncName:     "Query",
-			RecvType:     "DB",
+			RecvType:     "*DB",
+			Replace:      "wrap({{ . }})",
+		}
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{methodRule})
+		require.NoError(t, err)
+		assert.False(t, needsGlobals)
+		assert.Nil(t, ip.target, "method_call rule without FuncName in source must fast-skip")
+	})
+
+	t.Run("does not skip method_call rule when method name appears", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "method_present.go", "package pkg\n\nfunc Query() {}\n")
+		ip := newIP(t, workDir)
+		methodRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "method-rule"},
+			MethodCall:   "database/sql.*DB.Query",
+			ImportPath:   "database/sql",
+			FuncName:     "Query",
+			RecvType:     "*DB",
+			Replace:      "wrap({{ . }})",
 		}
 
 		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{methodRule})
 		require.NoError(t, err)
 		assert.False(t, needsGlobals)
 		assert.NotNil(t, ip.target)
+	})
+
+	t.Run("validates invalid method_call template even when method name is absent", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "method_bad.go", "package pkg\n\nfunc Hello() {}\n")
+		ip := newIP(t, workDir)
+		methodRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "bad-method-rule"},
+			MethodCall:   "database/sql.*DB.Query",
+			ImportPath:   "database/sql",
+			FuncName:     "Query",
+			RecvType:     "*DB",
+			Replace:      "wrap({{ . )",
+		}
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{methodRule})
+		require.ErrorContains(t, err, "applying rule bad-method-rule")
+		assert.False(t, needsGlobals)
+		assert.Nil(t, ip.target)
+	})
+
+	t.Run("does not skip dot-imported function_call when FuncName appears", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(
+			t, workDir, "dot_import.go",
+			"package pkg\n\nimport . \"net/http\"\n\nfunc F() { _, _ = Get(\"\") }\n",
+		)
+		ip := newIP(t, workDir)
+		ip.compileArgs = append(ip.compileArgs, src)
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{callRule})
+		require.NoError(t, err)
+		assert.False(t, needsGlobals)
+		assert.NotNil(t, ip.target)
+	})
+
+	t.Run("does not skip call or lit rule with empty symbol name", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "empty_name.go", "package pkg\n\nfunc Hello() {}\n")
+		for _, r := range []rule.InstRule{
+			&rule.InstCallRule{InstBaseRule: rule.InstBaseRule{Name: "empty-call"}, ImportPath: "net/http"},
+			&rule.InstLitRule{InstBaseRule: rule.InstBaseRule{Name: "empty-lit"}, ImportPath: "net/http"},
+		} {
+			ip := newIP(t, workDir)
+			needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{r})
+			require.NoError(t, err)
+			assert.False(t, needsGlobals)
+			assert.NotNil(t, ip.target)
+		}
 	})
 
 	t.Run("does not skip func rule", func(t *testing.T) {
@@ -1028,6 +1097,49 @@ func TestInstrumentFileFastSkip(t *testing.T) {
 		require.ErrorContains(t, err, "can not find function Missing")
 		assert.False(t, needsGlobals)
 		assert.NotNil(t, ip.target)
+	})
+
+	t.Run("does not skip struct, decl, raw, or directive rules", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "non_skippable.go", "package pkg\n\nfunc Other() {}\n")
+
+		for _, tc := range []struct {
+			name    string
+			r       rule.InstRule
+			wantErr string
+		}{
+			{
+				name:    "struct rule",
+				r:       &rule.InstStructRule{InstBaseRule: rule.InstBaseRule{Name: "s"}, Struct: "Missing"},
+				wantErr: `can not find struct "Missing"`,
+			},
+			{
+				name:    "decl rule",
+				r:       &rule.InstDeclRule{InstBaseRule: rule.InstBaseRule{Name: "d"}, Identifier: "Missing", Replace: "1"},
+				wantErr: `can not find declaration "Missing"`,
+			},
+			{
+				name:    "raw rule",
+				r:       &rule.InstRawRule{InstBaseRule: rule.InstBaseRule{Name: "r"}, Func: "Missing", Raw: "_ = 1"},
+				wantErr: "can not find function Missing",
+			},
+			{
+				name: "directive rule",
+				r:    &rule.InstDirectiveRule{InstBaseRule: rule.InstBaseRule{Name: "dir"}, Directive: "custom:tag", Template: "_ = 1"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ip := newIP(t, workDir)
+				ip.compileArgs = append(ip.compileArgs, src)
+				_, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{tc.r})
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+				assert.NotNil(t, ip.target)
+			})
+		}
 	})
 
 	t.Run("validates invalid append_args even when target symbol is absent", func(t *testing.T) {
@@ -1108,6 +1220,12 @@ func TestInstrumentFileFastSkip(t *testing.T) {
 
 func TestCanFastSkipCallLitMatchers(t *testing.T) {
 	callRule := &rule.InstCallRule{ImportPath: "net/http", FuncName: "Get"}
+	methodRule := &rule.InstCallRule{
+		MethodCall: "database/sql.*DB.Query",
+		ImportPath: "database/sql",
+		RecvType:   "*DB",
+		FuncName:   "Query",
+	}
 	litRule := &rule.InstLitRule{ImportPath: "net/http", TypeName: "Transport"}
 	for _, tt := range []struct {
 		name   string
@@ -1115,6 +1233,7 @@ func TestCanFastSkipCallLitMatchers(t *testing.T) {
 	}{
 		{"qualified", `package p; import "net/http"; func f() { http.Head(""); _ = http.Client{} }`},
 		{"aliased", `package p; import h "net/http"; func f() { h.Head(""); _ = &h.Client{} }`},
+		{"dot import", `package p; import . "net/http"; func f() { Head(""); _ = Client{} }`},
 		{"generic", `package p; import h "net/http"; func f() { h.Other[int](); _ = h.Other[int]{} }`},
 		{"unqualified", `package p; func f() { Head(); _ = Client{} }`},
 		{"wrong package", `package p; import "other"; func f() { other.Head(); _ = other.Client{} }`},
@@ -1123,17 +1242,18 @@ func TestCanFastSkipCallLitMatchers(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "source.go")
 			require.NoError(t, os.WriteFile(file, []byte(tt.source), 0o600))
-			skipped, _ := canFastSkipCallLit(file, []rule.InstRule{callRule, litRule})
+			skipped, _ := canFastSkipCallLit(file, []rule.InstRule{callRule, methodRule, litRule})
 			require.True(t, skipped)
 			root, err := ast.NewAstParser().Parse(file, 0)
 			require.NoError(t, err)
 			aliases := map[string]string{"http": "net/http", "h": "net/http", "other": "other"}
+			dotImports := ast.DotImportedPaths(root)
 			var calls, literals int
 			dst.Inspect(root, func(n dst.Node) bool {
 				switch node := n.(type) {
 				case *dst.CallExpr:
 					calls++
-					assert.False(t, MatchesCallRule(node, callRule, aliases, nil))
+					assert.False(t, MatchesCallRule(node, callRule, aliases, dotImports))
 				case *dst.CompositeLit:
 					literals++
 					assert.False(t, MatchesLitRule(node, litRule, aliases))
@@ -1180,6 +1300,45 @@ func BenchmarkInstrumentFile_CallRuleNoMatch(b *testing.B) {
 		compileArgs: []string{"compile", "-p", "example.com/pkg", "-o", filepath.Join(workDir, "_pkg_.a")},
 	}
 
+	for b.Loop() {
+		ip.target = nil
+		ip.parser = nil
+		if _, err := ip.instrumentFile(b.Context(), src, rules); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkInstrumentFile_MethodCallRuleNoMatch(b *testing.B) {
+	workDir := b.TempDir()
+	var sb strings.Builder
+	sb.WriteString("package pkg\n\n")
+	for i := range 40 {
+		fmt.Fprintf(&sb, "func Helper%d(x int) int { return x + %d }\n", i, i)
+	}
+	src := filepath.Join(workDir, "no_match.go")
+	if err := os.WriteFile(src, []byte(sb.String()), 0o600); err != nil {
+		b.Fatal(err)
+	}
+
+	rules := []rule.InstRule{
+		&rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "wrap-zap-debug"},
+			MethodCall:   "go.uber.org/zap.(*Logger).Debug",
+			ImportPath:   "go.uber.org/zap",
+			RecvType:     "*Logger",
+			FuncName:     "Debug",
+			Replace:      "wrap({{ .Call }})",
+		},
+	}
+
+	ip := &instrumentPhase{
+		logger:      slog.Default(),
+		workDir:     workDir,
+		compileArgs: []string{"compile", "-p", "example.com/pkg", "-o", filepath.Join(workDir, "_pkg_.a")},
+	}
+
+	b.ReportAllocs()
 	for b.Loop() {
 		ip.target = nil
 		ip.parser = nil
