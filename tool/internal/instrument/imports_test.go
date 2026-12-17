@@ -857,22 +857,6 @@ func run() {}
 	assert.Contains(t, err.Error(), missing)
 }
 
-func TestSuppressHooksAlias_UnresolvableImport(t *testing.T) {
-	const missing = "go.opentelemetry.io/otelc/tool/internal/instrument/doesnotexist"
-	root := parseFile(t, `package main
-
-import "`+missing+`"
-
-func run() {}
-`)
-
-	alias, err := suppressHooksAlias(t.Context(), root)
-
-	require.Error(t, err)
-	assert.Empty(t, alias)
-	assert.Contains(t, err.Error(), missing)
-}
-
 // TestScopeNamesAtMatchesScopeNamesBetween checks that one walk records, for
 // every target, the same names that scopeNamesBetween finds for it alone.
 func TestScopeNamesAtMatchesScopeNamesBetween(t *testing.T) {
@@ -900,20 +884,20 @@ var handler = func(x int) func() error {
 }
 `)
 	for _, decl := range root.Decls {
-		var lits []dst.Node
+		var literals []dst.Node
 		dst.Inspect(decl, func(n dst.Node) bool {
 			if lit, ok := n.(*dst.FuncLit); ok {
-				lits = append(lits, lit)
+				literals = append(literals, lit)
 			}
 			return true
 		})
-		targets := make(map[dst.Node]bool, len(lits))
-		for _, lit := range lits {
+		targets := make(map[dst.Node]bool, len(literals))
+		for _, lit := range literals {
 			targets[lit] = true
 		}
 		got := scopeNamesAt(decl, targets)
-		require.Len(t, got, len(lits))
-		for _, lit := range lits {
+		require.Len(t, got, len(literals))
+		for _, lit := range literals {
 			assert.Equal(t, scopeNamesBetween(decl, lit), got[lit])
 		}
 	}

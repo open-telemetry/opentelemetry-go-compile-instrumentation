@@ -38,7 +38,7 @@ func NewInstFileRule(data []byte, name string) (*InstFileRule, error) {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid file rule %q", name)
+		return nil, ex.Wrapf(err, "invalid file rule")
 	}
 	return &r, nil
 }

@@ -448,7 +448,7 @@ func (p *lineDirectivePass) stepDecl(decl dst.Decl, state *lineState) bool {
 	switch {
 	case !original:
 		p.stepGenerated(decl, ownDirective, state, func() {
-			prependDeclDirective(decl, "//line "+p.runStart())
+			prependGeneratedDeclDirective(decl, "//line "+p.runStart())
 		})
 	case *state != lineKnown:
 		target, ok := directive(p.absolute(pos.Filename), pos.Line)
@@ -529,14 +529,33 @@ func mayHoldDirective(decorations dst.Decorations) bool {
 // decoration is a "/*...*/" comment, the printer puts the next decoration on
 // the same line, so the function adds a newline before the directive.
 func prependDeclDirective(decl dst.Decl, text string) {
+	prependDeclDirectiveAt(decl, text, len(decl.Decorations().Start))
+}
+
+// prependGeneratedDeclDirective places a "//line" directive before any trailing
+// contiguous block of Go compiler directives ("//go:...") so compiler directives
+// such as //go:linkname remain attached to the declaration that follows.
+func prependGeneratedDeclDirective(decl dst.Decl, text string) {
+	start := decl.Decorations().Start
+	idx := len(start)
+	for idx > 0 && strings.HasPrefix(start[idx-1], "//go:") {
+		idx--
+	}
+	prependDeclDirectiveAt(decl, text, idx)
+}
+
+func prependDeclDirectiveAt(decl dst.Decl, text string, idx int) {
 	decs := decl.Decorations()
 	if decs.Before == dst.None {
 		decs.Before = dst.NewLine
 	}
-	if n := len(decs.Start); n > 0 && decs.Start[n-1] != "\n" && !strings.HasPrefix(decs.Start[n-1], "//") {
-		decs.Start.Append("\n")
+	var insert []string
+	if idx > 0 && decs.Start[idx-1] != "\n" && !strings.HasPrefix(decs.Start[idx-1], "//") {
+		insert = append(insert, "\n")
 	}
-	decs.Start.Append(text)
+	insert = append(insert, text)
+	tail := append([]string(nil), decs.Start[idx:]...)
+	decs.Start = append(append(decs.Start[:idx], insert...), tail...)
 }
 
 // children processes the code that is inside the original node n, in source

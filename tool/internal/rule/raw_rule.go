@@ -83,7 +83,7 @@ func NewInstRawRule(data []byte, name string) (*InstRawRule, error) {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid raw rule %q", name)
+		return nil, ex.Wrapf(err, "invalid raw rule")
 	}
 	return &r, nil
 }

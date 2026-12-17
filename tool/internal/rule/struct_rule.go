@@ -42,7 +42,7 @@ func NewInstStructRule(data []byte, name string) (*InstStructRule, error) {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid struct rule %q", name)
+		return nil, ex.Wrapf(err, "invalid struct rule")
 	}
 	return &r, nil
 }

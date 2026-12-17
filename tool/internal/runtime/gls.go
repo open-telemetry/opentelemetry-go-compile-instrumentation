@@ -45,9 +45,11 @@ func RawRule() *rule.InstRawRule {
 			Target: rule.NewTarget(TargetRuntime),
 		},
 		Func: "newproc1",
-		Raw: `defer func(){
-  {{.FuncReturn 0}}.otel_trace_context = propagateGoroutineContext(callergp.otel_trace_context);
-  {{.FuncReturn 0}}.otel_baggage_container = propagateGoroutineContext(callergp.otel_baggage_container);
+		Raw: `otelTraceContext := propagateGoroutineContext(callergp.otel_trace_context)
+otelBaggageContainer := propagateGoroutineContext(callergp.otel_baggage_container)
+defer func(){
+  {{.FuncReturn 0}}.otel_trace_context = otelTraceContext;
+  {{.FuncReturn 0}}.otel_baggage_container = otelBaggageContainer;
 }()`,
 	}
 }

@@ -919,6 +919,32 @@ rule: value
 		err := validateRuleFiles(t.Context(), []string{path})
 		require.Error(t, err)
 	})
+
+	t.Run("unknown field names the file, line and rule", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "otelc.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(`version: v1.0.0
+
+first_rule:
+  target: main
+  where:
+    func: Hello
+  do:
+    - inject_code:
+        raw: _ = 0
+
+second_rule:
+  target: main
+  where:
+    func: Hello
+  do:
+    - inject_hooks:
+        path: example.com/app/hooks
+        xbefore: BeforeHello
+`), 0o644))
+
+		err := validateRuleFiles(t.Context(), []string{path})
+		require.ErrorContains(t, err, path+`:18:9: rule "second_rule": field xbefore not found`)
+	})
 }
 
 func TestUpdateToolFile(t *testing.T) {
