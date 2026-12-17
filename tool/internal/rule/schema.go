@@ -118,6 +118,7 @@ const (
 	fieldBefore       = "before"
 	fieldAfter        = "after"
 	fieldPath         = "path"
+	fieldEnableVar    = "enable_var"
 	fieldLang         = "lang"
 	fieldNewField     = "new_field"
 	fieldField        = "field"
@@ -287,7 +288,7 @@ func lookupModifierSchema(m modifier) (modifierSchema, bool) {
 	switch m {
 	case modifierInjectHooks:
 		return modifierSchema{
-			payloadKeys:   []string{fieldBefore, fieldAfter, fieldPath},
+			payloadKeys:   []string{fieldBefore, fieldAfter, fieldPath, fieldEnableVar},
 			requiredWhere: []string{selFunc},
 			allowedWhere: []string{
 				selFunc, selRecv, selSignature, selSignatureContains,

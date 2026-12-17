@@ -559,5 +559,6 @@ func (ip *instrumentPhase) optimizeTJumps() error {
 			}
 		}
 	}
+	ip.applyHookGates()
 	return nil
 }

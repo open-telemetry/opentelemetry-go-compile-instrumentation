@@ -618,6 +618,7 @@ To hook several functions with one rule, list them as `func` alternatives under 
 - `before` (string, optional): The name of the function to be called at the entry of the target function.
 - `after` (string, optional): The name of the function to be called just before the target function returns.
 - `path` (string, required): The import path for the package containing the `before` and `after` hook functions.
+- `enable_var` (string, optional): The name of a package-level `bool` variable in `path`. When set, `otelc` binds the variable via `//go:linkname` and guards the injected hook jump with `if <gate> { ... }`. Because package-level booleans start `false` until set (for example, in the hook package's `init()`), this avoids calling hooks before hook initialization completes and reduces a disabled hook to a single inline boolean check.
 
   The package referenced by `path` must be available in the user's module at build time. When using
   `otel.instrumentation.go` (whether written manually or generated automatically), the imported

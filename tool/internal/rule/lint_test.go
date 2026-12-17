@@ -545,6 +545,60 @@ merged_bad:
 		assert.Contains(t, joined, `did you mean "before"?`)
 	})
 
+	t.Run("inject_hooks enable_var accepted, typo suggested, invalid identifier rejected", func(t *testing.T) {
+		okYAML := `ok_rule:
+  target: main
+  where:
+    func: Work
+  do:
+    - inject_hooks:
+        before: BeforeWork
+        path: example.com/hooks
+        enable_var: HooksEnabled
+`
+		assert.Empty(t, rule.Lint([]byte(okYAML)))
+
+		typoYAML := `typo_rule:
+  target: main
+  where:
+    func: Work
+  do:
+    - inject_hooks:
+        before: BeforeWork
+        path: example.com/hooks
+        xenable_var: HooksEnabled
+`
+		typoJoined := joinDiagnostics(rule.Lint([]byte(typoYAML)))
+		assert.Contains(t, typoJoined, `unknown field "xenable_var" in modifier "inject_hooks"`)
+		assert.Contains(t, typoJoined, `did you mean "enable_var"?`)
+
+		badIdentYAML := `bad_ident:
+  target: main
+  where:
+    func: Work
+  do:
+    - inject_hooks:
+        before: BeforeWork
+        path: example.com/hooks
+        enable_var: hooks.Enabled
+`
+		badJoined := joinDiagnostics(rule.Lint([]byte(badIdentYAML)))
+		assert.Contains(t, badJoined, `not a valid Go variable identifier`)
+
+		nonStrYAML := `non_str:
+  target: main
+  where:
+    func: Work
+  do:
+    - inject_hooks:
+        before: BeforeWork
+        path: example.com/hooks
+        enable_var: true
+`
+		nonStrJoined := joinDiagnostics(rule.Lint([]byte(nonStrYAML)))
+		assert.Contains(t, nonStrJoined, `enable_var must be a string naming a Go variable`)
+	})
+
 	t.Run("cyclic aliases in where and where.file are rejected without recursion", func(t *testing.T) {
 		cases := []struct {
 			name    string

@@ -248,6 +248,10 @@ func insertToFunc(funcDecl *dst.FuncDecl, tjump *dst.IfStmt) {
 func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule, funcDecl *dst.FuncDecl) error {
 	util.Assert(funcDecl.Name.Name == t.Func, "sanity check")
 
+	if err := ip.validateHookGateVar(ctx, t); err != nil {
+		return err
+	}
+
 	// Record the target function for the whole trampoline creation process
 	ip.targetFunc = funcDecl
 
@@ -295,11 +299,12 @@ func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule
 	//	    return ctx, skip
 	//	}
 	//
-	// It catches any potential panic from the real hook code, and prepare the
-	// hook context for the real hook code. Once all preparations are done, it
-	// jumps to the real hook code. Note that each trampoline has its own hook
-	// context implementation, which is generated dynamically.
-	return ip.createTrampoline(ctx, t)
+	// Once all preparations are done, it jumps to the real hook code. Note that each trampoline has its own
+	// hook context implementation, which is generated dynamically.
+	if err := ip.createTrampoline(ctx, t); err != nil {
+		return err
+	}
+	return ip.addHookGateDecl(t)
 }
 
 func (ip *instrumentPhase) addCompileArg(newArg string) {
