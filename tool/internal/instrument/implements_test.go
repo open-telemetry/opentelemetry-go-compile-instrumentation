@@ -93,6 +93,7 @@ func onlyErr() *MyErr                                     { return nil }
 func errFirst() (*MyErr, int)                             { return nil, 0 }
 func iface() error                                        { return nil }
 func both(c *ReqCtx) (n int, err *MyErr)                  { return 0, nil }
+func twoErrs() (first *MyErr, n int, last error)          { return nil, 0, nil }
 `
 
 // goToolPath returns the path of the named tool in GOTOOLDIR.
@@ -225,6 +226,7 @@ func TestThatImplementsHelpers(t *testing.T) {
 		{"noResults", ""},
 		{"onlyErr", "#0"},
 		{"iface", "#0"},
+		{"twoErrs", "first"},
 	}
 	for _, tc := range retCases {
 		t.Run("ret/"+tc.fn, func(t *testing.T) {
@@ -244,11 +246,44 @@ func TestThatImplementsHelpers(t *testing.T) {
 		})
 	}
 
+	lastRetCases := []struct {
+		fn   string
+		want string // "#N" means the name of return value N
+	}{
+		{"unnamedResults", "#1"},
+		{"namedResults", "err"},
+		{"valueResult", ""},
+		{"noResults", ""},
+		{"onlyErr", "#0"},
+		{"errFirst", "#0"},
+		{"iface", "#0"},
+		{"twoErrs", "last"},
+	}
+	for _, tc := range lastRetCases {
+		t.Run("lastRet/"+tc.fn, func(t *testing.T) {
+			data := newData(tc.fn)
+			got, err := data.FuncLastReturnThatImplements("error")
+			require.NoError(t, err)
+			want := tc.want
+			if idx, isIndex := strings.CutPrefix(tc.want, "#"); isIndex {
+				var n int
+				_, scanErr := fmt.Sscan(idx, &n)
+				require.NoError(t, scanErr)
+				want, err = data.FuncReturn(n)
+				require.NoError(t, err)
+				assert.True(t, strings.HasPrefix(want, unnamedRetValName), "want a synthetic name, got %q", want)
+			}
+			assert.Equal(t, want, got)
+		})
+	}
+
 	for _, iface := range []string{"int", "*context.Context", "net/http.Request", "context.Background", "not a type"} {
 		t.Run("error/"+iface, func(t *testing.T) {
 			_, err := newData("direct").FuncArgumentThatImplements(iface)
 			require.Error(t, err)
 			_, err = newData("onlyErr").FuncReturnThatImplements(iface)
+			require.Error(t, err)
+			_, err = newData("onlyErr").FuncLastReturnThatImplements(iface)
 			require.Error(t, err)
 		})
 	}
@@ -426,6 +461,7 @@ func TestInstrument_TypeChecksOnlyForImplements(t *testing.T) {
 		{`println({{ .FuncArgumentOfType "context.Context" }})`, false},
 		{`println({{ .FuncArgumentThatImplements "context.Context" }})`, true},
 		{`println({{ .FuncReturnThatImplements "error" }} == nil)`, true},
+		{`println({{ .FuncLastReturnThatImplements "error" }} == nil)`, true},
 	} {
 		t.Run(tc.template, func(t *testing.T) {
 			src := filepath.Join(t.TempDir(), "p.go")

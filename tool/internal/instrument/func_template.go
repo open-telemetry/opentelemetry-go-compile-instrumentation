@@ -237,6 +237,22 @@ func (d *funcTemplateData) FuncReturnThatImplements(iface string) (string, error
 	return d.recordTargetIdent(rets[idx]), nil
 }
 
+// FuncLastReturnThatImplements returns the identifier of the last return value
+// whose type is the interface iface or implements it, or "" if none does.
+// Template usage: {{ .FuncLastReturnThatImplements "error" }}
+func (d *funcTemplateData) FuncLastReturnThatImplements(iface string) (string, error) {
+	rets := d.returns() // ensures synthetic names are assigned first
+	var vars *types.Tuple
+	if sig := d.typeInfo.signature(d.funcDecl); sig != nil {
+		vars = sig.Results()
+	}
+	idx, err := d.typeInfo.lastImplementing(typedSlots(d.funcDecl.Type.Results, vars), iface, d.imports)
+	if err != nil || idx < 0 {
+		return "", err
+	}
+	return d.recordTargetIdent(rets[idx]), nil
+}
+
 // DirectiveArgs returns the key:value arguments parsed from the directive
 // comment that matched this function. Template usage:
 // {{ range .DirectiveArgs }}{{.Key}}={{.Value}} {{ end }}
@@ -298,4 +314,8 @@ func (m *maskedFuncTemplateData) FuncArgumentThatImplements(iface string) (strin
 
 func (m *maskedFuncTemplateData) FuncReturnThatImplements(iface string) (string, error) {
 	return m.maskTargetIdent(m.funcTemplateData.FuncReturnThatImplements(iface))
+}
+
+func (m *maskedFuncTemplateData) FuncLastReturnThatImplements(iface string) (string, error) {
+	return m.maskTargetIdent(m.funcTemplateData.FuncLastReturnThatImplements(iface))
 }
