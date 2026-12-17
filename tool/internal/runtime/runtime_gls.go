@@ -77,6 +77,12 @@ func propagateGoroutineContext(val interface{}) interface{} {
 		return nil
 	}
 	if cloner, ok := val.(OtelContextCloner); ok {
+		gp := getg()
+		// g0 has no race context, so borrow the calling goroutine's while Clone runs.
+		if raceenabled && gp.racectx == 0 {
+			gp.racectx = gp.m.curg.racectx
+			defer func() { gp.racectx = 0 }()
+		}
 		return cloner.Clone()
 	}
 	return val
