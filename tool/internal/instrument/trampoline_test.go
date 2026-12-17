@@ -2138,6 +2138,7 @@ func (l *Local[T]) Ok() {}
 	require.NoError(t, os.WriteFile(filepath.Join(hookDir, "hooks.go"), []byte(`package hooks
 
 func BeforeMatch(ctx HookContext, recv any, a any, c any) {}
+func AfterMatch(ctx HookContext, res bool) {}
 func BeforeInspect(ctx HookContext, recv any, x any, y any) {}
 func BeforeCompare(ctx HookContext, recv any, a any, b any) {}
 func AfterCompare(ctx HookContext, res int) {}
@@ -2218,6 +2219,50 @@ func BeforePlain(ctx HookContext, recv any, t any) {}
 			src,
 			"OtelAfterTrampoline_Compare"+compareRule.Identity()+"[A comparable, B mycmp.Ordered]",
 		)
+	})
+
+	t.Run("allocates fresh alias when existing import alias is shadowed by type parameter", func(t *testing.T) {
+		shadowedFile := filepath.Join(pkgDir, "shadowed_methods.go")
+		shadowedSrc := `package lib
+
+import "cmp"
+
+var _ = cmp.Less[int]
+
+func (b *Box[A, cmp]) Match(a A, c cmp) bool { return false }
+`
+		require.NoError(t, os.WriteFile(shadowedFile, []byte(shadowedSrc), 0o600))
+
+		root := parseFile(t, shadowedSrc)
+		ip := newTestPhase()
+		ip.compileArgs = []string{"-o", "lib.a", typesFile, shadowedFile}
+		ip.currentSourceFile = filepath.Clean(shadowedFile)
+
+		shadowRule := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_shadowed"},
+			Func:         "Match",
+			Recv:         "*Box",
+			Before:       "BeforeMatch",
+			After:        "AfterMatch",
+			Path:         "example.com/app/hooks",
+			ResolvedPath: hookDir,
+		}
+		applyHookRule(t, ip, root, "Match", shadowRule)
+
+		src := renderFile(t, root)
+		assert.Contains(t, src, `otelc_cmp "cmp"`)
+		assert.Equal(t, 2, strings.Count(src, `"cmp"`), "existing cmp import stays and one otelc_cmp alias is added")
+		assert.Contains(
+			t,
+			src,
+			"OtelBeforeTrampoline_Match"+shadowRule.Identity()+"[A comparable, cmp otelc_cmp.Ordered]",
+		)
+		assert.Contains(
+			t,
+			src,
+			"OtelAfterTrampoline_Match"+shadowRule.Identity()+"[A comparable, cmp otelc_cmp.Ordered]",
+		)
+		assert.NotContains(t, src, "[A comparable, cmp cmp.Ordered]")
 	})
 
 	t.Run("combines receiver and shared constraint import without alias clash", func(t *testing.T) {

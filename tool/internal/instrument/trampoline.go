@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -1574,6 +1576,7 @@ func (ip *instrumentPhase) resolveSiblingConstraintImports(
 		return ex.Wrapf(err, "inspecting target imports for %s", ruleName)
 	}
 	takenNames := collectTargetConstraintTakenNames(ip.target, ip.targetFunc, typeParams, existingAliases)
+	shadowed := fieldListNames(typeParams)
 
 	pendingByPath := make(map[string]string)
 	pendingByAlias := make(map[string]string)
@@ -1586,7 +1589,7 @@ func (ip *instrumentPhase) resolveSiblingConstraintImports(
 		if !imported || pkgIdent.Name == "_" || pkgIdent.Name == "." {
 			continue
 		}
-		if existing := existingAliasForPath(existingAliases, importPath); existing != "" {
+		if existing := existingAliasForPath(existingAliases, importPath, shadowed); existing != "" {
 			pkgIdent.Name = existing
 			continue
 		}
@@ -1606,9 +1609,13 @@ func (ip *instrumentPhase) resolveSiblingConstraintImports(
 	return ip.addRuleImports(ctx, ip.target, pendingByAlias, ruleName)
 }
 
-func existingAliasForPath(existingAliases map[string]string, importPath string) string {
+func existingAliasForPath(
+	existingAliases map[string]string,
+	importPath string,
+	shadowed map[string]bool,
+) string {
 	for _, alias := range slices.Sorted(maps.Keys(existingAliases)) {
-		if alias != "_" && alias != "." && existingAliases[alias] == importPath {
+		if alias != "_" && alias != "." && !shadowed[alias] && existingAliases[alias] == importPath {
 			return alias
 		}
 	}

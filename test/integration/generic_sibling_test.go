@@ -64,7 +64,20 @@ func NewOrderedCache[K comparable, V cmp.Ordered]() *OrderedCache[K, V] {
 
 package store
 
+import "cmp"
+
+var _ = cmp.Less[int]
+
 func (c *OrderedCache[Key, Val]) RecordMax(k Key, candidate Val) Val {
+	prev, ok := c.items[k]
+	if !ok || candidate > prev {
+		c.items[k] = candidate
+		return candidate
+	}
+	return prev
+}
+
+func (c *OrderedCache[Key, cmp]) RecordShadow(k Key, candidate cmp) cmp {
 	prev, ok := c.items[k]
 	if !ok || candidate > prev {
 		c.items[k] = candidate
@@ -111,6 +124,7 @@ func main() {
 	c := store.NewOrderedCache[string, int]()
 	fmt.Println("max1:", c.RecordMax("latency", 12))
 	fmt.Println("max2:", c.RecordMax("latency", 25))
+	fmt.Println("shadow:", c.RecordShadow("latency", 30))
 }
 `)
 
@@ -118,6 +132,17 @@ func main() {
   target: example.com/otelc-generic-sibling/store
   where:
     func: RecordMax
+    recv: "*OrderedCache"
+  do:
+    - inject_hooks:
+        before: BeforeRecordMax
+        after: AfterRecordMax
+        path: example.com/otelc-generic-sibling/hooks
+
+hook_record_shadow:
+  target: example.com/otelc-generic-sibling/store
+  where:
+    func: RecordShadow
     recv: "*OrderedCache"
   do:
     - inject_hooks:
@@ -142,4 +167,7 @@ func main() {
 	require.Contains(t, text, "before key=latency candidate=25")
 	require.Contains(t, text, "after ret=25")
 	require.Contains(t, text, "max2: 25")
+	require.Contains(t, text, "before key=latency candidate=30")
+	require.Contains(t, text, "after ret=30")
+	require.Contains(t, text, "shadow: 30")
 }
