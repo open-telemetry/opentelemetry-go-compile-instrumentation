@@ -1,10 +1,14 @@
 package main
 
+import _ "unsafe"
+
 // Variable Template
-var (
-	OtelGetStackImpl   func() []byte = nil
-	OtelPrintStackImpl func([]byte)  = nil
-)
+
+//go:linkname OtelGetStackImpl go.opentelemetry.io/otelc/runtime.OtelGetStackImpl
+var OtelGetStackImpl func() []byte
+
+//go:linkname OtelPrintStackImpl go.opentelemetry.io/otelc/runtime.OtelPrintStackImpl
+var OtelPrintStackImpl func([]byte)
 
 // !!! pkg/hook/context.go will auto-sync to tool/internal/instrument/api.tmpl
 type OtelHookContext interface {
@@ -45,7 +49,8 @@ type OtelHookContext interface {
 	// Change the original function return value at index idx. In a Before hook
 	// this is only meaningful together with SetSkipCall(true): the value is
 	// then returned in place of the skipped call's. Call both in the hook
-	// itself, or in a function it passes the HookContext to. On a generic
+	// itself, or in a function it passes the HookContext to. Calling it from
+	// a Before hook without SetSkipCall(true) is unsupported. On a generic
 	// target, each slot whose type is a type parameter panics. Passing a nil
 	// val stores nil for an interface-typed return value, and resets a
 	// non-nilable return value (e.g. int or a struct) to its zero value.

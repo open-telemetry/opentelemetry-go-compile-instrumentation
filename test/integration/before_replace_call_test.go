@@ -49,11 +49,14 @@ func InHelper() int { return 42 }
 
 func Generic[T any](v T) (T, int) { return v, 42 }
 
+func AnyResult() any { return 42 }
+
 func main() {
 	fmt.Println(WithAfter())
 	fmt.Println(BeforeOnly())
 	fmt.Println(InHelper())
 	fmt.Println(Generic("v"))
+	fmt.Println(AnyResult())
 }
 `)
 	writeTestFile(t, moduleDir, filepath.Join("hooks", "hooks.go"), `// Copyright The OpenTelemetry Authors
@@ -81,6 +84,11 @@ func BeforeInHelper(ctx hook.HookContext) { replace(ctx) }
 func replace(ctx hook.HookContext) {
 	ctx.SetSkipCall(true)
 	ctx.SetReturnVal(0, 7)
+}
+
+func BeforeAny(ctx hook.HookContext) {
+	ctx.SetSkipCall(true)
+	ctx.SetReturnVal(0, "replaced any")
 }
 
 func BeforeGeneric(ctx hook.HookContext, v any) {
@@ -121,9 +129,17 @@ generic:
     - inject_hooks:
         before: BeforeGeneric
         path: example.com/otelc-replace-call/hooks
+any_result:
+  target: main
+  where:
+    func: AnyResult
+  do:
+    - inject_hooks:
+        before: BeforeAny
+        path: example.com/otelc-replace-call/hooks
 `)
 
 	env := append(os.Environ(), "OTELC_RULES=rules.yml")
 	output := runOtelcCommand(t, moduleDir, env, otelcPath, "go", "run", ".")
-	require.Contains(t, output, "after hook got 7 replaced\n7 replaced\n7 replaced\n7\n 7\n")
+	require.Contains(t, output, "after hook got 7 replaced\n7 replaced\n7 replaced\n7\n 7\nreplaced any\n")
 }
