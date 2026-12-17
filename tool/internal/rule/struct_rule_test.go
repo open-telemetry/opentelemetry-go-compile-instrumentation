@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 func TestNewInstStructRule(t *testing.T) {
@@ -266,4 +268,24 @@ new_field:
 func TestStructFieldAccessorNames(t *testing.T) {
 	assert.Equal(t, "otelcGet_Conn_otelState", StructFieldGetterName("Conn", "otelState"))
 	assert.Equal(t, "otelcSet_Conn_otelState", StructFieldSetterName("Conn", "otelState"))
+}
+
+// The linkname symbols that the docs tell hook authors to write must use the
+// escaped package prefix, not the raw import path.
+func TestStructFieldAccessorSymbols(t *testing.T) {
+	tests := []struct {
+		importPath string
+		want       string
+	}{
+		{"example.com/lib", "example.com/lib.otelcGet_Node_otelState"},
+		{"gopkg.in/yaml.v3", "gopkg.in/yaml%2ev3.otelcGet_Node_otelState"},
+		{"github.com/nats-io/nats.go", "github.com/nats-io/nats%2ego.otelcGet_Node_otelState"},
+		{"github.com/nats-io/nats.go/jetstream", "github.com/nats-io/nats.go/jetstream.otelcGet_Node_otelState"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.importPath, func(t *testing.T) {
+			got := util.LinknameSymbolPrefix(tt.importPath) + "." + StructFieldGetterName("Node", "otelState")
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }

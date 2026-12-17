@@ -93,11 +93,17 @@ func embeddedFieldName(typeExpr dst.Expr) string {
 
 // addStructFieldAccessors adds a getter and a setter to root for every new
 // field of r that asks for accessors. Each one carries a one-argument
-// //go:linkname so that a hook package can pull it by its symbol name,
-// <import path>.<name>, without the target package importing anything new:
+// //go:linkname so that a hook package can pull it by its symbol name
+// without the target package importing anything new. The symbol is
+// util.LinknameSymbolPrefix(<import path>) + "." + <name>, not the raw import
+// path: the toolchain escapes '.' in the last path element, so a raw path
+// fails to link for packages such as gopkg.in/yaml.v3.
 //
 //	//go:linkname getState example.com/lib.otelcGet_Conn_otelState
 //	func getState(c *lib.Conn) any
+//
+//	//go:linkname getNode gopkg.in/yaml%2ev3.otelcGet_Node_otelState
+//	func getNode(n *yaml.Node) any
 //
 // The field's type is written out as the rule spells it, so the accessors
 // need no imports beyond the ones the field itself needs.

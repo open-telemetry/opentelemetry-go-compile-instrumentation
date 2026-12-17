@@ -23,15 +23,19 @@ type InstStructField struct {
 }
 
 // StructFieldGetterName returns the name of the getter otelc adds for field
-// on structName when the field asks for accessors. Its linkname symbol is the
-// target package's import path followed by "." and this name.
+// on structName when the field asks for accessors. Its linkname symbol is
+// util.LinknameSymbolPrefix of the target package's import path, then "." and
+// this name, so for gopkg.in/yaml.v3 the prefix is gopkg.in/yaml%2ev3. The raw
+// import path only works when its last element has no dot.
 func StructFieldGetterName(structName, field string) string {
 	return "otelcGet_" + structName + "_" + field
 }
 
 // StructFieldSetterName returns the name of the setter otelc adds for field
-// on structName when the field asks for accessors. Its linkname symbol is the
-// target package's import path followed by "." and this name.
+// on structName when the field asks for accessors. Its linkname symbol is
+// util.LinknameSymbolPrefix of the target package's import path, then "." and
+// this name, so for gopkg.in/yaml.v3 the prefix is gopkg.in/yaml%2ev3. The raw
+// import path only works when its last element has no dot.
 func StructFieldSetterName(structName, field string) string {
 	return "otelcSet_" + structName + "_" + field
 }
