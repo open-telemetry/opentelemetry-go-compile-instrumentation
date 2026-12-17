@@ -1,0 +1,15 @@
+add_accessor_fields:
+  target: main
+  where:
+    struct: Conn
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+            accessors: true
+          - name: otelBuf
+            type: "*strings.Builder"
+            accessors: true
+          - name: plain
+            type: int

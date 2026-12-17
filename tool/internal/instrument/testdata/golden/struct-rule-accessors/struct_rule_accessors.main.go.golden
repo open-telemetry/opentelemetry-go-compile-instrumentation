@@ -1,0 +1,30 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+//line /<generated>:1
+import _ "unsafe"
+
+//line /golden/work/main.go:6
+import "strings"
+
+type Conn struct {
+	name      strings.Builder
+	otelState any
+	otelBuf   *strings.Builder
+	plain     int
+}
+
+//line /<generated>:1
+//go:linkname otelcGet_Conn_otelState
+func otelcGet_Conn_otelState(otelcRecv *Conn) any { return otelcRecv.otelState }
+
+//go:linkname otelcSet_Conn_otelState
+func otelcSet_Conn_otelState(otelcRecv *Conn, otelcVal any) { otelcRecv.otelState = otelcVal }
+
+//go:linkname otelcGet_Conn_otelBuf
+func otelcGet_Conn_otelBuf(otelcRecv *Conn) *strings.Builder { return otelcRecv.otelBuf }
+
+//go:linkname otelcSet_Conn_otelBuf
+func otelcSet_Conn_otelBuf(otelcRecv *Conn, otelcVal *strings.Builder) { otelcRecv.otelBuf = otelcVal }
