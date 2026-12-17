@@ -118,6 +118,13 @@ type instrumentPhase struct {
 	// resolveAddedImport resolves the export files of an import a rule added
 	// to the compile; nil means pkgload.ResolveExportFiles. Tests replace it.
 	resolveAddedImport func(ctx context.Context, importPath string, buildFlags ...string) (map[string]string, error)
+	// currentSourceFile is the cleaned path of the file currently being
+	// instrumented by instrumentFile, so sibling scans skip the in-memory AST.
+	currentSourceFile string
+	// genericTypeDecls caches generic type declarations loaded lazily from
+	// sibling source files in the current package, keyed by type name.
+	genericTypeDecls   map[string]*siblingGenericTypeDecl
+	loadedGenericFiles map[string]bool
 	// methodCallInfo is built lazily by ensureMethodCallInfo.
 	methodCallInfo       *methodCallPackageInfo
 	methodCallInfoLoaded bool
