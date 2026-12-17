@@ -104,6 +104,55 @@ func TestValidateHookGateVar(t *testing.T) {
 			enableVar: "Enabled",
 			wantErr:   "must have type bool",
 		},
+		{
+			name: "pointer to bool var",
+			files: map[string]string{
+				"hooks.go": "package hooks\n\nvar Enabled *bool\n",
+			},
+			enableVar: "Enabled",
+			wantErr:   "must have type bool, got *bool",
+		},
+		{
+			name: "slice of bool var",
+			files: map[string]string{
+				"hooks.go": "package hooks\n\nvar Enabled []bool\n",
+			},
+			enableVar: "Enabled",
+			wantErr:   "must have type bool, got []bool",
+		},
+		{
+			name: "struct var",
+			files: map[string]string{
+				"hooks.go": "package hooks\n\nvar Enabled struct{}\n",
+			},
+			enableVar: "Enabled",
+			wantErr:   "must have type bool, got non-bool type",
+		},
+		{
+			name: "names a type instead of var",
+			files: map[string]string{
+				"hooks.go": "package hooks\n\ntype Enabled bool\n",
+			},
+			enableVar: "Enabled",
+			wantErr:   "found type",
+		},
+		{
+			name: "shadowed predeclared bool type",
+			files: map[string]string{
+				"types.go": "package hooks\n\ntype bool int64\n",
+				"hooks.go": "package hooks\n\nvar Enabled bool\n",
+			},
+			enableVar: "Enabled",
+			wantErr:   "must have type bool, got shadowed bool type",
+		},
+		{
+			name: "syntax error in hook file",
+			files: map[string]string{
+				"hooks.go": "package hooks\n\nvar Enabled =\n",
+			},
+			enableVar: "Enabled",
+			wantErr:   "expected operand",
+		},
 	}
 
 	for _, tt := range tests {
@@ -111,9 +160,94 @@ func TestValidateHookGateVar(t *testing.T) {
 			dir := t.TempDir()
 			writeHookFiles(t, dir, tt.files)
 			ip := newTestPhase()
-			err := ip.validateHookGateVar(&rule.InstFuncRule{
+			err := ip.validateHookGateVar(context.Background(), &rule.InstFuncRule{
 				EnableVar:    tt.enableVar,
 				ResolvedPath: dir,
+			})
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	t.Run("missing hook directory", func(t *testing.T) {
+		ip := newTestPhase()
+		err := ip.validateHookGateVar(context.Background(), &rule.InstFuncRule{
+			EnableVar:    "Enabled",
+			ResolvedPath: filepath.Join(t.TempDir(), "does-not-exist"),
+		})
+		require.Error(t, err)
+	})
+}
+
+func TestValidateHookGateVar_GoTypes(t *testing.T) {
+	tests := []struct {
+		name      string
+		hookSrc   string
+		enableVar string
+		wantErr   string
+	}{
+		{
+			name:      "inferred bool from helper function",
+			hookSrc:   "package hooks\n\nfunc isReady() bool { return true }\n\nvar Enabled = isReady()\n",
+			enableVar: "Enabled",
+		},
+		{
+			name:      "shadowed bool type rejected via go/types",
+			hookSrc:   "package hooks\n\ntype bool int64\n\nvar Enabled bool\n",
+			enableVar: "Enabled",
+			wantErr:   "must have type bool, got hooks.bool",
+		},
+		{
+			name:      "defined named bool type rejected via go/types",
+			hookSrc:   "package hooks\n\ntype MyBool bool\n\nvar Enabled MyBool\n",
+			enableVar: "Enabled",
+			wantErr:   "must have type bool, got hooks.MyBool",
+		},
+		{
+			name:      "func declaration rejected via go/types",
+			hookSrc:   "package hooks\n\nfunc Enabled() bool { return true }\n",
+			enableVar: "Enabled",
+			wantErr:   "found func",
+		},
+		{
+			name:      "const declaration rejected via go/types",
+			hookSrc:   "package hooks\n\nconst Enabled = true\n",
+			enableVar: "Enabled",
+			wantErr:   "found const",
+		},
+		{
+			name:      "type declaration rejected via go/types",
+			hookSrc:   "package hooks\n\ntype Enabled bool\n",
+			enableVar: "Enabled",
+			wantErr:   "found type",
+		},
+		{
+			name:      "missing symbol rejected via go/types",
+			hookSrc:   "package hooks\n\nvar Other bool\n",
+			enableVar: "Enabled",
+			wantErr:   `enable_var "Enabled" not found`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			modDir := t.TempDir()
+			hookDir := filepath.Join(modDir, "hooks")
+			writeHookFiles(t, modDir, map[string]string{
+				"go.mod": "module example.com/hooktest\n\ngo 1.25.0\n",
+			})
+			writeHookFiles(t, hookDir, map[string]string{
+				"hooks.go": tt.hookSrc,
+			})
+			ip := newTestPhase()
+			err := ip.validateHookGateVar(context.Background(), &rule.InstFuncRule{
+				Path:         "example.com/hooktest/hooks",
+				EnableVar:    tt.enableVar,
+				ResolvedPath: hookDir,
 			})
 			if tt.wantErr != "" {
 				require.Error(t, err)
@@ -424,4 +558,92 @@ func Identity[T any](v T) T { return v }
 	assert.Equal(t, 3, strings.Count(src, "if "+gateName+" {"))
 	_, parseErr := parser.ParseFile(token.NewFileSet(), "multi.go", src, 0)
 	require.NoError(t, parseErr)
+}
+
+func TestAddHookGateDecl_EdgeGuards(t *testing.T) {
+	ip := newTestPhase()
+	gateName := gateLinkName("example.com/hooks", "Enabled")
+	ip.target = parseFile(t, "package lib\n\nvar "+gateName+" bool\n\nfunc A() {}\n")
+
+	// Empty enable_var is a no-op.
+	require.NoError(t, ip.addHookGateDecl(&rule.InstFuncRule{Path: "example.com/hooks"}))
+	// Pre-existing gate var declaration in target is recorded without duplicating.
+	require.NoError(t, ip.addHookGateDecl(&rule.InstFuncRule{Path: "example.com/hooks", EnableVar: "Enabled"}))
+	_, seen := ip.emittedHookDecls[gateName]
+	assert.True(t, seen)
+	assert.Equal(t, 1, strings.Count(renderFile(t, ip.target), "var "+gateName+" bool"))
+}
+
+func TestApplyHookGates_MixedTargetsAndFallbacks(t *testing.T) {
+	hookDir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(hookDir, "hook.go"),
+		[]byte("package hooks\n\nvar Enabled bool\n\n"+
+			"func BeforeA(ctx HookContext) {}\nfunc BeforeB(ctx HookContext) {}\n"),
+		0o600,
+	))
+
+	ip := newTestPhase()
+	root := parseFile(t, "package lib\n\nfunc Ungated() {}\nfunc Gated() {}\n")
+	ungatedRule := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "ungated"},
+		Func:         "Ungated",
+		Before:       "BeforeA",
+		Path:         "example.com/hooks",
+		ResolvedPath: hookDir,
+	}
+	gatedRule := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "gated"},
+		Func:         "Gated",
+		Before:       "BeforeB",
+		Path:         "example.com/hooks",
+		EnableVar:    "Enabled",
+		ResolvedPath: hookDir,
+	}
+	applyHookRule(t, ip, root, "Ungated", ungatedRule)
+	applyHookRule(t, ip, root, "Gated", gatedRule)
+	require.NoError(t, ip.optimizeTJumps())
+
+	src := renderFile(t, root)
+	gateName := gateLinkName(gatedRule.Path, "Enabled")
+	assert.Equal(t, 1, strings.Count(src, "if "+gateName+" {"))
+
+	// Exercise non-nested sibling fallback and helper edge paths.
+	stmt1 := &dst.IfStmt{Cond: ast.Ident("a"), Body: ast.Block(&dst.EmptyStmt{})}
+	stmt2 := &dst.IfStmt{Cond: ast.Ident("b"), Body: ast.Block(&dst.EmptyStmt{})}
+	fn := &dst.FuncDecl{Name: ast.Ident("Detached"), Body: &dst.BlockStmt{List: []dst.Stmt{stmt1, stmt2}}}
+	ip2 := newTestPhase()
+	ip2.rewriteTargetFunctionGates(fn, []*tJump{
+		{target: fn, ifStmt: stmt1, rule: gatedRule},
+		{target: fn, ifStmt: stmt2, rule: gatedRule},
+	})
+	assert.Len(t, fn.Body.List, 2)
+	assert.False(t, detachChildTJump(&dst.IfStmt{Else: nil}, stmt2))
+	assert.False(t, detachChildTJump(&dst.IfStmt{Else: ast.Block(stmt1)}, stmt2))
+	replaceStmtWithSliceInBlock(fn.Body, &dst.EmptyStmt{}, []dst.Stmt{&dst.EmptyStmt{}})
+	ip2.rewriteTargetFunctionGates(&dst.FuncDecl{Name: ast.Ident("DeclOnly")}, []*tJump{{ifStmt: stmt1}})
+	assert.Equal(t, "Sel", exprTypeDesc(&dst.SelectorExpr{
+		X:   &dst.CallExpr{Fun: ast.Ident("f")},
+		Sel: ast.Ident("Sel"),
+	}))
+}
+
+func BenchmarkApplyHookGates(b *testing.B) {
+	gateRule := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "bench_gate"},
+		Path:         "example.com/hooks",
+		EnableVar:    "Enabled",
+	}
+	for b.Loop() {
+		ip := newTestPhase()
+		stmt1 := &dst.IfStmt{Cond: ast.Ident("ok1"), Body: ast.Block(&dst.EmptyStmt{})}
+		stmt2 := &dst.IfStmt{Cond: ast.Ident("ok2"), Body: ast.Block(&dst.EmptyStmt{})}
+		stmt1.Else = ast.Block(stmt2)
+		fn := &dst.FuncDecl{Name: ast.Ident("Hot"), Body: ast.Block(stmt1)}
+		ip.tjumps = []*tJump{
+			{target: fn, ifStmt: stmt1, rule: gateRule},
+			{target: fn, ifStmt: stmt2, rule: &rule.InstFuncRule{Path: "example.com/hooks"}},
+		}
+		ip.applyHookGates()
+	}
 }

@@ -248,7 +248,7 @@ func insertToFunc(funcDecl *dst.FuncDecl, tjump *dst.IfStmt) {
 func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule, funcDecl *dst.FuncDecl) error {
 	util.Assert(funcDecl.Name.Name == t.Func, "sanity check")
 
-	if err := ip.validateHookGateVar(t); err != nil {
+	if err := ip.validateHookGateVar(ctx, t); err != nil {
 		return err
 	}
 

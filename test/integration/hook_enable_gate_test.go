@@ -232,6 +232,39 @@ func main() {
 	env := append(os.Environ(), "OTELC_RULES=rules.yml")
 	output := runOtelcCommand(t, moduleDir, env, otelcPath, "go", "run", ".")
 	require.Contains(t, output, "PASS", output)
+
+	writeTestFile(t, moduleDir, "gate_bench_test.go", `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"testing"
+
+	"example.com/otelc-enable-gate/dep"
+	"example.com/otelc-enable-gate/hooks"
+)
+
+func BenchmarkGatePing(b *testing.B) {
+	b.Run("disabled", func(b *testing.B) {
+		hooks.HookEnabled = false
+		for b.Loop() {
+			dep.Ping()
+		}
+	})
+	b.Run("enabled", func(b *testing.B) {
+		hooks.HookEnabled = true
+		for b.Loop() {
+			dep.Ping()
+		}
+	})
+}
+`)
+	plainBench := goOutput(t, moduleDir, "test", "-run", "^$", "-bench=BenchmarkGatePing/disabled", "-benchmem", "-benchtime=50ms", ".")
+	instrBench := runOtelcCommand(t, moduleDir, env, otelcPath, "go", "test", "-run", "^$", "-bench=BenchmarkGatePing", "-benchmem", "-benchtime=50ms", ".")
+	t.Logf("uninstrumented:\n%s\ninstrumented:\n%s", plainBench, instrBench)
+	require.Contains(t, instrBench, "0 B/op")
+	require.Contains(t, instrBench, "0 allocs/op")
 }
 
 func TestHookEnableGateWithoutExplicitHookImport(t *testing.T) {

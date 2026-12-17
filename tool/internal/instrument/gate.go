@@ -4,8 +4,10 @@
 package instrument
 
 import (
+	"context"
 	"fmt"
 	"go/token"
+	"go/types"
 
 	"github.com/dave/dst"
 	"go.opentelemetry.io/otelc/tool/ex"
@@ -14,7 +16,10 @@ import (
 	"go.opentelemetry.io/otelc/tool/util"
 )
 
-const hookGateLinkPrefix = "otelc_gate_"
+const (
+	hookGateLinkPrefix = "otelc_gate_"
+	hookDeclKindFunc   = "func"
+)
 
 // gateLinkName returns the package-local identifier bound via //go:linkname to
 // varName in the hook package at path. Hashing path prevents collisions when two
@@ -40,7 +45,7 @@ func (ip *instrumentPhase) hookGateExpr(t *rule.InstFuncRule) dst.Expr {
 // validateHookGateVar checks that t.EnableVar names a package-level bool
 // variable in t.ResolvedPath so invalid rule configs fail at instrument time
 // rather than failing Go compilation or linking with cryptic errors.
-func (ip *instrumentPhase) validateHookGateVar(t *rule.InstFuncRule) error {
+func (ip *instrumentPhase) validateHookGateVar(ctx context.Context, t *rule.InstFuncRule) error {
 	if t.EnableVar == "" {
 		return nil
 	}
@@ -48,27 +53,85 @@ func (ip *instrumentPhase) validateHookGateVar(t *rule.InstFuncRule) error {
 	if err != nil {
 		return err
 	}
-	var wrongKind, wrongFile string
+	if pkgInfo := ip.getHookPackageGoTypes(ctx, t, nil); pkgInfo != nil && pkgInfo.pkg != nil {
+		return validateHookGateVarFromTypes(pkgInfo.pkg, t)
+	}
+	return ip.validateHookGateVarFromAST(hookFiles, t)
+}
+
+func validateHookGateVarFromTypes(pkg *types.Package, t *rule.InstFuncRule) error {
+	obj := pkg.Scope().Lookup(t.EnableVar)
+	if obj == nil {
+		return ex.Newf("enable_var %q not found in hook package %s", t.EnableVar, t.ResolvedPath)
+	}
+	varObj, ok := obj.(*types.Var)
+	if !ok {
+		return ex.Newf("enable_var %q in %s must be a package-level bool variable, found %s",
+			t.EnableVar, t.ResolvedPath, gateObjectKind(obj))
+	}
+	if !types.Identical(varObj.Type(), types.Typ[types.Bool]) {
+		typeDesc := types.TypeString(varObj.Type(), func(p *types.Package) string {
+			return p.Name()
+		})
+		return ex.Newf("enable_var %q in %s must have type bool, got %s",
+			t.EnableVar, t.ResolvedPath, typeDesc)
+	}
+	return nil
+}
+
+func gateObjectKind(obj types.Object) string {
+	switch obj.(type) {
+	case *types.Func:
+		return hookDeclKindFunc
+	case *types.Const:
+		return "const"
+	case *types.TypeName:
+		return "type"
+	default:
+		return "non-variable declaration"
+	}
+}
+
+func (ip *instrumentPhase) validateHookGateVarFromAST(hookFiles []string, t *rule.InstFuncRule) error {
+	var (
+		foundSpec    *dst.ValueSpec
+		foundIdx     int
+		foundFile    string
+		wrongKind    string
+		wrongFile    string
+		boolShadowed bool
+	)
 	for _, file := range hookFiles {
 		hookRoot, parseErr := ip.parseHookFileCached(file)
 		if parseErr != nil {
 			return parseErr
 		}
-		if spec, idx := findPackageVarSpec(hookRoot, t.EnableVar); spec != nil {
-			if ok, desc := isBoolVarSpec(spec, idx); !ok {
-				return ex.Newf("enable_var %q in %s must have type bool, got %s", t.EnableVar, file, desc)
-			}
-			return nil
+		if ast.FindNamedDecl(hookRoot, "bool", "type") != nil {
+			boolShadowed = true
 		}
-		if wrongKind == "" {
-			for _, kind := range []string{"func", "const", "type"} {
-				if ast.FindNamedDecl(hookRoot, t.EnableVar, kind) != nil {
-					wrongKind = kind
-					wrongFile = file
-					break
+		if foundSpec == nil {
+			if spec, idx := findPackageVarSpec(hookRoot, t.EnableVar); spec != nil {
+				foundSpec = spec
+				foundIdx = idx
+				foundFile = file
+				continue
+			}
+			if wrongKind == "" {
+				for _, kind := range []string{hookDeclKindFunc, "const", "type"} {
+					if ast.FindNamedDecl(hookRoot, t.EnableVar, kind) != nil {
+						wrongKind = kind
+						wrongFile = file
+						break
+					}
 				}
 			}
 		}
+	}
+	if foundSpec != nil {
+		if ok, desc := isBoolVarSpec(foundSpec, foundIdx, boolShadowed); !ok {
+			return ex.Newf("enable_var %q in %s must have type bool, got %s", t.EnableVar, foundFile, desc)
+		}
+		return nil
 	}
 	if wrongKind != "" {
 		return ex.Newf("enable_var %q in %s must be a package-level bool variable, found %s",
@@ -98,9 +161,12 @@ func findPackageVarSpec(root *dst.File, name string) (*dst.ValueSpec, int) {
 	return nil, -1
 }
 
-func isBoolVarSpec(spec *dst.ValueSpec, nameIdx int) (bool, string) {
+func isBoolVarSpec(spec *dst.ValueSpec, nameIdx int, boolShadowed bool) (bool, string) {
 	if spec.Type != nil {
 		if ident, ok := spec.Type.(*dst.Ident); ok && ident.Name == "bool" {
+			if boolShadowed {
+				return false, "shadowed bool type"
+			}
 			return true, ""
 		}
 		return false, exprTypeDesc(spec.Type)
@@ -231,8 +297,8 @@ func (ip *instrumentPhase) rewriteTargetFunctionGates(targetFunc *dst.FuncDecl, 
 	for i := 1; i < len(tjumps); i++ {
 		child := tjumps[i]
 		detached := false
-		for j := range i {
-			if detachChildTJump(tjumps[j].ifStmt, child.ifStmt) {
+		for _, prev := range tjumps[:i] {
+			if detachChildTJump(prev.ifStmt, child.ifStmt) {
 				detached = true
 				break
 			}
