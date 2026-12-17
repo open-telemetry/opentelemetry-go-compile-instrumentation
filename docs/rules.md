@@ -857,9 +857,10 @@ Writing `gopkg.in/yaml.v3.otelcGet_Node_otelState` instead fails at link time wi
 `relocation target not defined`. Paths like `example.com/lib` or `github.com/nats-io/nats.go/jetstream`,
 whose last element has no dot, are unchanged.
 
-This gives hooks per-instance state without a global side table keyed by the object. Use a type
-that needs no import, such as `any`, so the rule also works for packages in the module cache, which
-must not get new imports. If the target module's `go.mod` declares a Go version older than 1.18, as
+This gives hooks per-instance state without a global side table keyed by the object. Packages in
+the module cache must not get new imports, so pick a field type the target file can already spell:
+a predeclared type such as `any`, or a type from a package that file already imports. If the
+target module's `go.mod` declares a Go version older than 1.18, as
 `gopkg.in/yaml.v3` does, write `interface{}` instead, since `any` does not exist at that language
 version. The hook declarations must match the field type exactly. Accessors are not
 supported on generic structs or on a `_` field.

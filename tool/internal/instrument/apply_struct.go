@@ -5,14 +5,12 @@ package instrument
 
 import (
 	"context"
-	"fmt"
-	"strings"
-
 	"github.com/dave/dst"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 func (ip *instrumentPhase) applyStructRule(ctx context.Context, rule *rule.InstStructRule, root *dst.File) error {
@@ -54,7 +52,7 @@ func (ip *instrumentPhase) applyStructRule(ctx context.Context, rule *rule.InstS
 		}
 	}
 
-	if err := addStructFieldAccessors(rule, typeSpec, root); err != nil {
+	if err := ip.addStructFieldAccessors(rule, typeSpec, root); err != nil {
 		return err
 	}
 
@@ -91,28 +89,23 @@ func embeddedFieldName(typeExpr dst.Expr) string {
 	}
 }
 
-// addStructFieldAccessors adds a getter and a setter to root for every new
-// field of r that asks for accessors. Each one carries a one-argument
-// //go:linkname so that a hook package can pull it by its symbol name
-// without the target package importing anything new. The symbol is
-// util.LinknameSymbolPrefix(<import path>) + "." + <name>, not the raw import
-// path: the toolchain escapes '.' in the last path element, so a raw path
-// fails to link for packages such as gopkg.in/yaml.v3.
-//
-//	//go:linkname getState example.com/lib.otelcGet_Conn_otelState
-//	func getState(c *lib.Conn) any
-//
-//	//go:linkname getNode gopkg.in/yaml%2ev3.otelcGet_Node_otelState
-//	func getNode(n *yaml.Node) any
-//
-// The field's type is written out as the rule spells it, so the accessors
-// need no imports beyond the ones the field itself needs.
-func addStructFieldAccessors(r *rule.InstStructRule, typeSpec *dst.TypeSpec, root *dst.File) error {
-	var src strings.Builder
+// addStructFieldAccessors adds a //go:linkname getter and setter for each new
+// field that sets accessors. See "Field accessors for hooks" in docs/rules.md
+// for how hooks link to them through util.LinknameSymbolPrefix.
+func (ip *instrumentPhase) addStructFieldAccessors(
+	r *rule.InstStructRule,
+	typeSpec *dst.TypeSpec,
+	root *dst.File,
+) error {
+	ip.target = root
+	added := false
 	for _, field := range r.NewField {
 		if !field.Accessors {
 			continue
 		}
+		// A generic function has no single symbol for //go:linkname to name:
+		// the compiler only emits instantiations, so a hook could not link to
+		// an accessor on a generic struct.
 		if typeSpec.TypeParams != nil && len(typeSpec.TypeParams.List) > 0 {
 			return ex.Newf("struct %q is generic, so otelc cannot add accessors for field %q", r.Struct, field.Name)
 		}
@@ -124,22 +117,49 @@ func addStructFieldAccessors(r *rule.InstStructRule, typeSpec *dst.TypeSpec, roo
 					name, field.Name, r.Struct, name)
 			}
 		}
-		fmt.Fprintf(&src, `
-//go:linkname %[1]s
-func %[1]s(otelcRecv *%[3]s) %[4]s { return otelcRecv.%[5]s }
-
-//go:linkname %[2]s
-func %[2]s(otelcRecv *%[3]s, otelcVal %[4]s) { otelcRecv.%[5]s = otelcVal }
-`, getter, setter, r.Struct, field.Type, field.Name)
+		getterType, err := parseGoTypeExpression(field.Type)
+		if err != nil {
+			return ex.Wrapf(err, "failed to parse type %q for field %q", field.Type, field.Name)
+		}
+		setterType := util.AssertType[dst.Expr](dst.Clone(getterType))
+		ip.addDecl(accessorDecl(getter,
+			[]*dst.Field{ast.Field(accessorRecv, ast.DereferenceOf(ast.Ident(r.Struct)))},
+			&dst.FieldList{List: []*dst.Field{{Type: getterType}}},
+			ast.ReturnStmt(ast.Exprs(ast.SelectorExpr(ast.Ident(accessorRecv), field.Name))),
+		))
+		ip.addDecl(accessorDecl(setter,
+			[]*dst.Field{
+				ast.Field(accessorRecv, ast.DereferenceOf(ast.Ident(r.Struct))),
+				ast.Field(accessorVal, setterType),
+			},
+			nil,
+			ast.AssignStmt(ast.SelectorExpr(ast.Ident(accessorRecv), field.Name), ast.Ident(accessorVal)),
+		))
+		added = true
 	}
-	if src.Len() == 0 {
-		return nil
+	if added {
+		ip.ensureUnsafeImport()
 	}
-	parsed, err := ast.NewAstParser().ParseSource("package " + root.Name.Name + "\n" + src.String())
-	if err != nil {
-		return ex.Wrapf(err, "generating field accessors for struct %q", r.Struct)
-	}
-	root.Decls = append(root.Decls, parsed.Decls...)
-	ensureUnsafeImport(root)
 	return nil
+}
+
+const (
+	accessorRecv = "otelcRecv"
+	accessorVal  = "otelcVal"
+)
+
+// accessorDecl builds a one-statement function marked with a one-argument
+// //go:linkname, so the linker exports it under the package's symbol prefix.
+func accessorDecl(name string, params []*dst.Field, results *dst.FieldList, stmt dst.Stmt) *dst.FuncDecl {
+	return &dst.FuncDecl{
+		Name: ast.Ident(name),
+		Type: &dst.FuncType{
+			Params:  &dst.FieldList{List: params},
+			Results: results,
+		},
+		Body: ast.BlockStmts(stmt),
+		Decs: dst.FuncDeclDecorations{
+			NodeDecs: ast.LineComments("//go:linkname " + name),
+		},
+	}
 }

@@ -399,6 +399,33 @@ type Conn struct {
 	requireTypeChecks(t, src)
 }
 
+// A field type from a package the file already imports needs no new import,
+// so the accessors can use it as well as a predeclared type.
+func TestApplyStructRule_AccessorsWithAlreadyImportedType(t *testing.T) {
+	root := parseFile(t, `package lib
+
+import "sync"
+
+type Conn struct {
+	mu sync.Mutex
+}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "conn_slot"},
+		Struct:       "Conn",
+		NewField:     []*rule.InstStructField{{Name: "otelOnce", Type: "*sync.Once", Accessors: true}},
+	}
+
+	require.NoError(t, newTestPhase().applyStructRule(context.Background(), r, root))
+
+	src := renderFile(t, root)
+	assert.Contains(t, src, "func otelcGet_Conn_otelOnce(otelcRecv *Conn) *sync.Once { return otelcRecv.otelOnce }")
+	assert.Contains(t, src,
+		"func otelcSet_Conn_otelOnce(otelcRecv *Conn, otelcVal *sync.Once) { otelcRecv.otelOnce = otelcVal }")
+	assert.Equal(t, 2, countImportSpecs(root), "only unsafe is added next to sync")
+	requireTypeChecks(t, src)
+}
+
 func TestApplyStructRule_NoAccessorsLeavesImportsAlone(t *testing.T) {
 	root := parseFile(t, `package lib
 
