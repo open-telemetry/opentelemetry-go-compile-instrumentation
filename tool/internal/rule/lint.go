@@ -5,6 +5,7 @@ package rule
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,9 @@ const (
 	msgMustBeMap    = "%s must be a map"
 	keyValuePairLen = 2
 )
+
+// documentLinePattern matches the line number in an error from decodeSingleDocument.
+var documentLinePattern = regexp.MustCompile(`\bline (\d+)\b`)
 
 // Diagnostic describes a single rule schema or validation finding with its
 // YAML source position and optional typo suggestion.
@@ -81,7 +85,7 @@ func LintFile(file string, data []byte) []Diagnostic {
 	l := &fileLinter{file: file}
 	root, err := decodeSingleDocument(data)
 	if err != nil {
-		l.add(1, 0, "", err.Error(), "")
+		l.add(documentErrorLine(err), 0, "", err.Error(), "")
 		return l.diags
 	}
 	if len(root.Content) == 0 {
@@ -115,6 +119,20 @@ func LintFile(file string, data []byte) []Diagnostic {
 		l.lintRuleEntry(name, k, v)
 	}
 	return l.diags
+}
+
+// documentErrorLine returns the line that err names. Some YAML errors, such as
+// an unknown anchor, name no line and are reported on the first one.
+func documentErrorLine(err error) int {
+	m := documentLinePattern.FindStringSubmatch(err.Error())
+	if m == nil {
+		return 1
+	}
+	line, convErr := strconv.Atoi(m[1])
+	if convErr != nil {
+		return 1
+	}
+	return line
 }
 
 type fileLinter struct {
