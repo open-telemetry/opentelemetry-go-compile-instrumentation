@@ -112,9 +112,6 @@ type instrumentPhase struct {
 	// //otelc:ignore comment above a call, or above a function that holds a
 	// call, found during setup.
 	buildUsesIgnoreDirective bool
-	// suppressHooksQualifier is the name the current file's trampolines use
-	// for the runtime package (see suppressHooksAlias).
-	suppressHooksQualifier string
 	// resolveExportFiles looks up go list -export files for type-checking;
 	// nil means pkgload.ResolveExportFilesBatch. Tests replace it.
 	resolveExportFiles func(

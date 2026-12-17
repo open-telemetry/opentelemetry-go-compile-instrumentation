@@ -716,6 +716,10 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
+	if err = sp.validateAddFileLinknames(ctx, matched, allPkgs); err != nil {
+		return err
+	}
+
 	if err = sp.validateAndStoreSelectedConfigurationMetadata(matched); err != nil {
 		return err
 	}

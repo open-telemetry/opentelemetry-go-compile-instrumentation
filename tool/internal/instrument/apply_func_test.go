@@ -748,8 +748,10 @@ func HookedFunc(p1 string) {}
 		require.NoError(t, err)
 
 		src := renderFile(t, root)
-		assert.Contains(t, src, `"runtime"`)
-		assert.Contains(t, src, "runtime.HooksSuppressed()")
+		assert.NotContains(t, src, `"runtime"`)
+		assert.Contains(t, src, `_ "unsafe"`)
+		assert.Contains(t, src, "//go:linkname otelc_HooksSuppressed runtime.HooksSuppressed")
+		assert.Contains(t, src, "otelc_HooksSuppressed()")
 	})
 
 	t.Run("file already uses the name runtime for another package", func(t *testing.T) {
@@ -771,8 +773,9 @@ func HookedFunc(p1 string) {}
 		require.NoError(t, err)
 
 		src := renderFile(t, root)
-		assert.Contains(t, src, `otelcRuntime "runtime"`)
-		assert.Contains(t, src, "otelcRuntime.HooksSuppressed()")
+		assert.NotContains(t, src, "otelcRuntime")
+		assert.Contains(t, src, "otelc_HooksSuppressed()")
+		assert.Contains(t, src, "//go:linkname otelc_HooksSuppressed runtime.HooksSuppressed")
 		assert.Contains(t, src, `runtime "example.com/app/runtime"`)
 	})
 }

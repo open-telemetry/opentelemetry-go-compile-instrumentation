@@ -316,7 +316,7 @@ func (l *fileLinter) lintRuleEntry(name string, ruleKey, ruleVal *yaml.Node) {
 	entry := Entry{Name: name, Node: *ruleVal}
 	if _, err := entry.rules(); err != nil {
 		msg := stripLinePrefix(err.Error(), name)
-		errNode := locateErrorNode(ruleKey, byKey, msg)
+		errNode := locateErrorNode(ruleKey, byKey, err.Error())
 		l.addNode(errNode, name, msg, "")
 	}
 }
@@ -832,6 +832,7 @@ func stripLinePrefix(msg, ruleName string) string {
 		if _, after, ok := strings.Cut(msg, full); ok {
 			return after
 		}
+		msg = strings.Replace(msg, "\n"+strings.TrimSpace(prefix), "", 1)
 	}
 	if _, rest, ok := strings.Cut(msg, "line "); ok {
 		if _, afterColon, colonOK := strings.Cut(rest, ": "); colonOK {

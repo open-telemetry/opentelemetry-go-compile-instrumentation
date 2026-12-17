@@ -107,13 +107,13 @@ func NewInstCallRule(data []byte, name string) (*InstCallRule, error) {
 
 	// Validate other fields
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid call rule %q", name)
+		return nil, ex.Wrapf(err, "invalid call rule")
 	}
 
 	// Validate replacement template syntax
 	if r.Replace != "" {
 		if _, err := fasttemplate.NewTemplate(r.Replace, "{{", "}}"); err != nil {
-			return nil, ex.Wrapf(err, "invalid replace syntax for rule %q", name)
+			return nil, ex.Wrapf(err, "invalid replace syntax")
 		}
 	}
 

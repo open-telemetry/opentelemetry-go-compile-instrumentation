@@ -65,6 +65,7 @@ func parseRuleFile(ctx context.Context, file string, content []byte, otelcVersio
 	if err := checkRuleFileVersion(ctx, file, doc, otelcVersion); err != nil {
 		return nil, err
 	}
+	doc.Path = file
 	return doc.Rules()
 }
 

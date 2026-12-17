@@ -4,7 +4,6 @@
 package instrument
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -50,15 +49,12 @@ func kept() {
 }
 `)
 
-	modified, err := newTestPhase().applyIgnoredFuncs(context.Background(), root)
-	require.NoError(t, err)
-	assert.True(t, modified)
+	assert.True(t, newTestPhase().applyIgnoredFuncs(root))
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, `"runtime"`)
 	assert.Contains(t, src, `func ignored() (err error) {
-	runtime.SuppressHooks()
-	defer runtime.UnsuppressHooks()
+	otelc_SuppressHooks()
+	defer otelc_UnsuppressHooks()
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("%v", r)
@@ -70,8 +66,12 @@ func kept() {
 	fmt.Println("direct")
 `)
 	assert.Contains(t, src, "func kept() {\n\tfmt.Println(\"kept\")\n}")
-	assert.Equal(t, 1, strings.Count(src, "runtime.SuppressHooks()"),
+	assert.Equal(t, 1, strings.Count(src, "\totelc_SuppressHooks()"),
 		"only the body of the ignored function turns off hooks, not its literals")
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
+	assert.Contains(t, src, "//go:linkname otelc_SuppressHooks runtime.SuppressHooks")
+	assert.Contains(t, src, "//go:linkname otelc_UnsuppressHooks runtime.UnsuppressHooks")
 }
 
 func TestApplyIgnoredFuncs_LeavesFunctionsWithoutCallsAlone(t *testing.T) {
@@ -94,9 +94,7 @@ func returnsLiteral() func() {
 `
 	root := parseFile(t, source)
 
-	modified, err := newTestPhase().applyIgnoredFuncs(context.Background(), root)
-	require.NoError(t, err)
-	assert.False(t, modified)
+	assert.False(t, newTestPhase().applyIgnoredFuncs(root))
 	assert.Equal(t, renderFile(t, parseFile(t, source)), renderFile(t, root))
 }
 
@@ -111,12 +109,10 @@ func callsLiteral() {
 }
 `)
 
-	modified, err := newTestPhase().applyIgnoredFuncs(context.Background(), root)
-	require.NoError(t, err)
-	assert.True(t, modified)
+	assert.True(t, newTestPhase().applyIgnoredFuncs(root))
 	assert.Contains(t, renderFile(t, root), `func callsLiteral() {
-	runtime.SuppressHooks()
-	defer runtime.UnsuppressHooks()
+	otelc_SuppressHooks()
+	defer otelc_UnsuppressHooks()
 	func() {
 		println("now")
 	}()
@@ -136,99 +132,49 @@ func hooked() {}
 
 	ip := newTestPhase()
 	ip.compileArgs = []string{"-p", "runtime"}
-	modified, err := ip.applyIgnoredFuncs(context.Background(), root)
-	require.NoError(t, err)
-	assert.False(t, modified)
+	assert.False(t, ip.applyIgnoredFuncs(root))
 	assert.NotContains(t, renderFile(t, root), "SuppressHooks")
 }
 
-func TestApplyIgnoredFuncs_RuntimeAlias(t *testing.T) {
-	tests := []struct {
-		name      string
-		source    string
-		qualifier string
-		imported  string
-	}{
-		{
-			name: "file alias for runtime is reused",
-			source: `package main
+func TestApplyIgnoredFuncs_DeduplicatesLinknameDecls(t *testing.T) {
+	ip := newTestPhase()
+	ip.compileArgs = []string{"-p", "example.com/app"}
 
-import rt "runtime"
+	// One file uses both forms of //otelc:ignore, in the order instrumentFile
+	// applies them.
+	file1 := parseFile(t, `package app
 
 //otelc:ignore
-func Run() {
-	rt.GC()
+func First() {
+	helper()
 }
-`,
-			qualifier: "rt",
-			imported:  `rt "runtime"`,
-		},
-		{
-			name: "another package named runtime",
-			source: `package main
 
-import runtime "example.com/app/runtime"
+func Other() {
+	//otelc:ignore
+	helper()
+}
+
+func helper() {}
+`)
+	changed, err := ip.applyIgnoredCallSites(file1)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.True(t, ip.applyIgnoredFuncs(file1))
+	src1 := renderFile(t, file1)
+	assert.Equal(t, 1, strings.Count(src1, "func otelc_SuppressHooks()"))
+	assert.Equal(t, 1, strings.Count(src1, "func otelc_UnsuppressHooks()"))
+	assert.Equal(t, 1, strings.Count(src1, `_ "unsafe"`))
+
+	file2 := parseFile(t, `package app
 
 //otelc:ignore
-func Run() {
-	runtime.Start()
-}
-`,
-			qualifier: "otelcRuntime",
-			imported:  `otelcRuntime "runtime"`,
-		},
-		{
-			name: "parameter named runtime",
-			source: `package main
-
-//otelc:ignore
-func Run(runtime string) {
-	println(runtime)
-}
-`,
-			qualifier: "otelcRuntime",
-			imported:  `otelcRuntime "runtime"`,
-		},
-		{
-			name: "local named runtime in the body",
-			source: `package main
-
-//otelc:ignore
-func Run() {
-	runtime := "local"
-	println(runtime)
-}
-`,
-			qualifier: "runtime",
-			imported:  `"runtime"`,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			root := parseFile(t, tt.source)
-
-			modified, err := newTestPhase().applyIgnoredFuncs(context.Background(), root)
-			require.NoError(t, err)
-			assert.True(t, modified)
-
-			src := renderFile(t, root)
-			assert.Contains(t, src, tt.imported)
-			assert.Contains(t, src, "\t"+tt.qualifier+".SuppressHooks()\n\tdefer "+tt.qualifier+".UnsuppressHooks()\n")
-		})
-	}
-}
-
-func TestApplyIgnoredFuncs_BothRuntimeNamesTaken(t *testing.T) {
-	root := parseFile(t, `package main
-
-//otelc:ignore
-func Run(runtime, otelcRuntime string) {
-	println(runtime, otelcRuntime)
+func Second() {
+	helper()
 }
 `)
-
-	modified, err := newTestPhase().applyIgnoredFuncs(context.Background(), root)
-	require.Error(t, err)
-	assert.False(t, modified)
-	assert.Contains(t, err.Error(), "rename one of them")
+	require.True(t, ip.applyIgnoredFuncs(file2))
+	src2 := renderFile(t, file2)
+	assert.Contains(t, src2, "\totelc_SuppressHooks()")
+	assert.NotContains(t, src2, "func otelc_SuppressHooks()", "the package already declares the stub")
+	assert.NotContains(t, src2, `"unsafe"`)
 }

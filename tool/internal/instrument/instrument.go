@@ -296,14 +296,11 @@ func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rule
 		return false, err
 	}
 
-	ignoredSitesModified, err := ip.applyIgnoredCallSites(ctx, root)
+	ignoredSitesModified, err := ip.applyIgnoredCallSites(root)
 	if err != nil {
 		return false, ex.Wrapf(err, "applying //otelc:ignore call sites in %s", file)
 	}
-	ignoredFuncsModified, err := ip.applyIgnoredFuncs(ctx, root)
-	if err != nil {
-		return false, ex.Wrapf(err, "applying //otelc:ignore functions in %s", file)
-	}
+	ignoredFuncsModified := ip.applyIgnoredFuncs(root)
 	modified := result.modified || ignoredSitesModified || ignoredFuncsModified
 
 	// Leave a file no rule changed out of the compile command. A glob

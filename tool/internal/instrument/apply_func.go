@@ -509,17 +509,6 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 		return false, err
 	}
 
-	// Skip package runtime itself to avoid a self-import.
-	if ip.buildUsesIgnoreDirective && !ip.isSuppressHooksPackage() {
-		if ip.suppressHooksQualifier, err = suppressHooksAlias(ctx, root); err != nil {
-			return false, ex.Wrapf(err, "choosing the runtime import for rule %s", rule.Name)
-		}
-		suppressImport := map[string]string{ip.suppressHooksQualifier: suppressHooksPackage}
-		if err = ip.addRuleImports(ctx, root, suppressImport, rule.Name); err != nil {
-			return false, err
-		}
-	}
-
 	// De-duplicate trampoline/HookContext emission for rules that resolve to the
 	// same content identity on the same function: emitting again would
 	// redeclare byte-identical declarations. A package can declare several

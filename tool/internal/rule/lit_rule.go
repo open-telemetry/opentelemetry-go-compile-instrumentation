@@ -78,7 +78,7 @@ func NewInstLitRule(data []byte, name string) (*InstLitRule, error) {
 	r.TypeName = matches[2]
 
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid literal rule %q", name)
+		return nil, ex.Wrapf(err, "invalid literal rule")
 	}
 	return &r, nil
 }

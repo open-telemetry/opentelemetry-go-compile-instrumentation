@@ -4,11 +4,8 @@
 package instrument
 
 import (
-	"context"
-
 	"github.com/dave/dst"
 
-	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -40,65 +37,32 @@ func callIgnored(stmt dst.Stmt, enclosing callEnclosure) bool {
 // that runs after the function returns. A function without a call of its own
 // (see ast.FuncHasCall) is left alone. So are the functions of package
 // runtime, which can run without a goroutine.
-func (ip *instrumentPhase) applyIgnoredFuncs(ctx context.Context, root *dst.File) (bool, error) {
+func (ip *instrumentPhase) applyIgnoredFuncs(root *dst.File) bool {
 	if ip.isSuppressHooksPackage() {
-		return false, nil
+		return false
 	}
-	var funcs []*dst.FuncDecl
+	modified := false
 	for _, decl := range root.Decls {
 		funcDecl, ok := decl.(*dst.FuncDecl)
 		if ok && funcIgnored(funcDecl) && ast.FuncHasCall(funcDecl) {
-			funcs = append(funcs, funcDecl)
+			funcDecl.Body.List = append(suppressFuncHooksStmts(), funcDecl.Body.List...)
+			modified = true
 		}
 	}
-	if len(funcs) == 0 {
-		return false, nil
+	if !modified {
+		return false
 	}
-
-	qualifier, err := suppressHooksAlias(ctx, root)
-	if err != nil {
-		return false, ex.Wrapf(err, "choosing the runtime import for //otelc:ignore")
-	}
-	// The calls go at the top of each body, where only the names of the
-	// signature are in scope.
-	if signaturesBind(funcs, qualifier) {
-		qualifier = suppressHooksReservedAlias
-		if signaturesBind(funcs, qualifier) {
-			return false, ex.Newf("cannot apply //otelc:ignore: parameters named %s and %s hide "+
-				"package runtime from the calls that turn off hooks; rename one of them",
-				suppressHooksPackage, suppressHooksReservedAlias)
-		}
-	}
-
-	for _, funcDecl := range funcs {
-		funcDecl.Body.List = append(suppressFuncHooksStmts(qualifier), funcDecl.Body.List...)
-	}
-	suppressImport := map[string]string{qualifier: suppressHooksPackage}
-	if err = ip.addRuleImports(ctx, root, suppressImport, "otelc:ignore"); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// signaturesBind reports whether the signature of one of funcs binds name: a
-// receiver, type parameter, parameter, or named result.
-func signaturesBind(funcs []*dst.FuncDecl, name string) bool {
-	for _, funcDecl := range funcs {
-		names := signatureNames(funcDecl)
-		mergeNamesInto(names, fieldListNames(funcDecl.Type.TypeParams))
-		if names[name] {
-			return true
-		}
-	}
-	return false
+	ip.ensureRuntimeLinknameDecl(root, suppressHooksLinkName, suppressHooksFuncName, false)
+	ip.ensureRuntimeLinknameDecl(root, unsuppressHooksLinkName, unsuppressHooksFuncName, false)
+	return true
 }
 
 // suppressFuncHooksStmts returns the statements that turn off hooks from the
 // top of a function until it returns. The deferred call also runs when the
 // function panics.
-func suppressFuncHooksStmts(qualifier string) []dst.Stmt {
+func suppressFuncHooksStmts() []dst.Stmt {
 	return []dst.Stmt{
-		ast.ExprStmt(suppressHooksCall(suppressHooksFuncName, qualifier)),
-		ast.DeferStmt(suppressHooksCall(unsuppressHooksFuncName, qualifier)),
+		ast.ExprStmt(ast.CallTo(suppressHooksLinkName, nil, nil)),
+		ast.DeferStmt(ast.CallTo(unsuppressHooksLinkName, nil, nil)),
 	}
 }
