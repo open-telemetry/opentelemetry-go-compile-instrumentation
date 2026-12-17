@@ -89,9 +89,10 @@ separate loading step.
 
 `otelc --instrumentation-config <path>` reads one application configuration at
 setup. It does not search for a default file, and repeated uses of the flag are
-rejected. `otelconf/x` v0.27.0 parses the SDK model and selected
-instrumentation options; its environment substitutions are resolved during
-setup. Declared runtime environment overrides remain a separate follow-up.
+rejected. The internal `otelschema` package (derived from `otelconf/x` v0.27.0
+without SDK dependencies) parses the SDK model and selected instrumentation
+options; its environment substitutions are resolved during setup. Declared
+runtime environment overrides remain a separate follow-up.
 
 The application must use `file_format` major version 1 and a minor version no
 newer than the pinned OpenTelemetry Configuration v1.2.0 schema. Selected values
@@ -115,6 +116,33 @@ resolved values contribute to the build-cache identity. Source paths,
 diagnostic provenance, and process-start environment overrides do not. Typed
 rule accessors and runtime environment precedence are implemented by the
 follow-up configuration issues.
+
+### Internal `otelschema` package
+
+`tool/internal/configuration/otelschema` is a local, SDK-free copy of the YAML
+schema and environment-substitution parser from
+`go.opentelemetry.io/contrib/otelconf@v0.27.0`. It avoids pulling OpenTelemetry
+SDK packages into `otelc`, and can be replaced directly if
+`opentelemetry-go-contrib` publishes an SDK-free schema module.
+
+Upstream source files at `otelconf@v0.27.0`:
+
+- `x/generated_config.go` -> `otelschema/generated_config.go`
+- `x/config_yaml.go` plus error/validation helpers from `x/config_common.go` -> `otelschema/config_yaml.go`
+- `internal/provider/envprovider.go` -> `otelschema/envprovider.go`
+
+To upgrade to a newer `otelconf` version:
+
+1. Copy the three upstream source sets above into `tool/internal/configuration/otelschema/`.
+2. Rename the package to `otelschema` and keep `ParseYAML` as the entry point.
+3. Apply repository lint adaptations: `errname` error type renames (`boundError`, `requiredError`, `unmarshalError`, `invalidError`) and `gochecknoglobals` adjustments (local regex compilation in `replaceEnvVars` and helper functions for enum slices).
+4. Run `golangci-lint run -c .tools/golangci.yml ./tool/internal/configuration/...` and `go test -race -count=1 ./tool/internal/configuration/...`.
+
+Intentional deviations from upstream `otelconf/x@v0.27.0`:
+
+- Multi-match `${VAR}` substitution preserves an earlier match error even when a later match succeeds (for example `a: "${BAD:NAME}"` followed by `b: "${HOME}"` returns an error instead of being overwritten by the later `nil` error).
+- `envprovider.go` constructs and wraps errors with `tool/ex` (`ex.Newf` / `ex.Wrapf`) instead of `fmt.Errorf`.
+- Unmarshal error messages format receiver type names as `*otelschema.<Type>` rather than `*x.<Type>`.
 
 ## Metadata discovery during setup
 
