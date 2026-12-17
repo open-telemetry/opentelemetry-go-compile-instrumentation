@@ -125,13 +125,13 @@ func (ip *instrumentPhase) applyRuleToTarget(ctx context.Context, r rule.InstRul
 		}
 		return ruleResult{}, false, nil
 	}
-	ignoredBefore := ip.ignoredCallSites
+	ignoredBefore := ip.ignoredMatches
 	res, err := ip.applyOneRule(ctx, r, root, target.decl, target.found)
 	if err != nil {
 		return res, false, ex.Wrapf(err, "applying rule %s", r.GetName())
 	}
 	if debug {
-		ip.reportApplied(r, res, ip.ignoredCallSites > ignoredBefore)
+		ip.reportApplied(r, res, ip.ignoredMatches > ignoredBefore)
 	}
 	return res, true, nil
 }
@@ -196,16 +196,16 @@ func (ip *instrumentPhase) findFuncRuleTargets(r rule.InstRule, root *dst.File, 
 
 // reportApplied reports the decision for a rule that was applied. A function
 // rule is reported only when it changed the file: findFuncRuleTargets already
-// reported a failed lookup. ignoredSites reports that the rule skipped a
-// matching call site for //otelc:ignore.
-func (ip *instrumentPhase) reportApplied(r rule.InstRule, res ruleResult, ignoredSites bool) {
+// reported a failed lookup. ignored reports that the rule skipped a match
+// for //otelc:ignore.
+func (ip *instrumentPhase) reportApplied(r rule.InstRule, res ruleResult, ignored bool) {
 	if _, isFunc := r.(*rule.InstFuncRule); isFunc && !res.modified {
 		return
 	}
 	reason := ""
 	switch {
 	case res.modified && !res.noJoinpoint:
-	case ignoredSites:
+	case ignored:
 		reason = "ignored"
 	default:
 		reason = "no_joinpoint"

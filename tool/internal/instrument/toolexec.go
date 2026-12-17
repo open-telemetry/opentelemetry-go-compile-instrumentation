@@ -41,10 +41,11 @@ import (
 
 type instrumentPhase struct {
 	diagnosticSource string
-	// ignoredCallSites counts the matching call sites skipped for
-	// //otelc:ignore, so diagnostics can tell an ignored call from no call.
-	ignoredCallSites int
-	logger           *slog.Logger
+	// ignoredMatches counts the matches that rules skipped for
+	// //otelc:ignore: functions, call sites, and literals. Diagnostics use it
+	// to tell an ignored match from no match.
+	ignoredMatches int
+	logger         *slog.Logger
 	// buildContext evaluates build constraints (GOOS, GOARCH, etc.) for file rules.
 	// If nil, defaults to &build.Default.
 	buildContext *build.Context
@@ -108,7 +109,8 @@ type instrumentPhase struct {
 	// use embedded interfaces in hook parameters, keyed by rule path.
 	hookPkgTypes map[string]*hookPackageTypeInfo
 	// buildUsesIgnoreDirective is true when some package in this build has a
-	// //otelc:ignore comment above a call, found during setup.
+	// //otelc:ignore comment above a call, or above a function that holds a
+	// call, found during setup.
 	buildUsesIgnoreDirective bool
 	// suppressHooksQualifier is the name the current file's trampolines use
 	// for the runtime package (see suppressHooksAlias).

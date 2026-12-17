@@ -663,6 +663,39 @@ func FileHasIgnoredCall(root *dst.File, directive string) bool {
 	return false
 }
 
+// FileHasIgnoredFunc reports whether root declares a function that carries
+// the given directive directly above it and holds a call (see FuncHasCall).
+func FileHasIgnoredFunc(root *dst.File, directive string) bool {
+	for _, decl := range root.Decls {
+		funcDecl, ok := decl.(*dst.FuncDecl)
+		if ok && FuncLeadHasDirective(funcDecl, directive) && FuncHasCall(funcDecl) {
+			return true
+		}
+	}
+	return false
+}
+
+// FuncHasCall reports whether the body of funcDecl holds a call outside the
+// function literals in it. The call of a literal, as in func() {...}(),
+// counts, and so does a go or defer statement. A function declared without a
+// body holds none.
+func FuncHasCall(funcDecl *dst.FuncDecl) bool {
+	if funcDecl.Body == nil {
+		return false
+	}
+	found := false
+	dst.Inspect(funcDecl.Body, func(node dst.Node) bool {
+		switch node.(type) {
+		case *dst.FuncLit:
+			return false
+		case *dst.CallExpr:
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
 // WithoutTypeArguments returns the generic function or type that expr
 // instantiates, so pkg.Name[int] gives pkg.Name. Any other expression is
 // returned unchanged.

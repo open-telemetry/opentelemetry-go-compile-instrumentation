@@ -963,6 +963,92 @@ func Foo() {
 	}
 }
 
+func TestFileHasIgnoredFunc(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		expected bool
+	}{
+		{
+			name: "directive above a function with a call",
+			src: `package p
+//otelc:ignore
+func Foo() {
+	Bar()
+}
+`,
+			expected: true,
+		},
+		{
+			name: "directive above a method whose only call is the call of a literal",
+			src: `package p
+type T struct{}
+//otelc:ignore
+func (T) Foo() {
+	func() {}()
+}
+`,
+			expected: true,
+		},
+		{
+			name: "directive above a function whose only call is inside a literal",
+			src: `package p
+//otelc:ignore
+func Foo() func() {
+	return func() { Bar() }
+}
+`,
+			expected: false,
+		},
+		{
+			name: "directive above a function without a call",
+			src: `package p
+//otelc:ignore
+func Foo() int { return 1 }
+`,
+			expected: false,
+		},
+		{
+			name: "directive above a function without a body",
+			src: `package p
+//otelc:ignore
+func Foo() int
+`,
+			expected: false,
+		},
+		{
+			name: "directive above a call, not a function",
+			src: `package p
+func Foo() {
+	//otelc:ignore
+	Bar()
+}
+`,
+			expected: false,
+		},
+		{
+			name: "directive above the package clause",
+			src: `//otelc:ignore
+
+package p
+func Foo() {
+	Bar()
+}
+`,
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeGoTempFile(t, tt.src)
+			tree, err := ParseFileFast(path)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, FileHasIgnoredFunc(tree, "otelc:ignore"))
+		})
+	}
+}
+
 func TestUnknownDirectiveNames(t *testing.T) {
 	knownIgnore := map[string]bool{"otelc:ignore": true}
 

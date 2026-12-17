@@ -971,3 +971,81 @@ func foo(traced sink) {}
 		assert.Contains(t, err.Error(), "rule import alias conflict")
 	})
 }
+
+func TestApplyDirectiveRule_SkipsIgnoredFunctionAndItsLiterals(t *testing.T) {
+	root, err := ast.NewAstParser().ParseSource(`package main
+
+//otelc:ignore
+//otelc:span
+func ignored() {
+	//otelc:span
+	inner := func() {
+		println("inner")
+	}
+	inner()
+}
+
+//otelc:span
+func kept() {
+	println("kept")
+}
+`)
+	require.NoError(t, err)
+	r := &rule.InstDirectiveRule{
+		InstBaseRule: rule.InstBaseRule{Name: "span_directive"},
+		Directive:    "otelc:span",
+		Template:     `println("span")`,
+	}
+
+	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	assert.Len(t, findFuncDeclInFile(t, root, "ignored").Body.List, 2)
+	assert.Len(t, funcLitAt(t, root, "ignored", 0).Body.List, 1, "a literal in an ignored function is skipped")
+	assert.Len(t, findFuncDeclInFile(t, root, "kept").Body.List, 2)
+}
+
+func TestApplyDirectiveRule_AllTargetsIgnoredAddsNoImport(t *testing.T) {
+	root, err := ast.NewAstParser().ParseSource(`package main
+
+//otelc:ignore
+//otelc:span
+func ignored() {
+	println("ignored")
+}
+`)
+	require.NoError(t, err)
+	r := &rule.InstDirectiveRule{
+		InstBaseRule: rule.InstBaseRule{Name: "span_directive", Imports: map[string]string{"fmt": "fmt"}},
+		Directive:    "otelc:span",
+		Template:     `fmt.Println("span")`,
+	}
+
+	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+
+	require.NoError(t, err)
+	assert.False(t, modified)
+	assert.Len(t, findFuncDeclInFile(t, root, "ignored").Body.List, 1)
+	assert.Zero(t, countImportSpecs(root), "the rule's import must not be added")
+}
+
+func TestApplyDirectiveRule_IgnoredFunctionWithoutBody(t *testing.T) {
+	root, err := ast.NewAstParser().ParseSource(`package main
+
+//otelc:ignore
+//otelc:span
+func Asm(x int) int
+`)
+	require.NoError(t, err)
+	r := &rule.InstDirectiveRule{
+		InstBaseRule: rule.InstBaseRule{Name: "span_directive"},
+		Directive:    "otelc:span",
+		Template:     `println("span")`,
+	}
+
+	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+
+	require.NoError(t, err, "an ignored function is skipped before its body is checked")
+	assert.False(t, modified)
+}

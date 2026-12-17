@@ -3020,7 +3020,7 @@ func TestMarkIgnoredCallFiles_DirectiveAboveCall(t *testing.T) {
 	assert.Equal(t, []string{srcFile}, set.IgnoredCallFiles)
 }
 
-func TestMarkIgnoredCallFiles_DirectiveAboveFunctionDoesNotCount(t *testing.T) {
+func TestMarkIgnoredCallFiles_DirectiveAboveFunctionWithoutCallDoesNotCount(t *testing.T) {
 	srcFile := writeGoSource(t, "owner.go", "package owner\n\n//otelc:ignore\nfunc Foo() {}\n")
 	dep := &Dependency{Sources: []string{srcFile}}
 
@@ -3028,6 +3028,20 @@ func TestMarkIgnoredCallFiles_DirectiveAboveFunctionDoesNotCount(t *testing.T) {
 	require.NoError(t, markIgnoredCallFiles(dep, set))
 
 	assert.Empty(t, set.IgnoredCallFiles)
+}
+
+func TestMarkIgnoredCallFiles_DirectiveAboveFunctionWithCall(t *testing.T) {
+	srcFile := writeGoSource(
+		t,
+		"owner.go",
+		"package owner\n\n//otelc:ignore\nfunc Foo() {\n\tBar()\n}\n\nfunc Bar() {}\n",
+	)
+	dep := &Dependency{Sources: []string{srcFile}}
+
+	set := rule.NewInstRuleSet("example.com/owner")
+	require.NoError(t, markIgnoredCallFiles(dep, set))
+
+	assert.Equal(t, []string{srcFile}, set.IgnoredCallFiles)
 }
 
 func TestMarkIgnoredCallFiles_NoDirective(t *testing.T) {
@@ -4644,6 +4658,36 @@ func TestMatchGeneralFile_Ignore(t *testing.T) {
 	require.NoError(t, newTestSetupPhase().matchGeneralFile(env, source, nil))
 	assert.Equal(t, []string{source}, env.set.IgnoredCallFiles)
 	assert.Equal(t, []*rule.InstCallRule{call}, env.set.CallRules[source])
+}
+
+func TestMatchGeneralFile_IgnoredFunction(t *testing.T) {
+	source := writeGoSource(
+		t,
+		"p.go",
+		"package p\nimport \"net/http\"\n//otelc:ignore\nfunc f() {\nhttp.Get(\"x\")\n}\n",
+	)
+	call := &rule.InstCallRule{ImportPath: "net/http", FuncName: "Get"}
+	env := &preciseMatchEnv{
+		dep: &Dependency{}, set: rule.NewInstRuleSet("example.com/p"),
+		ruleFilters: []ruleFilter{{rule: call}}, known: knownDirectiveNames(nil),
+	}
+	require.NoError(t, newTestSetupPhase().matchGeneralFile(env, source, nil))
+	assert.Equal(t, []string{source}, env.set.IgnoredCallFiles)
+}
+
+func TestPreciseMatching_CallLitFastPathIgnoredFunction(t *testing.T) {
+	src := writeGoSource(t, "dir.go",
+		"package p\n\nimport \"net/http\"\n\n//otelc:ignore\nfunc F() {\n\t_, _ = http.Get(\"x\")\n}\n")
+	dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+	callRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "http-get", Target: rule.NewTarget("**")},
+		FunctionCall: "net/http.Get", ImportPath: "net/http", FuncName: "Get",
+	}
+
+	sp := newTestSetupPhase()
+	got, err := sp.runMatch(t.Context(), dep, nil, []targetRule{{target: &callRule.Target, rule: callRule}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{src}, got.IgnoredCallFiles)
 }
 
 func TestMatchDeferredCallLitRules_AddFileFallback(t *testing.T) {

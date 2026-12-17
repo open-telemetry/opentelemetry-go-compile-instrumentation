@@ -1701,3 +1701,65 @@ func init() { println("second") }
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no statement matches the pattern")
 }
+
+func TestApplyRawRule_SkipsIgnoredInit(t *testing.T) {
+	root := parseFile(t, `package main
+
+//otelc:ignore
+func init() { println("ignored") }
+
+func init() { println("kept") }
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "every_init"},
+		Func:         "init",
+		Raw:          `println("injected")`,
+	}
+
+	applied, err := newTestPhase().applyRawRuleReporting(context.Background(), r, root)
+
+	require.NoError(t, err)
+	assert.True(t, applied)
+	assert.Equal(t, []int{1, 2}, initBodyLens(root))
+}
+
+func TestApplyRawRule_AllTargetsIgnoredLeavesFileUnchanged(t *testing.T) {
+	const source = `package main
+
+//otelc:ignore
+func Run() {
+	println("body")
+}
+`
+	root := parseFile(t, source)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "raw_ignored", Imports: map[string]string{"fmt": "fmt"}},
+		Func:         "Run",
+		Raw:          `fmt.Println("injected")`,
+	}
+
+	applied, err := newTestPhase().applyRawRuleReporting(context.Background(), r, root)
+
+	require.NoError(t, err)
+	assert.False(t, applied)
+	assert.Zero(t, countImportSpecs(root), "the rule's import must not be added")
+	assert.Equal(t, renderFile(t, parseFile(t, source)), renderFile(t, root))
+}
+
+func TestApplyRawRule_IgnoredFunctionWithoutBody(t *testing.T) {
+	root := parseFile(t, `package main
+
+//otelc:ignore
+func Asm(x int) int
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "raw_asm"},
+		Func:         "Asm",
+		Raw:          `println("injected")`,
+	}
+
+	applied, err := newTestPhase().applyRawRuleReporting(context.Background(), r, root)
+
+	require.NoError(t, err, "an ignored function is skipped before its body is checked")
+	assert.False(t, applied)
+}

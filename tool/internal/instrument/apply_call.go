@@ -158,6 +158,7 @@ type matchedCall struct {
 //
 // A //otelc:ignore comment above a matching call's enclosing statement opts
 // that one call site out and leaves every other matching call site wrapped.
+// A //otelc:ignore comment above a function opts out every call in it.
 func (ip *instrumentPhase) applyCallReplace(
 	ctx context.Context,
 	r *rule.InstCallRule,
@@ -187,8 +188,8 @@ func (ip *instrumentPhase) applyCallReplace(
 		if !ip.matchesRule(ctx, call, r, importAliases, dotImportedPaths) {
 			return true
 		}
-		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
-			ip.ignoredCallSites++
+		if callIgnored(stmts[call], enclosing) {
+			ip.ignoredMatches++
 			ip.Debug("Skip call site due to //otelc:ignore", "rule", r.Name)
 			return true
 		}
@@ -496,7 +497,8 @@ func collectAndPruneCallAliases(
 // applyCallAppendArgs appends r's extra arguments to every call site that
 // matches r. A //otelc:ignore comment above a matching call's enclosing
 // statement opts that one call site out and leaves every other matching call
-// site appended.
+// site appended. A //otelc:ignore comment above a function opts out every
+// call in it.
 func (ip *instrumentPhase) applyCallAppendArgs(
 	ctx context.Context,
 	r *rule.InstCallRule,
@@ -526,8 +528,8 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 		if !ip.matchesRule(ctx, call, r, importAliases, dotImportedPaths) {
 			return true
 		}
-		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
-			ip.ignoredCallSites++
+		if callIgnored(stmts[call], enclosing) {
+			ip.ignoredMatches++
 			ip.Debug("Skip call site due to //otelc:ignore", "rule", r.Name)
 			return true
 		}
