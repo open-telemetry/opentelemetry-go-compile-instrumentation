@@ -272,15 +272,16 @@ func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule
 	// the context, handles exceptions, etc, and ultimately jumps to the real
 	// hook code. By inserting trampoline-jump-if at the target function entry,
 	// we can intercept the original function and execute before/after hooks.
-	tjump := createTJumpIf(ip.target, t, funcDecl, args, retVals)
+	ifStmt := createTJumpIf(ip.target, t, funcDecl, args, retVals)
 
 	// Record the trampoline-jump-if as they can be optimized later, they are
 	// performance-critical
-	ip.tjumps = append(ip.tjumps, &tJump{target: funcDecl, ifStmt: tjump, rule: t})
+	tjump := &tJump{target: funcDecl, ifStmt: ifStmt, rule: t}
+	ip.tjumps = append(ip.tjumps, tjump)
 
 	// Find if there is already a trampoline-jump-if, insert new tjump if so,
 	// otherwise prepend to block body.
-	insertToFunc(funcDecl, tjump)
+	insertToFunc(funcDecl, ifStmt)
 
 	// Trampoline-jump-if ultimately jumps to the trampoline function, which
 	// typically has the following form
@@ -299,7 +300,10 @@ func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule
 	// hook context for the real hook code. Once all preparations are done, it
 	// jumps to the real hook code. Note that each trampoline has its own hook
 	// context implementation, which is generated dynamically.
-	return ip.createTrampoline(ctx, t)
+	if err := ip.createTrampoline(ctx, t); err != nil {
+		return err
+	}
+	return ip.passRetValsToBefore(tjump, retVals)
 }
 
 func (ip *instrumentPhase) addCompileArg(newArg string) {
