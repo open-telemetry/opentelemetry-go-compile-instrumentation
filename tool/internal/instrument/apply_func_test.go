@@ -1033,7 +1033,7 @@ func TestApplyRawRule_BodylessFunctionIsAnError(t *testing.T) {
 		Raw:          `println("enter")`,
 	}
 
-	err = newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err = newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `rule "raw_asm" cannot instrument function Asm`)

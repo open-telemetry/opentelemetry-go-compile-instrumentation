@@ -5,6 +5,7 @@ package instrument
 
 import (
 	"context"
+	"slices"
 
 	"github.com/dave/dst"
 
@@ -32,6 +33,14 @@ func (ip *instrumentPhase) applyDirectiveRule(
 		return false, ex.Wrap(err)
 	}
 	ip.warnStrayDirectives(r, root)
+	matches = slices.DeleteFunc(matches, func(match ast.FuncDirectiveMatch) bool {
+		if !directiveMatchIgnored(match) {
+			return false
+		}
+		ip.ignoredSites++
+		ip.Debug("Skip directive rule due to //otelc:ignore", "rule", r.Name)
+		return true
+	})
 	if len(matches) == 0 {
 		return false, nil
 	}
@@ -92,6 +101,16 @@ func (ip *instrumentPhase) directiveTarget(match ast.FuncDirectiveMatch) (*dst.F
 		name += " at " + pos
 	}
 	return funcLitDecl(match.Lit), name
+}
+
+// directiveMatchIgnored reports whether match is a function with
+// //otelc:ignore above it, or a function literal inside one.
+func directiveMatchIgnored(match ast.FuncDirectiveMatch) bool {
+	if match.Lit == nil {
+		return funcIgnored(match.Func)
+	}
+	funcDecl, _ := match.Enclosing.(*dst.FuncDecl)
+	return funcIgnored(funcDecl)
 }
 
 // warnStrayDirectives logs a warning for each directive comment of r in root

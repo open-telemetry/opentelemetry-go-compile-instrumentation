@@ -971,3 +971,62 @@ func foo(traced sink) {}
 		assert.Contains(t, err.Error(), "rule import alias conflict")
 	})
 }
+
+func TestApplyDirectiveRule_SkipsFunctionWithIgnoreDirective(t *testing.T) {
+	root, err := ast.NewAstParser().ParseSource(`package main
+
+//otelc:ignore
+//otelc:span
+func Ignored() {
+	//otelc:span
+	f := func() {}
+	f()
+}
+
+//otelc:span
+func Kept() {}
+`)
+	require.NoError(t, err)
+	r := &rule.InstDirectiveRule{
+		InstBaseRule: rule.InstBaseRule{Name: "span_directive"},
+		Directive:    "otelc:span",
+		Template:     `println("span start")`,
+	}
+	ip := newTestPhase()
+
+	modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+
+	require.NoError(t, err)
+	assert.True(t, modified, "the function without //otelc:ignore is still instrumented")
+	assert.Equal(t, 2, ip.ignoredSites, "the ignored function and the literal inside it are both skipped")
+	ignored := findFuncDeclInFile(t, root, "Ignored")
+	assert.Len(t, ignored.Body.List, 2, "the ignored function body must be unchanged")
+	lit := ignored.Body.List[0].(*dst.AssignStmt).Rhs[0].(*dst.FuncLit)
+	assert.Empty(t, lit.Body.List, "a function literal inside an ignored function must be unchanged")
+	assert.Len(t, findFuncDeclInFile(t, root, "Kept").Body.List, 1)
+}
+
+func TestApplyDirectiveRule_AllMatchesIgnored(t *testing.T) {
+	root, err := ast.NewAstParser().ParseSource(`package main
+
+//otelc:ignore
+//otelc:span
+func Ignored() {}
+`)
+	require.NoError(t, err)
+	r := &rule.InstDirectiveRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "span_directive",
+			Imports: map[string]string{"fmt": "fmt"},
+		},
+		Directive: "otelc:span",
+		Template:  `fmt.Println("span start")`,
+	}
+
+	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+
+	require.NoError(t, err)
+	assert.False(t, modified, "a rule that instruments nothing must not request the globals file")
+	assert.Zero(t, countImportSpecs(root), "imports must not be injected when every match is ignored")
+	assert.Empty(t, findFuncDeclInFile(t, root, "Ignored").Body.List)
+}

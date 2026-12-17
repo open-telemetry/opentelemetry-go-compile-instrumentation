@@ -41,9 +41,15 @@ func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule
 
 	var matched []litWithEnclosingFunc
 	walkLiteralsWithEnclosingFunc(root, func(lit *dst.CompositeLit, enclosing *dst.FuncDecl) bool {
-		if MatchesLitRule(lit, r, importAliases) {
-			matched = append(matched, litWithEnclosingFunc{lit: lit, enclosing: enclosing})
+		if !MatchesLitRule(lit, r, importAliases) {
+			return true
 		}
+		if funcIgnored(enclosing) {
+			ip.ignoredSites++
+			ip.Debug("Skip struct literal due to //otelc:ignore on its function", "rule", r.Name)
+			return true
+		}
+		matched = append(matched, litWithEnclosingFunc{lit: lit, enclosing: enclosing})
 		return true
 	})
 
