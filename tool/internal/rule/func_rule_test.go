@@ -204,6 +204,39 @@ last_result_implements: error
 			wantErr: true,
 		},
 		{
+			name: "rule with enable_var",
+			yaml: `
+func: MyFunc
+target: example.com/pkg
+before: MyBefore
+path: example.com/pkg
+enable_var: HookEnabled
+`,
+			check: func(t *testing.T, r *InstFuncRule) {
+				assert.Equal(t, "HookEnabled", r.EnableVar)
+			},
+		},
+		{
+			name:    "enable_var with package qualifier",
+			yaml:    "func: MyFunc\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg\nenable_var: pkg.Enabled",
+			wantErr: true,
+		},
+		{
+			name:    "enable_var with blank identifier",
+			yaml:    "func: MyFunc\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg\nenable_var: _",
+			wantErr: true,
+		},
+		{
+			name:    "enable_var with Go keyword",
+			yaml:    "func: MyFunc\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg\nenable_var: func",
+			wantErr: true,
+		},
+		{
+			name:    "enable_var with bool literal",
+			yaml:    "func: MyFunc\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg\nenable_var: true",
+			wantErr: true,
+		},
+		{
 			name:    "missing path field",
 			yaml:    `func: MyFunc\ntarget: example.com/pkg\nbefore: MyBefore`,
 			wantErr: true,
@@ -322,4 +355,18 @@ func TestInstFuncRule_Identity(t *testing.T) {
 	resultImpl["result_implements"] = "error"
 	assert.NotEqual(t, ruleIdentity(t, "impl", paramImpl), ruleIdentity(t, "impl", resultImpl),
 		"the same name in different *_implements filters must have distinct identities")
+
+	// (f) enable_var participates in identity without changing rules that omit it.
+	gateA := base()
+	gateA["before"] = "H1"
+	gateA["enable_var"] = "EnabledA"
+	gateB := base()
+	gateB["before"] = "H1"
+	gateB["enable_var"] = "EnabledB"
+	gateA2 := base()
+	gateA2["before"] = "H1"
+	gateA2["enable_var"] = "EnabledA"
+	assert.NotEqual(t, ruleIdentity(t, "plain", plain), ruleIdentity(t, "gateA", gateA))
+	assert.NotEqual(t, ruleIdentity(t, "gateA", gateA), ruleIdentity(t, "gateB", gateB))
+	assert.Equal(t, ruleIdentity(t, "gateA", gateA), ruleIdentity(t, "gateA2", gateA2))
 }

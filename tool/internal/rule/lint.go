@@ -754,6 +754,11 @@ func (l *fileLinter) lintModifierOrder(ruleName, prefix, modName string, keyNode
 func (l *fileLinter) lintPayloadItemShapes(ruleName, fieldName string, val *yaml.Node) {
 	var validItemKeys []string
 	switch fieldName {
+	case fieldEnableVar:
+		if val.Kind != yaml.ScalarNode || val.Tag != yamlTagStr {
+			l.addNode(val, ruleName, fmt.Sprintf("%s must be a string naming a Go variable", fieldEnableVar), "")
+		}
+		return
 	case fieldNewField:
 		validItemKeys = structFieldKeys()
 	case fieldField:

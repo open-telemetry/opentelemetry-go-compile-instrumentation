@@ -62,6 +62,7 @@ type InstFuncRule struct {
 	Before            string         `json:"before"                       yaml:"before"`
 	After             string         `json:"after"                        yaml:"after"`
 	Path              string         `json:"path"                         yaml:"path"`
+	EnableVar         string         `json:"enable_var,omitempty"         yaml:"enable_var"`
 	ResolvedPath      string         `json:"resolved_path"                yaml:"-"` // local dir Path resolves to
 	Signature         *FuncSignature `json:"signature,omitempty"          yaml:"signature"`
 	SignatureContains *FuncSignature `json:"signature_contains,omitempty" yaml:"signature_contains"`
@@ -104,6 +105,15 @@ func (r *InstFuncRule) validate() error {
 	}
 	if strings.TrimSpace(r.Path) == "" {
 		return ex.Newf("path cannot be empty")
+	}
+	if r.EnableVar != "" {
+		switch r.EnableVar {
+		case "_", "true", "false", "nil", "bool", "iota":
+			return ex.Newf("enable_var %q is not a valid Go variable identifier", r.EnableVar)
+		}
+		if !token.IsIdentifier(r.EnableVar) {
+			return ex.Newf("enable_var %q is not a valid Go variable identifier", r.EnableVar)
+		}
 	}
 	for _, f := range [...]struct{ key, name string }{
 		{"param_implements", r.ParamImplements},
@@ -187,6 +197,9 @@ func (r *InstFuncRule) Identity() string {
 	// the same.
 	if r.HasImplementsFilters() {
 		parts = append(parts, enc(r.ParamImplements), enc(r.ResultImplements), enc(r.LastResultImplements))
+	}
+	if r.EnableVar != "" {
+		parts = append(parts, "enable_var:", enc(r.EnableVar))
 	}
 	if r.Instance > 0 {
 		parts = append(parts, enc(strconv.Itoa(r.Instance)))

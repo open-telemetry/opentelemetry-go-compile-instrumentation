@@ -318,6 +318,41 @@ func TestNormalize(t *testing.T) {
 			},
 		},
 		{
+			name: "where one-of preserves inject_hooks enable_var across alternatives",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"func": "Open"},
+						map[string]any{"func": "OpenDB"},
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before":     "BeforeOpen",
+						"path":       "example.com/hooks",
+						"enable_var": "Enabled",
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target":     "database/sql",
+					"func":       "Open",
+					"before":     "BeforeOpen",
+					"path":       "example.com/hooks",
+					"enable_var": "Enabled",
+				},
+				{
+					"target":     "database/sql",
+					"func":       "OpenDB",
+					"before":     "BeforeOpen",
+					"path":       "example.com/hooks",
+					"enable_var": "Enabled",
+				},
+			},
+		},
+		{
 			name: "where one-of with two function_call alternatives",
 			fields: map[string]any{
 				"target": "main",
