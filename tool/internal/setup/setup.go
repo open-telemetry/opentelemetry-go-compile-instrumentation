@@ -613,20 +613,23 @@ func (sp *setupPhase) buildDeps(
 	subcommand string,
 	args []string,
 	pkgs []*packages.Package,
-) ([]*Dependency, error) {
+) ([]*Dependency, bool, error) {
 	// When instrumentation imports are already pinned and vendored, skip autoPin
 	// so otelc does not edit go.mod, run go mod tidy (which fails offline), or
 	// break vendor/modules.txt consistency. Rules are still loaded read-only.
+	depsUpdated := false
 	if !sp.vendor.vendored && sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
 		pinResult, err := autoPin(ctx, moduleDirs, subcommand, args, pkgs)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if pinResult.AllDeps != nil {
-			return pinResult.AllDeps, nil
+			return pinResult.AllDeps, pinResult.DepsUpdated, nil
 		}
+		depsUpdated = pinResult.DepsUpdated
 	}
-	return findDeps(ctx, subcommand, args)
+	deps, err := findDeps(ctx, subcommand, args)
+	return deps, depsUpdated, err
 }
 
 func setupLocked(ctx context.Context, cmd *cli.Command) error {
@@ -700,7 +703,7 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	// Ensure a state manager is available in the context
 	ctx = ensureStateManager(ctx)
 
-	deps, err := sp.buildDeps(ctx, moduleDirs, subcommand, args, allPkgs)
+	deps, depsUpdated, err := sp.buildDeps(ctx, moduleDirs, subcommand, args, allPkgs)
 	if err != nil {
 		return err
 	}
@@ -712,6 +715,11 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
+	if depsUpdated {
+		if _, allPkgs, err = getBuildPackages(ctx, subcommand, args); err != nil {
+			return err
+		}
+	}
 	if err = sp.checkRuleImportCycles(ctx, matched, allPkgs); err != nil {
 		return err
 	}
