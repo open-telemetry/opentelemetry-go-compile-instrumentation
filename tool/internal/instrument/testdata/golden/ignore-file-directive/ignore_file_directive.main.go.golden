@@ -35,12 +35,10 @@ func main() {}
 
 //line /<generated>:1
 type HookContextImpl191951179 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	p0        string
+	skipCall  bool
+	retsReady bool
+	data      interface{}
 }
 
 func (c *HookContextImpl191951179) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -74,7 +72,7 @@ func (c *HookContextImpl191951179) HasKeyData(key string) bool {
 func (c *HookContextImpl191951179) GetParam(idx int) interface{} {
 	switch idx {
 	case 0:
-		return *(c.params[0].(*string))
+		return c.p0
 	}
 	return nil
 }
@@ -83,9 +81,9 @@ func (c *HookContextImpl191951179) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			*(c.params[0].(*string)) = *new(string)
+			c.p0 = *new(string)
 		} else {
-			*(c.params[0].(*string)) = val.(string)
+			c.p0 = val.(string)
 		}
 	}
 }
@@ -100,10 +98,10 @@ func (c *HookContextImpl191951179) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	}
 }
-func (c *HookContextImpl191951179) GetParamCount() int     { return len(c.params) }
-func (c *HookContextImpl191951179) GetReturnValCount() int { return len(c.returnVals) }
-func (c *HookContextImpl191951179) GetFuncName() string    { return c.funcName }
-func (c *HookContextImpl191951179) GetPackageName() string { return c.packageName }
+func (c *HookContextImpl191951179) GetParamCount() int     { return 1 }
+func (c *HookContextImpl191951179) GetReturnValCount() int { return 0 }
+func (c *HookContextImpl191951179) GetFuncName() string    { return "ForcedFunc" }
+func (c *HookContextImpl191951179) GetPackageName() string { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_ForcedFunc191951179(param0 *string) (hookContext *HookContextImpl191951179, skipCall bool) {

@@ -1674,6 +1674,14 @@ func (ip *instrumentPhase) callHookFunc(ctx context.Context, t *rule.InstFuncRul
 		ip.callAfterHook(t)
 	}
 	// Fulfill the hook context before calling the real hook code.
+	if typedHookContext(ip.target, ip.targetFunc) {
+		if before {
+			ip.populateTypedBeforeTrampoline()
+		} else {
+			ip.populateTypedAfterTrampoline()
+		}
+		return nil
+	}
 	if !ip.populateHookContext(before) {
 		return ex.New("failed to populate hook context")
 	}
@@ -1693,7 +1701,11 @@ func (ip *instrumentPhase) createTrampoline(ctx context.Context, t *rule.InstFun
 	ip.implementHookContext(t)
 	// Make all HookContext methods type-aware according to the target function
 	// signature.
-	ip.rewriteHookContextMethods()
+	if typedHookContext(ip.target, ip.targetFunc) {
+		ip.rewriteTypedHookContext(t.After != "")
+	} else {
+		ip.rewriteHookContextMethods()
+	}
 	// Rename template function to trampoline function
 	ip.renameTrampFunc(t)
 	// Build types of trampoline functions. The parameters of the Before trampoline

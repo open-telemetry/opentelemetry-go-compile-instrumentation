@@ -15,12 +15,10 @@ func Unnamed(_ignoredParam_604682800_0 int, _ignoredParam_604682800_1 float32) {
 
 //line /<generated>:1
 type HookContextImpl604682800 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	p0       int
+	p1       float32
+	skipCall bool
+	data     interface{}
 }
 
 func (c *HookContextImpl604682800) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -54,9 +52,9 @@ func (c *HookContextImpl604682800) HasKeyData(key string) bool {
 func (c *HookContextImpl604682800) GetParam(idx int) interface{} {
 	switch idx {
 	case 0:
-		return *(c.params[0].(*int))
+		return c.p0
 	case 1:
-		return *(c.params[1].(*float32))
+		return c.p1
 	}
 	return nil
 }
@@ -65,15 +63,15 @@ func (c *HookContextImpl604682800) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			*(c.params[0].(*int)) = *new(int)
+			c.p0 = *new(int)
 		} else {
-			*(c.params[0].(*int)) = val.(int)
+			c.p0 = val.(int)
 		}
 	case 1:
 		if val == nil {
-			*(c.params[1].(*float32)) = *new(float32)
+			c.p1 = *new(float32)
 		} else {
-			*(c.params[1].(*float32)) = val.(float32)
+			c.p1 = val.(float32)
 		}
 	}
 }
@@ -81,10 +79,10 @@ func (c *HookContextImpl604682800) SetParam(idx int, val interface{}) {
 func (c *HookContextImpl604682800) GetReturnVal(idx int) interface{} { return nil }
 
 func (c *HookContextImpl604682800) SetReturnVal(idx int, val interface{}) {}
-func (c *HookContextImpl604682800) GetParamCount() int                    { return len(c.params) }
+func (c *HookContextImpl604682800) GetParamCount() int                    { return 2 }
 func (c *HookContextImpl604682800) GetReturnValCount() int                { return 0 }
-func (c *HookContextImpl604682800) GetFuncName() string                   { return c.funcName }
-func (c *HookContextImpl604682800) GetPackageName() string                { return c.packageName }
+func (c *HookContextImpl604682800) GetFuncName() string                   { return "Unnamed" }
+func (c *HookContextImpl604682800) GetPackageName() string                { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_Unnamed604682800(param0 *int, param1 *float32) (hookContext *HookContextImpl604682800, skipCall bool) {

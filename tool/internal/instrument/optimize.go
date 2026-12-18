@@ -4,6 +4,8 @@
 package instrument
 
 import (
+	"slices"
+
 	"github.com/dave/dst"
 
 	"go.opentelemetry.io/otelc/tool/ex"
@@ -83,6 +85,7 @@ type tJump struct {
 	ifStmt        *dst.IfStmt        // Trampoline-jump-if statement
 	rule          *rule.InstFuncRule // Rule associated with the trampoline-jump-if
 	unusedContext bool               // Neither hook references its HookContext parameter
+	typedContext  bool               // HookContextImpl keeps parameters and results in typed fields
 }
 
 func mustTJump(ifStmt *dst.IfStmt) {
@@ -123,6 +126,9 @@ func removeAfterTrampolineCall(tjump *tJump) error {
 func newHookContextImpl(tjump *tJump) dst.Expr {
 	targetFunc := tjump.target
 	structName := trampolineHookContextImplType + tjump.rule.Identity()
+	if tjump.typedContext {
+		return ast.StructLit(structName)
+	}
 
 	// Build params slice: []interface{}{&param1, &param2, ...}
 	// Use createHookArgs to handle underscore parameters correctly
@@ -488,10 +494,28 @@ func (ip *instrumentPhase) omitUnusedContext(tjump *tJump) error {
 		for _, decl := range ip.target.Decls {
 			if fn, ok := decl.(*dst.FuncDecl); ok && fn.Name.Name == name {
 				omitTrampolineContext(fn, before)
+				if !before && tjump.typedContext && tjump.rule.After != "" {
+					omitTypedAfterParams(tjump, fn)
+				}
 			}
 		}
 	}
 	return nil
+}
+
+func omitTypedAfterParams(tjump *tJump, fn *dst.FuncDecl) {
+	paramCount := len(slotTypes(findTargetParamType(tjump.target)))
+	fn.Type.Params.List = slices.Delete(fn.Type.Params.List, 1, 1+paramCount)
+	dst.Inspect(tjump.ifStmt, func(n dst.Node) bool {
+		call, ok := n.(*dst.CallExpr)
+		if !ok {
+			return true
+		}
+		if id, isIdent := call.Fun.(*dst.Ident); isIdent && id.Name == fn.Name.Name {
+			call.Args = slices.Delete(call.Args, 1, 1+paramCount)
+		}
+		return true
+	})
 }
 
 // removeAfterTrampoline removes the After trampoline of a rule that has no
