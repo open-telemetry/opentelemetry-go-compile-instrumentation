@@ -1235,6 +1235,67 @@ func TestLoadDefaultRules(t *testing.T) {
 	require.Nil(t, rules)
 }
 
+func TestLoadRules_ExtraRulesCombinedWithToolFiles(t *testing.T) {
+	tmp := t.TempDir()
+	extra1 := writeCustomRules(t, "extra1.yaml", `extra1:
+  target: main
+  file: extra1.go
+  path: example.com/extra1`)
+	extra2 := writeCustomRules(t, "extra2.yaml", `extra2:
+  target: main
+  file: extra2.go
+  path: example.com/extra2`)
+	base := writeCustomRules(t, "base.yaml", `base:
+  target: main
+  file: base.go
+  path: example.com/base`)
+
+	writeInstrumentationModule(t, tmp, "example.com/root", false, map[string]string{
+		"example.com/foo": filepath.Join(tmp, "foo"),
+	})
+	writeInstrumentationModule(t, filepath.Join(tmp, "foo"), "example.com/foo", true, nil)
+	moduleDirs := []string{tmp}
+
+	// Tool files + OTELC_EXTRA_RULES combine in deterministic order (base first, then extra).
+	t.Setenv(util.EnvOtelcRules, "")
+	t.Setenv(util.EnvOtelcExtraRules, extra1)
+	sp := newTestSetupPhase()
+	rules, err := sp.loadRules(t.Context(), moduleDirs)
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+	assert.Equal(t, "dummyrule", rules[0].GetName())
+	assert.Equal(t, "extra1", rules[1].GetName())
+
+	// extraRuleConfig (--extra-rules) takes precedence over OTELC_EXTRA_RULES.
+	sp.extraRuleConfig = extra2
+	rules, err = sp.loadRules(t.Context(), moduleDirs)
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+	assert.Equal(t, "dummyrule", rules[0].GetName())
+	assert.Equal(t, "extra2", rules[1].GetName())
+
+	// --rules + --extra-rules also combine.
+	sp.ruleConfig = base
+	rules, err = sp.loadRules(t.Context(), moduleDirs)
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+	assert.Equal(t, "base", rules[0].GetName())
+	assert.Equal(t, "extra2", rules[1].GetName())
+
+	// Extra rules still load when no base rules are present.
+	sp.ruleConfig = ""
+	require.NoError(t, os.Remove(filepath.Join(tmp, toolFileCanonical)))
+	rules, err = sp.loadRules(t.Context(), moduleDirs)
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	assert.Equal(t, "extra2", rules[0].GetName())
+
+	// Nonexistent extra rules path returns an error.
+	sp.extraRuleConfig = filepath.Join(tmp, "nonexistent-extra.yaml")
+	_, err = sp.loadRules(t.Context(), moduleDirs)
+	require.Error(t, err)
+}
+
 func TestPreciseMatching_WhereFileFilter(t *testing.T) {
 	matchFile := writeGoSource(t, "match.go", "package main\n\ntype Server struct{}\n\nfunc Handler() {}\n")
 	noMatchFile := writeGoSource(t, "nomatch.go", "package main\n\nfunc Handler() {}\n")

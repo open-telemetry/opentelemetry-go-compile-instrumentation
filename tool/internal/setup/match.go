@@ -1599,9 +1599,9 @@ func ruleFileKey(path string) string {
 	return filepath.Clean(path)
 }
 
-func (sp *setupPhase) loadRules(ctx context.Context, moduleDirs []string) ([]rule.InstRule, error) {
+func (sp *setupPhase) loadBaseRules(ctx context.Context, moduleDirs []string) ([]rule.InstRule, error) {
 	// Load rules from environment variable OTELC_RULES if specified. It has the
-	// highest priority.
+	// highest priority among exclusive rule sources.
 	rulePath := os.Getenv(util.EnvOtelcRules)
 	if rulePath != "" {
 		sp.Debug("rules source: environment variable", "name", util.EnvOtelcRules, "path", rulePath)
@@ -1634,6 +1634,28 @@ func (sp *setupPhase) loadRules(ctx context.Context, moduleDirs []string) ([]rul
 	// No tool files generated? Currently this part is un-reachable because
 	// auto-pinning always generates tool files.
 	return nil, nil
+}
+
+func (sp *setupPhase) loadRules(ctx context.Context, moduleDirs []string) ([]rule.InstRule, error) {
+	rules, err := sp.loadBaseRules(ctx, moduleDirs)
+	if err != nil {
+		return nil, err
+	}
+
+	extraRulePath := sp.extraRuleConfig
+	if extraRulePath == "" {
+		extraRulePath = os.Getenv(util.EnvOtelcExtraRules)
+	}
+	if extraRulePath != "" {
+		sp.Debug("rules source: extraRules", "path", extraRulePath)
+		extraRules, extraErr := sp.loadCustomRules(ctx, extraRulePath)
+		if extraErr != nil {
+			return nil, extraErr
+		}
+		rules = append(rules, extraRules...)
+	}
+
+	return rules, nil
 }
 
 func (sp *setupPhase) loadCustomRules(ctx context.Context, ruleConfig string) ([]rule.InstRule, error) {
