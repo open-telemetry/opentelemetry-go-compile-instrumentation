@@ -1289,6 +1289,11 @@ func TestLoadRules_ExtraRulesCombinedWithToolFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rules, 1)
 	assert.Equal(t, "extra2", rules[0].GetName())
+
+	// Nonexistent extra rules path returns an error.
+	sp.extraRuleConfig = filepath.Join(tmp, "nonexistent-extra.yaml")
+	_, err = sp.loadRules(t.Context(), moduleDirs)
+	require.Error(t, err)
 }
 
 func TestPreciseMatching_WhereFileFilter(t *testing.T) {
