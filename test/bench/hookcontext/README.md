@@ -3,8 +3,24 @@
 This standalone program isolates trampoline overhead from SDK work. Each target
 is noinline, has zero, three or six integer parameters and returns one integer.
 Before, After and paired hooks have empty bodies. A global sink retains results.
-`main_test.go` checks the target results. The module uses the existing local hook
-API and adds no external dependencies.
+
+The targets in `shapes.go` have hooks that use the hook context. Each target is
+named `S<shape>N<params>R<results>`, with zero, three or six integer parameters
+and zero or two integer results. The hook shapes are:
+
+| Shape | Hooks | Context use |
+| --- | --- | --- |
+| S1 | Before | `SetSkipCall` |
+| S2 | After | `GetParam`, `SetReturnVal` |
+| S3 | Before and After | `SetData`, `SetSkipCall`, `SetReturnVal` |
+| S4 | Before and After | `SetParam`, `SetData` |
+| S5 | Before and After | `SetData` |
+| S6 | Before | passes the context to a helper function |
+| S7 | Before | `SetParam` |
+
+The hooks do not change the target results. `main_test.go` checks the target
+results. The module uses the existing local hook API and adds no external
+dependencies.
 
 From this directory (use absolute paths to each otelc binary):
 

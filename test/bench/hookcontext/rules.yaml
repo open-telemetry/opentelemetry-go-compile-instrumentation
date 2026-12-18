@@ -83,3 +83,399 @@ hook_both6:
         before: Before6
         after: After6
         path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s1n0r0:
+  target: main
+  where:
+    func: S1N0R0
+  do:
+    - inject_hooks:
+        before: S1Before0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s1n0r2:
+  target: main
+  where:
+    func: S1N0R2
+  do:
+    - inject_hooks:
+        before: S1Before0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s1n3r0:
+  target: main
+  where:
+    func: S1N3R0
+  do:
+    - inject_hooks:
+        before: S1Before3
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s1n3r2:
+  target: main
+  where:
+    func: S1N3R2
+  do:
+    - inject_hooks:
+        before: S1Before3
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s1n6r0:
+  target: main
+  where:
+    func: S1N6R0
+  do:
+    - inject_hooks:
+        before: S1Before6
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s1n6r2:
+  target: main
+  where:
+    func: S1N6R2
+  do:
+    - inject_hooks:
+        before: S1Before6
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s2n0r0:
+  target: main
+  where:
+    func: S2N0R0
+  do:
+    - inject_hooks:
+        after: S2After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s2n0r2:
+  target: main
+  where:
+    func: S2N0R2
+  do:
+    - inject_hooks:
+        after: S2After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s2n3r0:
+  target: main
+  where:
+    func: S2N3R0
+  do:
+    - inject_hooks:
+        after: S2After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s2n3r2:
+  target: main
+  where:
+    func: S2N3R2
+  do:
+    - inject_hooks:
+        after: S2After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s2n6r0:
+  target: main
+  where:
+    func: S2N6R0
+  do:
+    - inject_hooks:
+        after: S2After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s2n6r2:
+  target: main
+  where:
+    func: S2N6R2
+  do:
+    - inject_hooks:
+        after: S2After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s3n0r0:
+  target: main
+  where:
+    func: S3N0R0
+  do:
+    - inject_hooks:
+        before: S3Before0
+        after: S3After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s3n0r2:
+  target: main
+  where:
+    func: S3N0R2
+  do:
+    - inject_hooks:
+        before: S3Before0
+        after: S3After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s3n3r0:
+  target: main
+  where:
+    func: S3N3R0
+  do:
+    - inject_hooks:
+        before: S3Before3
+        after: S3After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s3n3r2:
+  target: main
+  where:
+    func: S3N3R2
+  do:
+    - inject_hooks:
+        before: S3Before3
+        after: S3After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s3n6r0:
+  target: main
+  where:
+    func: S3N6R0
+  do:
+    - inject_hooks:
+        before: S3Before6
+        after: S3After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s3n6r2:
+  target: main
+  where:
+    func: S3N6R2
+  do:
+    - inject_hooks:
+        before: S3Before6
+        after: S3After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s4n0r0:
+  target: main
+  where:
+    func: S4N0R0
+  do:
+    - inject_hooks:
+        before: S4Before0
+        after: S4After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s4n0r2:
+  target: main
+  where:
+    func: S4N0R2
+  do:
+    - inject_hooks:
+        before: S4Before0
+        after: S4After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s4n3r0:
+  target: main
+  where:
+    func: S4N3R0
+  do:
+    - inject_hooks:
+        before: S4Before3
+        after: S4After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s4n3r2:
+  target: main
+  where:
+    func: S4N3R2
+  do:
+    - inject_hooks:
+        before: S4Before3
+        after: S4After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s4n6r0:
+  target: main
+  where:
+    func: S4N6R0
+  do:
+    - inject_hooks:
+        before: S4Before6
+        after: S4After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s4n6r2:
+  target: main
+  where:
+    func: S4N6R2
+  do:
+    - inject_hooks:
+        before: S4Before6
+        after: S4After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s5n0r0:
+  target: main
+  where:
+    func: S5N0R0
+  do:
+    - inject_hooks:
+        before: S5Before0
+        after: S5After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s5n0r2:
+  target: main
+  where:
+    func: S5N0R2
+  do:
+    - inject_hooks:
+        before: S5Before0
+        after: S5After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s5n3r0:
+  target: main
+  where:
+    func: S5N3R0
+  do:
+    - inject_hooks:
+        before: S5Before3
+        after: S5After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s5n3r2:
+  target: main
+  where:
+    func: S5N3R2
+  do:
+    - inject_hooks:
+        before: S5Before3
+        after: S5After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s5n6r0:
+  target: main
+  where:
+    func: S5N6R0
+  do:
+    - inject_hooks:
+        before: S5Before6
+        after: S5After0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s5n6r2:
+  target: main
+  where:
+    func: S5N6R2
+  do:
+    - inject_hooks:
+        before: S5Before6
+        after: S5After2
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s6n0r0:
+  target: main
+  where:
+    func: S6N0R0
+  do:
+    - inject_hooks:
+        before: S6Before0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s6n0r2:
+  target: main
+  where:
+    func: S6N0R2
+  do:
+    - inject_hooks:
+        before: S6Before0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s6n3r0:
+  target: main
+  where:
+    func: S6N3R0
+  do:
+    - inject_hooks:
+        before: S6Before3
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s6n3r2:
+  target: main
+  where:
+    func: S6N3R2
+  do:
+    - inject_hooks:
+        before: S6Before3
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s6n6r0:
+  target: main
+  where:
+    func: S6N6R0
+  do:
+    - inject_hooks:
+        before: S6Before6
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s6n6r2:
+  target: main
+  where:
+    func: S6N6R2
+  do:
+    - inject_hooks:
+        before: S6Before6
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s7n0r0:
+  target: main
+  where:
+    func: S7N0R0
+  do:
+    - inject_hooks:
+        before: S7Before0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s7n0r2:
+  target: main
+  where:
+    func: S7N0R2
+  do:
+    - inject_hooks:
+        before: S7Before0
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s7n3r0:
+  target: main
+  where:
+    func: S7N3R0
+  do:
+    - inject_hooks:
+        before: S7Before3
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s7n3r2:
+  target: main
+  where:
+    func: S7N3R2
+  do:
+    - inject_hooks:
+        before: S7Before3
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s7n6r0:
+  target: main
+  where:
+    func: S7N6R0
+  do:
+    - inject_hooks:
+        before: S7Before6
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
+
+hook_s7n6r2:
+  target: main
+  where:
+    func: S7N6R2
+  do:
+    - inject_hooks:
+        before: S7Before6
+        path: go.opentelemetry.io/otelc/test/bench/hookcontext/hooks
