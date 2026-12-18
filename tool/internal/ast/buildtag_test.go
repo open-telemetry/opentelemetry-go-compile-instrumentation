@@ -170,7 +170,24 @@ func main() {}
 `,
 		},
 		{
-			name: "multiple go:build ignore comments",
+			name: "multiple build ignore comments before package",
+			input: `//go:build ignore
+// +build ignore
+
+package main
+
+func main() {}
+`,
+			expected: `
+
+
+package main
+
+func main() {}
+`,
+		},
+		{
+			name: "preserves go:build ignore comment after package clause",
 			input: `//go:build ignore
 package main
 //go:build ignore
@@ -178,9 +195,50 @@ func main() {}
 `,
 			expected: `
 package main
-
+//go:build ignore
 func main() {}
 `,
+		},
+		{
+			name: "preserves build directives inside multiline raw string literal",
+			input: "//go:build ignore\n\npackage hooks\n\nconst tmpl = `\n" +
+				"//go:build ignore\n//go:build !ignore\n// +build ignore\npackage p\n`\n",
+			expected: "\n\npackage hooks\n\nconst tmpl = `\n" +
+				"//go:build ignore\n//go:build !ignore\n// +build ignore\npackage p\n`\n",
+		},
+		{
+			name: "preserves build directives inside and after block comments before package",
+			input: `/*
+//go:build ignore
+*/
+/* header */ //go:build ignore
+//go:build ignore
+
+package main
+`,
+			expected: `/*
+//go:build ignore
+*/
+/* header */ //go:build ignore
+
+
+package main
+`,
+		},
+		{
+			name:     "preserves CRLF line endings when stripping ignore",
+			input:    "//go:build ignore\r\n\r\npackage main\r\n",
+			expected: "\r\n\r\npackage main\r\n",
+		},
+		{
+			name:     "preserves UTF-8 BOM before build directive",
+			input:    "\xef\xbb\xbf//go:build ignore\n\npackage main\n",
+			expected: "\xef\xbb\xbf\n\npackage main\n",
+		},
+		{
+			name:     "strips directive without trailing newline",
+			input:    "//go:build ignore",
+			expected: "",
 		},
 		{
 			name:     "empty file",
