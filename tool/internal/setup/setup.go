@@ -716,6 +716,10 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
+	if err = sp.validateAddFileLinknames(ctx, matched, allPkgs); err != nil {
+		return err
+	}
+
 	if err = sp.validateAndStoreSelectedConfigurationMetadata(matched); err != nil {
 		return err
 	}
@@ -1371,7 +1375,7 @@ func runGoBuildLocked(
 		}
 	}()
 
-	statsEnabled := os.Getenv(util.EnvOtelcStats) != ""
+	statsEnabled := util.StatsEnabled()
 
 	// Setup forces GOFLAGS=-mod=mod when vendor/ exists without pinned and
 	// vendored instrumentation imports. forceMod is computed here too so

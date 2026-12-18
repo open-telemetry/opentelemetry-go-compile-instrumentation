@@ -110,9 +110,6 @@ type instrumentPhase struct {
 	// buildUsesIgnoreDirective is true when some package in this build has a
 	// //otelc:ignore comment above a call, found during setup.
 	buildUsesIgnoreDirective bool
-	// suppressHooksQualifier is the name the current file's trampolines use
-	// for the runtime package (see suppressHooksAlias).
-	suppressHooksQualifier string
 	// resolveExportFiles looks up go list -export files for type-checking;
 	// nil means pkgload.ResolveExportFilesBatch. Tests replace it.
 	resolveExportFiles func(
@@ -378,7 +375,7 @@ func (ip *instrumentPhase) updateImportConfig(ctx context.Context, newImports ma
 	var candidates, memoHits, goListCalls int
 	start := time.Now()
 	defer func() {
-		if candidates == 0 || os.Getenv(util.EnvOtelcStats) == "" {
+		if candidates == 0 || !util.StatsEnabled() {
 			return
 		}
 		ip.Info("rule-added import resolution",
@@ -1015,7 +1012,7 @@ func resolveRuleAddedImportsCore(
 	}
 	start := time.Now()
 	defer func() {
-		if os.Getenv(util.EnvOtelcStats) == "" {
+		if !util.StatsEnabled() {
 			return
 		}
 		util.LoggerFromContext(ctx).InfoContext(ctx, "rule-added import resolution",
@@ -1755,7 +1752,7 @@ func Toolexec(ctx context.Context, args []string, nested bool) error {
 	}
 
 	// Run the command
-	if os.Getenv(util.EnvOtelcStats) == "" {
+	if !util.StatsEnabled() {
 		return util.WrapExitCode(util.RunCmd(ctx, args...))
 	}
 	tool := filepath.Base(args[0])

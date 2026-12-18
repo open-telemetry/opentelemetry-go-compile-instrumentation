@@ -6,13 +6,13 @@ import _otel_log "log"
 import _otel_debug "runtime/debug"
 import _ "unsafe"
 
-//go:linkname _getstack0 github.com/example/pkg.OtelGetStackImpl
-var _getstack0 func() []byte
+//go:linkname OtelGetStackImpl go.opentelemetry.io/otelc/runtime.OtelGetStackImpl
+var OtelGetStackImpl func() []byte
 
-//go:linkname _printstack0 github.com/example/pkg.OtelPrintStackImpl
-var _printstack0 func([]byte)
+//go:linkname OtelPrintStackImpl go.opentelemetry.io/otelc/runtime.OtelPrintStackImpl
+var OtelPrintStackImpl func([]byte)
 
 func init() {
-	_getstack0 = _otel_debug.Stack
-	_printstack0 = func(bt []byte) { _otel_log.Print(string(bt)) }
+	OtelGetStackImpl = _otel_debug.Stack
+	OtelPrintStackImpl = func(bt []byte) { _otel_log.Print(string(bt)) }
 }

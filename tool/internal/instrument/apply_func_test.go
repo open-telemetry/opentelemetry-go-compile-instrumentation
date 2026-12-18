@@ -748,8 +748,10 @@ func HookedFunc(p1 string) {}
 		require.NoError(t, err)
 
 		src := renderFile(t, root)
-		assert.Contains(t, src, `"runtime"`)
-		assert.Contains(t, src, "runtime.HooksSuppressed()")
+		assert.NotContains(t, src, `"runtime"`)
+		assert.Contains(t, src, `_ "unsafe"`)
+		assert.Contains(t, src, "//go:linkname otelc_HooksSuppressed runtime.HooksSuppressed")
+		assert.Contains(t, src, "otelc_HooksSuppressed()")
 	})
 
 	t.Run("file already uses the name runtime for another package", func(t *testing.T) {
@@ -771,8 +773,9 @@ func HookedFunc(p1 string) {}
 		require.NoError(t, err)
 
 		src := renderFile(t, root)
-		assert.Contains(t, src, `otelcRuntime "runtime"`)
-		assert.Contains(t, src, "otelcRuntime.HooksSuppressed()")
+		assert.NotContains(t, src, "otelcRuntime")
+		assert.Contains(t, src, "otelc_HooksSuppressed()")
+		assert.Contains(t, src, "//go:linkname otelc_HooksSuppressed runtime.HooksSuppressed")
 		assert.Contains(t, src, `runtime "example.com/app/runtime"`)
 	})
 }
@@ -864,6 +867,84 @@ func TestWriteGlobalsPrefixesHookContextToPreventUserPackageClash(t *testing.T) 
 	pkg, err := conf.Check("mypkg", fset, []*goast.File{userFile, globalsFile}, info)
 	require.NoError(t, err, "user HookContext should not collide with injected OtelHookContext")
 	assert.NotNil(t, pkg)
+}
+
+func TestWriteGlobalsSkipsStackHelpersWhenDeclaredInRuntimeFile(t *testing.T) {
+	t.Run("declares_linkname_vars_without_runtime_file", func(t *testing.T) {
+		workDir := t.TempDir()
+		ip := newTestPhase()
+		ip.workDir = workDir
+		ip.target = &dst.File{}
+		require.NoError(t, ip.materializeTemplate())
+
+		require.NoError(t, ip.writeGlobals("mypkg"))
+
+		data, err := os.ReadFile(filepath.Join(workDir, otelcGlobalsFile))
+		require.NoError(t, err)
+		content := string(data)
+		assert.Contains(t, content, `import _ "unsafe"`)
+		assert.Contains(t, content, "//go:linkname OtelGetStackImpl "+util.StackHelperGetSymbol)
+		assert.Contains(t, content, "//go:linkname OtelPrintStackImpl "+util.StackHelperPrintSymbol)
+	})
+
+	t.Run("declares_linkname_vars_when_runtime_file_only_has_imports", func(t *testing.T) {
+		workDir := t.TempDir()
+		runtimePath := filepath.Join(workDir, util.OtelcRuntimeFile)
+		fileOnlySrc := []byte("package mypkg\n\nimport _ \"example.com/filehook\"\n")
+		require.NoError(t, os.WriteFile(runtimePath, fileOnlySrc, 0o600))
+
+		ip := newTestPhase()
+		ip.workDir = workDir
+		ip.target = &dst.File{}
+		ip.compileArgs = []string{"compile", runtimePath}
+		require.NoError(t, ip.materializeTemplate())
+
+		require.NoError(t, ip.writeGlobals("mypkg"))
+
+		data, err := os.ReadFile(filepath.Join(workDir, otelcGlobalsFile))
+		require.NoError(t, err)
+		content := string(data)
+		assert.Contains(t, content, `import _ "unsafe"`)
+		assert.Contains(t, content, "//go:linkname OtelGetStackImpl "+util.StackHelperGetSymbol)
+		assert.Contains(t, content, "//go:linkname OtelPrintStackImpl "+util.StackHelperPrintSymbol)
+	})
+
+	t.Run("omits_duplicate_vars_when_runtime_file_declares_them", func(t *testing.T) {
+		workDir := t.TempDir()
+		runtimeSrc := "package mypkg\n\nimport _ \"unsafe\"\n\n" +
+			"//go:linkname OtelGetStackImpl " + util.StackHelperGetSymbol + "\n" +
+			"var OtelGetStackImpl func() []byte\n\n" +
+			"//go:linkname OtelPrintStackImpl " + util.StackHelperPrintSymbol + "\n" +
+			"var OtelPrintStackImpl func([]byte)\n"
+		runtimePath := filepath.Join(workDir, util.OtelcRuntimeFile)
+		require.NoError(t, os.WriteFile(runtimePath, []byte(runtimeSrc), 0o600))
+
+		ip := newTestPhase()
+		ip.workDir = workDir
+		ip.target = &dst.File{}
+		ip.compileArgs = []string{"compile", runtimePath}
+		require.NoError(t, ip.materializeTemplate())
+
+		require.NoError(t, ip.writeGlobals("mypkg"))
+
+		data, err := os.ReadFile(filepath.Join(workDir, otelcGlobalsFile))
+		require.NoError(t, err)
+		content := string(data)
+		assert.NotContains(t, content, `import _ "unsafe"`)
+		assert.NotContains(t, content, "OtelGetStackImpl")
+		assert.NotContains(t, content, "OtelPrintStackImpl")
+		assert.Contains(t, content, "type OtelHookContext interface")
+
+		fset := token.NewFileSet()
+		runtimeAST, err := parser.ParseFile(fset, util.OtelcRuntimeFile, runtimeSrc, 0)
+		require.NoError(t, err)
+		globalsAST, err := parser.ParseFile(fset, otelcGlobalsFile, content, 0)
+		require.NoError(t, err)
+
+		conf := types.Config{Importer: importer.Default()}
+		_, err = conf.Check("mypkg", fset, []*goast.File{runtimeAST, globalsAST}, &types.Info{})
+		require.NoError(t, err)
+	})
 }
 
 func TestRenameHookContextDecl(t *testing.T) {

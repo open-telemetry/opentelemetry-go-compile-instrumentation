@@ -1879,6 +1879,31 @@ func TestParseRuleFile(t *testing.T) {
 	})
 }
 
+func TestLoadCustomRulesDecodeErrorLocation(t *testing.T) {
+	path := writeCustomRules(t, "bad.otelc.yaml", `version: v1.0.0
+
+first_rule:
+  target: main
+  where:
+    func: Hello
+  do:
+    - inject_code:
+        raw: _ = 0
+
+second_rule:
+  target: main
+  where:
+    func: Hello
+  do:
+    - inject_hooks:
+        path: example.com/app/hooks
+        xbefore: BeforeHello
+`)
+
+	_, _, err := loadCustomRules(t.Context(), path, util.Version)
+	require.ErrorContains(t, err, path+`:18:9: rule "second_rule": field xbefore not found`)
+}
+
 func TestLoadCustomRulesDeterministicOrder(t *testing.T) {
 	content := `zebra:
   target: main
@@ -4456,13 +4481,13 @@ func f() {
 	goFile, err := goparser.ParseFile(fset, "p.go", src, 0)
 	require.NoError(t, err)
 	aliases := map[string]string{"http": "net/http"}
-	goFound := collectGoASTCallsAndLiterals(goFile, aliases)
+	goFound := collectGoASTCallsAndLiterals(goFile, aliases, nil)
 	assert.Contains(t, goFound.calls, qualifiedName{importPath: "net/http", name: "Get"})
 	assert.Contains(t, goFound.literals, qualifiedName{importPath: "net/http", name: "Transport"})
 
 	dstFile, err := ast.ParseBytesFast("p.go", []byte(src))
 	require.NoError(t, err)
-	dstFound := collectDSTCallsAndLiterals(dstFile, aliases)
+	dstFound := collectDSTCallsAndLiterals(dstFile, aliases, nil)
 	assert.Equal(t, goFound.calls, dstFound.calls)
 	assert.Equal(t, goFound.literals, dstFound.literals)
 
@@ -4563,7 +4588,7 @@ func TestCollectCallsAndLiterals_InstrumentParity(t *testing.T) {
 		{name: "alias", imports: `h "net/http"`, body: `func f() { h.Get("x"); _ = &h.Transport{} }`, wantCall: true, wantLiteral: true},
 		{name: "local shadow", imports: `"net/http"`, body: `func f() { http := client{}; http.Get("x") }`, shadowed: true},
 		{name: "parameter shadow", imports: `"net/http"`, body: `func f(http client) { http.Get("x") }`, shadowed: true},
-		{name: "dot import", imports: `. "net/http"`, body: `func f() { Get("x"); _ = Transport{} }`},
+		{name: "dot import", imports: `. "net/http"`, body: `func f() { Get("x"); _ = Transport{} }`, wantCall: true},
 		{name: "different names", imports: `"net/http"`, body: `func f() { http.Post("x"); _ = http.Client{} }`},
 		{name: "different package", imports: `http "example.com/http"`, body: `func f() { http.Get("x"); _ = http.Transport{} }`},
 		{name: "generic", imports: `"net/http"`, body: `func f() { http.Get[int](); _ = http.Transport[int, string]{} }`, wantCall: true, wantLiteral: true},
@@ -4576,24 +4601,30 @@ func TestCollectCallsAndLiterals_InstrumentParity(t *testing.T) {
 			src := []byte("package p\nimport " + tt.imports + "\ntype client struct{}\n" + tt.body)
 			goFile, err := goparser.ParseFile(token.NewFileSet(), "p.go", src, 0)
 			require.NoError(t, err)
-			aliases, _ := ast.GoASTImportAliasMap(goFile, nil)
-			goFound := collectGoASTCallsAndLiterals(goFile, aliases)
+			aliases, _, dotImported := ast.GoASTImportAliasMap(goFile, nil)
+			goFound := collectGoASTCallsAndLiterals(goFile, aliases, dotImported)
 			fastTree, err := ast.ParseBytesFast("p.go", src)
 			require.NoError(t, err)
-			dstFound := collectDSTCallsAndLiterals(fastTree, ast.ImportAliasMap(fastTree, nil))
+			dstFound := collectDSTCallsAndLiterals(
+				fastTree,
+				ast.ImportAliasMap(fastTree, nil),
+				ast.DotImportedPaths(fastTree),
+			)
 
 			source := writeGoSource(t, "p.go", string(src))
 			tree, err := ast.ParseFile(source)
 			require.NoError(t, err)
 			importAliases := ast.ImportAliasMap(tree, nil)
-			resolvedFound := collectDSTCallsAndLiterals(tree, importAliases)
+			dotImportedPaths := ast.DotImportedPaths(tree)
+			resolvedFound := collectDSTCallsAndLiterals(tree, importAliases, dotImportedPaths)
 			call := &rule.InstCallRule{ImportPath: "net/http", FuncName: "Get"}
 			lit := &rule.InstLitRule{ImportPath: "net/http", TypeName: "Transport"}
 			var instrumentCall, instrumentLiteral bool
 			dst.Inspect(tree, func(n dst.Node) bool {
 				switch node := n.(type) {
 				case *dst.CallExpr:
-					instrumentCall = instrument.MatchesCallRule(node, call, importAliases) || instrumentCall
+					instrumentCall = instrument.MatchesCallRule(node, call, importAliases, dotImportedPaths) ||
+						instrumentCall
 				case *dst.CompositeLit:
 					instrumentLiteral = instrument.MatchesLitRule(node, lit, importAliases) || instrumentLiteral
 				}

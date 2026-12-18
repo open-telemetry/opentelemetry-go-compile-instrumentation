@@ -316,8 +316,13 @@ func (ip *instrumentPhase) writeGlobals(pkgName string) error {
 	if err != nil {
 		return ex.Wrapf(err, "parsing globals header for package %s", pkgName)
 	}
-	// Declare common variable declarations
-	trampoline.Decls = append(trampoline.Decls, ip.varDecls...)
+	// Declare common variable declarations unless the package's generated
+	// otelc.runtime.go already declares them in this compile unit (redeclaring
+	// the same linkname symbol in one package fails compilation).
+	if len(ip.varDecls) > 0 && !ip.runtimeFileDeclaresStackHelpers() {
+		trampoline.Decls = append(trampoline.Decls, ast.ImportDecl(ast.IdentIgnore, unsafePackageName))
+		trampoline.Decls = append(trampoline.Decls, ip.varDecls...)
+	}
 
 	// Declare the hook context interface
 	api, err := p.ParseSource(templateAPI)
@@ -337,6 +342,46 @@ func (ip *instrumentPhase) writeGlobals(pkgName string) error {
 	ip.keepForDebug(path)
 	ip.writeGlobalsDiffForDebug(path, ip.globalsContributors)
 	return nil
+}
+
+// runtimeFileDeclaresStackHelpers reports whether this compile invocation
+// includes a generated otelc.runtime.go that already declares the stack helper
+// variables OtelGetStackImpl and OtelPrintStackImpl.
+func (ip *instrumentPhase) runtimeFileDeclaresStackHelpers() bool {
+	for _, arg := range ip.compileArgs {
+		if filepath.Base(arg) != util.OtelcRuntimeFile {
+			continue
+		}
+		root, err := ast.ParseFileFast(arg)
+		if err != nil {
+			continue
+		}
+		var hasGet, hasPrint bool
+		for _, decl := range root.Decls {
+			genDecl, ok := decl.(*dst.GenDecl)
+			if !ok || genDecl.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range genDecl.Specs {
+				valSpec, isVal := spec.(*dst.ValueSpec)
+				if !isVal {
+					continue
+				}
+				for _, name := range valSpec.Names {
+					switch name.Name {
+					case "OtelGetStackImpl":
+						hasGet = true
+					case "OtelPrintStackImpl":
+						hasPrint = true
+					}
+				}
+			}
+		}
+		if hasGet && hasPrint {
+			return true
+		}
+	}
+	return false
 }
 
 // renameHookContextDecl renames the HookContext interface declaration to
@@ -462,17 +507,6 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 	// imports can apply to the target file.
 	if err = ip.addRuleImports(ctx, root, selectedRuleImports(rule.Imports, nil), rule.Name); err != nil {
 		return false, err
-	}
-
-	// Skip package runtime itself to avoid a self-import.
-	if ip.buildUsesIgnoreDirective && !ip.isSuppressHooksPackage() {
-		if ip.suppressHooksQualifier, err = suppressHooksAlias(ctx, root); err != nil {
-			return false, ex.Wrapf(err, "choosing the runtime import for rule %s", rule.Name)
-		}
-		suppressImport := map[string]string{ip.suppressHooksQualifier: suppressHooksPackage}
-		if err = ip.addRuleImports(ctx, root, suppressImport, rule.Name); err != nil {
-			return false, err
-		}
 	}
 
 	// De-duplicate trampoline/HookContext emission for rules that resolve to the

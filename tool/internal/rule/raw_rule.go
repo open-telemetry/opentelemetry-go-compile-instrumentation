@@ -11,7 +11,6 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
-	"go.yaml.in/yaml/v3"
 )
 
 // InstRawRule represents a rule that allows raw Go source code injection into
@@ -57,14 +56,14 @@ type InstRawRule struct {
 // NewInstRawRule loads and validates an InstRawRule from YAML data.
 func NewInstRawRule(data []byte, name string) (*InstRawRule, error) {
 	var r InstRawRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid raw rule %q", name)
+		return nil, ex.Wrapf(err, "invalid raw rule")
 	}
 	return &r, nil
 }

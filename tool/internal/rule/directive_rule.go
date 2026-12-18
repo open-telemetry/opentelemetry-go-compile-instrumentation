@@ -10,7 +10,6 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
-	"go.yaml.in/yaml/v3"
 )
 
 // InstDirectiveRule represents a rule that instruments functions annotated with
@@ -26,14 +25,14 @@ type InstDirectiveRule struct {
 // NewInstDirectiveRule loads and validates an InstDirectiveRule from YAML data.
 func NewInstDirectiveRule(data []byte, name string) (*InstDirectiveRule, error) {
 	var r InstDirectiveRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid directive rule %q", name)
+		return nil, ex.Wrapf(err, "invalid directive rule")
 	}
 	return &r, nil
 }

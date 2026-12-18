@@ -630,3 +630,120 @@ func helperStep() {
 	output := buildAndRun(t, moduleDir)
 	assert.Equal(t, "critical: 42\n", output)
 }
+
+// TestIgnoreDirectiveLinknameAcrossFilesAndRuntimeAlias verifies that
+// //otelc:ignore brackets and hook suppression checks link cleanly against
+// runtime via //go:linkname without importing runtime:
+// - multiple files in the same package using //otelc:ignore compile together;
+// - multiple files with inject_hooks rules share otelc_HooksSuppressed cleanly;
+// - a target file importing a different package named runtime does not collide.
+func TestIgnoreDirectiveLinknameAcrossFilesAndRuntimeAlias(t *testing.T) {
+	t.Parallel()
+
+	const module = "example.com/otelc-ignore-linkname"
+	moduleDir := writeRulesModule(t, module)
+	writeTestFile(t, moduleDir, "otel.instrumentation.go", fmt.Sprintf(`// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build tools
+
+package main
+
+import _ "%s/rules"
+`, module))
+	writeTestFile(t, moduleDir, filepath.Join("fakeruntime", "runtime.go"), `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime
+
+func Ping() string { return "app-runtime" }
+`)
+	writeTestFile(t, moduleDir, filepath.Join("lib", "second.go"), `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package lib
+
+func Second() int { return 99 }
+`)
+	writeTestFile(t, moduleDir, "main.go", fmt.Sprintf(`// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"fmt"
+
+	runtime "%[1]s/fakeruntime"
+	"%[1]s/lib"
+)
+
+func main() {
+	fmt.Println("rt:", runtime.Ping())
+	fmt.Println("first:", lib.Answer())
+	//otelc:ignore
+	ignored1 := lib.Answer()
+	fmt.Println("ignored1:", ignored1)
+	ignored2, second := runSecond()
+	fmt.Println("ignored2:", ignored2, "second:", second)
+}
+`, module))
+	writeTestFile(t, moduleDir, "second.go", fmt.Sprintf(`// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import "%s/lib"
+
+func runSecond() (int, int) {
+	//otelc:ignore
+	a := lib.Second()
+	b := lib.Second()
+	return a, b
+}
+`, module))
+	writeTestFile(t, moduleDir, filepath.Join("rules", "hooks.go"), `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package rules
+
+import (
+	"fmt"
+
+	"go.opentelemetry.io/otelc/pkg/hook"
+)
+
+func BeforeAnswer(ctx hook.HookContext) {
+	_ = ctx
+	fmt.Println("hook Answer")
+}
+
+func BeforeSecond(ctx hook.HookContext) {
+	_ = ctx
+	fmt.Println("hook Second")
+}
+`)
+	writeTestFile(t, moduleDir, filepath.Join("rules", "otelc.yaml"), fmt.Sprintf(`hook_answer:
+  target: %[1]s/lib
+  where:
+    func: Answer
+  do:
+    - inject_hooks:
+        before: BeforeAnswer
+        path: %[1]s/rules
+hook_second:
+  target: %[1]s/lib
+  where:
+    func: Second
+  do:
+    - inject_hooks:
+        before: BeforeSecond
+        path: %[1]s/rules
+`, module))
+
+	output := buildAndRun(t, moduleDir)
+	assert.Equal(
+		t,
+		"rt: app-runtime\nhook Answer\nfirst: 42\nignored1: 42\nhook Second\nignored2: 99 second: 99\n",
+		output,
+	)
+}

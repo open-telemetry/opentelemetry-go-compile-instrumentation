@@ -3946,3 +3946,27 @@ func TestMarkLineDirectives_CompilerTwoStatementsOnOneLine(t *testing.T) {
 	// The restore after the generated statement before E ends the shift.
 	assert.Equal(t, at("E", 0), got["E"])
 }
+
+func TestMarkLineDirectives_GeneratedLinknameKeepsCompilerDirectiveAttached(t *testing.T) {
+	src := `package main
+
+import _ "unsafe"
+
+func main() {}
+`
+	got := instrumentSource(t, src, func(root *dst.File) {
+		decl := &dst.FuncDecl{
+			Name: ast.Ident("otelc_SuppressHooks"),
+			Type: &dst.FuncType{Func: false, Params: &dst.FieldList{}},
+			Decs: dst.FuncDeclDecorations{
+				NodeDecs: ast.LineComments("//go:linkname otelc_SuppressHooks runtime.SuppressHooks"),
+			},
+		}
+		root.Decls = append(root.Decls, decl)
+	})
+	assert.Contains(
+		t,
+		got,
+		"//line /<generated>:1\n//go:linkname otelc_SuppressHooks runtime.SuppressHooks\nfunc otelc_SuppressHooks()\n",
+	)
+}

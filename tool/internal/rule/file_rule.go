@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
-	"go.yaml.in/yaml/v3"
 )
 
 // InstFileRule represents a rule that allows adding a new file to the target
@@ -32,14 +31,14 @@ type InstFileRule struct {
 // NewInstFileRule loads and validates an InstFileRule from YAML data.
 func NewInstFileRule(data []byte, name string) (*InstFileRule, error) {
 	var r InstFileRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid file rule %q", name)
+		return nil, ex.Wrapf(err, "invalid file rule")
 	}
 	return &r, nil
 }

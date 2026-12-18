@@ -3,6 +3,11 @@
 
 package rule
 
+import (
+	"slices"
+	"strings"
+)
+
 // selector is a where-clause key recognized by the structured rule schema
 // (ADR-0003). Point selectors are hoisted to flat fields by Normalize; file
 // and combinator keys stay nested under where.
@@ -101,10 +106,47 @@ func acceptsOrder(m string) bool {
 	return m == string(modifierInjectCode) || m == string(modifierExpandDirective)
 }
 
-// Structured top-level keys.
+// Structured top-level keys and modifier payload keys.
 const (
-	keyWhere = "where"
-	keyDo    = "do"
+	keyTarget  = selTarget
+	keyVersion = selVersion
+	keyWhere   = "where"
+	keyDo      = "do"
+	keyImports = "imports"
+	keyName    = "name"
+
+	fieldBefore       = "before"
+	fieldAfter        = "after"
+	fieldPath         = "path"
+	fieldLang         = "lang"
+	fieldNewField     = "new_field"
+	fieldField        = "field"
+	fieldReplace      = "replace"
+	fieldWrap         = "wrap"
+	fieldTemplate     = "template"
+	fieldPointer      = "pointer"
+	fieldValue        = "value"
+	fieldType         = "type"
+	fieldVariadicType = "variadic_type"
+	fieldAppendArgs   = "append_args"
+)
+
+const (
+	shortKeyMaxLen  = 4
+	mediumKeyMaxLen = 8
+	smallEditLimit  = 1
+	mediumEditLimit = 2
+	largeEditLimit  = 3
+)
+
+// File predicate keys nested under where.file (matching FilterDef).
+const (
+	fileHasFunc      = "has_func"
+	fileHasRecv      = "has_recv"
+	fileHasDirective = "has_directive"
+	fileHasStruct    = "has_struct"
+	fileHasPackage   = "has_package"
+	fileIsTest       = "is_test"
 )
 
 // selectors lists every key that may appear inside where (point selectors,
@@ -187,4 +229,233 @@ func allModifiers() []modifier {
 		modifierSetFields,
 		modifierWrapLiteral,
 	}
+}
+
+// allTopLevelKeys returns every valid top-level key of a structured rule.
+func allTopLevelKeys() []string {
+	return []string{keyTarget, keyVersion, keyWhere, keyDo, keyImports, keyName}
+}
+
+// allWhereFileKeys returns every valid key inside a where.file predicate node.
+func allWhereFileKeys() []string {
+	return []string{
+		combAllOf,
+		combOneOf,
+		combNot,
+		fileHasFunc,
+		fileHasRecv,
+		fileHasDirective,
+		fileHasStruct,
+		fileHasPackage,
+		fileIsTest,
+	}
+}
+
+// validWhereSelectorStrings returns every selector string accepted inside a
+// where clause (excluding top-level-only target/version).
+func validWhereSelectorStrings() []string {
+	all := allSelectors()
+	out := make([]string, 0, len(all))
+	for _, s := range all {
+		if s == selectorTarget || s == selectorVersion {
+			continue
+		}
+		out = append(out, string(s))
+	}
+	return out
+}
+
+// validModifierStrings returns every registered modifier name as a string slice.
+func validModifierStrings() []string {
+	all := allModifiers()
+	out := make([]string, 0, len(all))
+	for _, m := range all {
+		out = append(out, string(m))
+	}
+	return out
+}
+
+// modifierSchema describes the allowed payload keys and compatible where
+// selectors for a single do modifier.
+type modifierSchema struct {
+	payloadKeys   []string
+	requiredWhere []string // at least one of these selectors must be set when non-empty
+	allowedWhere  []string
+}
+
+func lookupModifierSchema(m modifier) (modifierSchema, bool) {
+	switch m {
+	case modifierInjectHooks:
+		return modifierSchema{
+			payloadKeys:   []string{fieldBefore, fieldAfter, fieldPath},
+			requiredWhere: []string{selFunc},
+			allowedWhere: []string{
+				selFunc, selRecv, selSignature, selSignatureContains,
+				selResult, selLastResult, selParam,
+				selParamImplements, selResultImplements, selLastResultImplements,
+			},
+		}, true
+	case modifierInjectCode:
+		return modifierSchema{
+			payloadKeys:   []string{rawField, fieldLang, orderField},
+			requiredWhere: []string{selFunc},
+			allowedWhere: []string{
+				selFunc, selRecv, selSignature, selSignatureContains,
+				selResult, selLastResult, selParam, selPattern, selPlacement,
+			},
+		}, true
+	case modifierAddStructFields:
+		return modifierSchema{
+			payloadKeys:   []string{fieldNewField},
+			requiredWhere: []string{selStruct},
+			allowedWhere:  []string{selStruct},
+		}, true
+	case modifierAddFile:
+		return modifierSchema{
+			payloadKeys: []string{whereFile, fieldPath},
+		}, true
+	case modifierWrapCall:
+		return modifierSchema{
+			payloadKeys:   []string{fieldReplace, fieldAppendArgs, fieldVariadicType},
+			requiredWhere: []string{selFunctionCall, selMethodCall},
+			allowedWhere:  []string{selFunctionCall, selMethodCall},
+		}, true
+	case modifierExpandDirective:
+		return modifierSchema{
+			payloadKeys:   []string{fieldTemplate, orderField},
+			requiredWhere: []string{selDirective},
+			allowedWhere:  []string{selDirective},
+		}, true
+	case modifierAssignValue:
+		return modifierSchema{
+			payloadKeys:   []string{fieldReplace, fieldWrap},
+			requiredWhere: []string{selIdentifier},
+			allowedWhere:  []string{selIdentifier, selKind},
+		}, true
+	case modifierSetFields:
+		return modifierSchema{
+			payloadKeys:   []string{fieldField},
+			requiredWhere: []string{selStructLiteral},
+			allowedWhere:  []string{selStructLiteral},
+		}, true
+	case modifierWrapLiteral:
+		return modifierSchema{
+			payloadKeys:   []string{fieldPointer, fieldValue},
+			requiredWhere: []string{selStructLiteral},
+			allowedWhere:  []string{selStructLiteral},
+		}, true
+	default:
+		return modifierSchema{}, false
+	}
+}
+
+func signatureKeys() []string {
+	return []string{"args", "returns"}
+}
+
+func structFieldKeys() []string {
+	return []string{keyName, fieldType}
+}
+
+func litFieldKeys() []string {
+	return []string{keyName, fieldValue, fieldWrap}
+}
+
+func isValidTopLevelKey(k string) bool {
+	return slices.Contains(allTopLevelKeys(), k)
+}
+
+func isValidWhereFileKey(k string) bool {
+	return slices.Contains(allWhereFileKeys(), k)
+}
+
+func isModifierPayloadKey(k string) bool {
+	for _, m := range allModifiers() {
+		spec, ok := lookupModifierSchema(m)
+		if ok && slices.Contains(spec.payloadKeys, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// suggestName returns the closest candidate to input if within a tight edit
+// distance threshold, or "" when no close match exists.
+func suggestName(input string, candidates []string) string {
+	if input == "" || len(candidates) == 0 {
+		return ""
+	}
+	normInput := stripSeparators(input)
+	for _, c := range candidates {
+		if c != input && stripSeparators(c) == normInput {
+			return c
+		}
+	}
+
+	lowerInput := strings.ToLower(input)
+	best := ""
+	bestDist := -1
+	for _, c := range candidates {
+		if c == input {
+			continue
+		}
+		lowerCand := strings.ToLower(c)
+		dist := levenshtein(lowerInput, lowerCand)
+		maxLen := max(len(lowerInput), len(lowerCand))
+		limit := editDistanceLimit(maxLen)
+		if dist > limit || dist*2 > maxLen {
+			continue
+		}
+		if best == "" || dist < bestDist || (dist == bestDist && len(c) < len(best)) {
+			best = c
+			bestDist = dist
+		}
+	}
+	return best
+}
+
+func editDistanceLimit(maxLen int) int {
+	switch {
+	case maxLen <= shortKeyMaxLen:
+		return smallEditLimit
+	case maxLen <= mediumKeyMaxLen:
+		return mediumEditLimit
+	default:
+		return largeEditLimit
+	}
+}
+
+func stripSeparators(s string) string {
+	s = strings.ToLower(s)
+	s = strings.ReplaceAll(s, "_", "")
+	s = strings.ReplaceAll(s, "-", "")
+	return s
+}
+
+func levenshtein(a, b string) int {
+	ra := []rune(a)
+	rb := []rune(b)
+	if len(ra) == 0 {
+		return len(rb)
+	}
+	if len(rb) == 0 {
+		return len(ra)
+	}
+	prev := make([]int, len(rb)+1)
+	curr := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		curr[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			curr[j] = min(prev[j]+1, curr[j-1]+1, prev[j-1]+cost)
+		}
+		prev, curr = curr, prev
+	}
+	return prev[len(rb)]
 }

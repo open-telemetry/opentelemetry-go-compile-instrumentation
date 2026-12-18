@@ -65,6 +65,7 @@ func parseRuleFile(ctx context.Context, file string, content []byte, otelcVersio
 	if err := checkRuleFileVersion(ctx, file, doc, otelcVersion); err != nil {
 		return nil, err
 	}
+	doc.Path = file
 	return doc.Rules()
 }
 
@@ -468,7 +469,11 @@ func goastWithoutTypeArguments(expr goast.Expr) goast.Expr {
 	}
 }
 
-func collectGoASTCallsAndLiterals(file *goast.File, aliases map[string]string) fileCallLiterals {
+func collectGoASTCallsAndLiterals(
+	file *goast.File,
+	aliases map[string]string,
+	dotImportedPaths map[string]bool,
+) fileCallLiterals {
 	res := fileCallLiterals{
 		calls:    make(map[qualifiedName]struct{}),
 		literals: make(map[qualifiedName]struct{}),
@@ -476,17 +481,7 @@ func collectGoASTCallsAndLiterals(file *goast.File, aliases map[string]string) f
 	goast.Inspect(file, func(n goast.Node) bool {
 		switch node := n.(type) {
 		case *goast.CallExpr:
-			sel, ok := goastWithoutTypeArguments(node.Fun).(*goast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			ident, isIdent := sel.X.(*goast.Ident)
-			if !isIdent || ident.Obj != nil {
-				return true
-			}
-			if pkgPath, hasAlias := aliases[ident.Name]; hasAlias {
-				res.calls[qualifiedName{importPath: pkgPath, name: sel.Sel.Name}] = struct{}{}
-			}
+			collectGoASTCall(node, aliases, dotImportedPaths, res)
 		case *goast.CompositeLit:
 			sel, ok := goastWithoutTypeArguments(node.Type).(*goast.SelectorExpr)
 			if !ok {
@@ -505,7 +500,44 @@ func collectGoASTCallsAndLiterals(file *goast.File, aliases map[string]string) f
 	return res
 }
 
-func collectDSTCallsAndLiterals(file *dst.File, aliases map[string]string) fileCallLiterals {
+// collectGoASTCall records node in res if it is a qualified call to an
+// aliased package, or an unqualified call that matches one of
+// dotImportedPaths.
+func collectGoASTCall(
+	node *goast.CallExpr,
+	aliases map[string]string,
+	dotImportedPaths map[string]bool,
+	res fileCallLiterals,
+) {
+	fun := goastWithoutTypeArguments(node.Fun)
+	// An unqualified call, e.g. Get() rather than pkg.Get(), matches when the
+	// file dot-imports one of the rules' packages.
+	if ident, ok := fun.(*goast.Ident); ok {
+		if ident.Obj == nil {
+			for path := range dotImportedPaths {
+				res.calls[qualifiedName{importPath: path, name: ident.Name}] = struct{}{}
+			}
+		}
+		return
+	}
+	sel, ok := fun.(*goast.SelectorExpr)
+	if !ok {
+		return
+	}
+	ident, isIdent := sel.X.(*goast.Ident)
+	if !isIdent || ident.Obj != nil {
+		return
+	}
+	if pkgPath, hasAlias := aliases[ident.Name]; hasAlias {
+		res.calls[qualifiedName{importPath: pkgPath, name: sel.Sel.Name}] = struct{}{}
+	}
+}
+
+func collectDSTCallsAndLiterals(
+	file *dst.File,
+	aliases map[string]string,
+	dotImportedPaths map[string]bool,
+) fileCallLiterals {
 	res := fileCallLiterals{
 		calls:    make(map[qualifiedName]struct{}),
 		literals: make(map[qualifiedName]struct{}),
@@ -515,6 +547,14 @@ func collectDSTCallsAndLiterals(file *dst.File, aliases map[string]string) fileC
 		case *dst.CallExpr:
 			if target, ok := ast.CallTarget(node, aliases); ok {
 				res.calls[qualifiedName{importPath: target.ImportPath, name: target.Name}] = struct{}{}
+				break
+			}
+			// An unqualified call, e.g. Get() rather than pkg.Get(), matches
+			// when the file dot-imports one of the rules' packages.
+			if ident, ok := ast.WithoutTypeArguments(node.Fun).(*dst.Ident); ok && ident.Obj == nil {
+				for path := range dotImportedPaths {
+					res.calls[qualifiedName{importPath: path, name: ident.Name}] = struct{}{}
+				}
 			}
 		case *dst.CompositeLit:
 			if target, ok := ast.LiteralTarget(node, aliases); ok {
@@ -567,7 +607,7 @@ func (sp *setupPhase) matchCallLitFile(env *preciseMatchEnv, source string) erro
 		}
 	}
 
-	aliases, imported := ast.GoASTImportAliasMap(impFile, sp.resolvedNames)
+	aliases, imported, dotImported := ast.GoASTImportAliasMap(impFile, sp.resolvedNames)
 	mctx := matchContext{
 		IsTest:        env.isTest,
 		SourceFile:    source,
@@ -584,7 +624,7 @@ func (sp *setupPhase) matchCallLitFile(env *preciseMatchEnv, source string) erro
 	if err != nil {
 		return ex.Wrapf(err, "failed to parse file %s", source)
 	}
-	found := collectGoASTCallsAndLiterals(fullFile, aliases)
+	found := collectGoASTCallsAndLiterals(fullFile, aliases, dotImported)
 	sp.applyCallLitMatches(env, source, surviving, found)
 	return nil
 }
@@ -921,6 +961,7 @@ func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string, tree
 	var fset *token.FileSet
 	var aliases map[string]string
 	var imported map[string]bool
+	var dotImported map[string]bool
 	if env.hasCallLitRules || env.hasPkgNameFilter {
 		parseMode := parser.PackageClauseOnly
 		if env.hasCallLitRules {
@@ -934,7 +975,7 @@ func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string, tree
 		env.set.SetPackageName(hdrFile.Name.Name)
 		mctx.PackageName = hdrFile.Name.Name
 		if env.hasCallLitRules {
-			aliases, imported = ast.GoASTImportAliasMap(hdrFile, sp.resolvedNames)
+			aliases, imported, dotImported = ast.GoASTImportAliasMap(hdrFile, sp.resolvedNames)
 		}
 	}
 
@@ -952,22 +993,24 @@ func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string, tree
 		mctx.PackageName = hdrFile.Name.Name
 	}
 	return sp.matchGeneralFileNoAST(env, &generalFileScan{
-		source:   source,
-		src:      src,
-		fset:     fset,
-		mctx:     &mctx,
-		aliases:  aliases,
-		imported: imported,
+		source:      source,
+		src:         src,
+		fset:        fset,
+		mctx:        &mctx,
+		aliases:     aliases,
+		imported:    imported,
+		dotImported: dotImported,
 	})
 }
 
 type generalFileScan struct {
-	source   string
-	src      []byte
-	fset     *token.FileSet
-	mctx     *matchContext
-	aliases  map[string]string
-	imported map[string]bool
+	source      string
+	src         []byte
+	fset        *token.FileSet
+	mctx        *matchContext
+	aliases     map[string]string
+	imported    map[string]bool
+	dotImported map[string]bool
 }
 
 func (sp *setupPhase) matchGeneralFileNoAST(env *preciseMatchEnv, scan *generalFileScan) error {
@@ -1061,7 +1104,7 @@ func (sp *setupPhase) applyCallLitNoAST(
 	if err != nil {
 		return ex.Wrapf(err, "failed to parse file %s", scan.source)
 	}
-	found := collectGoASTCallsAndLiterals(fullFile, scan.aliases)
+	found := collectGoASTCallsAndLiterals(fullFile, scan.aliases, scan.dotImported)
 	sp.applyCallLitMatches(env, scan.source, deferredCallLit, found)
 	return nil
 }
@@ -1184,7 +1227,7 @@ func (sp *setupPhase) matchDeferredCallLitRules(
 	if len(imported) == 0 {
 		return
 	}
-	found := collectDSTCallsAndLiterals(tree, ast.ImportAliasMap(tree, sp.resolvedNames))
+	found := collectDSTCallsAndLiterals(tree, ast.ImportAliasMap(tree, sp.resolvedNames), ast.DotImportedPaths(tree))
 	sp.applyCallLitMatches(env, source, imported, found)
 }
 

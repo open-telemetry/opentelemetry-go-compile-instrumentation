@@ -162,6 +162,56 @@ func TestApplyCallRule_Success(t *testing.T) {
 	require.True(t, ok, "expected inner argument to be a call expression")
 }
 
+// TestApplyCallRule_DotImportedCallMatches is the regression test for #1957:
+// a function_call rule must match an unqualified call to its target
+// function when the file dot-imports the target package, the same way a
+// dot-imported identifier resolves for the Go compiler itself.
+func TestApplyCallRule_DotImportedCallMatches(t *testing.T) {
+	file := parseFile(t, `package main
+
+import . "net/http"
+
+func f() {
+	Get("url")
+}
+`)
+	r := httpGetRule("traced({{ . }})")
+
+	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+
+	require.NoError(t, err)
+	require.True(t, modified, "a dot-imported call must still match the rule")
+	stmt := file.Decls[1].(*dst.FuncDecl).Body.List[0].(*dst.ExprStmt)
+	outerCall, ok := stmt.X.(*dst.CallExpr)
+	require.True(t, ok, "expected *dst.CallExpr after wrap, got %T", stmt.X)
+	fn, ok := outerCall.Fun.(*dst.Ident)
+	require.True(t, ok)
+	assert.Equal(t, "traced", fn.Name)
+}
+
+// TestApplyCallRule_DotImportedNameShadowedByLocalDoesNotMatch guards the
+// flip side of #1957: a local declaration that shadows the dot-imported
+// name is not the target package's function, the same as a qualified call
+// through a shadowed package alias (TestMatchesCallRule_ShadowedPackageDoesNotMatch).
+func TestApplyCallRule_DotImportedNameShadowedByLocalDoesNotMatch(t *testing.T) {
+	file := parseFile(t, `package main
+
+import . "net/http"
+
+func Get(url string) {}
+
+func f() {
+	Get("url")
+}
+`)
+	r := httpGetRule("traced({{ . }})")
+
+	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+
+	require.NoError(t, err)
+	assert.False(t, modified, "a call to a locally declared Get must not match net/http.Get")
+}
+
 func TestApplyCallRule_NonCallExprResult(t *testing.T) {
 	// Replace produces a selector expression, not a call expression.
 	file := makeCallFile(httpGetCall())
@@ -527,7 +577,8 @@ func TestApplyCallReplace_DoesNotRewriteOriginalCallArguments(t *testing.T) {
 	r := httpGetRule(`traced.Wrap({{ . }})`)
 	importAliases := map[string]string{"http": "net/http"}
 
-	modified, _, err := newTestPhase().applyCallReplace(t.Context(), r, root, importAliases, nil)
+	scope := ruleMatchScope{importAliases: importAliases, dotImportedPaths: ast.DotImportedPaths(root)}
+	modified, _, err := newTestPhase().applyCallReplace(t.Context(), r, root, scope, nil)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -1129,25 +1180,109 @@ func TestMatchesCallRule_QualifiedCallMatches(t *testing.T) {
 		},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.True(t, matches)
 }
 
-func TestMatchesCallRule_UnqualifiedCallDoesNotMatch(t *testing.T) {
+func TestMatchesCallRule_UnqualifiedCallWithoutDotImportDoesNotMatch(t *testing.T) {
 	r := &rule.InstCallRule{
 		ImportPath: "net/http",
 		FuncName:   "Get",
 	}
 
-	// Unqualified call: Get() instead of http.Get()
+	// Unqualified call: Get() instead of http.Get(), and no file to check for
+	// a dot import of net/http, e.g. a call built outside of a parsed file.
 	call := &dst.CallExpr{
 		Fun: &dst.Ident{Name: "Get"},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.False(t, matches)
+}
+
+func TestMatchesCallRule_UnqualifiedCallMatchesDotImport(t *testing.T) {
+	r := &rule.InstCallRule{
+		ImportPath: "net/http",
+		FuncName:   "Get",
+	}
+
+	// Unqualified call: Get() instead of http.Get(), with the file dot-importing net/http.
+	call := &dst.CallExpr{
+		Fun: &dst.Ident{Name: "Get"},
+	}
+	file := &dst.File{
+		Decls: []dst.Decl{
+			&dst.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []dst.Spec{
+					&dst.ImportSpec{
+						Name: &dst.Ident{Name: "."},
+						Path: &dst.BasicLit{Value: `"net/http"`},
+					},
+				},
+			},
+		},
+	}
+
+	assert.True(t, MatchesCallRule(call, r, nil, ast.DotImportedPaths(file)))
+}
+
+func TestMatchesCallRule_UnqualifiedCallWithoutMatchingDotImportDoesNotMatch(t *testing.T) {
+	r := &rule.InstCallRule{
+		ImportPath: "net/http",
+		FuncName:   "Get",
+	}
+
+	// The file dot-imports a different package, so Get() is some other
+	// package's exported name, not net/http.Get.
+	call := &dst.CallExpr{
+		Fun: &dst.Ident{Name: "Get"},
+	}
+	file := &dst.File{
+		Decls: []dst.Decl{
+			&dst.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []dst.Spec{
+					&dst.ImportSpec{
+						Name: &dst.Ident{Name: "."},
+						Path: &dst.BasicLit{Value: `"example.com/other"`},
+					},
+				},
+			},
+		},
+	}
+
+	assert.False(t, MatchesCallRule(call, r, nil, ast.DotImportedPaths(file)))
+}
+
+func TestMatchesCallRule_ShadowedDotImportedNameDoesNotMatch(t *testing.T) {
+	r := &rule.InstCallRule{
+		ImportPath: "net/http",
+		FuncName:   "Get",
+	}
+
+	// A local declaration of Get is in scope, so it is not net/http's Get,
+	// even though the file dot-imports net/http.
+	call := &dst.CallExpr{
+		Fun: &dst.Ident{Name: "Get", Obj: &dst.Object{Kind: dst.Var, Name: "Get"}},
+	}
+	file := &dst.File{
+		Decls: []dst.Decl{
+			&dst.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []dst.Spec{
+					&dst.ImportSpec{
+						Name: &dst.Ident{Name: "."},
+						Path: &dst.BasicLit{Value: `"net/http"`},
+					},
+				},
+			},
+		},
+	}
+
+	assert.False(t, MatchesCallRule(call, r, nil, ast.DotImportedPaths(file)))
 }
 
 func TestMatchesCallRule_ShadowedPackageDoesNotMatch(t *testing.T) {
@@ -1163,11 +1298,11 @@ func TestMatchesCallRule_ShadowedPackageDoesNotMatch(t *testing.T) {
 			Sel: &dst.Ident{Name: "Get"},
 		},
 	}
-	assert.True(t, MatchesCallRule(call, r, aliases))
+	assert.True(t, MatchesCallRule(call, r, aliases, nil))
 
 	// A local declaration of the same name is in scope, so http is not the package.
 	call.Fun.(*dst.SelectorExpr).X.(*dst.Ident).Obj = &dst.Object{Kind: dst.Var, Name: "http"}
-	assert.False(t, MatchesCallRule(call, r, aliases))
+	assert.False(t, MatchesCallRule(call, r, aliases, nil))
 }
 
 func TestMatchesCallRule_WrongPackage(t *testing.T) {
@@ -1186,7 +1321,7 @@ func TestMatchesCallRule_WrongPackage(t *testing.T) {
 		},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.False(t, matches)
 }
@@ -1207,7 +1342,7 @@ func TestMatchesCallRule_WrongFunctionName(t *testing.T) {
 		},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.False(t, matches)
 }
@@ -1230,7 +1365,7 @@ func TestMatchesCallRule_ChainedSelectorDoesNotMatch(t *testing.T) {
 		},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.False(t, matches)
 }
@@ -1246,7 +1381,7 @@ func TestMatchesCallRule_NonSelectorExpression(t *testing.T) {
 		Fun: &dst.FuncLit{},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.False(t, matches)
 }
@@ -1278,7 +1413,7 @@ func TestMatchesCallRule_ImportAliasFromVersionSuffix(t *testing.T) {
 	}
 
 	importAliases := ast.ImportAliasMap(file, nil)
-	matches := MatchesCallRule(call, r, importAliases)
+	matches := MatchesCallRule(call, r, importAliases, ast.DotImportedPaths(file))
 
 	assert.True(t, matches)
 }
@@ -1510,7 +1645,7 @@ func TestMatchesCallRule_ImportAliasFromGopkgIn(t *testing.T) {
 	}
 
 	importAliases := ast.ImportAliasMap(file, nil)
-	matches := MatchesCallRule(call, r, importAliases)
+	matches := MatchesCallRule(call, r, importAliases, ast.DotImportedPaths(file))
 
 	assert.True(t, matches)
 }
@@ -1559,7 +1694,7 @@ func TestApplyCallAppendArgs_NoMatchReturnsFalse(t *testing.T) {
 
 	ip := newTestPhase()
 	importAliases := ast.ImportAliasMap(file, nil)
-	result, _, err := ip.applyCallAppendArgs(t.Context(), r, file, importAliases)
+	result, _, err := ip.applyCallAppendArgs(t.Context(), r, file, importAliases, ast.DotImportedPaths(file))
 
 	require.NoError(t, err)
 	assert.False(t, result, "applyCallAppendArgs must return false when no calls match")
@@ -1589,32 +1724,35 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.Contains(
 		t,
 		src,
-		"runtime.SuppressHooks()\n"+
+		"otelc_SuppressHooks()\n"+
 			"\totelcIgnoreDone0 := false\n"+
 			"\tdefer func() {\n"+
 			"\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\truntime.UnsuppressHooks()\n"+
+			"\t\t\totelc_UnsuppressHooks()\n"+
 			"\t\t}\n"+
 			"\t}()\n"+
 			"\t//otelc:ignore\n"+
 			"\thttp.Get(\"ignored\")\n"+
 			"\totelcIgnoreDone0 = true\n"+
-			"\truntime.UnsuppressHooks()",
+			"\totelc_UnsuppressHooks()",
 	)
-	assert.NotContains(t, src, "runtime.SuppressHooks()\n\thttp.Get(\"kept\")")
+	assert.NotContains(t, src, "otelc_SuppressHooks()\n\thttp.Get(\"kept\")")
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
+	assert.Contains(t, src, "//go:linkname otelc_SuppressHooks runtime.SuppressHooks")
+	assert.Contains(t, src, "//go:linkname otelc_UnsuppressHooks runtime.UnsuppressHooks")
 }
 
-func TestApplyIgnoredCallSites_RuntimeNameTakenUsesReservedAlias(t *testing.T) {
+func TestApplyIgnoredCallSites_RuntimeNameTakenUsesLinknameWithoutCollision(t *testing.T) {
 	// k8s.io/apimachinery/pkg/runtime and github.com/go-openapi/runtime are
-	// both named runtime; importing the Go runtime as "runtime" next to them
-	// would not compile.
+	// both named runtime; using //go:linkname avoids importing Go runtime at all.
 	root := parseFile(t, `package main
 
 import runtime "example.com/app/runtime"
@@ -1625,18 +1763,19 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, `otelcRuntime "runtime"`)
-	assert.Contains(t, src, "otelcRuntime.SuppressHooks()\n")
-	assert.Contains(t, src, "otelcRuntime.UnsuppressHooks()")
+	assert.NotContains(t, src, "otelcRuntime")
+	assert.Contains(t, src, "otelc_SuppressHooks()\n")
+	assert.Contains(t, src, "otelc_UnsuppressHooks()")
 	assert.Contains(t, src, "\truntime.Start()\n", "the file's own runtime package stays as written")
-	assert.NotContains(t, src, "runtime.SuppressHooks()\n\totelcIgnoreDone0")
+	assert.Contains(t, src, `runtime "example.com/app/runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
 }
 
-func TestApplyIgnoredCallSites_ReusesFileAliasForRuntime(t *testing.T) {
+func TestApplyIgnoredCallSites_LeavesExistingRuntimeImportUntouched(t *testing.T) {
 	root := parseFile(t, `package main
 
 import rt "runtime"
@@ -1647,12 +1786,12 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "rt.SuppressHooks()\n")
-	assert.Contains(t, src, "rt.UnsuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()\n")
+	assert.Contains(t, src, "otelc_UnsuppressHooks()")
 	assert.Equal(t, 1, strings.Count(src, `"runtime"`), "runtime must not be imported a second time")
 }
 
@@ -1666,12 +1805,13 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.NotContains(t, src, "SuppressHooks")
 	assert.NotContains(t, src, `"runtime"`)
+	assert.NotContains(t, src, `"unsafe"`)
 }
 
 func TestApplyIgnoredCallSites_BracketsInsideNestedBlock(t *testing.T) {
@@ -1687,24 +1827,24 @@ func Run() {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.Contains(
 		t,
 		src,
-		"runtime.SuppressHooks()\n"+
+		"otelc_SuppressHooks()\n"+
 			"\t\totelcIgnoreDone0 := false\n"+
 			"\t\tdefer func() {\n"+
 			"\t\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\t\truntime.UnsuppressHooks()\n"+
+			"\t\t\t\totelc_UnsuppressHooks()\n"+
 			"\t\t\t}\n"+
 			"\t\t}()\n"+
 			"\t\t//otelc:ignore\n"+
 			"\t\thooked()\n"+
 			"\t\totelcIgnoreDone0 = true\n"+
-			"\t\truntime.UnsuppressHooks()",
+			"\t\totelc_UnsuppressHooks()",
 	)
 }
 
@@ -1719,7 +1859,7 @@ func Run() error {
 func hooked() error { return nil }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "returns, breaks, continues, or jumps out of")
 }
@@ -1739,7 +1879,7 @@ func Run() {
 func hooked() bool { return false }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "returns, breaks, continues, or jumps out of")
 }
@@ -1757,7 +1897,7 @@ func a() int                { return 1 }
 func b() int                { return 2 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "holds more than one call")
 }
@@ -1773,11 +1913,11 @@ func Run(w io.Writer, s string) {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()")
 }
 
 func TestApplyIgnoredCallSites_AllowsTypeConversionWithRealSecondCall(t *testing.T) {
@@ -1793,7 +1933,7 @@ func Run(w io.Writer, s string) {
 func id(s string) string { return s }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "holds more than one call")
 }
@@ -1812,11 +1952,11 @@ func wrap(f func() bool) {}
 func hooked() bool       { return false }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()")
 }
 
 func TestApplyIgnoredCallSites_PreservesAssignmentScope(t *testing.T) {
@@ -1832,7 +1972,7 @@ func Run() {
 func hooked() (int, error) { return 0, nil }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
@@ -1854,7 +1994,7 @@ func Run() {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
@@ -1885,11 +2025,11 @@ func Run() {
 	_, err := ip.applyCallRule(context.Background(), r, root)
 	require.NoError(t, err)
 
-	_, err = ip.applyIgnoredCallSites(context.Background(), root)
+	_, err = ip.applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()")
 	assert.NotContains(t, src, "Wrapper(")
 }
 
@@ -1907,12 +2047,13 @@ func Run() {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
-	assert.Contains(t, src, `"runtime"`)
+	assert.Contains(t, src, "otelc_SuppressHooks()")
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
 }
 
 func TestApplyIgnoredCallSites_BracketsSelectCommBody(t *testing.T) {
@@ -1929,12 +2070,13 @@ func Run(ch chan int) {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
-	assert.Contains(t, src, `"runtime"`)
+	assert.Contains(t, src, "otelc_SuppressHooks()")
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
 }
 
 func TestApplyIgnoredCallSites_SelfImportUsesUnqualifiedCalls(t *testing.T) {
@@ -1950,7 +2092,7 @@ func hooked() {}
 
 	ip := newTestPhase()
 	ip.compileArgs = []string{"-p", "runtime"}
-	_, err := ip.applyIgnoredCallSites(context.Background(), root)
+	_, err := ip.applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
@@ -1970,9 +2112,10 @@ func hooked() {}
 			"\tUnsuppressHooks()",
 	)
 	assert.NotContains(t, src, `"runtime"`)
+	assert.NotContains(t, src, `"unsafe"`)
 }
 
-func TestApplyIgnoredCallSites_PackageClauseNamedRuntimeAtOtherImportPathIsQualified(t *testing.T) {
+func TestApplyIgnoredCallSites_PackageClauseNamedRuntimeAtOtherImportPathUsesLinkname(t *testing.T) {
 	root := parseFile(t, `package runtime
 
 func Run() {
@@ -1985,26 +2128,66 @@ func hooked() {}
 
 	ip := newTestPhase()
 	ip.compileArgs = []string{"-p", "example.com/vendored/runtime"}
-	_, err := ip.applyIgnoredCallSites(context.Background(), root)
+	_, err := ip.applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.Contains(
 		t,
 		src,
-		"runtime.SuppressHooks()\n"+
+		"otelc_SuppressHooks()\n"+
 			"\totelcIgnoreDone0 := false\n"+
 			"\tdefer func() {\n"+
 			"\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\truntime.UnsuppressHooks()\n"+
+			"\t\t\totelc_UnsuppressHooks()\n"+
 			"\t\t}\n"+
 			"\t}()\n"+
 			"\t//otelc:ignore\n"+
 			"\thooked()\n"+
 			"\totelcIgnoreDone0 = true\n"+
-			"\truntime.UnsuppressHooks()",
+			"\totelc_UnsuppressHooks()",
 	)
-	assert.Contains(t, src, `"runtime"`)
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
+	assert.Contains(t, src, "//go:linkname otelc_SuppressHooks runtime.SuppressHooks")
+}
+
+func TestApplyIgnoredCallSites_DeduplicatesLinknameDeclsAcrossFiles(t *testing.T) {
+	ip := newTestPhase()
+	ip.compileArgs = []string{"-p", "example.com/app"}
+
+	file1 := parseFile(t, `package app
+
+func First() {
+	//otelc:ignore
+	helper()
+}
+
+func helper() {}
+`)
+	changed, err := ip.applyIgnoredCallSites(file1)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	src1 := renderFile(t, file1)
+	assert.Contains(t, src1, "func otelc_SuppressHooks()")
+	assert.Contains(t, src1, "func otelc_UnsuppressHooks()")
+	assert.Contains(t, src1, `_ "unsafe"`)
+
+	file2 := parseFile(t, `package app
+
+func Second() {
+	//otelc:ignore
+	helper()
+}
+`)
+	changed, err = ip.applyIgnoredCallSites(file2)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	src2 := renderFile(t, file2)
+	assert.Contains(t, src2, "otelc_SuppressHooks()")
+	assert.NotContains(t, src2, "func otelc_SuppressHooks()")
+	assert.NotContains(t, src2, "func otelc_UnsuppressHooks()")
+	assert.NotContains(t, src2, `"unsafe"`)
 }
 
 func TestHasEscapingControlFlow(t *testing.T) {
@@ -3538,7 +3721,7 @@ func main() {
 	assert.Equal(t, want, strings.ReplaceAll(string(output), "\r\n", "\n"))
 }
 
-func TestApplyIgnoredCallSites_UnresolvableImportIsReported(t *testing.T) {
+func TestApplyIgnoredCallSites_SucceedsWithoutResolvingExistingImports(t *testing.T) {
 	const missing = "go.opentelemetry.io/otelc/tool/internal/instrument/doesnotexist"
 	root := parseFile(t, `package main
 
@@ -3550,11 +3733,13 @@ func Run() {
 }
 `)
 
-	changed, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	changed, err := newTestPhase().applyIgnoredCallSites(root)
 
-	require.Error(t, err)
-	assert.False(t, changed)
-	assert.Contains(t, err.Error(), missing)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	src := renderFile(t, root)
+	assert.Contains(t, src, "otelc_SuppressHooks()")
+	assert.NotContains(t, src, `"runtime"`)
 }
 
 func TestApplyCallRule_UnrelatedFileAliasesAndTargetNamesExcluded(t *testing.T) {
@@ -3864,4 +4049,161 @@ func run() {
 		assert.Contains(t, rendered, "extra.EOF")
 		assert.Contains(t, rendered, `"io"`)
 	})
+}
+
+// dotImportCloneRule models a function_call rule matching an unqualified
+// call reachable only through a dot import.
+func dotImportCloneRule(replace string) *rule.InstCallRule {
+	return &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "clone_to_string"},
+		FunctionCall: "strings.Clone",
+		ImportPath:   "strings",
+		FuncName:     "Clone",
+		Replace:      replace,
+	}
+}
+
+func TestApplyCallRule_DotImportReplaceDroppingCallBlanksTheImport(t *testing.T) {
+	root := parseFile(t, `package main
+
+import . "strings"
+
+func main() {
+	_ = Clone("x")
+}
+`)
+
+	// A template that keeps only the call's own argument, discarding the
+	// matched call (and its "Clone" identifier) entirely.
+	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `import _ "strings"`)
+	assert.NotContains(t, out, "Clone")
+}
+
+func TestApplyCallRule_DotImportReplaceDroppingCallBlanksTheImportDespiteASelectorOfTheSameName(t *testing.T) {
+	root := parseFile(t, `package main
+
+import . "strings"
+
+type builder struct{}
+
+func (builder) Clone() builder { return builder{} }
+
+func main() {
+	_ = Clone("x")
+	var b builder
+	_ = b.Clone()
+}
+`)
+
+	// b.Clone() is a method selector on the local builder type, not a use
+	// of the dot-imported strings.Clone, so it must not keep the import
+	// dotted.
+	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `import _ "strings"`)
+}
+
+func TestApplyCallRule_DotImportReplaceDroppingCallKeepsImportWhenNameIsUsedAsAValue(t *testing.T) {
+	root := parseFile(t, `package main
+
+import . "strings"
+
+var fn = Clone
+
+func main() {
+	_ = Clone("x")
+}
+`)
+
+	// Clone is used as a bare value (not a call) in the package-level var,
+	// which the rule never touches, so the dot import is still needed even
+	// after the matched call is replaced away.
+	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `import . "strings"`)
+	assert.Contains(t, out, "var fn = Clone")
+}
+
+func TestApplyCallRule_DotImportReplaceDroppingCallKeepsImportWhenASiblingSymbolSurvives(t *testing.T) {
+	root := parseFile(t, `package main
+
+import . "strings"
+
+func main() {
+	_ = Clone("x")
+	_ = ToUpper("y")
+}
+`)
+
+	// Same dropping template as the blanking test above, but another
+	// function from the same dot-imported package, ToUpper, is still
+	// called unqualified elsewhere in the file. Blanking the import here
+	// would break that other call.
+	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `import . "strings"`)
+	assert.Contains(t, out, "ToUpper")
+}
+
+func TestApplyCallRule_DotImportReplaceDroppingCallBlanksTheImportDespiteAnUnrelatedQualifiedCall(t *testing.T) {
+	root := parseFile(t, `package main
+
+import (
+	Fmt "fmt"
+	. "strings"
+)
+
+func main() {
+	Fmt.Println(Clone("x"))
+}
+`)
+
+	// Dropping the matched call leaves Fmt.Println as the file's only other
+	// call. The resolver leaves a package qualifier with a nil Obj just
+	// like an unresolved dot-imported name, and the alias here is exported,
+	// so it must be excluded by name (as a key of importAliases) rather
+	// than merely by case, or it is mistaken for a surviving reference to
+	// the dot-imported package.
+	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `_ "strings"`)
+	assert.NotContains(t, out, `. "strings"`)
+}
+
+func TestApplyCallRule_DotImportReplaceKeepingCallLeavesTheImportDotted(t *testing.T) {
+	root := parseFile(t, `package main
+
+import . "strings"
+
+func main() {
+	_ = Clone("x")
+}
+`)
+
+	// A template that wraps the original call, so "Clone" still appears in
+	// the output and the dot import is still genuinely needed.
+	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`traced.Wrap({{ . }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `import . "strings"`)
+	assert.Contains(t, out, "Clone")
 }
