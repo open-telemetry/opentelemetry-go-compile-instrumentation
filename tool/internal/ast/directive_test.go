@@ -1241,3 +1241,34 @@ func BenchmarkFileContainsDirectiveText(b *testing.B) {
 		}
 	}
 }
+
+func TestFuncHasCall(t *testing.T) {
+	tests := []struct {
+		name     string
+		body     string
+		expected bool
+	}{
+		{name: "call", body: `Bar()`, expected: true},
+		{name: "deferred call", body: `defer Bar()`, expected: true},
+		{name: "range over a function", body: `for v := range seq { _ = v }`, expected: true},
+		{name: "builtin", body: `_ = len(s)`, expected: false},
+		{name: "builtin in parentheses", body: `_ = (len)(s)`, expected: false},
+		{name: "conversion to a predeclared type", body: `_ = string(b)`, expected: false},
+		{name: "conversion to a literal type", body: `_ = []byte(s)`, expected: false},
+		{name: "conversion to a pointer type counts", body: `_ = (*T)(p)`, expected: true},
+		{name: "call started by a go statement", body: `go Bar()`, expected: false},
+		{name: "argument of a go statement", body: `go Bar(Baz())`, expected: true},
+		{name: "goroutine running a literal", body: `go func() { Bar() }()`, expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeGoTempFile(t, "package p\nfunc Foo() {\n\t"+tt.body+"\n}\n")
+			tree, err := ParseFileFast(path)
+			require.NoError(t, err)
+			funcDecl, ok := tree.Decls[0].(*dst.FuncDecl)
+			require.True(t, ok)
+			assert.Equal(t, tt.expected, FuncHasCall(funcDecl))
+		})
+	}
+}

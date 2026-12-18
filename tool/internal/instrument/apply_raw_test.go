@@ -843,7 +843,7 @@ func Run() {}
 		Raw:  `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -876,7 +876,7 @@ func Run(traced sink) {}
 		Raw:  `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -900,7 +900,7 @@ func Run(traced sink) {}
 		Raw:  `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -923,7 +923,7 @@ func Run(traced sink) {}
 		Raw:  `{{ if eq .FuncName "Other" }}traced.Println("hi"){{ else }}_ = 1{{ end }}`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -969,7 +969,7 @@ func Run() {
 		Raw:  `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -1006,7 +1006,7 @@ func Run(ok bool) {
 		Raw:     `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -1050,7 +1050,7 @@ func Run(ok bool) {
 		Raw:     `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -1125,7 +1125,7 @@ func Run() {}
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	err := ip.applyRawRule(context.Background(), r, root)
+	_, err := ip.applyRawRule(context.Background(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -1154,7 +1154,7 @@ func Run() {}
 		Raw:          "use({{ .FuncArgument 0 }})",
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "out of range")
@@ -1171,7 +1171,7 @@ func Run() {}
 		Raw:          "not valid go code +++",
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 }
@@ -1187,7 +1187,7 @@ func Run() {}
 		Raw:          `println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "can not find function Missing")
@@ -1216,7 +1216,7 @@ raw_with_signature:
 	raw, ok := rules[0].(*rule.InstRawRule)
 	require.True(t, ok)
 
-	err = newTestPhase().applyRawRule(context.Background(), raw, root)
+	_, err = newTestPhase().applyRawRule(context.Background(), raw, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "can not find function Process")
@@ -1236,7 +1236,7 @@ func Run() {
 		Pattern:      `^println\("nope"\)$`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no statement matches the pattern")
@@ -1258,7 +1258,7 @@ func Run() {}
 		Raw:  `println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dot-import conflict")
@@ -1288,8 +1288,8 @@ func Work() {
 	require.Equal(t, ruleA.Identity(), ruleB.Identity())
 
 	ip := newTestPhase()
-	require.NoError(t, ip.applyRawRule(context.Background(), ruleA, root))
-	require.NoError(t, ip.applyRawRule(context.Background(), ruleB, root))
+	requireRawRule(t, ip, ruleA, root)
+	requireRawRule(t, ip, ruleB, root)
 
 	fn := findFuncDeclInFile(t, root, "Work")
 	assigns := 0
@@ -1339,8 +1339,8 @@ func Work() {
 		"test setup: Identity() must collide so this exercises the omitted fields")
 
 	ip := newTestPhase()
-	require.NoError(t, ip.applyRawRule(context.Background(), before, root))
-	require.NoError(t, ip.applyRawRule(context.Background(), after, root))
+	requireRawRule(t, ip, before, root)
+	requireRawRule(t, ip, after, root)
 
 	fn := findFuncDeclInFile(t, root, "Work")
 	assert.Equal(t, []string{`"instrumented"`, `"start"`, `"end"`, `"instrumented"`},
@@ -1376,8 +1376,8 @@ func Work() {}
 		"test setup: Identity() must collide so this exercises the omitted Imports field")
 
 	ip := newTestPhase()
-	require.NoError(t, ip.applyRawRule(context.Background(), withFmt, root))
-	require.NoError(t, ip.applyRawRule(context.Background(), withLog, root))
+	requireRawRule(t, ip, withFmt, root)
+	requireRawRule(t, ip, withLog, root)
 
 	fn := findFuncDeclInFile(t, root, "Work")
 	assert.Len(t, fn.Body.List, 2, "same raw with different imports must apply twice")
@@ -1405,8 +1405,8 @@ func init() {
 	}
 
 	ip := newTestPhase()
-	require.NoError(t, ip.applyRawRule(context.Background(), r, fileA))
-	require.NoError(t, ip.applyRawRule(context.Background(), r, fileB))
+	requireRawRule(t, ip, r, fileA)
+	requireRawRule(t, ip, r, fileB)
 
 	initA := findFuncDeclInFile(t, fileA, "init")
 	initB := findFuncDeclInFile(t, fileB, "init")
@@ -1441,8 +1441,8 @@ func Work() {
 		"test setup: Identity() must collide so this exercises Placement canonicalization")
 
 	ip := newTestPhase()
-	require.NoError(t, ip.applyRawRule(context.Background(), omitted, root))
-	require.NoError(t, ip.applyRawRule(context.Background(), before, root))
+	requireRawRule(t, ip, omitted, root)
+	requireRawRule(t, ip, before, root)
 
 	fn := findFuncDeclInFile(t, root, "Work")
 	assert.Equal(t, []string{`"instrumented"`, `"work"`}, printlnFirstArgs(t, fn),
@@ -1495,7 +1495,7 @@ func Run() {}
 				Raw:  `_ = 1`,
 			}
 
-			err := newTestPhase().applyRawRule(context.Background(), r, root)
+			_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 			require.NoError(t, err)
 			assert.Equal(t, importsBefore, countImportSpecs(root))
@@ -1563,7 +1563,7 @@ func Run(traced sink) {}
 				Raw:  tt.raw,
 			}
 
-			err := newTestPhase().applyRawRule(context.Background(), r, root)
+			_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 			require.NoError(t, err)
 			assert.Zero(t, countImportSpecs(root))
@@ -1590,7 +1590,7 @@ func Run(traced sink) {}
 		Raw:  "{{ .FuncArgument 0 }}.Method()\ntraced.Println(\"hi\")",
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -1607,7 +1607,7 @@ func Run() {}
 		Raw:          "{{ .FuncName",
 	}
 
-	err := newTestPhase().applyRawRule(t.Context(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rendering template")
@@ -1658,7 +1658,7 @@ func init() { println("second") }
 		Raw:          `println("injected")`,
 	}
 
-	require.NoError(t, newTestPhase().applyRawRule(context.Background(), r, root))
+	requireRawRule(t, newTestPhase(), r, root)
 
 	assert.Equal(t, []int{2, 2}, initBodyLens(root))
 }
@@ -1677,7 +1677,7 @@ func init() { println("second") }
 		Pattern:      `^println\("second"\)$`,
 	}
 
-	require.NoError(t, newTestPhase().applyRawRule(context.Background(), r, root))
+	requireRawRule(t, newTestPhase(), r, root)
 
 	assert.Equal(t, []int{1, 2}, initBodyLens(root))
 }
@@ -1696,7 +1696,7 @@ func init() { println("second") }
 		Pattern:      `^println\("nope"\)$`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no statement matches the pattern")
@@ -1716,11 +1716,36 @@ func init() { println("kept") }
 		Raw:          `println("injected")`,
 	}
 
-	applied, err := newTestPhase().applyRawRuleReporting(context.Background(), r, root)
+	applied, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.NoError(t, err)
 	assert.True(t, applied)
 	assert.Equal(t, []int{1, 2}, initBodyLens(root))
+}
+
+// TestApplyRawRule_PatternOnlyInIgnoredInit checks that a pattern that no
+// other init matches is not an error when an init with //otelc:ignore was
+// skipped, as when that init is the only one.
+func TestApplyRawRule_PatternOnlyInIgnoredInit(t *testing.T) {
+	root := parseFile(t, `package main
+
+//otelc:ignore
+func init() { println("target") }
+
+func init() { println("other") }
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "init_pattern"},
+		Func:         "init",
+		Pattern:      `target`,
+		Raw:          `println("injected")`,
+	}
+
+	applied, err := newTestPhase().applyRawRule(context.Background(), r, root)
+
+	require.NoError(t, err)
+	assert.False(t, applied)
+	assert.Equal(t, []int{1, 1}, initBodyLens(root))
 }
 
 func TestApplyRawRule_AllTargetsIgnoredLeavesFileUnchanged(t *testing.T) {
@@ -1738,7 +1763,7 @@ func Run() {
 		Raw:          `fmt.Println("injected")`,
 	}
 
-	applied, err := newTestPhase().applyRawRuleReporting(context.Background(), r, root)
+	applied, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.NoError(t, err)
 	assert.False(t, applied)
@@ -1758,8 +1783,15 @@ func Asm(x int) int
 		Raw:          `println("injected")`,
 	}
 
-	applied, err := newTestPhase().applyRawRuleReporting(context.Background(), r, root)
+	applied, err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.NoError(t, err, "an ignored function is skipped before its body is checked")
 	assert.False(t, applied)
+}
+
+// requireRawRule applies r to root and requires no error.
+func requireRawRule(t *testing.T, ip *instrumentPhase, r *rule.InstRawRule, root *dst.File) {
+	t.Helper()
+	_, err := ip.applyRawRule(t.Context(), r, root)
+	require.NoError(t, err)
 }

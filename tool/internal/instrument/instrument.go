@@ -116,7 +116,7 @@ func (ip *instrumentPhase) applyOneRule(ctx context.Context, r rule.InstRule, ro
 	case *rule.InstRawRule:
 		// A raw rule whose every target has //otelc:ignore above it changes
 		// nothing, so it needs no globals file.
-		applied, err := ip.applyRawRuleReporting(ctx, rt, root)
+		applied, err := ip.applyRawRule(ctx, rt, root)
 		return ruleResult{needsGlobals: applied, modified: applied}, err
 	case *rule.InstCallRule:
 		modified, err := ip.applyCallRule(ctx, rt, root)

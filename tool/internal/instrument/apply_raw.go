@@ -264,20 +264,14 @@ func (e *noPatternMatchError) Error() string {
 }
 
 // applyRawRule injects the raw code into every function the rule targets, at
-// the beginning of the function or at the position the rule's pattern selects.
-// A file can hold several declarations of the same name only for init, and the
-// rule applies to each of them. When the rule has a pattern, an init that has
-// no matching statement is left alone as long as another one has. A function
-// with //otelc:ignore above it is left alone.
-func (ip *instrumentPhase) applyRawRule(ctx context.Context, rule *rule.InstRawRule, root *dst.File) error {
-	_, err := ip.applyRawRuleReporting(ctx, rule, root)
-	return err
-}
-
-// applyRawRuleReporting applies rule like applyRawRule and also reports
-// whether it injected code into a function. It reports false when every
-// function the rule targets has //otelc:ignore above it.
-func (ip *instrumentPhase) applyRawRuleReporting(
+// the beginning of the function or at the position the rule's pattern selects,
+// and reports whether it injected code into a function. A file can hold
+// several declarations of the same name only for init, and the rule applies to
+// each of them. When the rule has a pattern, an init that has no matching
+// statement is left alone as long as another one has or has //otelc:ignore
+// above it. A function with //otelc:ignore above it is left alone, and the
+// rule reports false when it targets only such functions.
+func (ip *instrumentPhase) applyRawRule(
 	ctx context.Context,
 	rule *rule.InstRawRule,
 	root *dst.File,
@@ -300,9 +294,11 @@ func (ip *instrumentPhase) applyRawRuleReporting(
 	}
 
 	applied := false
+	skippedIgnored := false
 	var patternErr error
 	for _, funcDecl := range funcDecls {
 		if funcIgnored(funcDecl) {
+			skippedIgnored = true
 			ip.ignoredMatches++
 			ip.Debug("Skip raw rule due to //otelc:ignore", "func", rule.Func, "rule", rule.Name)
 			continue
@@ -319,6 +315,10 @@ func (ip *instrumentPhase) applyRawRuleReporting(
 		applied = true
 	}
 	if !applied {
+		// The pattern may have matched in the ignored function.
+		if skippedIgnored {
+			return false, nil
+		}
 		return false, patternErr
 	}
 	ip.Debug("Apply raw rule", "rule", rule)

@@ -312,7 +312,8 @@ code it applies to — annotate the source directly. These directives are line c
     function, also in its function literals.
   - Hooks do not run while the function runs, such as the hooks of an `inject_hooks` rule on
     a library function that it calls. This includes the functions it calls and its deferred
-    calls. A goroutine that it starts, with `go f()` or `go func() { ... }()`, runs with hooks
+    calls, and also the callbacks it runs, such as the handler that an ignored middleware calls.
+    A goroutine that it starts, with `go f()` or `go func() { ... }()`, runs with hooks
     on, and so does a function literal that runs after the function returns.
 
 - **Ignore a whole file.** Put `//otelc:ignore` in the file's leading comment block, before

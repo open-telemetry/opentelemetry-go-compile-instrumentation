@@ -6,6 +6,7 @@ package ast
 import (
 	"go/format"
 	"go/token"
+	"go/types"
 	"strconv"
 	"strings"
 
@@ -677,23 +678,63 @@ func FileHasIgnoredFunc(root *dst.File, directive string) bool {
 
 // FuncHasCall reports whether the body of funcDecl holds a call outside the
 // function literals in it. The call of a literal, as in func() {...}(),
-// counts, and so does a go or defer statement. A function declared without a
-// body holds none.
+// counts, and so does a deferred call and a range statement, which can call
+// an iterator function. A call to a builtin function, a conversion to a
+// predeclared or literal type, and the call that a go statement starts in a
+// new goroutine do not count. The arguments of that call do, since they are
+// evaluated before the goroutine starts. A function declared without a body
+// holds none.
 func FuncHasCall(funcDecl *dst.FuncDecl) bool {
 	if funcDecl.Body == nil {
 		return false
 	}
 	found := false
-	dst.Inspect(funcDecl.Body, func(node dst.Node) bool {
-		switch node.(type) {
+	var visit func(node dst.Node) bool
+	visit = func(node dst.Node) bool {
+		if found {
+			return false
+		}
+		switch node := node.(type) {
 		case *dst.FuncLit:
 			return false
-		case *dst.CallExpr:
+		case *dst.RangeStmt:
 			found = true
+		case *dst.GoStmt:
+			dst.Inspect(node.Call.Fun, visit)
+			for _, arg := range node.Call.Args {
+				dst.Inspect(arg, visit)
+			}
+			return false
+		case *dst.CallExpr:
+			found = !isBuiltinOrConversion(node.Fun)
 		}
 		return !found
-	})
+	}
+	dst.Inspect(funcDecl.Body, visit)
 	return found
+}
+
+// isBuiltinOrConversion reports whether a call to fun is a call to a builtin
+// function or a conversion that the syntax alone identifies. A package that
+// declares its own function with a builtin's name is not detected.
+func isBuiltinOrConversion(fun dst.Expr) bool {
+	switch fun := fun.(type) {
+	case *dst.Ident:
+		if fun.Path != "" {
+			return false
+		}
+		switch types.Universe.Lookup(fun.Name).(type) {
+		case *types.Builtin, *types.TypeName:
+			return true
+		}
+		return false
+	case *dst.ParenExpr:
+		return isBuiltinOrConversion(fun.X)
+	case *dst.ArrayType, *dst.MapType, *dst.ChanType, *dst.FuncType,
+		*dst.InterfaceType, *dst.StructType:
+		return true
+	}
+	return false
 }
 
 // WithoutTypeArguments returns the generic function or type that expr
