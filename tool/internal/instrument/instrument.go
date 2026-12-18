@@ -272,6 +272,11 @@ func (ip *instrumentPhase) parseOrFastSkip(
 // instrumentFile applies rules to a single file and reports whether any of
 // them requires a globals file.
 func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rules []rule.InstRule) (bool, error) {
+	if abs, absErr := filepath.Abs(file); absErr == nil {
+		ip.currentSourceFile = abs
+	} else {
+		ip.currentSourceFile = file
+	}
 	root, skipped, err := ip.parseOrFastSkip(file, rules)
 	if err != nil || skipped {
 		return false, err
