@@ -837,17 +837,23 @@ func TestExit(t *testing.T) {
 		exit(ex.Wrapf(&setup.ExitCodeError{Code: 3}, "running the program"))
 	case "other":
 		exit(ex.New("setup failed"))
+	case "usage":
+		goCmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: setup.GoBuild}
+		exit(goCmd.Run(context.Background(), []string{"go", "buidl"}))
 	}
 	t.Setenv(envProfilePath, "")
 	t.Setenv(envEnabledProfiles, "")
 
 	for _, tt := range []struct {
-		mode   string
-		code   int
-		output string
+		mode     string
+		code     int
+		output   string
+		noOutput string
 	}{
 		{mode: "go run", code: 3},
 		{mode: "other", code: 1, output: "setup failed"},
+		// A bad command line is the user's mistake: report it without a stack trace.
+		{mode: "usage", code: 1, output: "unsupported command: buidl", noOutput: "Stack:"},
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestExit$")
@@ -861,6 +867,9 @@ func TestExit(t *testing.T) {
 				assert.Empty(t, string(out), "go run has already reported the failure")
 			} else {
 				assert.Contains(t, string(out), tt.output)
+			}
+			if tt.noOutput != "" {
+				assert.NotContains(t, string(out), tt.noOutput)
 			}
 		})
 	}
