@@ -896,33 +896,6 @@ raw_helloworld:
 
 This rule injects a new goroutine that prints "RawCode" at the start of the `Example` function in the `main` package.
 
-#### Selecting functions by signature
-
-A rule without `func` targets every function body of its target packages whose signature satisfies the signature sub-filters: function declarations, method declarations, and function literals, nested literals and literals in package-level variables included. A declaration without a body is skipped. The rule only targets function bodies of the source, not code that other rules inject.
-
-This rule wraps the returned error of every function, method, and function literal of the application, `main` included:
-
-```yaml
-wrap_errors:
-  target: [$root, main]
-  where:
-    last_result: error
-  do:
-    - inject_code:
-        raw: |-
-          {{- with .FuncReturnOfType "error" }}
-          defer func() {
-            if {{ . }} != nil {
-              {{ . }} = otelcfmt.Errorf("wrapped: %w", {{ . }})
-            }
-          }()
-          {{- end }}
-  imports:
-    otelcfmt: fmt
-```
-
-Add `kind: func_literal` to only change function literals, or `kind: func` to only change declarations. `recv` and `pattern` cannot be used without `func`.
-
 **Example with imports:**
 
 Raw code frequently references packages that the target file does not already import. Use the top-level `imports:` field to inject those declarations:
@@ -987,6 +960,33 @@ A `//line` comment of the user inside a function body (for example, in code that
 A rule can also put generated code inside a statement that the user wrote (for example, a call rule that replaces a call with a wrapper of several lines, or a struct rule that adds a field to a type declaration). The tool does not put a directive on this code: it keeps the line of the statement. Known limit: a stack frame in this code shows the user file, and not `/<generated>`. The extra printed lines move the lines after it, so the tool restores the next original statement (or the closing brace of the block, or the next top-level declaration). The same is true for a `//line` comment of the user inside an expression (for example, in the arguments of a call or in a composite literal): the printer indents it, so the tool restores the code after it.
 
 With `go build -trimpath`, the Go compiler rewrites the original file path in the same way as for normal Go files. Injected code stays in `/<generated>` (on Windows, `<generated>` at the root of the volume), because the compiler does not rewrite this name. For a UNC path, the name includes the server and the share (for an extended UNC path, only with Go 1.27 and later).
+
+#### Selecting functions by signature
+
+A rule without `func` targets every function body of its target packages whose signature satisfies the signature sub-filters: function declarations, method declarations, and function literals, nested literals and literals in package-level variables included. A declaration without a body is skipped. The rule only targets function bodies of the source, not code that other rules inject.
+
+This rule wraps the returned error of every function, method, and function literal of the application, `main` included:
+
+```yaml
+wrap_errors:
+  target: [$root, main]
+  where:
+    last_result: error
+  do:
+    - inject_code:
+        raw: |-
+          {{- with .FuncReturnOfType "error" }}
+          defer func() {
+            if {{ . }} != nil {
+              {{ . }} = otelcfmt.Errorf("wrapped: %w", {{ . }})
+            }
+          }()
+          {{- end }}
+  imports:
+    otelcfmt: fmt
+```
+
+Add `kind: func_literal` to only change function literals, or `kind: func` to only change declarations. `recv` and `pattern` cannot be used without `func`.
 
 ### 4. Call Wrapping Rule
 

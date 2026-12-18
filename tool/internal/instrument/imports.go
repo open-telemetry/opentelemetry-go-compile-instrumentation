@@ -168,16 +168,20 @@ func checkRuleAliasShadowingAt(aliases map[string]bool, enclosing *dst.FuncDecl,
 	if len(aliases) == 0 || enclosing == nil {
 		return nil
 	}
+	funcName := enclosing.Name.Name
+	if funcName == "" {
+		funcName = "a function literal" // see funcLitDecl
+	}
 	localNames := signatureNames(enclosing)
 	mergeNamesInto(localNames, topLevelBodyNames(enclosing))
-	if err := reportRuleAliasConflict(aliases, enclosing.Name.Name, localNames,
+	if err := reportRuleAliasConflict(aliases, funcName, localNames,
 		"a parameter, receiver, named return, or body-level variable"); err != nil {
 		return err
 	}
 	if target == nil {
 		return nil
 	}
-	return reportRuleAliasConflict(aliases, enclosing.Name.Name, scopeNamesBetween(enclosing, target),
+	return reportRuleAliasConflict(aliases, funcName, scopeNamesBetween(enclosing, target),
 		"a local declared between the function's top level and the injection point")
 }
 

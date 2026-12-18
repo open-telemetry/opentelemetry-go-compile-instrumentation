@@ -260,7 +260,7 @@ func insertRawCollecting(
 			ruleAliases: ruleAliases,
 		})
 		if insertErr != nil {
-			return nil, wrapLiteralErr(target, insertErr)
+			return nil, wrapTargetErr(target, insertErr)
 		}
 		if !inserted {
 			return nil, &noPatternMatchError{pattern: r.Pattern}
@@ -275,7 +275,7 @@ func insertRawCollecting(
 		err = checkFuncBodyRuleAliases(ruleAliases, decl, target.body.Lit, target.body.Enclosing)
 	}
 	if err != nil {
-		return nil, wrapLiteralErr(target, err)
+		return nil, wrapTargetErr(target, err)
 	}
 
 	// Insert the raw code into target function body
@@ -283,13 +283,9 @@ func insertRawCollecting(
 	return ruleAliases, nil
 }
 
-// wrapLiteralErr adds the name of target to err when target is a function
-// literal. The errors for a literal otherwise name only its empty FuncDecl
-// view.
-func wrapLiteralErr(target rawTarget, err error) error {
-	if target.body.Lit == nil {
-		return err
-	}
+// wrapTargetErr adds the name of target, with its receiver and position, to
+// err.
+func wrapTargetErr(target rawTarget, err error) error {
 	return ex.Wrapf(err, "func %s", target.name)
 }
 
@@ -446,13 +442,38 @@ func (ip *instrumentPhase) originalFuncBodies(bodies []ast.FuncBody) []ast.FuncB
 // rawTarget returns the rawTarget for body.
 func (ip *instrumentPhase) rawTarget(body ast.FuncBody) rawTarget {
 	if body.Lit == nil {
-		return rawTarget{body: body, decl: body.Decl, name: body.Decl.Name.Name}
+		name := funcDeclLabel(body.Decl)
+		if pos := ip.position(body.Decl); pos != "" {
+			name += " at " + pos
+		}
+		return rawTarget{body: body, decl: body.Decl, name: name}
 	}
 	name := "literal"
 	if pos := ip.position(body.Lit); pos != "" {
 		name += " at " + pos
 	}
 	return rawTarget{body: body, decl: funcLitDecl(body.Lit), name: name}
+}
+
+// funcDeclLabel names funcDecl with its receiver type, as in (*T).Do or T.Do.
+func funcDeclLabel(funcDecl *dst.FuncDecl) string {
+	if funcDecl.Recv == nil || len(funcDecl.Recv.List) == 0 {
+		return funcDecl.Name.Name
+	}
+	recv := funcDecl.Recv.List[0].Type
+	pointer := false
+	if star, ok := recv.(*dst.StarExpr); ok {
+		recv, pointer = star.X, true
+	}
+	recv = ast.WithoutTypeArguments(recv)
+	typeName := "?"
+	if ident, ok := recv.(*dst.Ident); ok {
+		typeName = ident.Name
+	}
+	if pointer {
+		return "(*" + typeName + ")." + funcDecl.Name.Name
+	}
+	return typeName + "." + funcDecl.Name.Name
 }
 
 // applyRawRuleTo injects the raw code of the rule into target and returns the

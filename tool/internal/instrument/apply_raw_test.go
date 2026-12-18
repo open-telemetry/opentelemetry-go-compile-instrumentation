@@ -1726,8 +1726,50 @@ func Run() {
 	err := newTestPhase().applyRawRule(context.Background(), r, root)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "rule import alias conflict")
+	assert.Contains(t, err.Error(), "rule import alias conflict in a function literal")
 	assert.Contains(t, err.Error(), "func literal")
+}
+
+func TestApplyRawRule_WithoutFuncLiteralParameterConflictNamesLiteral(t *testing.T) {
+	root := parseFile(t, `package main
+
+var handler = func(traced int) error { return nil }
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "inject_fmt",
+			Imports: map[string]string{"traced": "fmt"},
+		},
+		LastResult: "error",
+		Raw:        `traced.Println("hi")`,
+	}
+
+	err := newTestPhase().applyRawRule(context.Background(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rule import alias conflict in a function literal")
+}
+
+func TestApplyRawRule_WithoutFuncConflictNamesReceiver(t *testing.T) {
+	root := parseFile(t, `package main
+
+type T struct{}
+
+func (t *T) Do(traced int) error { return nil }
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "inject_fmt",
+			Imports: map[string]string{"traced": "fmt"},
+		},
+		LastResult: "error",
+		Raw:        `traced.Println("hi")`,
+	}
+
+	err := newTestPhase().applyRawRule(context.Background(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "func (*T).Do")
 }
 
 func TestApplyRawRule_WithoutFuncLiteralInPackageVarShadowedReportsConflict(t *testing.T) {
