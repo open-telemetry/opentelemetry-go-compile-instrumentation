@@ -18,7 +18,8 @@ import (
 )
 
 // applyLitRule sets fields on, then wraps, every composite literal of the
-// rule's type found in the target file. It reports whether it changed root.
+// rule's type found in the target file, except the literals in a function
+// with //otelc:ignore above it. It reports whether it changed root.
 func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule, root *dst.File) (bool, error) {
 	importAliases := ip.importAliasMap(root)
 
@@ -41,9 +42,15 @@ func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule
 
 	var matched []litWithEnclosingFunc
 	walkLiteralsWithEnclosingFunc(root, func(lit *dst.CompositeLit, enclosing *dst.FuncDecl) bool {
-		if MatchesLitRule(lit, r, importAliases) {
-			matched = append(matched, litWithEnclosingFunc{lit: lit, enclosing: enclosing})
+		if !MatchesLitRule(lit, r, importAliases) {
+			return true
 		}
+		if funcIgnored(enclosing) {
+			ip.ignoredMatches++
+			ip.Debug("Skip literal due to //otelc:ignore", "rule", r.Name, "func", enclosing.Name.Name)
+			return true
+		}
+		matched = append(matched, litWithEnclosingFunc{lit: lit, enclosing: enclosing})
 		return true
 	})
 

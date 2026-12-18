@@ -114,7 +114,10 @@ func (ip *instrumentPhase) applyOneRule(ctx context.Context, r rule.InstRule, ro
 	case *rule.InstDeclRule:
 		return ruleResult{needsGlobals: false, modified: true}, ip.applyDeclRule(ctx, rt, root)
 	case *rule.InstRawRule:
-		return ruleResult{needsGlobals: true, modified: true}, ip.applyRawRule(ctx, rt, root)
+		// A raw rule whose every target has //otelc:ignore above it changes
+		// nothing, so it needs no globals file.
+		applied, err := ip.applyRawRule(ctx, rt, root)
+		return ruleResult{needsGlobals: applied, modified: applied}, err
 	case *rule.InstCallRule:
 		modified, err := ip.applyCallRule(ctx, rt, root)
 		return ruleResult{needsGlobals: false, modified: modified}, err
@@ -297,7 +300,8 @@ func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rule
 	if err != nil {
 		return false, ex.Wrapf(err, "applying //otelc:ignore call sites in %s", file)
 	}
-	modified := result.modified || ignoredSitesModified
+	ignoredFuncsModified := ip.applyIgnoredFuncs(root)
+	modified := result.modified || ignoredSitesModified || ignoredFuncsModified
 
 	// Leave a file no rule changed out of the compile command. A glob
 	// target attaches call and literal rules to every file of every

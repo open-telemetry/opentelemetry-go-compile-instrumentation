@@ -137,7 +137,7 @@ The initial closed set of rejection codes is:
 | `call_not_found` | The file imported the package, but contained no matching function call. |
 | `literal_not_found` | The file imported the package, but contained no matching struct literal. |
 
-| `ignored` | An `otelc:ignore` directive suppressed instrumentation, of the file, the function, or every matching call site. |
+| `ignored` | An `otelc:ignore` directive suppressed instrumentation, of the file, the function, or every matching call site or literal. |
 | `no_joinpoint` | A call, literal, or directive rule found nothing to instrument in this file. |
 
 A rule whose target (exact, glob, list, or `$root`) does not select a package is

@@ -270,7 +270,8 @@ func addSelectedNames(src string, names map[string]bool) {
 
 // callMatch returns how to find the files that the function_call rule r
 // changes: the files with a call of the function, at a call site without
-// //otelc:ignore. With spread, only a spread call, as in f(s...), counts.
+// //otelc:ignore and outside a function with //otelc:ignore. With spread,
+// only a spread call, as in f(s...), counts.
 func callMatch(r *rule.InstCallRule, spread bool) *fileMatch {
 	return &fileMatch{
 		importPath: r.ImportPath,
@@ -297,7 +298,8 @@ func callMatch(r *rule.InstCallRule, spread bool) *fileMatch {
 // litMatch returns how to find the files that the literal rule r adds the
 // import named alias to: the files with a literal of the rule's type (keyed or
 // empty for set_fields, or any literal wrapped by wrap_literal) that gets code
-// from the rule that selects from alias. With an empty alias, any code counts.
+// from the rule that selects from alias, outside a function with
+// //otelc:ignore. With an empty alias, any code counts.
 func litMatch(r *rule.InstLitRule, alias string) *fileMatch {
 	hasWrap := r.Pointer != "" || r.Value != ""
 	return &fileMatch{
@@ -383,16 +385,25 @@ func selectsFrom(code, name string) bool {
 	return names[name]
 }
 
-// containsNode reports whether a node in tree satisfies match.
+// containsNode reports whether a node in tree satisfies match. A function
+// with //otelc:ignore above it is skipped, as no rule changes it.
 func containsNode(tree *dst.File, match func(dst.Node) bool) bool {
 	found := false
 	dst.Inspect(tree, func(node dst.Node) bool {
-		if !found && match(node) {
-			found = true
+		if found || isIgnoredFunc(node) {
+			return false
 		}
+		found = match(node)
 		return !found
 	})
 	return found
+}
+
+// isIgnoredFunc reports whether node is a function declaration with
+// //otelc:ignore above it.
+func isIgnoredFunc(node dst.Node) bool {
+	funcDecl, ok := node.(*dst.FuncDecl)
+	return ok && ast.FuncLeadHasDirective(funcDecl, util.DirectiveIgnore)
 }
 
 // addImportGraph adds the imports of pkgs and of their dependencies to graph,

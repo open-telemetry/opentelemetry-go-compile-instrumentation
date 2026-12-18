@@ -4207,3 +4207,86 @@ func main() {
 	assert.Contains(t, out, `import . "strings"`)
 	assert.Contains(t, out, "Clone")
 }
+
+const callsInIgnoredFuncSource = `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() {
+	http.Get("direct")
+	func() {
+		http.Get("literal")
+	}()
+	go func() {
+		http.Get("goroutine")
+	}()
+}
+
+func kept() {
+	//otelc:ignore
+	http.Get("statement")
+	http.Get("kept")
+}
+`
+
+func TestApplyCallRule_ReplaceSkipsCallsInIgnoredFunction(t *testing.T) {
+	root := parseFile(t, callsInIgnoredFuncSource)
+
+	modified, err := newTestPhase().applyCallRule(context.Background(), httpGetRule("traced({{ . }})"), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	src := renderFile(t, root)
+	for _, url := range []string{"direct", "literal", "goroutine", "statement"} {
+		assert.Contains(t, src, `http.Get("`+url+`")`)
+		assert.NotContains(t, src, `traced(http.Get("`+url+`"))`)
+	}
+	assert.Contains(t, src, `traced(http.Get("kept"))`)
+}
+
+func TestApplyCallRule_AppendArgsSkipsCallsInIgnoredFunction(t *testing.T) {
+	root := parseFile(t, callsInIgnoredFuncSource)
+	r := httpGetRule("")
+	r.AppendArgs = []string{"extra"}
+
+	modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	src := renderFile(t, root)
+	for _, url := range []string{"direct", "literal", "goroutine", "statement"} {
+		assert.Contains(t, src, `http.Get("`+url+`")`)
+	}
+	assert.Contains(t, src, `http.Get("kept", extra)`)
+}
+
+func TestApplyCallRule_AllCallsInIgnoredFunctionAddsNoImport(t *testing.T) {
+	const source = `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() {
+	http.Get("direct")
+}
+`
+	replace := httpGetRule("fmt.Sprint({{ . }})")
+	appendArgs := httpGetRule("")
+	appendArgs.AppendArgs = []string{"fmt.Sprint()"}
+	for name, r := range map[string]*rule.InstCallRule{"replace": replace, "append_args": appendArgs} {
+		t.Run(name, func(t *testing.T) {
+			r.Imports = map[string]string{"fmt": "fmt"}
+			root := parseFile(t, source)
+
+			ip := newTestPhase()
+			modified, err := ip.applyCallRule(context.Background(), r, root)
+
+			require.NoError(t, err)
+			assert.False(t, modified)
+			assert.Equal(t, 1, countImportSpecs(root), "the rule's import must not be added")
+			assert.Equal(t, renderFile(t, parseFile(t, source)), renderFile(t, root))
+			assert.Equal(t, 1, ip.ignoredMatches)
+		})
+	}
+}

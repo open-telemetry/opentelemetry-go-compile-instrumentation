@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"go/token"
+	"strings"
 	"testing"
 
 	"github.com/dave/dst"
@@ -839,4 +840,77 @@ func litFromReturn(t *testing.T, root *dst.File, funcName string) *dst.Composite
 	lit, ok := unary.X.(*dst.CompositeLit)
 	require.True(t, ok, "expected *dst.CompositeLit, got %T", unary.X)
 	return lit
+}
+
+const literalsInIgnoredFuncSource = `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() []*http.Transport {
+	direct := &http.Transport{}
+	inner := func() *http.Transport {
+		return &http.Transport{}
+	}
+	return []*http.Transport{direct, inner()}
+}
+
+func kept() *http.Transport {
+	return &http.Transport{}
+}
+`
+
+func TestApplyLitRule_SkipsLiteralsInIgnoredFunction(t *testing.T) {
+	setFields := transportRule(&rule.InstLitField{Name: "MaxIdleConns", Value: "50"})
+	wrap := transportRule()
+	wrap.Pointer = "wrapTransport({{ . }})"
+	tests := []struct {
+		name string
+		r    *rule.InstLitRule
+		kept string
+	}{
+		{"set_fields", setFields, "return &http.Transport{MaxIdleConns: 50}"},
+		{"wrap_literal", wrap, "return wrapTransport(&http.Transport{})"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := parseFile(t, literalsInIgnoredFuncSource)
+
+			ip := newTestPhase()
+			modified, err := ip.applyLitRule(context.Background(), tt.r, root)
+
+			require.NoError(t, err)
+			assert.True(t, modified)
+			ignored, kept, found := strings.Cut(renderFile(t, root), "func kept()")
+			require.True(t, found)
+			assert.Equal(t, 2, strings.Count(ignored, "&http.Transport{}"),
+				"the literals in the ignored function and in its literal stay unchanged")
+			assert.NotContains(t, ignored, "MaxIdleConns")
+			assert.NotContains(t, ignored, "wrapTransport")
+			assert.Contains(t, kept, tt.kept)
+			assert.Equal(t, 2, ip.ignoredMatches)
+		})
+	}
+}
+
+func TestApplyLitRule_AllLiteralsInIgnoredFunctionAddsNoImport(t *testing.T) {
+	const source = `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() *http.Transport {
+	return &http.Transport{}
+}
+`
+	root := parseFile(t, source)
+	r := transportRule(&rule.InstLitField{Name: "Proxy", Value: "fmt.Sprint"})
+	r.Imports = map[string]string{"fmt": "fmt"}
+
+	modified, err := newTestPhase().applyLitRule(context.Background(), r, root)
+
+	require.NoError(t, err)
+	assert.False(t, modified)
+	assert.Equal(t, 1, countImportSpecs(root), "the rule's import must not be added")
+	assert.Equal(t, renderFile(t, parseFile(t, source)), renderFile(t, root))
 }

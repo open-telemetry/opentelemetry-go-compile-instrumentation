@@ -963,6 +963,92 @@ func Foo() {
 	}
 }
 
+func TestFileHasIgnoredFunc(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		expected bool
+	}{
+		{
+			name: "directive above a function with a call",
+			src: `package p
+//otelc:ignore
+func Foo() {
+	Bar()
+}
+`,
+			expected: true,
+		},
+		{
+			name: "directive above a method whose only call is the call of a literal",
+			src: `package p
+type T struct{}
+//otelc:ignore
+func (T) Foo() {
+	func() {}()
+}
+`,
+			expected: true,
+		},
+		{
+			name: "directive above a function whose only call is inside a literal",
+			src: `package p
+//otelc:ignore
+func Foo() func() {
+	return func() { Bar() }
+}
+`,
+			expected: false,
+		},
+		{
+			name: "directive above a function without a call",
+			src: `package p
+//otelc:ignore
+func Foo() int { return 1 }
+`,
+			expected: false,
+		},
+		{
+			name: "directive above a function without a body",
+			src: `package p
+//otelc:ignore
+func Foo() int
+`,
+			expected: false,
+		},
+		{
+			name: "directive above a call, not a function",
+			src: `package p
+func Foo() {
+	//otelc:ignore
+	Bar()
+}
+`,
+			expected: false,
+		},
+		{
+			name: "directive above the package clause",
+			src: `//otelc:ignore
+
+package p
+func Foo() {
+	Bar()
+}
+`,
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeGoTempFile(t, tt.src)
+			tree, err := ParseFileFast(path)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, FileHasIgnoredFunc(tree, "otelc:ignore"))
+		})
+	}
+}
+
 func TestUnknownDirectiveNames(t *testing.T) {
 	knownIgnore := map[string]bool{"otelc:ignore": true}
 
@@ -1153,5 +1239,37 @@ func BenchmarkFileContainsDirectiveText(b *testing.B) {
 		if found {
 			b.Fatal("unexpected directive match")
 		}
+	}
+}
+
+func TestFuncHasCall(t *testing.T) {
+	tests := []struct {
+		name     string
+		body     string
+		expected bool
+	}{
+		{name: "call", body: `Bar()`, expected: true},
+		{name: "deferred call", body: `defer Bar()`, expected: true},
+		{name: "range over a function", body: `for v := range seq { _ = v }`, expected: true},
+		{name: "builtin counts, since a declaration can shadow it", body: `_ = len(s)`, expected: true},
+		{name: "local function named like a builtin", body: `close := func() { Bar() }; close()`, expected: true},
+		{name: "conversion to a named type counts", body: `_ = string(b)`, expected: true},
+		{name: "conversion to a literal type", body: `_ = []byte(s)`, expected: false},
+		{name: "call in the argument of a conversion", body: `_ = []byte(Bar())`, expected: true},
+		{name: "conversion to a pointer type counts", body: `_ = (*T)(p)`, expected: true},
+		{name: "call started by a go statement", body: `go Bar()`, expected: false},
+		{name: "argument of a go statement", body: `go Bar(Baz())`, expected: true},
+		{name: "goroutine running a literal", body: `go func() { Bar() }()`, expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeGoTempFile(t, "package p\nfunc Foo() {\n\t"+tt.body+"\n}\n")
+			tree, err := ParseFileFast(path)
+			require.NoError(t, err)
+			funcDecl, ok := tree.Decls[0].(*dst.FuncDecl)
+			require.True(t, ok)
+			assert.Equal(t, tt.expected, FuncHasCall(funcDecl))
+		})
 	}
 }

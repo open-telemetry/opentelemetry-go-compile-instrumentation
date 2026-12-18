@@ -113,7 +113,7 @@ func (sp *setupPhase) matchGlobRules(
 }
 
 // markIgnoredCallFiles records source files in dep that hold a
-// //otelc:ignore comment directly above a call.
+// //otelc:ignore comment that suppresses hooks (see suppressesHooks).
 func markIgnoredCallFiles(dep *Dependency, set *rule.InstRuleSet) error {
 	for _, source := range dep.Sources {
 		maybe, err := ast.FileContainsDirectiveText(source, util.DirectiveIgnore)
@@ -127,11 +127,19 @@ func markIgnoredCallFiles(dep *Dependency, set *rule.InstRuleSet) error {
 		if err != nil {
 			return ex.Wrapf(err, "parsing %s for %s", source, util.DirectiveIgnore)
 		}
-		if ast.FileHasIgnoredCall(tree, util.DirectiveIgnore) {
+		if suppressesHooks(tree) {
 			set.AddIgnoredCallFile(source)
 		}
 	}
 	return nil
+}
+
+// suppressesHooks reports whether tree holds a //otelc:ignore comment that
+// turns off hooks at run time: one directly above a call, or one directly
+// above a function that holds a call.
+func suppressesHooks(tree *dst.File) bool {
+	return ast.FileHasIgnoredCall(tree, util.DirectiveIgnore) ||
+		ast.FileHasIgnoredFunc(tree, util.DirectiveIgnore)
 }
 
 type pkgImportKey struct {
@@ -601,8 +609,7 @@ func (sp *setupPhase) matchCallLitFile(env *preciseMatchEnv, source string) erro
 			return parseErr
 		}
 		sp.warnUnknownDirectives(source, dstTree, env.known)
-		if bytes.Contains(src, []byte("//"+util.DirectiveIgnore)) &&
-			ast.FileHasIgnoredCall(dstTree, util.DirectiveIgnore) {
+		if bytes.Contains(src, []byte("//"+util.DirectiveIgnore)) && suppressesHooks(dstTree) {
 			env.set.AddIgnoredCallFile(source)
 		}
 	}
@@ -1141,8 +1148,7 @@ func (sp *setupPhase) matchParsedGeneralFile(
 
 	if withComments && bytes.Contains(src, []byte("//"+util.DirectivePrefix)) {
 		sp.warnUnknownDirectives(source, tree, env.known)
-		if bytes.Contains(src, []byte("//"+util.DirectiveIgnore)) &&
-			ast.FileHasIgnoredCall(tree, util.DirectiveIgnore) {
+		if bytes.Contains(src, []byte("//"+util.DirectiveIgnore)) && suppressesHooks(tree) {
 			env.set.AddIgnoredCallFile(source)
 		}
 	}

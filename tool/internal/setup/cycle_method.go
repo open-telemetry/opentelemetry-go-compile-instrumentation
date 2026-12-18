@@ -49,7 +49,8 @@ type sourcePosition struct {
 
 // callPositions returns the positions of the method names in the calls of
 // file that can call the method of m: the calls of a method with the same
-// name, at a call site without //otelc:ignore.
+// name, at a call site without //otelc:ignore and outside a function with
+// //otelc:ignore.
 func (m *methodMatch) callPositions(file string) ([]sourcePosition, error) {
 	content, err := os.ReadFile(file)
 	if err != nil {
@@ -66,6 +67,9 @@ func (m *methodMatch) callPositions(file string) ([]sourcePosition, error) {
 	stmts := ast.CallEnclosingStmts(tree)
 	var positions []sourcePosition
 	dst.Inspect(tree, func(node dst.Node) bool {
+		if isIgnoredFunc(node) {
+			return false
+		}
 		call, ok := node.(*dst.CallExpr)
 		if !ok || (m.spread && !call.Ellipsis) {
 			return true
