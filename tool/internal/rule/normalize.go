@@ -140,8 +140,8 @@ func expandWhereBases(common map[string]any, whereRaw any) ([]map[string]any, er
 
 // expandWhereOneOf returns one where map per where.one-of alternative. Each
 // map holds the selectors written next to one-of (for example recv or file)
-// plus the single selector of that alternative. Only func and function_call
-// may be used as alternatives.
+// plus the single selector of that alternative. Only func, function_call,
+// method_call, and struct_literal may be used as alternatives.
 func expandWhereOneOf(oneOfRaw any, where map[string]any) ([]map[string]any, error) {
 	oneOfSlice, isSlice := oneOfRaw.([]any)
 	if !isSlice {
@@ -155,9 +155,9 @@ func expandWhereOneOf(oneOfRaw any, where map[string]any) ([]map[string]any, err
 	normWhere := maps.Clone(where)
 	delete(normWhere, combOneOf)
 
-	// The alternatives provide the func or function_call selector, so one set
-	// next to one-of would be silently replaced or combined with them.
-	for _, key := range []string{selFunc, selFunctionCall} {
+	// The alternatives provide the primary selector, so one set next to one-of
+	// would be silently replaced or combined with them.
+	for _, key := range []string{selFunc, selFunctionCall, selMethodCall, selStructLiteral} {
 		if _, exists := normWhere[key]; exists {
 			return nil, ex.Newf(
 				"where.%s cannot be used together with where.one-of; add it as a one-of alternative", key)
@@ -178,11 +178,12 @@ func expandWhereOneOf(oneOfRaw any, where map[string]any) ([]map[string]any, err
 		whereClone := maps.Clone(normWhere)
 		for key, value := range itemMap {
 			switch key {
-			case selFunc, selFunctionCall:
+			case selFunc, selFunctionCall, selMethodCall, selStructLiteral:
 				whereClone[key] = value
 			default:
-				return nil, ex.Newf("where.one-of[%d]: selector %q is not supported; use %q or %q",
-					i, key, selFunc, selFunctionCall)
+				return nil, ex.Newf(
+					"where.one-of[%d]: selector %q is not supported; use %q, %q, %q, or %q",
+					i, key, selFunc, selFunctionCall, selMethodCall, selStructLiteral)
 			}
 		}
 
