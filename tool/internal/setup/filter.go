@@ -310,7 +310,7 @@ func evalWhereNoAST(f filter, ctx *matchContext, src []byte) wherePreMatch {
 		}
 		return whereUnknown
 	case *directiveFilter:
-		if !bytes.Contains(src, []byte("//"+ft.Directive)) {
+		if !ast.ContainsIgnoringCR(src, "//"+ft.Directive) {
 			return whereFalse
 		}
 		return whereUnknown

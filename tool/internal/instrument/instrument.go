@@ -197,7 +197,7 @@ func canFastSkipCallLit(file string, rules []rule.InstRule) (bool, []byte) {
 	if err != nil {
 		return false, nil
 	}
-	if bytes.Contains(raw, []byte(util.DirectivePrefix)) {
+	if ast.ContainsIgnoringCR(raw, util.DirectivePrefix) {
 		return false, raw
 	}
 	for _, name := range names {
