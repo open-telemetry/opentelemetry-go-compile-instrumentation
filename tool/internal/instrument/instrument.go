@@ -279,6 +279,9 @@ func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rule
 	if err != nil || skipped {
 		return false, err
 	}
+	// The keys are nodes of one file, so drop the previous file's entries
+	// instead of keeping its AST alive.
+	ip.appliedRawIdentities = nil
 	if ast.FileHasLeadingDirective(root, util.DirectiveIgnore) {
 		ip.Debug("File-level //otelc:ignore found, only //otelc:instrument functions will be instrumented",
 			"file", file)

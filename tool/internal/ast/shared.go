@@ -313,18 +313,34 @@ func FindFuncBodiesReporting(
 
 // isCgoCallWrapper reports whether lit is a function literal that cgo writes
 // around a call to a C function, such as
-// func() (_Ctype_int, error) { ...; return _C2func_f(_cgo0) }(). Its last
-// statement returns a call to a _Cfunc_ or _C2func_ function, which only
-// cgo can declare.
+// func() { _cgo0 := p; _cgoCheckPointer(_cgo0, nil); _Cfunc_f(_cgo0) }().
+// Its last statement calls or returns a call to a _Cfunc_ or _C2func_
+// function, which only cgo can declare. For a deferred C call, cgo writes a
+// literal that returns such a wrapper, and that literal is one too. A C call
+// in user code is written as (_Cfunc_f)(...), so user literals do not match.
 func isCgoCallWrapper(lit *dst.FuncLit) bool {
 	if lit.Body == nil || len(lit.Body.List) == 0 {
 		return false
 	}
-	ret, ok := lit.Body.List[len(lit.Body.List)-1].(*dst.ReturnStmt)
-	if !ok || len(ret.Results) != 1 {
-		return false
+	switch last := lit.Body.List[len(lit.Body.List)-1].(type) {
+	case *dst.ExprStmt:
+		return isCgoCall(last.X)
+	case *dst.ReturnStmt:
+		if len(last.Results) != 1 {
+			return false
+		}
+		if inner, ok := last.Results[0].(*dst.FuncLit); ok {
+			return isCgoCallWrapper(inner)
+		}
+		return isCgoCall(last.Results[0])
 	}
-	call, ok := ret.Results[0].(*dst.CallExpr)
+	return false
+}
+
+// isCgoCall reports whether expr calls a _Cfunc_ or _C2func_ function by its
+// bare name.
+func isCgoCall(expr dst.Expr) bool {
+	call, ok := expr.(*dst.CallExpr)
 	if !ok {
 		return false
 	}

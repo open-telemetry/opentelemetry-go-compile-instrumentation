@@ -1679,3 +1679,27 @@ func User() error {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"WithErr", "User", "lit in User"}, funcBodyNames(t, bodies))
 }
+
+// TestFindFuncBodiesReportingSkipsVoidCgoWrappers checks the wrappers cgo
+// writes around a C call with no result, in a plain, go and defer statement,
+// and that a C call in a user literal still matches.
+func TestFindFuncBodiesReportingSkipsVoidCgoWrappers(t *testing.T) {
+	file := parseSource(t, `package p
+
+func Touch(p unsafe.Pointer) {
+	func() { _cgo0 := p; _cgoCheckPointer(_cgo0, nil); _Cfunc_touch(_cgo0); }()
+	go func() { _cgo0 := p; _cgoCheckPointer(_cgo0, nil); _Cfunc_touch(_cgo0); }()
+	defer func() func() { _cgo0 := p; return func() { _cgoCheckPointer(_cgo0, nil); _Cfunc_touch(_cgo0); }}()()
+	f := func() { (_Cfunc_touch)(nil) }
+	f()
+}
+`)
+	bodies, err := FindFuncBodiesReporting(
+		file,
+		&rule.InstRawRule{Signature: &rule.FuncSignature{Args: []string{}, Returns: []string{}}},
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lit in Touch"}, funcBodyNames(t, bodies))
+}

@@ -195,7 +195,7 @@ func prepareRawStmts(
 	if !strings.Contains(r.Raw, "{{") {
 		stmts, err := ast.NewAstParser().ParseSnippet(r.Raw)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, ex.Wrapf(err, "parsing code for func %s", name)
 		}
 		return stmts, injectedStmtsRuleAliases(r.Imports, stmts), nil
 	}
@@ -211,7 +211,7 @@ func prepareRawStmts(
 		data,
 		r.Imports,
 		func(e error) error { return ex.Wrapf(e, "rendering template for func %s", name) },
-		func(e error) error { return e },
+		func(e error) error { return ex.Wrapf(e, "parsing code for func %s", name) },
 	)
 }
 
@@ -260,7 +260,7 @@ func insertRawCollecting(
 			ruleAliases: ruleAliases,
 		})
 		if insertErr != nil {
-			return nil, insertErr
+			return nil, wrapLiteralErr(target, insertErr)
 		}
 		if !inserted {
 			return nil, &noPatternMatchError{pattern: r.Pattern}
@@ -275,12 +275,22 @@ func insertRawCollecting(
 		err = checkFuncBodyRuleAliases(ruleAliases, decl, target.body.Lit, target.body.Enclosing)
 	}
 	if err != nil {
-		return nil, err
+		return nil, wrapLiteralErr(target, err)
 	}
 
 	// Insert the raw code into target function body
 	decl.Body.List = append(stmts, decl.Body.List...)
 	return ruleAliases, nil
+}
+
+// wrapLiteralErr adds the name of target to err when target is a function
+// literal. The errors for a literal otherwise name only its empty FuncDecl
+// view.
+func wrapLiteralErr(target rawTarget, err error) error {
+	if target.body.Lit == nil {
+		return err
+	}
+	return ex.Wrapf(err, "func %s", target.name)
 }
 
 // noPatternMatchError reports that no statement of a function matches the

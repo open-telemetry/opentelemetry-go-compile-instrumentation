@@ -1727,6 +1727,7 @@ func Run() {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
+	assert.Contains(t, err.Error(), "func literal")
 }
 
 func TestApplyRawRule_WithoutFuncLiteralInPackageVarShadowedReportsConflict(t *testing.T) {
@@ -1806,6 +1807,23 @@ var handler = func() error { return nil }
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "a function literal has no receiver")
+}
+
+func TestApplyRawRule_WithoutFuncParseErrorNamesLiteral(t *testing.T) {
+	root := parseFile(t, `package main
+
+var handler = func() error { return nil }
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "broken"},
+		LastResult:   "error",
+		Raw:          `println({{ "(" }}`,
+	}
+
+	err := newTestPhase().applyRawRule(context.Background(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "parsing code for func literal")
 }
 
 // TestApplyRawRule_WithoutFuncAfterDeclWrap checks that a function literal of
