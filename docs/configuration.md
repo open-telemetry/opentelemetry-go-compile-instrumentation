@@ -202,6 +202,10 @@ for the supported metadata fields and shared catalog.
 Each source entirely replaces those below it. There is no merging: when `--rules` is provided,
 tool files and manifest discovery are not consulted.
 
+To layer additional rule files on top of `otel.instrumentation.go` (or an active base source)
+without replacing it, use `--extra-rules` or `OTELC_EXTRA_RULES` (see
+[Loading Rules](rules.md#loading-rules)).
+
 ### Using `--rules` for development and debugging
 
 `--rules` loads rules from a file or a directory tree. Paths can be comma-separated to load
