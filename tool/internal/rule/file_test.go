@@ -611,3 +611,28 @@ func entryNames(entries []Entry) []string {
 	}
 	return names
 }
+
+func TestFileRules_AddStructFieldsKeepsAccessors(t *testing.T) {
+	content := []byte(`slot:
+  target: example.com/lib
+  where:
+    struct: Conn
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+            accessors: true
+`)
+	assert.Empty(t, Lint(content), "accessors must be a known new_field key for the linter")
+
+	file, err := ParseFile(content)
+	require.NoError(t, err)
+	rules, err := file.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	r, ok := rules[0].(*InstStructRule)
+	require.True(t, ok, "got %T", rules[0])
+	require.Len(t, r.NewField, 1)
+	assert.True(t, r.NewField[0].Accessors)
+}

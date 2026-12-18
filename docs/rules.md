@@ -768,6 +768,8 @@ This rule adds one or more new fields to a specified struct type.
 - `new_field` (list of objects, required): A list of new fields to add to the struct. Each object in the list must contain:
   - `name` (string, required): The name of the new field. It must be a valid Go identifier.
   - `type` (string, required): The Go type of the new field.
+  - `accessors` (bool, optional): Also add a getter and a setter for the field that a hook package
+    can call. See [Field accessors for hooks](#field-accessors-for-hooks).
 
 **Example:**
 
@@ -802,6 +804,66 @@ add_context_field:
   imports:
     context: "context"
 ```
+
+#### Field accessors for hooks
+
+A hook package compiles against the uninstrumented target package, so it cannot see a field that
+`add_struct_fields` adds. Set `accessors: true` on the field and otelc also adds two functions to
+the target package, `otelcGet_<Struct>_<Field>` and `otelcSet_<Struct>_<Field>`, each marked with
+`//go:linkname`. The hook package declares them without a body and links to them by their symbol
+name, which is the target package's escaped symbol prefix, a `.`, and the function name:
+
+```yaml
+conn_state:
+  target: example.com/lib
+  where:
+    struct: Conn
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+            accessors: true
+```
+
+```go
+package hooks
+
+import (
+	_ "unsafe" // for go:linkname
+
+	"example.com/lib"
+)
+
+//go:linkname connState example.com/lib.otelcGet_Conn_otelState
+func connState(c *lib.Conn) any
+
+//go:linkname setConnState example.com/lib.otelcSet_Conn_otelState
+func setConnState(c *lib.Conn, v any)
+```
+
+The symbol prefix is not always the raw import path. Go escapes it the same way as
+`cmd/internal/objabi.PathToPrefix` (otelc has a copy in `util.LinknameSymbolPrefix` in
+`tool/util/shared.go`): a `.` in the last path element becomes `%2e`, and `%`, `"`, spaces, control
+characters and non-ASCII bytes become `%xx` anywhere in the path. For a target such as
+`gopkg.in/yaml.v3`, the hook must write:
+
+```go
+//go:linkname nodeState gopkg.in/yaml%2ev3.otelcGet_Node_otelState
+func nodeState(n *yaml.Node) any
+```
+
+Writing `gopkg.in/yaml.v3.otelcGet_Node_otelState` instead fails at link time with
+`relocation target not defined`. Paths like `example.com/lib` or `github.com/nats-io/nats.go/jetstream`,
+whose last element has no dot, are unchanged.
+
+This gives hooks per-instance state without a global side table keyed by the object. Packages in
+the module cache must not get new imports, so pick a field type the target file can already spell:
+a predeclared type such as `any`, or a type from a package that file already imports. If the
+target module's `go.mod` declares a Go version older than 1.18, as
+`gopkg.in/yaml.v3` does, write `interface{}` instead, since `any` does not exist at that language
+version. The hook declarations must match the field type exactly. Accessors are not
+supported on generic structs or on a `_` field.
 
 ### 3. Raw Code Injection Rule
 
