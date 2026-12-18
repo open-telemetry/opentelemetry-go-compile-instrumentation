@@ -48,12 +48,17 @@ func noArgs(action cli.ActionFunc) cli.ActionFunc {
 
 func helpOr(action cli.ActionFunc) cli.ActionFunc {
 	return func(ctx context.Context, cmd *cli.Command) error {
-		switch cmd.Args().First() {
-		case "-h", "-help", "--help":
+		if isHelpArg(cmd.Args().First()) {
 			return cli.ShowSubcommandHelp(cmd)
 		}
 		return action(ctx, cmd)
 	}
+}
+
+// isHelpArg reports whether arg asks for the help of a command that skips flag
+// parsing.
+func isHelpArg(arg string) bool {
+	return arg == "-h" || arg == "-help" || arg == "--help"
 }
 
 //nolint:gochecknoglobals // Implementation of a CLI command
