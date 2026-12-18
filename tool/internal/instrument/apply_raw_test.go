@@ -1748,6 +1748,40 @@ func init() { println("other") }
 	assert.Equal(t, []int{1, 1}, initBodyLens(root))
 }
 
+// TestApplyRawRule_PatternMatchingNoInitWithIgnoredInit checks that a
+// pattern that matches no init is still an error when one of them has
+// //otelc:ignore above it.
+func TestApplyRawRule_PatternMatchingNoInitWithIgnoredInit(t *testing.T) {
+	for name, source := range map[string]string{
+		"two inits": `package main
+
+//otelc:ignore
+func init() { println("target") }
+
+func init() { println("other") }
+`,
+		"only the ignored init": `package main
+
+//otelc:ignore
+func init() { println("target") }
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &rule.InstRawRule{
+				InstBaseRule: rule.InstBaseRule{Name: "init_pattern"},
+				Func:         "init",
+				Pattern:      `typo`,
+				Raw:          `println("injected")`,
+			}
+
+			_, err := newTestPhase().applyRawRule(context.Background(), r, parseFile(t, source))
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no statement matches the pattern")
+		})
+	}
+}
+
 func TestApplyRawRule_AllTargetsIgnoredLeavesFileUnchanged(t *testing.T) {
 	const source = `package main
 

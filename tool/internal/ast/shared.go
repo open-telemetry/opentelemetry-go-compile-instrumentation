@@ -6,7 +6,6 @@ package ast
 import (
 	"go/format"
 	"go/token"
-	"go/types"
 	"strconv"
 	"strings"
 
@@ -679,11 +678,12 @@ func FileHasIgnoredFunc(root *dst.File, directive string) bool {
 // FuncHasCall reports whether the body of funcDecl holds a call outside the
 // function literals in it. The call of a literal, as in func() {...}(),
 // counts, and so does a deferred call and a range statement, which can call
-// an iterator function. A call to a builtin function, a conversion to a
-// predeclared or literal type, and the call that a go statement starts in a
-// new goroutine do not count. The arguments of that call do, since they are
-// evaluated before the goroutine starts. A function declared without a body
-// holds none.
+// an iterator function. A conversion that the syntax alone identifies (see
+// IsSyntacticConversion) and the call that a go statement starts in a new
+// goroutine do not count. The arguments of that call do, since they are
+// evaluated before the goroutine starts. A call to a builtin function counts,
+// since a local or package declaration can use the same name. A function
+// declared without a body holds none.
 func FuncHasCall(funcDecl *dst.FuncDecl) bool {
 	if funcDecl.Body == nil {
 		return false
@@ -706,7 +706,7 @@ func FuncHasCall(funcDecl *dst.FuncDecl) bool {
 			}
 			return false
 		case *dst.CallExpr:
-			found = !isBuiltinOrConversion(node.Fun)
+			found = !IsSyntacticConversion(node)
 		}
 		return !found
 	}
@@ -714,27 +714,19 @@ func FuncHasCall(funcDecl *dst.FuncDecl) bool {
 	return found
 }
 
-// isBuiltinOrConversion reports whether a call to fun is a call to a builtin
-// function or a conversion that the syntax alone identifies. A package that
-// declares its own function with a builtin's name is not detected.
-func isBuiltinOrConversion(fun dst.Expr) bool {
-	switch fun := fun.(type) {
-	case *dst.Ident:
-		if fun.Path != "" {
-			return false
-		}
-		switch types.Universe.Lookup(fun.Name).(type) {
-		case *types.Builtin, *types.TypeName:
-			return true
-		}
-		return false
-	case *dst.ParenExpr:
-		return isBuiltinOrConversion(fun.X)
-	case *dst.ArrayType, *dst.MapType, *dst.ChanType, *dst.FuncType,
-		*dst.InterfaceType, *dst.StructType:
+// IsSyntacticConversion reports whether call is unambiguously a type
+// conversion rather than a function call, based on syntax alone. A conversion
+// whose target type is a named identifier (for example string(b) or int(x)) is
+// indistinguishable from a call without type information and is not detected
+// here.
+func IsSyntacticConversion(call *dst.CallExpr) bool {
+	switch call.Fun.(type) {
+	case *dst.ArrayType, *dst.MapType, *dst.ChanType,
+		*dst.StructType, *dst.InterfaceType, *dst.FuncType:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // WithoutTypeArguments returns the generic function or type that expr
