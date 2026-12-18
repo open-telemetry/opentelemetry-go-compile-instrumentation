@@ -7,9 +7,9 @@ import (
 	"bytes"
 	"errors"
 	goast "go/ast"
+	"go/token"
 	"io"
 	"os"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -244,6 +244,9 @@ func FileHasDirective(file *dst.File, directive string) bool {
 // decorations (the comments directly above the func), not the body or trailing
 // decorations, mirroring FileHasLeadingDirective for files.
 func FuncLeadHasDirective(funcDecl *dst.FuncDecl, directive string) bool {
+	if funcDecl == nil {
+		return false
+	}
 	for _, dec := range funcDecl.Decs.Start {
 		if _, matched := matchDirective(dec, directive); matched {
 			return true
@@ -252,19 +255,35 @@ func FuncLeadHasDirective(funcDecl *dst.FuncDecl, directive string) bool {
 	return false
 }
 
-// FuncAttachedDirective reports whether the comment block immediately attached
-// to funcDecl (without an intervening blank line) contains directive. Go
-// ignores compiler pragmas such as //go:nosplit when separated from the
-// declaration by a blank line.
-func FuncAttachedDirective(funcDecl *dst.FuncDecl, directive string) bool {
-	if funcDecl == nil {
+// GoFuncCommentsHaveDirective reports whether fn's doc comment or any leading
+// comment group between prevEnd and fn.Pos() in file contains directive. Go's
+// compiler keeps //go: pragmas active across blank lines until the next
+// declaration, while go/parser records blank-line-separated comments in
+// file.Comments rather than fn.Doc.
+func GoFuncCommentsHaveDirective(
+	file *goast.File,
+	prevEnd token.Pos,
+	fn *goast.FuncDecl,
+	directive string,
+) bool {
+	if fn == nil {
 		return false
 	}
-	for _, dec := range slices.Backward(funcDecl.Decs.Start) {
-		if dec == "\n" {
-			return false
+	if CommentGroupHasDirective(fn.Doc, directive) {
+		return true
+	}
+	if file == nil {
+		return false
+	}
+	funcPos := fn.Pos()
+	for _, cg := range file.Comments {
+		if cg == nil || cg == fn.Doc {
+			continue
 		}
-		if _, matched := matchDirective(dec, directive); matched {
+		if cg.Pos() > funcPos {
+			break
+		}
+		if cg.Pos() >= prevEnd && cg.End() <= funcPos && CommentGroupHasDirective(cg, directive) {
 			return true
 		}
 	}

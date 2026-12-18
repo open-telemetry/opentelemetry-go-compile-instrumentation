@@ -1159,7 +1159,7 @@ func BenchmarkFileContainsDirectiveText(b *testing.B) {
 	}
 }
 
-func TestFuncAttachedDirectiveAndCommentGroup(t *testing.T) {
+func TestFuncLeadAndGoCommentsDirective(t *testing.T) {
 	const src = `package p
 
 //go:nosplit
@@ -1172,7 +1172,7 @@ func Documented() {}
 
 //go:nosplit
 
-func Detached() {}
+func BlankLineSeparated() {}
 
 func Plain() {}
 `
@@ -1186,22 +1186,32 @@ func Plain() {}
 		}
 	}
 
-	assert.True(t, FuncAttachedDirective(byName["Direct"], "go:nosplit"))
-	assert.True(t, FuncAttachedDirective(byName["Documented"], "go:nosplit"))
-	assert.False(t, FuncAttachedDirective(byName["Detached"], "go:nosplit"))
-	assert.False(t, FuncAttachedDirective(nil, "go:nosplit"))
+	assert.True(t, FuncLeadHasDirective(byName["Direct"], "go:nosplit"))
+	assert.True(t, FuncLeadHasDirective(byName["Documented"], "go:nosplit"))
+	assert.True(t, FuncLeadHasDirective(byName["BlankLineSeparated"], "go:nosplit"))
+	assert.False(t, FuncLeadHasDirective(byName["Plain"], "go:nosplit"))
+	assert.False(t, FuncLeadHasDirective(nil, "go:nosplit"))
 
 	gf, parseErr := parser.ParseFile(token.NewFileSet(), "p.go", src, parser.ParseComments)
 	require.NoError(t, parseErr)
 	assert.False(t, CommentGroupHasDirective(nil, "go:nosplit"))
-	docByName := make(map[string]*goast.FuncDecl)
+	assert.False(t, GoFuncCommentsHaveDirective(gf, token.NoPos, nil, "go:nosplit"))
+
+	prevEnd := gf.Name.End()
+	found := make(map[string]bool)
 	for _, decl := range gf.Decls {
-		if fn, ok := decl.(*goast.FuncDecl); ok {
-			docByName[fn.Name.Name] = fn
+		fn, ok := decl.(*goast.FuncDecl)
+		if !ok {
+			prevEnd = decl.End()
+			continue
 		}
+		found[fn.Name.Name] = GoFuncCommentsHaveDirective(gf, prevEnd, fn, "go:nosplit")
+		prevEnd = decl.End()
 	}
-	assert.True(t, CommentGroupHasDirective(docByName["Direct"].Doc, "go:nosplit"))
-	assert.True(t, CommentGroupHasDirective(docByName["Documented"].Doc, "go:nosplit"))
-	assert.False(t, CommentGroupHasDirective(docByName["Detached"].Doc, "go:nosplit"))
-	assert.False(t, FuncAttachedDirective(byName["Plain"], "go:nosplit"))
+
+	assert.True(t, found["Direct"])
+	assert.True(t, found["Documented"])
+	assert.True(t, found["BlankLineSeparated"])
+	assert.False(t, found["Plain"])
+	assert.False(t, GoFuncCommentsHaveDirective(nil, token.NoPos, gf.Decls[3].(*goast.FuncDecl), "go:nosplit"))
 }

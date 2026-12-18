@@ -125,7 +125,7 @@ func checkRawNosplitSafety(
 	target nosplitTarget,
 	stmts []dst.Stmt,
 ) error {
-	if target.decl == nil || !toolast.FuncAttachedDirective(target.decl, util.DirectiveGoNosplit) {
+	if !toolast.FuncLeadHasDirective(target.decl, util.DirectiveGoNosplit) {
 		return nil
 	}
 	calls := collectStmtCalls(stmts)
@@ -276,14 +276,16 @@ func parseFileNosplitSummary(ip *instrumentPhase, path string) fileNosplitSummar
 		return newFileNosplitSummary()
 	}
 	summary := newFileNosplitSummary()
+	prevEnd := file.Name.End()
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*goast.FuncDecl)
 		if !ok {
+			prevEnd = decl.End()
 			continue
 		}
 		status := nosplitUnknown
 		switch {
-		case toolast.CommentGroupHasDirective(fn.Doc, util.DirectiveGoNosplit):
+		case toolast.GoFuncCommentsHaveDirective(file, prevEnd, fn, util.DirectiveGoNosplit):
 			status = nosplitMarked
 		case fn.Body != nil:
 			status = nosplitUnmarked
@@ -294,6 +296,7 @@ func parseFileNosplitSummary(ip *instrumentPhase, path string) fileNosplitSummar
 			retType = goastFirstResultBaseType(fn.Type)
 		}
 		summary.recordFunc(fn.Name.Name, recvType, retType, status)
+		prevEnd = decl.End()
 	}
 	return summary
 }
@@ -307,7 +310,7 @@ func collectDstFileNosplitSummary(root *dst.File) fileNosplitSummary {
 		}
 		status := nosplitUnknown
 		switch {
-		case toolast.FuncAttachedDirective(fn, util.DirectiveGoNosplit):
+		case toolast.FuncLeadHasDirective(fn, util.DirectiveGoNosplit):
 			status = nosplitMarked
 		case fn.Body != nil:
 			status = nosplitUnmarked

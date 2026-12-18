@@ -1267,27 +1267,23 @@ func fastPath() { println("work") }
 		assert.Contains(t, err.Error(), "fastPath")
 	})
 
-	t.Run("rejects call when callee directive is separated by blank line", func(t *testing.T) {
+	t.Run("allows call when callee directive is separated by blank line", func(t *testing.T) {
 		root := parseFile(t, `package runtime
 
 //go:nosplit
 
-func detachedHelper() { println("split") }
+func spacedHelper() { println("nosplit") }
 
 //go:nosplit
 func fastPath() { println("work") }
 `)
 		r := &rule.InstRawRule{
-			InstBaseRule: rule.InstBaseRule{Name: "raw_nosplit_detached"},
+			InstBaseRule: rule.InstBaseRule{Name: "raw_nosplit_spaced"},
 			Func:         "fastPath",
-			Raw:          `detachedHelper()`,
+			Raw:          `spacedHelper()`,
 		}
 
-		err := newTestPhase().applyRawRule(t.Context(), r, root)
-
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "detachedHelper")
-		assert.Contains(t, err.Error(), "not marked //go:nosplit")
+		require.NoError(t, newTestPhase().applyRawRule(t.Context(), r, root))
 	})
 
 	t.Run("allows call to //go:nosplit func in same file", func(t *testing.T) {
@@ -1471,6 +1467,10 @@ func newWorker() *g
 //go:nosplit
 func (gp *g) fastSibling() {}
 
+//go:nosplit
+
+func spacedSibling() {}
+
 func (gp *g) slowSibling() {}
 `
 	require.NoError(t, os.WriteFile(siblingPath, []byte(siblingSrc), 0o600))
@@ -1489,7 +1489,7 @@ func fastPath() {}
 
 	allowRule := &rule.InstRawRule{
 		Func: "fastPath",
-		Raw:  `var fn = func(local func()) { local(); newWorker().fastSibling() }; fn(nil)`,
+		Raw:  `var fn = func(local func()) { local(); newWorker().fastSibling(); spacedSibling() }; fn(nil)`,
 	}
 	require.NoError(t, ip.applyRawRule(t.Context(), allowRule, root))
 
