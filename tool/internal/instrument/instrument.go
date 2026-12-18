@@ -114,7 +114,10 @@ func (ip *instrumentPhase) applyOneRule(ctx context.Context, r rule.InstRule, ro
 	case *rule.InstDeclRule:
 		return ruleResult{needsGlobals: false, modified: true}, ip.applyDeclRule(ctx, rt, root)
 	case *rule.InstRawRule:
-		return ruleResult{needsGlobals: true, modified: true}, ip.applyRawRule(ctx, rt, root)
+		// applyRawRuleReporting reports whether it injected code. A rule without func
+		// can find nothing to change.
+		applied, err := ip.applyRawRuleReporting(ctx, rt, root)
+		return ruleResult{needsGlobals: applied, modified: applied, noJoinpoint: err == nil && !applied}, err
 	case *rule.InstCallRule:
 		modified, err := ip.applyCallRule(ctx, rt, root)
 		return ruleResult{needsGlobals: false, modified: modified}, err
@@ -276,6 +279,9 @@ func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rule
 	if err != nil || skipped {
 		return false, err
 	}
+	// The keys are nodes of one file, so drop the previous file's entries
+	// instead of keeping its AST alive.
+	ip.appliedRawIdentities = nil
 	if ast.FileHasLeadingDirective(root, util.DirectiveIgnore) {
 		ip.Debug("File-level //otelc:ignore found, only //otelc:instrument functions will be instrumented",
 			"file", file)

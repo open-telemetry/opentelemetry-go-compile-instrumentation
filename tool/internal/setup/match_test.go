@@ -2816,6 +2816,58 @@ raw_with_signature:
 		"inject_code with a non-matching signature must not match func Plain()")
 }
 
+// TestMatchOneRule_InjectCodeWithoutFunc checks that an inject_code rule
+// without func matches a file only when a function body there has the
+// signature, a function literal included.
+func TestMatchOneRule_InjectCodeWithoutFunc(t *testing.T) {
+	const literalOnly = `package sample
+
+func Plain() {}
+
+var handler = func() error { return nil }
+`
+	tests := []struct {
+		name   string
+		where  string
+		source string
+		want   bool
+	}{
+		{"literal matches", "last_result: error", literalOnly, true},
+		{"literal matches kind func_literal", "{kind: func_literal, last_result: error}", literalOnly, true},
+		{"kind func skips the literal", "{kind: func, last_result: error}", literalOnly, false},
+		{"no body has the signature", "last_result: error", matchOneRuleSource, false},
+		{"declaration matches", "signature: {args: [], returns: []}", matchOneRuleSource, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := filepath.Join(t.TempDir(), "sample.go")
+			dep := &Dependency{ImportPath: "example.com/sample"}
+			sp := newTestSetupPhase()
+			set := rule.NewInstRuleSet("example.com/sample")
+
+			where := tt.where
+			if !strings.HasPrefix(where, "{") {
+				where = "{" + where + "}"
+			}
+			doc, err := rule.ParseFile([]byte("raw_without_func:\n  target: example.com/sample\n  where: " + where +
+				"\n  do:\n    - inject_code:\n        raw: 'println()'\n"))
+			require.NoError(t, err)
+			rules, err := doc.Rules()
+			require.NoError(t, err)
+			require.Len(t, rules, 1)
+
+			tree, err := ast.NewAstParser().ParseSource(tt.source)
+			require.NoError(t, err)
+			require.NoError(t, sp.matchOneRule(tree, source, rules[0], set, dep))
+			if tt.want {
+				assert.Len(t, set.RawRules[source], 1)
+			} else {
+				assert.Empty(t, set.RawRules[source])
+			}
+		})
+	}
+}
+
 func TestCreateRuleFromFields_CallRule(t *testing.T) {
 	doc, err := rule.ParseFile(
 		[]byte("call-rule:\n  target: example.com/x\n  function_call: net/http.Get\n  replace: tracedGet({{ . }})\n"),
@@ -5315,4 +5367,66 @@ func TestMatchGeneralFile_NoASTLiteralsAndErrors(t *testing.T) {
 		)
 		require.ErrorContains(t, err, "failed to read file")
 	})
+}
+
+// TestRuleItselfNeedsASTWithoutFunc checks that setup skips parsing a file
+// that cannot hold a function body a rule without func would match.
+func TestRuleItselfNeedsASTWithoutFunc(t *testing.T) {
+	sp := newTestSetupPhase()
+	const withError = "package p\n\nfunc F() error { return nil }\n"
+	const withoutError = "package p\n\nfunc F() int { return 0 }\n"
+	const noFunc = "package p\n\nvar x error\n"
+	contains := func(types ...string) *rule.FuncSignature { return &rule.FuncSignature{Returns: types} }
+
+	tests := []struct {
+		name string
+		rule *rule.InstRawRule
+		src  string
+		want astRequirement
+	}{
+		{"last_result present", &rule.InstRawRule{LastResult: "error"}, withError, astWithoutComments},
+		{"last_result absent", &rule.InstRawRule{LastResult: "error"}, withoutError, astNotNeeded},
+		{"no func keyword", &rule.InstRawRule{LastResult: "error"}, noFunc, astNotNeeded},
+		{
+			"qualified type uses its last name",
+			&rule.InstRawRule{Param: "context.Context"},
+			"package p\n\nimport c \"context\"\n\nfunc F(c.Context) {}\n",
+			astWithoutComments,
+		},
+		{
+			"signature_contains needs one type",
+			&rule.InstRawRule{SignatureContains: contains("string", "error")},
+			withError,
+			astWithoutComments,
+		},
+		{
+			"signature_contains with none",
+			&rule.InstRawRule{SignatureContains: contains("string", "bool")},
+			withoutError,
+			astNotNeeded,
+		},
+		{
+			"signature needs every type",
+			&rule.InstRawRule{Signature: &rule.FuncSignature{Args: []string{"string"}, Returns: []string{"error"}}},
+			withError,
+			astNotNeeded,
+		},
+		{
+			"any also matches interface{}",
+			&rule.InstRawRule{Param: "any"},
+			"package p\n\nfunc F(v interface{}) {}\n",
+			astWithoutComments,
+		},
+		{
+			"interface{} also matches any",
+			&rule.InstRawRule{Param: "interface{}"},
+			"package p\n\nfunc F(v any) {}\n",
+			astWithoutComments,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, sp.ruleItselfNeedsAST(tt.rule, []byte(tt.src)))
+		})
+	}
 }

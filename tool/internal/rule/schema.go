@@ -297,10 +297,13 @@ func lookupModifierSchema(m modifier) (modifierSchema, bool) {
 		}, true
 	case modifierInjectCode:
 		return modifierSchema{
-			payloadKeys:   []string{rawField, fieldLang, orderField},
-			requiredWhere: []string{selFunc},
+			payloadKeys: []string{rawField, fieldLang, orderField},
+			// Without func, a signature filter selects the functions.
+			requiredWhere: []string{
+				selFunc, selSignature, selSignatureContains, selResult, selLastResult, selParam,
+			},
 			allowedWhere: []string{
-				selFunc, selRecv, selSignature, selSignatureContains,
+				selFunc, selRecv, selKind, selSignature, selSignatureContains,
 				selResult, selLastResult, selParam, selPattern, selPlacement,
 			},
 		}, true

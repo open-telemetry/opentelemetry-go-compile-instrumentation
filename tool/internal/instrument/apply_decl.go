@@ -71,7 +71,7 @@ func (ip *instrumentPhase) applyDeclRule(ctx context.Context, r *rule.InstDeclRu
 		err         error
 	)
 	if r.Wrap != "" {
-		usedAliases, err = wrapDeclValueWithImports(spec, r.Wrap, nameIdx, r.Imports)
+		usedAliases, err = wrapDeclValueWithImports(spec, r.Wrap, nameIdx, r.Imports, ip.cloneWithPositions)
 	} else {
 		usedAliases, err = replaceDeclValue(spec, r.Replace, nameIdx, r.Imports)
 	}
@@ -160,12 +160,19 @@ func replaceDeclValue(
 // wrapDeclValue wraps the initializer of the name at nameIdx using the given
 // template, leaving every sibling name in the spec untouched.
 func wrapDeclValue(spec *dst.ValueSpec, templateStr string, nameIdx int) error {
-	_, err := wrapDeclValueWithImports(spec, templateStr, nameIdx, nil)
+	_, err := wrapDeclValueWithImports(spec, templateStr, nameIdx, nil, func(expr dst.Expr) dst.Expr {
+		return util.AssertType[dst.Expr](dst.Clone(expr))
+	})
 	return err
 }
 
+// wrapDeclValueWithImports is wrapDeclValue that also returns the rule import
+// aliases the wrapped expression uses. clone copies the wrapped expression:
+// pass ip.cloneWithPositions so the source nodes it holds, such as a function
+// literal, keep their positions for later rules.
 func wrapDeclValueWithImports(
 	spec *dst.ValueSpec, templateStr string, nameIdx int, ruleImports map[string]string,
+	clone func(dst.Expr) dst.Expr,
 ) (map[string]bool, error) {
 	if len(spec.Values) == 0 {
 		return nil, ex.Newf(
@@ -186,7 +193,7 @@ func wrapDeclValueWithImports(
 	if err != nil {
 		return nil, ex.Wrapf(err, "failed to wrap expression at index %d", nameIdx)
 	}
-	spec.Values[nameIdx] = util.AssertType[dst.Expr](dst.Clone(wrapped))
+	spec.Values[nameIdx] = clone(wrapped)
 
 	return usedAliases, nil
 }

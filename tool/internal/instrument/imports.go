@@ -168,16 +168,20 @@ func checkRuleAliasShadowingAt(aliases map[string]bool, enclosing *dst.FuncDecl,
 	if len(aliases) == 0 || enclosing == nil {
 		return nil
 	}
+	funcName := enclosing.Name.Name
+	if funcName == "" {
+		funcName = "a function literal" // see funcLitDecl
+	}
 	localNames := signatureNames(enclosing)
 	mergeNamesInto(localNames, topLevelBodyNames(enclosing))
-	if err := reportRuleAliasConflict(aliases, enclosing.Name.Name, localNames,
+	if err := reportRuleAliasConflict(aliases, funcName, localNames,
 		"a parameter, receiver, named return, or body-level variable"); err != nil {
 		return err
 	}
 	if target == nil {
 		return nil
 	}
-	return reportRuleAliasConflict(aliases, enclosing.Name.Name, scopeNamesBetween(enclosing, target),
+	return reportRuleAliasConflict(aliases, funcName, scopeNamesBetween(enclosing, target),
 		"a local declared between the function's top level and the injection point")
 }
 
@@ -251,6 +255,34 @@ func scopeNamesBetween(enclosing, target dst.Node) map[string]bool {
 		panic("scopeNamesBetween: target is not within enclosing node")
 	}
 	return names
+}
+
+// scopeNamesAt returns, for each target within enclosing, the names that
+// scopeNamesBetween(enclosing, target) returns. It walks enclosing once, so
+// many targets in one declaration cost one walk.
+func scopeNamesAt(enclosing dst.Node, targets map[dst.Node]bool) map[dst.Node]map[string]bool {
+	found := make(map[dst.Node]map[string]bool, len(targets))
+	var stack []map[string]bool
+	dstutil.Apply(enclosing, func(cursor *dstutil.Cursor) bool {
+		node := cursor.Node()
+		if targets[node] {
+			names := make(map[string]bool)
+			for _, frame := range stack {
+				mergeNamesInto(names, frame)
+			}
+			found[node] = names
+		}
+		if frame, ok := scopeFrame(node); ok {
+			stack = append(stack, frame)
+		}
+		return true
+	}, func(cursor *dstutil.Cursor) bool {
+		if _, ok := scopeFrame(cursor.Node()); ok {
+			stack = stack[:len(stack)-1]
+		}
+		return true
+	})
+	return found
 }
 
 // scopeFrame returns the names bound by node for the scopes node introduces,
