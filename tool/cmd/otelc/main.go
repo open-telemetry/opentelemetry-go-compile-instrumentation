@@ -310,10 +310,7 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 		return ctx, ex.Wrapf(setErr, "failed to set %s", util.EnvOtelcWorkDir)
 	}
 
-	// Skip filesystem setup for subcommands that don't produce artifacts or
-	// that remove .otelc-build/ (opening a file there would prevent deletion on Windows).
-	switch cmd.Args().First() {
-	case "version", "cleanup":
+	if !needsBuildTempDir(cmd.Args()) {
 		return ctx, nil
 	}
 
@@ -371,6 +368,23 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 	ctx = util.ContextWithLogWriter(ctx, logCloser)
 
 	return ctx, nil
+}
+
+// needsBuildTempDir reports whether the otelc command line in args reads or
+// writes .otelc-build/. Every other command must leave the filesystem alone:
+// a drop-in toolexec build uses the nearest .otelc-build/ (see
+// util.DiscoverWorkDir), so a stray one hides the directory `otelc setup`
+// wrote. cleanup removes the directory, and a log file open in it would
+// prevent that on Windows.
+func needsBuildTempDir(args cli.Args) bool {
+	switch args.First() {
+	case nameToolexec, "pin":
+		return true
+	case "go", "setup":
+		return !isHelpArg(args.Get(1))
+	default:
+		return false
+	}
 }
 
 // createBuildTempDir creates the work directory with a .gitignore that ignores
