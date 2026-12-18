@@ -5,6 +5,7 @@ package instrument
 
 import (
 	"context"
+
 	"github.com/dave/dst"
 
 	"go.opentelemetry.io/otelc/tool/ex"
