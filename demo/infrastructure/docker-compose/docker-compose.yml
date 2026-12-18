@@ -59,7 +59,6 @@ services:
     container_name: otel-collector
     command:
       - "--config=/etc/otelcol-contrib/config.yaml"
-      - "--feature-gates=-telemetry.UseLocalHostAsDefaultMetricsAddress"  # Expose metrics on 0.0.0.0
     volumes:
       - ./otel-collector/config.yaml:/etc/otelcol-contrib/config.yaml:ro
     ports:
