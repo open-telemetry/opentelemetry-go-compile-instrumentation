@@ -97,7 +97,7 @@ func knownYAMLFieldsForType(typeName string) []string {
 	case strings.HasSuffix(typeName, ".InstStructRule"):
 		return append(base, selStruct, fieldNewField)
 	case strings.HasSuffix(typeName, ".InstFileRule"):
-		return append(base, whereFile, fieldPath)
+		return append(base, whereFile, fieldPath, fieldLinks)
 	case strings.HasSuffix(typeName, ".InstDirectiveRule"):
 		return append(base, selDirective, fieldTemplate)
 	case strings.HasSuffix(typeName, ".FilterDef"):
