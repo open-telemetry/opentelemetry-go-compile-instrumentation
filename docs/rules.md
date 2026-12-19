@@ -1703,6 +1703,12 @@ A rule targeting `main` also applies to the `main` package that `go test` genera
   module is added to the build graph automatically. When supplying rules via `--rules` or the
   `OTELC_RULES` environment variable, the package must already be listed in the user's `go.mod`.
 
+- `links` (optional list of package import paths) specifies which packages to import for
+  initialization. If omitted, otelc imports the package named by `path`. Use `links: []`
+  to disable this implicit import. The added file keeps its own imports.
+  During package tests, otelc imports a link target that depends on the package under
+  test through an external test package to avoid a cycle.
+
 **Example:**
 
 ```yaml
@@ -1712,6 +1718,7 @@ add_new_file:
     - add_file:
         file: "new_helpers.go"
         path: "github.com/my-org/my-repo/instrumentation/helpers"
+        links: [github.com/my-org/my-repo/instrumentation/hooks]
 ```
 
 This rule would take the file `new_helpers.go` from the `github.com/my-org/my-repo/instrumentation/helpers` package and add it to the `main` package during compilation.

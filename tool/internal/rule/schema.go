@@ -118,6 +118,7 @@ const (
 	fieldBefore       = "before"
 	fieldAfter        = "after"
 	fieldPath         = "path"
+	fieldLinks        = "links"
 	fieldLang         = "lang"
 	fieldNewField     = "new_field"
 	fieldField        = "field"
@@ -312,7 +313,7 @@ func lookupModifierSchema(m modifier) (modifierSchema, bool) {
 		}, true
 	case modifierAddFile:
 		return modifierSchema{
-			payloadKeys: []string{whereFile, fieldPath},
+			payloadKeys: []string{whereFile, fieldPath, fieldLinks},
 		}, true
 	case modifierWrapCall:
 		return modifierSchema{
