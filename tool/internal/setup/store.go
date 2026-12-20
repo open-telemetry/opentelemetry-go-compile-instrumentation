@@ -69,9 +69,7 @@ func resolveRulePaths(
 	}
 
 	optionalResolved, _, _ := resolvePaths(ctx, optional, dirs, forwarded, true)
-	for p, dir := range optionalResolved {
-		resolved[p] = dir
-	}
+	maps.Copy(resolved, optionalResolved)
 
 	assignResolvedPaths(matched, resolved)
 	return nil

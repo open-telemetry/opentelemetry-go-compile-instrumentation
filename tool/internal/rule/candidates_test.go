@@ -146,3 +146,35 @@ func TestSetCandidatesLitRule(t *testing.T) {
 	require.Len(t, decoded.LitRules, 1)
 	assert.Equal(t, "mark-lit", decoded.LitRules[0].Name)
 }
+
+func TestSetCandidatesAllRuleTypes(t *testing.T) {
+	base := func(name string) InstBaseRule {
+		return InstBaseRule{Name: name, Target: NewTarget("example.com/svc")}
+	}
+	set := NewInstRuleSet("example.com/svc")
+	set.SetCandidates([]InstRule{
+		&InstRawRule{InstBaseRule: base("raw")},
+		&InstFuncRule{InstBaseRule: base("func")},
+		&InstStructRule{InstBaseRule: base("struct")},
+		&InstCallRule{InstBaseRule: base("call")},
+		&InstDirectiveRule{InstBaseRule: base("directive")},
+		&InstDeclRule{InstBaseRule: base("decl")},
+		&InstLitRule{InstBaseRule: base("lit")},
+		&InstFileRule{InstBaseRule: base("file")},
+	})
+
+	require.NotNil(t, set.Candidates)
+	require.Len(t, set.Candidates.RawRules, 1)
+	require.Len(t, set.Candidates.FuncRules, 1)
+	require.Len(t, set.Candidates.StructRules, 1)
+	require.Len(t, set.Candidates.CallRules, 1)
+	require.Len(t, set.Candidates.DirectiveRules, 1)
+	require.Len(t, set.Candidates.DeclRules, 1)
+	require.Len(t, set.Candidates.LitRules, 1)
+	require.Len(t, set.Candidates.FileRules, 1)
+	assert.Equal(t, "raw", set.Candidates.RawRules[0].Name)
+	assert.Equal(t, "struct", set.Candidates.StructRules[0].Name)
+	assert.Equal(t, "call", set.Candidates.CallRules[0].Name)
+	assert.Equal(t, "directive", set.Candidates.DirectiveRules[0].Name)
+	assert.Equal(t, "decl", set.Candidates.DeclRules[0].Name)
+}

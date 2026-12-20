@@ -411,10 +411,12 @@ dependency. Each entry includes:
 
 - `module_path` — the import path that was instrumented
 - `version` — the resolved dependency version (for example `v1.4.2`)
-- file-keyed maps (`func_rules`, `file_rules`, …) — setup-time matches keyed by
-  absolute source path; toolexec still applies these today
-- `candidates` — the same package's rules after `target` and `version` filtering,
-  not keyed by source path (package-level schema for later toolexec file matching)
+- file-keyed rule maps (`func_rules`, `raw_rules`, `struct_rules`, `call_rules`,
+  `directive_rules`, `decl_rules`, …) and a flat `file_rules` array — setup-time
+  matches that toolexec still applies today
+- `candidates` — an object of typed arrays (`func_rules`, `file_rules`, etc.)
+  holding the same package's rules after `target` and `version` filtering, not
+  keyed by source path (package-level schema for later toolexec file matching)
 
 Inspect it to confirm that the instrumentations you expect are active:
 
