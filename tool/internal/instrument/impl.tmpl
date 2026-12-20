@@ -3,7 +3,6 @@
 
 package instrument
 
-//line <generated>:1
 type HookContextImpl struct {
 	params      []interface{}
 	returnVals  []interface{}
@@ -68,18 +67,25 @@ func (c *HookContextImpl) GetFuncName() string    { return c.funcName }
 func (c *HookContextImpl) GetPackageName() string { return c.packageName }
 
 // Variable Template
-var (
-	OtelGetStackImpl   func() []byte = nil
-	OtelPrintStackImpl func([]byte)  = nil
-)
+
+//go:linkname OtelGetStackImpl go.opentelemetry.io/otelc/runtime.OtelGetStackImpl
+var OtelGetStackImpl func() []byte
+
+//go:linkname OtelPrintStackImpl go.opentelemetry.io/otelc/runtime.OtelPrintStackImpl
+var OtelPrintStackImpl func([]byte)
 
 // Trampoline Template
 func OtelBeforeTrampoline() (hookContext *HookContextImpl, skipCall bool) {
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec Before hook", "OtelBeforeNamePlaceholder")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -94,12 +100,17 @@ func OtelBeforeTrampoline() (hookContext *HookContextImpl, skipCall bool) {
 	return hookContext, hookContext.skipCall
 }
 
-func OtelAfterTrampoline(hookContext HookContext) {
+func OtelAfterTrampoline(hookContext OtelHookContext) {
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec After hook", "OtelAfterNamePlaceholder")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {

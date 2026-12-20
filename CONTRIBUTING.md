@@ -3,7 +3,7 @@
 The go compile instrumentation SIG meets regularly. See the
 OpenTelemetry
 [community](https://github.com/open-telemetry/community?tab=readme-ov-file#implementation-sigs)
-repo for information on this and other SIGs.
+repository for information on this and other special interest groups.
 
 See the [public meeting
 notes](https://docs.google.com/document/d/1XkVahJfhf482d3WVHsvUUDaGzHc8TO3sqQlSS80mpGY/edit)
@@ -18,7 +18,10 @@ This project uses several tools for development. Most tools will be automaticall
 
 - [Go](https://golang.org/dl/) 1.26 or later
 - [Git](https://git-scm.com/)
-- Make (usually pre-installed on macOS and Linux)
+- [GNU Make](https://www.gnu.org/software/make/) 3.82 or later. macOS has GNU Make
+  3.81, which is too old: install a newer version with `brew install make`, then use
+  `gmake` (or add `$(brew --prefix make)/libexec/gnubin` to your `PATH` to use it as
+  `make`)
 
 ### Getting Started
 
@@ -39,25 +42,13 @@ This project uses several tools for development. Most tools will be automaticall
    cd opentelemetry-go-compile-instrumentation
    ```
 
-2. Configure the git merge driver for the instrumentation bundle (run once per clone):
-
-   ```sh
-   make setup-git
-   ```
-
-   `tool/data/otelc-bundle.tgz` is a binary archive generated from `pkg/` and
-   `instrumentation/`, so git cannot merge it and it conflicts on almost every
-   rebase. This registers a merge driver that keeps the current bundle instead
-   of stopping the rebase/merge; you then refresh it with `make package`. See
-   [Keeping the bundle in sync](#keeping-the-bundle-in-sync).
-
-3. Build the project:
+2. Build the project:
 
    ```sh
    make build
    ```
 
-4. Run tests:
+3. Run tests:
 
    ```sh
    make test
@@ -73,21 +64,22 @@ make help
 
 #### Build Targets
 
-- `make build` - Build the instrumentation tool (includes packaging)
+- `make build` - Build the instrumentation tool
 - `make install` - Install the `otelc` binary to `$GOPATH/bin`
-- `make package` - Package the instrumentation code into a binary archive
+- `make manifest` - Generate the instrumentation manifest
 - `make build-demo-grpc` - Build gRPC demo server and client
+- `make build-demo-http` - Build HTTP demo server and client
 
 #### Code Quality
 
 - `make format` - Format all code (Go + YAML + License Headers)
   - `make format/go` - Format Go code only using golangci-lint
-  - `make format/yaml` - Format YAML files only using yamlfmt
-- `make lint` - Run all linters (Go, YAML, GitHub Actions, Makefile)
+  - `make format/yaml` - Format YAML files only using `yamlfmt`
+- `make lint` - Run all linters (Go, YAML, GitHub Actions, `Makefile`)
   - `make lint/go` - Run golangci-lint on Go code
   - `make lint/yaml` - Lint YAML formatting
   - `make lint/action` - Lint GitHub Actions workflows
-  - `make lint/makefile` - Lint Makefile
+  - `make lint/makefile` - Lint `Makefile`
   - `make lint/license-header` - Check license headers (has dedicated CI workflow)
   - `make lint/license-header/fix` - Apply license headers to Go and shell files
 
@@ -107,9 +99,6 @@ The license header checker has a dedicated CI workflow (`check-license-headers.y
 - `make test` - Run all tests (unit + integration)
 - `make test-unit` - Run unit tests only with formatted output
 - `make test-integration` - Run integration tests only with formatted output
-- `make test-e2e` - Run end-to-end tests
-- `make test-latestlibbuild` - Build instrumented test apps against the `@latest` version of each instrumented library
-- `make test-latestlibrun` - Bump instrumented test apps to `@latest` and run the full integration suite
 
 Test results are saved to `gotest-unit.log` and `gotest-integration.log` for review.
 
@@ -117,18 +106,9 @@ Test results are saved to `gotest-unit.log` and `gotest-integration.log` for rev
 
 - `make docs` - Update embedded documentation in markdown files
 
-#### Semantic Conventions
-
-- `make weaver-install` - Install OTel Weaver if not present
-- `make lint/semantic-conventions` - Validate semantic convention registry
-- `make semantic-conventions/diff` - Generate diff between two versions of semantic convention registry
-- `make semantic-conventions/resolve` - Resolve semantic convention registry schema
-
-For detailed information on managing semantic conventions, see [docs/semantic-conventions.md](docs/semantic-conventions.md).
-
 #### GitHub Actions Security
 
-- `make ratchet/pin` - Pin GitHub Actions to specific commit SHAs for security
+- `make ratchet/pin` - Pin GitHub Actions to specific commit hashes for security
 - `make ratchet/update` - Update pinned GitHub Actions to latest versions
 - `make ratchet/check` - Verify all GitHub Actions are properly pinned
 
@@ -146,7 +126,7 @@ A typical development workflow looks like:
 4. Run tests: `make test`
 5. Commit your changes
 
-For a complete check before submitting a PR, run:
+For a complete check before submitting a pull request, run:
 
 ```sh
 make all
@@ -154,53 +134,30 @@ make all
 
 This will run: `build`, `format`, `lint`, and `test` in sequence.
 
-### Keeping the bundle in sync
+### Contributing Instrumentation Hooks
 
-`tool/data/otelc-bundle.tgz` is a reproducible archive of `pkg/` and
-`instrumentation/` that is embedded into `otelc` via `//go:embed`. It must stay
-committed so that `go install go.opentelemetry.io/otelc/tool/cmd/otelc@latest`
-works, but because it is binary, git cannot 3-way merge it — so any branch that
-touches the sources conflicts with `main` on this file.
+This repository contains the core compile-time instrumentation engine (`otelc`) and the hook API (`pkg/hook`).
 
-To make this painless, run `make setup-git` once per clone (see
-[Getting Started](#getting-started)). It registers a custom merge driver
-(defined in `.gitattributes` + `.github/scripts/merge-bundle.sh`) that keeps the
-current ("ours") bundle on conflict so the rebase/merge runs to completion
-without stopping. You then regenerate the bundle from the fully-merged sources:
+First-party library instrumentation packages (such as `net/http`, `gRPC`, `database/sql`, and various web frameworks), semantic convention telemetry schemas, and third-party compatibility test suites are maintained in [`open-telemetry/opentelemetry-go-compile-contrib`](https://github.com/open-telemetry/opentelemetry-go-compile-contrib).
 
-```sh
-git fetch origin main
-git rebase origin/main   # no longer halts on the bundle
-make package             # regenerate tool/data/otelc-bundle.tgz from merged sources
-git add tool/data/otelc-bundle.tgz && git commit --amend --no-edit
-git push --force-with-lease
-```
+If you want to:
 
-Why the driver doesn't regenerate the bundle for you: when git invokes a merge
-driver it has not yet written the *other* merged source files to the working
-tree, so running `make package` at that moment would embed stale sources and
-miss the incoming changes. Regenerating after the rebase/merge completes is the
-only reliable point, hence the explicit `make package` step above.
+- Add an instrumentation hook for a new library or framework
+- Update an existing library instrumentation or add telemetry attributes
+- Fix a compatibility issue with an external library version
 
-Notes:
-
-- GitHub's "This branch has conflicts" indicator is computed server-side and
-  does **not** use your local merge driver. Rebase locally as above and push;
-  the conflict disappears once your branch is up to date.
-- The `verify-bundle` CI guarantees the committed bundle matches the sources, so
-  a forgotten `make package` fails CI rather than shipping a stale bundle.
-  Maintainers can also comment `/regenerate-bundle` on a PR to auto-fix it.
+Please contribute to [opentelemetry-go-compile-contrib](https://github.com/open-telemetry/opentelemetry-go-compile-contrib) instead.
 
 ### Tools
 
 The following development tools are used and will be automatically installed on first use:
 
 - **[golangci-lint](https://golangci-lint.run/)** - Go linter aggregator
-- **[gotestfmt](https://github.com/gotesttools/gotestfmt)** - Prettier test output
-- **[yamlfmt](https://github.com/google/yamlfmt)** - YAML formatter
-- **[actionlint](https://github.com/rhysd/actionlint)** - GitHub Actions linter
+- **[`gotestfmt`](https://github.com/gotesttools/gotestfmt)** - Prettier test output
+- **[`yamlfmt`](https://github.com/google/yamlfmt)** - YAML formatter
+- **[`actionlint`](https://github.com/rhysd/actionlint)** - GitHub Actions linter
 - **[ratchet](https://github.com/sethvargo/ratchet)** - GitHub Actions security pinning
-- **[embedmd](https://github.com/campoy/embedmd)** - Embed code in markdown files
+- **[`embedmd`](https://github.com/campoy/embedmd)** - Embed code in markdown files
 
 ### Architecture Decision Records
 
@@ -231,7 +188,6 @@ This project welcomes the use of AI tools. Please read the [AI Usage Policy](doc
 contributing. The critical rule is: **you must understand every line of code you submit.**
 Contributors using AI tools are held to the same quality standards as any other contribution.
 
-
 ## Pull Requests
 
 ### Conventional Commits
@@ -245,7 +201,7 @@ format:
 ╰─┬──╯╰───┬───╯│  ╰─────┬─────╯
   │       │    │        ╰─ Short description of the change (see below)
   │       │    ╰─ If, and only if the PR contains breaking changes
-  │       ╰─ Optional: change scope (e.g, 'cmd/otelc', `pkg/weaver`, ...)
+  │       ╰─ Optional: change scope (e.g, 'cmd/otelc', 'pkg/hook', ...)
   ╰─ Required: commit type (see below for accepted values)
 ```
 
@@ -256,6 +212,7 @@ This repository requires using one of the following commit types:
 - `doc` or `docs` for documentation changes
 - `feat` for introduction of new features
 - `fix` for bug fixes
+- `perf` for performance improvements
 - `release` when cutting a new release
 - `refactor` for code changes that do not add new features or fix bugs
 - `test` for changes to tests or test infrastructure
@@ -268,7 +225,7 @@ looking at the title.
 Here are some examples for the various supported commit types:
 
 - `chore`:
-  - :information_source: What's changing in this PR? This should provide enough information from a
+  - :information_source: What's changing in this pull request? This should provide enough information from a
     maintainer to make sense of what's going on.
   - :white_check_mark: `chore(ci): add OSSF Scorecard automation`
   - :x: `chore: new CI step`
@@ -288,6 +245,10 @@ Here are some examples for the various supported commit types:
     this.
   - :white_check_mark: `fix: SEGFAULT on when cross-compiling on linux/arm64 platforms`
   - :x: `fix: check pointer for nil before dereferencing it`
+- `perf`:
+  - :information_source: What performance improvement is being made?
+  - :white_check_mark: `perf(tool): cache parsed ASTs across instrumentation phases`
+  - :x: `perf: make code faster`
 - `release`:
   - :information_source: What version is this commit preparing for?
   - :white_check_mark: `release: v1.2.3`
@@ -306,9 +267,9 @@ Here are some examples for the various supported commit types:
 ### How to Send Pull Requests
 
 Everyone is welcome to contribute code to `opentelemetry-go-compile-instrumentation` via
-GitHub pull requests (PRs).
+GitHub pull requests.
 
-To create a new PR, fork the project in GitHub and clone the upstream
+To create a new pull request, fork the project in GitHub and clone the upstream
 repo:
 
 ```sh
@@ -343,14 +304,16 @@ All pull requests are squashed to a single commit upon merge to `main`.
 
 ### How to Receive Comments
 
-- If the PR is not ready for review, please put `[WIP]` in the title,
+- If the pull request is not ready for review, please put `[WIP]` in the title,
   tag it as `work-in-progress`, or mark it as
   [`draft`](https://github.blog/2019-02-14-introducing-draft-pull-requests/).
 - Make sure CLA is signed and CI is clear.
 
-### How to Get PRs Merged
+<a name="how-to-get-prs-merged"></a>
 
-A PR is considered **ready to merge** when:
+### How to Get Pull Requests Merged
+
+A pull request is considered **ready to merge** when:
 
 - It has received two qualified approvals[^1].
 
@@ -360,31 +323,31 @@ A PR is considered **ready to merge** when:
     affiliated with different companies. Two qualified approvals from
     [Approver]s or [Maintainer]s affiliated with the same company counts as a
     single qualified approval.
-  - PRs introducing changes that have already been discussed and consensus
+  - Pull requests introducing changes that have already been discussed and consensus
     reached only need one qualified approval. The discussion and resolution
-    needs to be linked to the PR.
+    needs to be linked to the pull request.
   - Trivial changes[^2] only need one qualified approval.
 
 - All feedback has been addressed.
-  - All PR comments and suggestions are resolved.
+  - All pull request comments and suggestions are resolved.
   - All GitHub Pull Request reviews with a status of "Request changes" have
     been addressed. Another review by the objecting reviewer with a different
     status can be submitted to clear the original review, or the review can be
     dismissed by a [Maintainer] when the issues from the original review have
     been addressed.
-  - Any comments or reviews that cannot be resolved between the PR author and
+  - Any comments or reviews that cannot be resolved between the pull request author and
     reviewers can be submitted to the community [Approver]s and [Maintainer]s
     during the weekly SIG meeting. If consensus is reached among the
     [Approver]s and [Maintainer]s during the SIG meeting the objections to the
-    PR may be dismissed or resolved or the PR closed by a [Maintainer].
-  - Any substantive changes to the PR require existing Approval reviews be
+    pull request may be dismissed or resolved or the pull request closed by a [Maintainer].
+  - Any substantive changes to the pull request require existing Approval reviews be
     cleared unless the approver explicitly states that their approval persists
     across changes. This includes changes resulting from other feedback.
     [Approver]s and [Maintainer]s can help in clearing reviews and they should
     be consulted if there are any questions.
 
-- The PR branch is up to date with the base branch it is merging into.
-  - To ensure this does not block the PR, it should be configured to allow
+- The pull request branch is up to date with the base branch it is merging into.
+  - To ensure this does not block the pull request, it should be configured to allow
     maintainers to update it.
 
 - It has been open for review for at least one working day. This gives people
@@ -396,7 +359,7 @@ A PR is considered **ready to merge** when:
 - Urgent fix can take exception as long as it has been actively communicated
   among [Maintainer]s.
 
-Any [Maintainer] can merge the PR once the above criteria have been met.
+Any [Maintainer] can merge the pull request once the above criteria have been met.
 
 [^1]: A qualified approval is a GitHub Pull Request review with "Approve"
   status from an OpenTelemetry Go Compile Instrumentation [Approver] or [Maintainer].

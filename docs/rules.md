@@ -5,10 +5,13 @@
 - [Schema Reference](#schema-reference)
   - [Rule shape](#rule-shape)
   - [Top-level fields](#top-level-fields)
+  - [Added-import cycles](#added-import-cycles)
   - [Quick demo](#quick-demo)
   - [`where` semantics](#where-semantics)
+    - [`where.one-of`](#whereone-of)
   - [`where.file` semantics](#wherefile-semantics)
   - [`do` semantics](#do-semantics)
+    - [Application order](#application-order)
   - [Modifier names → rule types](#modifier-names--rule-types)
   - [Special `target` values](#special-target-values)
   - [Glob targets](#glob-targets)
@@ -45,7 +48,7 @@ Every rule file declares the minimum `otelc` version required to read it. The re
 top-level `version` key is followed by map entries whose keys are rule names:
 
 ```yaml
-version: "v1.0.0"
+version: "v1.2.0"
 
 rule_name:
   target: <package pattern or list>   # required
@@ -67,6 +70,16 @@ The file-level `version` is a released `otelc` semantic version. Each rule's nes
 rule applies. When a package contains multiple rule files, `otelc` enforces the highest
 minimum version declared by those files. Legacy files without a top-level `version` are
 treated as requiring `v1.0.0` and produce a warning.
+
+> [!NOTE]
+> `otelc` v1.2.0 is the first release that supports the top-level `version` key.
+> Earlier releases parse every top-level key as a rule and reject a scalar
+> `version` entry, so they cannot read a file that declares it; those releases
+> use the instrumentation rules bundled with them instead. Published
+> instrumentation rule files — including the rules published in
+> `opentelemetry-go-compile-contrib` — declare `version: "v1.2.0"`. A rule file that relies on
+> functionality added in a later `otelc` release should declare that release as
+> its minimum version.
 
 ### Top-level fields
 
@@ -93,6 +106,28 @@ Field notes:
     ctx: "context"   # Aliased import: import ctx "context"
     _: "unsafe"      # Blank import: import _ "unsafe"
   ```
+
+  The injected code uses the aliases as written. When the instrumented file already imports a path under another alias, otelc imports the path again under the rule's alias. If the file no longer uses its own import of that path after the rule is applied, otelc renames that import to the rule's alias instead. The build fails when a parameter, result, or local variable at the place where the code is injected has the same name as an alias that the code uses, or when a declaration in the file does. A dot import is the exception: the file must dot-import the path itself.
+
+  When the rules remove the last use of another import of the file, for example a `wrap_call` template that drops the matched call, otelc blanks that import (`_ "path"`), so the package stays in the build. An import that the file did not use before the rules ran is left as it is. A dot import is not blanked by this mechanism, so the build still fails if the rules remove its last use indirectly (for example, inside the arguments of some other call the rules rewrite). The one exception is a `function_call` rule matching a dot-imported call directly (see below): if every call that rule matched through the dot import had its identifier replaced away, otelc blanks that dot import itself.
+
+#### Added-import cycles
+
+otelc resolves a rule-added import with a nested build. That build sees each package's original imports only, so Go cannot detect a cycle that the added imports form: when the rule for `p` adds an import of `q` and the rule for `q` adds an import of `p`, each nested build starts another one and the build never ends. otelc stops this and fails the build:
+
+```
+rules add an import cycle: p adds q; q adds p
+```
+
+The added imports must not require each other in a cycle. This applies to the `imports` field and to function hook rules alike, whose imports are resolved the same way.
+
+An added import must also not depend on the package it is added to. Each compile only sees its own imports, so the compiles succeed and the link fails with an error such as `inittask ... is not schedulable`. otelc checks this before it compiles and fails the build:
+
+```
+rule "wrap_new" adds import "example.com/app/helper" to "example.com/app/a", but example.com/app/helper imports example.com/app/a
+```
+
+To fix it, exclude the package from the rule's target (see [Target lists](#target-lists)). A `wrap_call` rule is checked only for the packages where it wraps a call, and a `set_fields` rule only for the packages where it changes a literal. An import that the rule's code does not use is not checked. For a `method_call` rule, otelc type-checks a package only when the import that the rule adds to it could close a cycle.
 
 ### Quick demo
 
@@ -122,11 +157,42 @@ instrument_sql_exec:
 - Composition sub-groups `all-of`, `one-of`, `not` may appear at any position
   to compose nested selector groups.
 - Point selector keys recognized at the top of `where`:
-  `func`, `recv`, `struct`, `struct_literal`, `function_call`, `directive`,
-  `kind`, `identifier`.
+  `func`, `recv`, `struct`, `struct_literal`, `function_call`, `method_call`,
+  `directive`, `kind`, `identifier`.
 - File-level predicates live under `where.file`.
 - `target` and `version` **must not** appear inside `where`. They are
   package-scope selectors and stay top-level.
+
+#### `where.one-of`
+
+`one-of` at the top of `where` lets one rule match several functions or
+several calls. All of these rules use the same `do` and keep the name of the rule entry.
+
+```yaml
+# Hook both sql.Open and sql.OpenDB with the same hooks.
+trace_open:
+  target: database/sql
+  where:
+    one-of:
+      - func: Open
+      - func: OpenDB
+  do:
+    - inject_hooks:
+        before: BeforeOpen
+        after: AfterOpen
+        path: github.com/example/sqlinstr
+```
+
+This rule loads as two Function Hook Rules: one for `Open` and one for
+`OpenDB`.
+
+- `one-of` must be a non-empty list. Each item is a map that sets exactly one
+  selector.
+- `func` or `function_call` are the only supported selectors.
+- `func` and `function_call` cannot also be set next to `one-of`. Add them to
+  the list instead.
+- Other keys set next to `one-of`, such as `recv` and `file`, apply to every
+  alternative.
 
 ### `where.file` semantics
 
@@ -156,9 +222,11 @@ instrument_sql_exec:
   attached to declarations or other AST nodes are not treated as file-level directives.
 - During the setup phase, leaf predicates (`has_func`, `has_recv`,
   `has_struct`, `has_directive`, `has_package`, `is_test`) and the `where.file` combinators
-  documented below are executed. Combinators placed at the top level of `where`
-  (outside `where.file`) are validated but return a descriptive "not yet supported"
-  error at build time.
+  documented below are executed. `all-of` and `not` placed at the top level of
+  `where` (outside `where.file`) are validated but return a descriptive "not yet
+  supported" error at build time. `one-of` at the top level of `where` is
+  supported for `func` and `function_call` alternatives. See
+  [`where.one-of`](#whereone-of).
 
 **`has_package` example — filter within a glob-matched package family:**
 
@@ -277,8 +345,58 @@ Rules:
 
 - The sequence form is canonical and used in all in-repo examples.
 - Each list item is a single-key map whose key names the modifier.
-- Duplicate modifier kinds are allowed; declaration order is preserved.
+- Duplicate modifier kinds are allowed. Items of the same kind are applied in declaration order. See [Application order](#application-order) for what this means for the generated code.
 - `do` must not be missing or empty.
+
+#### Application order
+
+otelc applies the rules that match a file one at a time. `add_file` rules come first. By default, the other rules are applied by modifier kind, in this order: `inject_hooks`, `add_struct_fields`, `inject_code`, `wrap_call`, `set_fields` and `wrap_literal`, `expand_directive`, `assign_value`. Rules of the same kind keep an order that does not change between builds, but that depends on where the rules come from.
+
+`expand_directive`, and `inject_code` without `pattern`, put their code above the code that is already at the start of the function, so the code of the rule applied last runs first. This is also true for two items of one `do` sequence: the code of the second item runs first. `inject_code` with `pattern` puts its code next to the matched statement. With `placement: before`, the code of the rule applied first runs first. With `placement: after`, the code of the rule applied last runs first.
+
+To set the order of this code, use `order` (integer, optional, default `0`) on an `inject_code` or `expand_directive` modifier. Rules with a lower `order` are applied first, so at the start of a function the code of a rule with a higher `order` runs first. Rules with the same `order` keep the default order. `order` changes the order of rules of all kinds. For example, an `inject_code` with a negative `order` is applied before the `inject_hooks` rules, so its code runs after their `before` hooks. The other modifiers do not accept `order`, and `order` is not accepted at the top level of a rule.
+
+In this example, the tracer must start before the span of an annotated `main` starts, and stop after the span ends:
+
+```yaml
+start_tracer:
+  target: main
+  where:
+    func: main
+  do:
+    - inject_code:
+        order: 50
+        raw: |-
+          tracer.Start()
+          defer tracer.Stop()
+  imports:
+    tracer: example.com/tracer
+
+span_directive:
+  target: main
+  where:
+    directive: "otelc:span"
+  do:
+    - expand_directive:
+        template: |-
+          span := tracer.StartSpan("{{ .FuncName }}")
+          defer span.End()
+  imports:
+    tracer: example.com/tracer
+```
+
+Without `order`, `start_tracer` is applied first and the span code runs before `tracer.Start()`. With `order: 50`, the result is:
+
+```go
+//otelc:span
+func main() {
+    tracer.Start()
+    defer tracer.Stop()
+    span := tracer.StartSpan("main")
+    defer span.End()
+    // original body
+}
+```
 
 ### Modifier names → rule types
 
@@ -292,12 +410,16 @@ Rules:
 | `expand_directive`  | `InstDirectiveRule` |
 | `assign_value`      | `InstDeclRule`      |
 | `set_fields`        | `InstLitRule`       |
+| `wrap_literal`      | `InstLitRule`       |
 
 **Planned:** rule type will be derived from the modifier key in `do`. The current implementation still infers from field presence and ignores the modifier name; see #546 for the planned migration.
 
 ### Special `target` values
 
-- `target: main` — matches the compile-time package named `main`.
+- `target: main` — matches the compile-time package named `main`. Under
+  `otelc go test`, the main package compiles under its import path instead, so
+  `target: main` does not reach it or its `_test.go` files. List `main` together
+  with `$root` (or the import path) to cover both builds and tests.
 - `target: test_main` — not currently supported; reserved for future work.
 - `target: $root` — matches the root module of the build and every package
   below it. If a build spans multiple modules, it matches the union of all
@@ -382,6 +504,18 @@ open_hook_with_init:
     func: Open
     file:
       has_func: init
+  do:
+    - inject_hooks:
+        before: BeforeOpen
+        path: github.com/example/sql
+
+# Several functions in one rule — loads as one rule per alternative
+open_hooks:
+  target: database/sql
+  where:
+    one-of:
+      - func: Open
+      - func: OpenDB
   do:
     - inject_hooks:
         before: BeforeOpen
@@ -475,7 +609,9 @@ This is the most common rule type. It injects function calls at the beginning (`
 **Selectors (under `where`):**
 
 - `func` (string, required): The name of the target function to be instrumented.
-- `recv` (string, optional): The receiver type for a method. For a standalone function, this field should be omitted. For a pointer receiver, it should be prefixed with `*`, e.g., `*MyStruct`.
+- `recv` (string, optional): The receiver type for a method. For a standalone function, this field should be omitted. For a pointer receiver, it should be prefixed with `*`, e.g., `*MyStruct`. Write the type name alone, without its package or type parameters: a method of `GenStruct[T]` uses `*GenStruct` or `GenStruct`. A `func` or `recv` that is not written this way fails when the rule loads.
+
+To hook several functions with one rule, list them as `func` alternatives under [`where.one-of`](#whereone-of).
 
 **Modifier (`do: - inject_hooks:`):**
 
@@ -508,7 +644,7 @@ The tool automatically reads the hook source file and ensures all of its imports
 
 #### Signature Sub-Filters
 
-By default the rule matches any function with the given name (and optional receiver). Five optional sub-filters, placed under `where` alongside `func`, can narrow the match further by inspecting the function's parameter and result types. All specified sub-filters must match (AND logic); omitting a sub-filter places no constraint on that aspect of the signature.
+By default the rule matches any function with the given name (and optional receiver). Eight optional sub-filters, placed under `where` alongside `func`, can narrow the match further by inspecting the function's parameter and result types. All specified sub-filters must match (AND logic); omitting a sub-filter places no constraint on that aspect of the signature. The same sub-filters apply to `inject_code` rules.
 
 | Field | Type | Semantics |
 | --- | --- | --- |
@@ -517,6 +653,9 @@ By default the rule matches any function with the given name (and optional recei
 | `result` | string | Any return type matches the named type |
 | `last_result` | string | The last return type matches the named type |
 | `param` | string | Any parameter type matches the named type |
+| `param_implements` | string | Any parameter type is the named interface or implements it |
+| `result_implements` | string | Any return type is the named interface or implements it |
+| `last_result_implements` | string | The last return type is the named interface or implements it |
 
 `signature` and `signature_contains` each take an object with two optional lists:
 
@@ -525,9 +664,9 @@ By default the rule matches any function with the given name (and optional recei
 
 Type names follow the form `[*][pkg.]Name`, for example `error`, `context.Context`, `*http.Request`. Matching is structural (AST-level) rather than type-checker-based, so the package qualifier must match the local identifier used in the source file (typically the last path component, e.g. `http` for `"net/http"`).
 
-> **Note on scalar filter semantics:** Because there is no type checker at instrumentation time, `result`, `last_result`, and `param` perform an exact type-name match. For example, `result: error` matches functions that literally return the `error` type, but not functions that return a concrete type (e.g. `*MyError`) that happens to implement `error`.
+> **Note on scalar filter semantics:** `result`, `last_result`, and `param` perform an exact type-name match. For example, `result: error` matches functions that literally return the `error` type, but not functions that return a concrete type (e.g. `*MyError`) that happens to implement `error`. Use `result_implements`, `last_result_implements`, and `param_implements` to also match such types; see [Matching by interface](#matching-by-interface).
 >
-> **Unsupported type expressions:** Complex type expressions — `chan`, `func`, `map`, slice (`[]T`), and non-empty interface literals — cannot be matched by type-name filters. If a parameter or return value uses one of these forms, the filter will never match it.
+> **Composite types:** A type name can be a slice, array, map, channel, variadic or function type, written as in Go: `[]byte`, `[4]byte`, `map[string]any`, `chan struct{}`, `<-chan error`, `...string`, `*[]byte`, or `func(context.Context) error`. Package-qualified names inside them use the import path, as in `[]*net/http.Request`. A composite name matches only that shape: `[]byte` does not match `[]string`, `[4]byte`, or `...byte`, and the element type alone does not match either, so `args: [string]` matches a `string` argument, not `[]string` or `chan string`. A `func` type is compared by its parameter and result types, without names. `struct{}` matches only the empty struct, and `interface{}` is the same as `any`. A named generic type such as `Seq[T]` and an interface with methods cannot be written, and a filter that is not valid fails the build with an error.
 
 **Example — match only functions with a specific signature:**
 
@@ -576,6 +715,41 @@ hook_fallible:
         path: example.com/hooks/db
 ```
 
+**Example — match by interface:**
+
+```yaml
+hook_fallible_custom:
+  target: example.com/db
+  where:
+    func: Query
+    param_implements: context.Context
+    last_result_implements: error
+  do:
+    - inject_hooks:
+        before: OnQuery
+        path: example.com/hooks/db
+```
+
+This rule matches `func Query(c *RequestContext, q string) (*Rows, *QueryError)` when `*RequestContext` implements `context.Context` (for example through an embedded `context.Context` field) and `*QueryError` implements `error`.
+
+#### Matching by interface
+
+The `param_implements`, `result_implements`, and `last_result_implements` selectors and the `FuncArgumentThatImplements` and `FuncReturnThatImplements` template helpers take the name of an interface type, written as `[pkg.]Name` where `pkg` is the import path of its package (for example `error`, `context.Context`, `net/http.Handler`). A parameter or result matches when its type is that interface or implements it:
+
+- The method set of the declared type decides, as in Go. A `T` value whose methods have pointer receivers does not implement the interface, and a `*T` does.
+- A struct that embeds the interface, such as `struct{ context.Context }`, implements it.
+- A parameter whose type is a type parameter matches when its constraint implements the interface, for example `T` in `func F[T context.Context](t T)`. A type parameter constrained by `any` does not match.
+- The receiver of a method is never a parameter.
+- A pointer type, or a name that resolves to a type that is not an interface (for example `int` or `net/http.Request`), is an error.
+
+otelc type checks the target package once, before it changes any file, and only when one of its rules uses these selectors or helpers. A setup-phase match does not use type information, so a function rule with these selectors is first matched by name, receiver and the other sub-filters, and the instrument phase then skips the functions that do not satisfy them.
+
+When there is no type information for a parameter or result, it matches by type name, as `param` and `FuncArgumentOfType` do. This happens when the package has a type error that affects that type (otelc ignores type errors in the rest of the package), and for every parameter when the package of the interface is not visible from the target package: the target package does not import it, and the exported API of its imports does not refer to it.
+
+**Stack frames and line markers:**
+
+The trampoline call that the tool adds to the target function gets the same line markers as the code of the Raw Code Injection Rule. In stack traces, it shows the file `/<generated>` (on Windows, `<generated>` at the root of the volume). The original statements of the function keep their original file path and line number. See "Stack frames and line markers" in the [Raw Code Injection Rule](#3-raw-code-injection-rule) section.
+
 ### 2. Struct Field Injection Rule
 
 This rule adds one or more new fields to a specified struct type.
@@ -592,7 +766,7 @@ This rule adds one or more new fields to a specified struct type.
 **Modifier (`do: - add_struct_fields:`):**
 
 - `new_field` (list of objects, required): A list of new fields to add to the struct. Each object in the list must contain:
-  - `name` (string, required): The name of the new field.
+  - `name` (string, required): The name of the new field. It must be a valid Go identifier.
   - `type` (string, required): The Go type of the new field.
 
 **Example:**
@@ -643,7 +817,8 @@ This rule injects a string of raw Go code at the beginning of a target function.
 **Selectors (under `where`):**
 
 - `func` (string, required): The name of the target function.
-- `recv` (string, optional): The receiver type for a method.
+- `recv` (string, optional): The receiver type for a method, written as for [Function Hook Rule](#1-function-hook-rule).
+- `signature`, `signature_contains`, `param`, `result`, `last_result` (optional): The same signature sub-filters as [Function Hook Rule](#signature-sub-filters). They narrow the match to functions whose parameter and result types satisfy the filter. A filter that does not match leaves the function uninstrumented.
 - `pattern` (string, optional): The position within the function where the raw code should be injected. By default, the code is injected at the start of the function body. If provided, the value must be a valid regular expression.
 
   The pattern is matched against the canonical gofmt representation for each statement in the function body (not always the exact original source formatting). The injected code is placed immediately before/after the first statement that matches the pattern.
@@ -656,18 +831,22 @@ This rule injects a string of raw Go code at the beginning of a target function.
 
 - `raw` (string, required): The raw Go code to be injected. The code will be inserted at the beginning of the target function. If the string contains `{{`, it is additionally rendered as a Go standard [text/template](https://pkg.go.dev/text/template) template using the shared function template variables below before being parsed; code with no `{{` is injected verbatim, unaffected by this rendering step.
 
+- `lang` (string, optional): The minimum Go language version required by the injected code (e.g. `go1.18` or `go1.21`). When set, `otelc` raises the `-lang` flag on the compile command when the target module declares an older Go version. This allows modern language features like `any` or generics to compile. Language versions higher than `lang` are never lowered.
+
 Top-level `imports` (map[string]string, optional): A map of imports to inject into the target file. Required when the injected code references packages not already imported by the target. Same format as [Top-level fields](#top-level-fields).
 
 **Template Placeholders:**
 
-| Placeholder              | Replaced with                                                                        |
-| ------------------------ | ------------------------------------------------------------------------------------ |
-| `{{.FuncName}}`          | The name of the target function                                                      |
-| `{{.FuncArgument N}}`    | The identifier of the N-th (0-indexed) parameter, excluding the receiver             |
-| `{{.FuncReturn N}}`      | The identifier of the N-th (0-indexed) return value                                  |
-| `{{.FuncArgumentCount}}` | The number of parameters, excluding the receiver                                     |
-| `{{.FuncReturnCount}}`   | The number of return values                                                          |
-| `{{.Receiver}}`          | The identifier of the target method's receiver; errors if the target has no receiver |
+| Placeholder                             | Replaced with                                                                                 |
+| --------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `{{.FuncName}}`                         | The name of the target function                                                               |
+| `{{.FuncArgument N}}`                   | The identifier of the N-th (0-indexed) parameter, excluding the receiver                      |
+| `{{.FuncReturn N}}`                     | The identifier of the N-th (0-indexed) return value                                           |
+| `{{.FuncArgumentCount}}`                | The number of parameters, excluding the receiver                                              |
+| `{{.FuncReturnCount}}`                  | The number of return values                                                                   |
+| `{{.Receiver}}`                         | The identifier of the target method's receiver; errors if the target has no receiver          |
+| `{{.FuncArgumentThatImplements iface}}` | The first parameter, excluding the receiver, whose type is or implements the interface, or "" |
+| `{{.FuncReturnThatImplements iface}}`   | The first return value whose type is or implements the interface, or ""                       |
 
 Whitespace and `-` trim markers around the placeholder are honored per normal `text/template` rules, so `{{.FuncName}}`, `{{ .FuncName }}`, and `{{- .FuncName -}}` are equivalent. Unnamed parameters and return values, and blank (`_`) names, are assigned a synthetic name the first time a template references them. A `{{ ... }}` span that names one of these placeholders but is otherwise malformed (an out-of-range index, or `{{.Receiver}}` on a function with no receiver) fails the build with a descriptive error. Because the template engine is Go's `text/template`, standard control-flow actions such as `{{if}}`/`{{else}}`/`{{end}}` and `{{range}}` are also available.
 
@@ -769,6 +948,18 @@ Note the pattern starts with `^`. During AST traversal, outer statements (such a
 
 Anchoring the pattern with `^` (and usually `$`) ensures that only the exact statement is matched, preventing insertion at the wrong level (e.g., before an entire block instead of the intended inner statement).
 
+**Stack frames and line markers:**
+
+The tool puts a `/*line /<generated>:1*/` directive on the first statement of each run of injected statements. The next injected lines get the next line numbers in `/<generated>`: 2, 3, and so on. These numbers count printed lines, not statements. An injected statement that uses several lines takes several numbers. In stack traces, injected code shows the file `/<generated>`. On Windows, the file is at the root of the volume of the instrumented file, for example `C:\<generated>`, or `\\server\share\<generated>` for a UNC path. For an extended UNC path (`\\?\UNC\server\share\...`), the file is `\\?\UNC\server\share\<generated>` with Go 1.27 and later, and `\\?\UNC\<generated>` with Go 1.26, because the volume that Go finds for this path is different. The name is absolute, so Go does not join it with the directory of the file, and it does not depend on the work directory of the compiler. A stack filter can match it exactly, or by the suffix `<generated>`. For an extended UNC path, use the suffix if the filter must work with Go 1.26 and Go 1.27. The first original statement after a run gets a directive that restores its original absolute file path and line number. The next original statements keep their original lines. The first original declaration of an instrumented file also gets a restore directive, also when no rule changed it. The reason is that the compiler reads a copy of the file in a work directory, so without this directive the code above the first run shows the path of the copy. Exception: the tool cannot restore an original file name (from a `//line` directive in the source) that has characters that cannot be in a comment, or that ends in `:` and digits (for example `foo:7`), because Go would read these digits as a line number. Then the code after the injected code can show `/<generated>` until the next valid position. Exception: injected code that starts with its own line directive that Go reads (a `/*line*/` comment, or a `//line` comment at the top level) keeps that position, and gets no `/<generated>` directive. Exception: when the printer changes the layout of the user code, the lines after it are off until the next directive. For example, the printer puts two statements of one line on two lines, so the second statement and the code after it are one line late. Exception: if the volume name of the instrumented file has characters that cannot be in a comment, the file of the injected code is `<generated>`, without a volume. This name is relative, so Go 1.27 joins it with the directory of the instrumented file, and Go 1.26 does not.
+
+The same applies to the trampoline code of the [Function Hook Rule](#1-function-hook-rule).
+
+A `//line` comment of the user inside a function body (for example, in code that goyacc writes) stays in the file. The printer indents it, so Go would ignore it. The tool adds a restore directive after it, so the code keeps the line that the comment gives. This is done in every function of an instrumented file, also in a function that no rule changed. The same exceptions apply as above. Also, the tool cannot restore a statement directly after a comment that gives line 1 (for example `//line foo.go:1`), because its directive must give line 0, which Go does not accept. The tool then restores the next statement. Directives have a line and no column. A `/*line*/` comment of the user is not changed.
+
+A rule can also put generated code inside a statement that the user wrote (for example, a call rule that replaces a call with a wrapper of several lines, or a struct rule that adds a field to a type declaration). The tool does not put a directive on this code: it keeps the line of the statement. Known limit: a stack frame in this code shows the user file, and not `/<generated>`. The extra printed lines move the lines after it, so the tool restores the next original statement (or the closing brace of the block, or the next top-level declaration). The same is true for a `//line` comment of the user inside an expression (for example, in the arguments of a call or in a composite literal): the printer indents it, so the tool restores the code after it.
+
+With `go build -trimpath`, the Go compiler rewrites the original file path in the same way as for normal Go files. Injected code stays in `/<generated>` (on Windows, `<generated>` at the root of the volume), because the compiler does not rewrite this name. For a UNC path, the name includes the server and the share (for an extended UNC path, only with Go 1.27 and later).
+
 ### 4. Call Wrapping Rule
 
 This rule wraps function calls at call sites with instrumentation code. Unlike the Function Hook Rule which instruments function definitions, this rule instruments where functions are called.
@@ -782,17 +973,20 @@ This rule wraps function calls at call sites with instrumentation code. Unlike t
 
 **Selectors (under `where`):**
 
-| Field           | Type   | Required | Notes                                                |
-| --------------- | ------ | -------- | ---------------------------------------------------- |
-| `function_call` | string | Yes      | Qualified function name: `package/path.FunctionName` |
+| Field           | Type   | Required                             | Notes                                                                            |
+| --------------- | ------ | ------------------------------------ | -------------------------------------------------------------------------------- |
+| `function_call` | string | One of `function_call`/`method_call` | Qualified function name: `package/path.FunctionName`                             |
+| `method_call`   | string | One of `function_call`/`method_call` | Qualified method name: `package/path.Type.Method` or `package/path.*Type.Method` |
+
+To wrap calls to several functions with one rule, list them as `function_call` alternatives under [`where.one-of`](#whereone-of). `method_call` cannot be used as an alternative.
 
 **Modifier (`do: - wrap_call:`):**
 
-| Field           | Type       | Required                                      | Notes                                                                                                                  |
-| --------------- | ---------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `replace`       | string     | No (one of `replace`/`append_args` required)  | Replace string with `{{ . }}` placeholder for the original call. Must produce a Go call expression.                    |
-| `append_args`   | `[]string` | No (one of `replace`/`append_args` required)  | Go expression strings appended as additional arguments to the matched call                                             |
-| `variadic_type` | string     | No                                            | Element type for the ellipsis IIFE wrapper (e.g. `grpc.DialOption`). Required when any matched call uses `...` spread. |
+| Field           | Type       | Required                                     | Notes                                                                                                                                                                                                                                                   |
+| --------------- | ---------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `replace`       | string     | No (one of `replace`/`append_args` required) | Uses `{{ . }}` for the original call, or `{{ .CallReceiver }}`, `{{ .CallArguments }}` and `{{ .CallArgument N }}` for its parts. Must produce a Go expression, and a call expression when the matched call is the call of a `defer` or `go` statement. |
+| `append_args`   | `[]string` | No (one of `replace`/`append_args` required) | Go expression strings appended as additional arguments to the matched call                                                                                                                                                                              |
+| `variadic_type` | string     | No                                           | Element type for the ellipsis IIFE wrapper (e.g. `grpc.DialOption`). Required when any matched call uses `...` spread.                                                                                                                                  |
 
 Top-level `imports` (map[string]string, optional): Additional imports needed for injected code (alias: path). Packages must be in the target module's `go.mod`.
 
@@ -803,33 +997,44 @@ Top-level `imports` (map[string]string, optional): Additional imports needed for
 The `replace` field uses Go's standard [text/template](https://pkg.go.dev/text/template) package for code generation. This provides:
 
 - **Placeholder Substitution**: `{{ . }}` is replaced with the original function call's AST node
+- **Placeholder Requirement**: The replace string must contain `{{ . }}`, `{{ .CallReceiver }}`, `{{ .CallArguments }}` or `{{ .CallArgument N }}`. Without `{{ . }}`, the original call is dropped and the new expression is built from its parts
 - **Type Safety**: The replace string is compiled at rule creation time and validated
-- **Expression Output**: The replace string must produce a valid Go expression; the result may be any expression type (not limited to call expressions)
+- **Expression Output**: The replace string must produce a valid Go expression; the result may be any expression type (not limited to call expressions). The exception is the call of a `defer` or `go` statement, which Go requires to be a call: there the result must be a call expression, or the build fails
 
 Currently supported replace string features:
 
 - Simple wrapping: `wrapper({{ . }})`
 - IIFE (Immediately-Invoked Function Expression): `(func() T { return {{ . }} })()`
 - Complex expressions with multiple statements using IIFE
+- Replacing the call with another call that takes the same arguments: `tracedConnect({{ .CallArgument 0 }}, {{ .CallArgument 1 }})`
+- Rebuilding a method call around a wrapped receiver: `{{ .CallReceiver }}.With(fields()...).Info({{ .CallArguments }})`
 
 **Template Placeholders:**
 
-| Placeholder                    | Replaced with                                                                                          |
-| ------------------------------ | -----------------------------------------------------------------------------------------------------  |
-| `{{.FuncName}}`                | The name of the annotated function                                                                     |
-| `{{.FuncArgument N}}`          | The identifier of the N-th (0-indexed) parameter of the enclosing function, excluding the receiver     |
-| `{{.FuncReturn N}}`            | The identifier of the N-th (0-indexed) return value of the enclosing function                          |
-| `{{.FuncArgumentCount}}`       | The number of parameters of the enclosing function, excluding the receiver                             |
-| `{{.FuncReturnCount}}`         | The number of return values of the enclosing function                                                  |
-| `{{.Receiver}}`                | The identifier of the enclosing method's receiver                                                      |
-| `{{.FuncArgumentOfType type}}` | The first parameter of the enclosing function, excluding the receiver, matching the given type         |
-| `{{.FuncReturnOfType type}}`   | The first return value of the enclosing function matching the given type                               |
-| `{{.CallArgument N}}`          | The source text of the N-th (0-indexed) argument of the wrapped call expression itself                 |
-| `{{.CallArgumentCount}}`       | The number of arguments in the wrapped call expression itself                                          |
+| Placeholder                             | Replaced with                                                                                                    |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `{{.FuncName}}`                         | The name of the annotated function                                                                               |
+| `{{.FuncArgument N}}`                   | The identifier of the N-th (0-indexed) parameter of the enclosing function, excluding the receiver               |
+| `{{.FuncReturn N}}`                     | The identifier of the N-th (0-indexed) return value of the enclosing function                                    |
+| `{{.FuncArgumentCount}}`                | The number of parameters of the enclosing function, excluding the receiver                                       |
+| `{{.FuncReturnCount}}`                  | The number of return values of the enclosing function                                                            |
+| `{{.Receiver}}`                         | The identifier of the enclosing method's receiver                                                                |
+| `{{.FuncArgumentOfType type}}`          | The first parameter of the enclosing function, excluding the receiver, matching the given type                   |
+| `{{.FuncReturnOfType type}}`            | The first return value of the enclosing function matching the given type                                         |
+| `{{.FuncArgumentThatImplements iface}}` | The first parameter of the enclosing function, excluding the receiver, whose type is or implements the interface |
+| `{{.FuncReturnThatImplements iface}}`   | The first return value of the enclosing function whose type is or implements the interface                       |
+| `{{.CallReceiver}}`                     | The source text of the receiver expression of the wrapped method call itself (`log` in `log.Info(msg)`)          |
+| `{{.CallArgument N}}`                   | The source text of the N-th (0-indexed) argument of the wrapped call expression itself                           |
+| `{{.CallArgumentCount}}`                | The number of arguments in the wrapped call expression itself                                                    |
+| `{{.CallArguments}}`                    | The source text of all arguments of the wrapped call expression itself, as written, including a final `...`      |
 
-These resolve against two different things: `Func*`/`Receiver` placeholders describe the **enclosing function** (the named top-level function whose body contains the matched call site), while `Call*` placeholders describe **the matched call expression itself** — e.g. for `fmt.Println("hello", name)`, `{{.CallArgument 0}}` is the literal `"hello"`, not one of the enclosing function's parameters.
+These resolve against two different things: `Func*`/`Receiver` placeholders describe the **enclosing function** (the innermost function declaration or function literal that contains the matched call site), while `Call*` placeholders describe **the matched call expression itself** — e.g. for `fmt.Println("hello", name)`, `{{.CallArgument 0}}` is the literal `"hello"`, not one of the enclosing function's parameters. In the same way, in `func (s *Server) Handle(log *Logger) { log.Info("x") }`, `{{.Receiver}}` is `s` and `{{.CallReceiver}}` is `log`.
 
-A call site with no enclosing function (e.g. a package-level variable initializer) has none of the `Func*`/`Receiver` placeholders available, so using one there fails the build with a descriptive error. `{{.Receiver}}` additionally fails the build if the enclosing function is not a method (has no receiver). `Call*` placeholders don't need an enclosing function, but only work when the wrapped expression is itself a function call — using one on a non-call expression (e.g. a decl rule's `wrap` applied to `var x = 5`) also fails the build with a descriptive error.
+When the call is inside a function literal, the `Func*` placeholders describe that literal, not the function declaration around it. A literal has no name, so `{{.FuncName}}` is `""` there, and `{{.Receiver}}` is the receiver of the method that contains the literal. A literal can also sit outside every function declaration, e.g. `var handler = func(ctx context.Context) { ... }`, and its parameters are available the same way.
+
+A call site with no enclosing function or function literal (e.g. a package-level variable initializer such as `var resp, _ = http.Get(url)`) gives `""` for `{{.FuncArgumentOfType}}`, `{{.FuncReturnOfType}}`, `{{.FuncArgumentThatImplements}}` and `{{.FuncReturnThatImplements}}`, as when nothing matches, so a template can test the result and fall back to `{{ . }}`. The other `Func*` placeholders and `{{.Receiver}}` fail the build there with a descriptive error. `{{.Receiver}}` additionally fails the build if the enclosing function is not a method (has no receiver). `Call*` placeholders don't need an enclosing function, but only work when the wrapped expression is itself a function call — using one on a non-call expression (e.g. a decl rule's `wrap` applied to `var x = 5`) also fails the build with a descriptive error. `{{.CallReceiver}}` additionally requires a call matched by `method_call`: a `function_call` rule that uses it fails to load, and a decl or literal `wrap`, which has no `method_call`, fails the build.
+
+`{{.CallReceiver}}` renders the receiver as written at the call site. It does not add the `&` or `*` that Go adds for a method call, and it names the outer value for a method promoted from an embedded field. `{{.CallArguments}}` renders an empty string for a call without arguments, so a template that puts another argument after it breaks on such calls (`info({{.CallArguments}}, extra)` becomes `info(, extra)`). Guard it with `{{ if .CallArgumentCount }}`…`{{ end }}`. When the call spreads its last argument (`log.Info(msg, fields...)`), the rendered list ends with `...`, so it must be the last argument of the call in the template.
 
 Whitespace and `-` trim markers around the placeholder are honored per normal `text/template` rules, so `{{.FuncName}}`, `{{ .FuncName }}`, and `{{- .FuncName -}}` are equivalent. Unnamed parameters and return values and blank (`_`) names, are assigned a synthetic name the first time a template references them.
 
@@ -938,6 +1143,46 @@ func Handler(r io.Reader, name string) {
 }
 ```
 
+**Evaluation of the receiver and arguments:**
+
+A template that uses `{{.CallReceiver}}`, `{{.CallArguments}}` or `{{.CallArgument N}}` must evaluate the receiver and the arguments as the original call does. In such a template, every placeholder that stands for code of the original call counts, including `{{ . }}`. The build fails with a descriptive error when the template output uses a receiver or argument the wrong number of times, out of order, or inside a function literal under `defer`/`go`. The check counts the uses in the output text, so it does not see loops, conditions, or `&&` and `||`.
+
+- A receiver or argument that is a name or a literal, wrapped in any mix of selectors and parentheses (`s.log`, `a.b.c`, `(log)`), can be used any number of times, or not at all.
+- Any other receiver or argument, such as a call (`getLogger()`), must be used exactly once, in the order of the original call: the receiver first, then the arguments from left to right.
+- When the matched call is the call of a `defer` or `go` statement, the template must not use the receiver or an argument inside a function literal. The statement evaluates them when it runs, and a function literal would evaluate them later.
+
+**Example: `CallReceiver` and `CallArguments`**
+
+```yaml
+wrap_info:
+  target: main
+  where:
+    method_call: go.uber.org/zap.*Logger.Info
+  do:
+    - wrap_call:
+        replace: '{{ .CallReceiver }}.With(tracefields.From({{ .FuncArgumentOfType "context.Context" }})...).Info({{ .CallArguments }})'
+  imports:
+    tracefields: example.com/tracefields
+```
+
+Given:
+
+```go
+func handle(ctx context.Context, log *zap.Logger, fields []zap.Field) {
+    log.Info("handled", fields...)
+    defer getLogger().Info("done")
+}
+```
+
+The call is rebuilt around its receiver, and the arguments are forwarded as written:
+
+```go
+func handle(ctx context.Context, log *zap.Logger, fields []zap.Field) {
+    log.With(tracefields.From(ctx)...).Info("handled", fields...)
+    defer getLogger().With(tracefields.From(ctx)...).Info("done")
+}
+```
+
 **`append_args` Semantics:**
 
 The `append_args` field appends one or more Go expressions as additional arguments to each matched call.
@@ -951,11 +1196,25 @@ grpc.Dial(addr, opts...)
 
 // After (variadic_type: "grpc.DialOption"):
 grpc.Dial(addr, func(v ...grpc.DialOption) []grpc.DialOption {
-    return append(v, grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
+    return append(append([]grpc.DialOption{}, v...), grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
 }(opts...)...)
 ```
 
 If a matched call uses `...` and `variadic_type` is not set, the call is **skipped** with a logged warning.
+
+- **A call whose only argument returns several values** (e.g. `lib.New(defaults())` with `func defaults() (lib.Option, lib.Option)`): Go accepts such an argument only on its own, so the call is changed into a call of a function literal. The literal takes the values, calls the function with them and the new arguments, and returns its results. `variadic_type` is not needed:
+
+```go
+// Before:
+lib.New(defaults())
+
+// After:
+func(otelcArg0 lib.Option, otelcArg1 lib.Option) *lib.Client {
+    return lib.New(otelcArg0, otelcArg1, lib.Option("traced"))
+}(defaults())
+```
+
+`defaults()` is still evaluated where it was, also in a `go` or `defer` statement. Explicit type arguments such as `lib.NewHandler[Req, Res](args())` are kept. The literal uses the parameter and result types of the called function. When the file does not import the package of one of these types, otelc adds an import with a name that starts with `otelc`. otelc needs type information about the package to find such a call. If type-checking the package fails, the arguments are appended as written, and the compiler reports the call. The build fails with an error that names the rule and the call when a type cannot be written in the file, such as an unexported type of another package, and for a `method_call` rule.
 
 **Understanding function_call Matching:**
 
@@ -966,11 +1225,48 @@ Examples:
 - `net/http.Get` matches `http.Get()` where `http` is imported from `"net/http"`
 - `github.com/redis/go-redis/v9.Get` matches `redis.Get()` from that package
 - `database/sql.Open` matches `sql.Open()` calls
+- `slices.Sort` matches both `slices.Sort(s)` and the instantiation `slices.Sort[[]int](s)`
+- `net/http.Get` also matches the unqualified call `Get()` in a file that dot-imports `net/http` (`import . "net/http"`), the same way the Go compiler resolves it
 
 **What does NOT match:**
 
-- Unqualified calls like `Get()` without a package prefix
+- An unqualified call like `Get()` without a package prefix, unless the file dot-imports the rule's package
 - Calls from different packages (e.g., `other.Get()` when rule specifies `net/http.Get`)
+- A call to a local declaration that shadows a dot-imported name (e.g. a parameter or local variable named `Get`)
+
+**Understanding method_call Matching:**
+
+`method_call` matches a call by its receiver type. Use the format `package/path.Type.Method` for a value receiver, or `package/path.*Type.Method` for a pointer receiver. As with the `recv` field on function hook rules, a rule with `*` matches only a pointer receiver, and a rule without `*` matches only a value receiver.
+
+The `*` and the type name name the method's declared receiver, not the type of the call-site variable. Go takes the address of an addressable value automatically, so a value-typed variable still satisfies a pointer-receiver rule. For example, method `Info` has the declared receiver `*Logger`. The rule `go.uber.org/zap.*Logger.Info` matches the call `l.Info()`, even where `l` has the type `zap.Logger`, not `*zap.Logger`.
+
+The same applies to methods promoted from an embedded type: the rule names the type that *declares* the method, not the struct the call is made on. For example, `Embedder` embeds `Logger`, and `Logger` declares `Info`; the rule `…/Logger.Info` matches `e.Info()`, and a rule for `…/Embedder.Info` does not match.
+
+Examples:
+
+- `go.uber.org/zap.*Logger.Info` matches `logger.Info(...)` where `logger` has a pointer-receiver `*zap.Logger`
+- `database/sql.*DB.QueryContext` matches `db.QueryContext(...)` where `db` has a pointer-receiver `*sql.DB`
+
+**What does NOT match:**
+
+- A same-named method on a different type
+- A pointer-receiver method when the rule omits `*` (or vice versa)
+- A call through an interface-typed receiver (see below)
+
+**Calls through interfaces never match:**
+
+`method_call` matches only a call whose receiver type is concrete. When a call goes through an interface-typed variable, the type checker sees only the interface, not the concrete type that the variable holds at runtime. For this reason, a `method_call` rule never matches a call made through an interface-typed receiver, even when the concrete type would otherwise match.
+
+For example, suppose variable `w` has the static type `io.Writer` and holds a `*bytes.Buffer`:
+
+- The rule `io.Writer.Write` does not match the call `w.Write(p)`. A match here would match every concrete type that implements `io.Writer`, not only calls on an `io.Writer` value.
+- The rule `bytes.*Buffer.Write` also does not match the call `w.Write(p)`. The type checker cannot see the concrete type behind an interface value.
+
+To instrument a method, write the rule against the concrete type, and call that method through a variable of the concrete type, not through an interface.
+
+**Packages that get the rule:**
+
+A package can only hold a value of a type when it depends on the package of that type, or is that package. otelc adds a `method_call` rule only to those packages, even when the target is `"**"`. A package reaches the type through any chain of imports, for example a function of another package that returns the type, a type alias, or a struct that embeds the type.
 
 **Examples:**
 
@@ -1126,26 +1422,51 @@ This transforms `grpc.Dial(addr, opts...)` into:
 
 ```go
 grpc.Dial(addr, func(v ...grpc.DialOption) []grpc.DialOption {
-    return append(v, grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
+    return append(append([]grpc.DialOption{}, v...), grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()))
 }(opts...)...)
+```
+
+---
+
+#### Example 6: Wrapping a Method Call by Receiver Type
+
+```yaml
+wrap_query_context:
+  target: myapp
+  where:
+    method_call: database/sql.*DB.QueryContext
+  do:
+    - wrap_call:
+        replace: "tracedQuery({{ . }})"
+```
+
+Gives:
+
+```go
+func fetch(db *sql.DB, ctx context.Context) {
+    rows, err := db.QueryContext(ctx, "SELECT 1")
+    // becomes:
+    rows, err := tracedQuery(db.QueryContext(ctx, "SELECT 1"))
+}
 ```
 
 ---
 
 **Important Notes:**
 
-- The `{{ . }}` placeholder in the `replace` string represents the original function call.
-- The `replace` string must be a valid Go expression that includes the placeholder and produces a call expression (current limitation).
+- The `{{ . }}` placeholder in the `replace` string represents the original function or method call. Use `{{ .CallReceiver }}`, `{{ .CallArguments }}` or `{{ .CallArgument N }}` instead to build the new expression from the call's parts.
+- The `replace` string must be a valid Go expression that includes `{{ . }}`, `{{ .CallReceiver }}`, `{{ .CallArguments }}` or `{{ .CallArgument N }}`. For the call of a `defer` or `go` statement, it must produce a call expression.
 - The `replace` string can only reference packages and functions that are already imported or defined in the target file.
-- Call rules only affect call sites in the target package, not the function definition itself.
-- Multiple calls to the same function will all be wrapped independently.
-- Use the qualified format `package/path.FunctionName` for functions.
+- Call rules only affect call sites in the target package, not the function or method definition itself.
+- Multiple calls to the same function or method will all be wrapped independently.
+- Use the qualified format `package/path.FunctionName` for functions, or `package/path.Type.Method` (`package/path.*Type.Method` for a pointer receiver) for methods.
 - All packages referenced in `append_args` must be in the target module's `go.mod`.
 - Ellipsis calls without `variadic_type` are skipped with a logged warning.
+- A rule must set exactly one of `function_call` or `method_call`.
 
 ### 5. Directive Rule
 
-This rule instruments functions annotated with a magic comment (a "directive") by prepending templated Go code into their bodies. The template is rendered once per annotated function, and the resulting statements are inserted at the top of the function body.
+This rule instruments functions and function literals annotated with a magic comment (a "directive") by prepending templated Go code into their bodies. The template is rendered once per annotated function, and the resulting statements are inserted at the top of the function body.
 
 **Use Cases:**
 
@@ -1167,17 +1488,19 @@ Top-level `imports` (map[string]string, optional): Additional imports needed by 
 
 **Template Placeholders:**
 
-| Placeholder                     | Replaced with                                                               |
-| ------------------------------- | --------------------------------------------------------------------------- |
-| `{{.FuncName}}`                 | The name of the annotated function                                          |
-| `{{.FuncArgument N}}`           | The identifier of the N-th (0-indexed) parameter, excluding the receiver    |
-| `{{.FuncReturn N}}`             | The identifier of the N-th (0-indexed) return value                         |
-| `{{.FuncArgumentCount}}`        | The number of parameters, excluding the receiver                            |
-| `{{.FuncReturnCount}}`          | The number of return values                                                 |
-| `{{.FuncArgumentOfType type}}`  | The first parameter (excluding the receiver) matching the given type, or "" |
-| `{{.FuncReturnOfType type}}`    | The first return value matching the given type, or ""                       |
-| `{{.DirectiveArgs}}`            | The `key:value` arguments parsed from the matched directive comment         |
-| `{{.DirectiveArg key}}`         | The value of the named directive argument, or "" if not present             |
+| Placeholder                             | Replaced with                                                                                 |
+| --------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `{{.FuncName}}`                         | The name of the annotated function, or "" for a function literal                              |
+| `{{.FuncArgument N}}`                   | The identifier of the N-th (0-indexed) parameter, excluding the receiver                      |
+| `{{.FuncReturn N}}`                     | The identifier of the N-th (0-indexed) return value                                           |
+| `{{.FuncArgumentCount}}`                | The number of parameters, excluding the receiver                                              |
+| `{{.FuncReturnCount}}`                  | The number of return values                                                                   |
+| `{{.FuncArgumentOfType type}}`          | The first parameter (excluding the receiver) matching the given type, or ""                   |
+| `{{.FuncReturnOfType type}}`            | The first return value matching the given type, or ""                                         |
+| `{{.FuncArgumentThatImplements iface}}` | The first parameter (excluding the receiver) whose type is or implements the interface, or "" |
+| `{{.FuncReturnThatImplements iface}}`   | The first return value whose type is or implements the interface, or ""                       |
+| `{{.DirectiveArgs}}`                    | The `key:value` arguments parsed from the matched directive comment                           |
+| `{{.DirectiveArg key}}`                 | The value of the named directive argument, or "" if not present                               |
 
 Unnamed parameters and return values (e.g. `func(int, string)`) and blank (`_`) names are assigned a synthetic name the first time a template references them, so they can be read via `{{.FuncArgument N}}` / `{{.FuncReturn N}}` like any other. A `{{ ... }}` span that names one of these placeholders but is otherwise malformed (an out-of-range index) fails the build with an error.
 
@@ -1255,14 +1578,101 @@ func divide(ctx context.Context, a int, b int) (_unnamedRetVal0 int, _unnamedRet
 }
 ```
 
+**Function literals:**
+
+A directive also annotates function literals. The directive comment is placed on its own line, immediately before one of these:
+
+| Placement                                                      | Annotated literals                       |
+| -------------------------------------------------------------- | ---------------------------------------- |
+| The literal itself (e.g. a call argument or a slice element)   | The literal                              |
+| A `var` declaration or spec, at package level or in a function | Each literal among the values            |
+| An assignment (`x := func() {...}` or `x = func() {...}`)      | Each literal on the right side           |
+| A `return` statement                                           | Each literal among the results           |
+| A `go`, `defer`, or expression statement                       | The called literal (`go func() {...}()`) |
+| A send statement (`ch <- func() {...}`)                        | The sent literal                         |
+| A key:value element (`Field: func() {...}`)                    | The value literal                        |
+
+A call of a literal counts as that literal, so `x := func() int {...}()` annotates the literal. The arguments of a call do not: a directive before `run(func() {...})` annotates nothing, but a directive on its own line before the argument annotates it.
+
+The template placeholders work the same way as for a declaration, with these differences:
+
+- `{{.FuncName}}` is "" because a literal has no name. A template can test it with `{{ if .FuncName }}`, or take a name from a directive argument with `{{ .DirectiveArg "span.name" }}`.
+- Unnamed parameters and results of the literal get synthetic names, so a deferred statement can read a returned `error` through `{{.FuncReturnOfType "error"}}`.
+
+A directive applies only to the function it annotates. In an annotated function, a nested literal is instrumented only if it carries its own directive. A literal that two directives annotate (for example, the statement and the literal itself) is instrumented once, with the arguments of the first directive.
+
+Example:
+
+```go
+func main() {
+    //otelc:span span.name:"load"
+    load := func(ctx context.Context) error {
+        return nil
+    }
+    _ = load(context.Background())
+}
+```
+
+With the first example rule above, the literal becomes:
+
+```go
+    //otelc:span span.name:"load"
+    load := func(ctx context.Context) error {
+        println("span start: , arg0=ctx")
+        defer println("span end: ")
+        return nil
+    }
+
+**Example: `FuncArgumentThatImplements` and `FuncReturnThatImplements`**
+
+```yaml
+span_directive:
+  target: main
+  where:
+    directive: "otelc:span"
+  do:
+    - expand_directive:
+        template: |-
+          println("parent ctx:", {{ .FuncArgumentThatImplements "context.Context" }} != nil)
+          defer func() { println("failed:", {{ .FuncReturnThatImplements "error" }} != nil) }()
+```
+
+Given:
+
+```go
+// RequestContext implements context.Context, like *gin.Context.
+type RequestContext struct{ context.Context }
+
+type QueryError struct{}
+
+func (*QueryError) Error() string { return "query failed" }
+
+//otelc:span
+func query(c *RequestContext, q string) (int, *QueryError) {
+    return 0, nil
+}
+```
+
+`{{ .FuncArgumentThatImplements "context.Context" }}` resolves to `c`, and `{{ .FuncReturnThatImplements "error" }}` resolves to the synthesized name of the `*QueryError` result. `FuncArgumentOfType` and `FuncReturnOfType` would resolve to "" for both:
+
+```go
+//otelc:span
+func query(c *RequestContext, q string) (_unnamedRetVal0 int, _unnamedRetVal1 *QueryError) {
+    println("parent ctx:", c != nil)
+    defer func() { println("failed:", _unnamedRetVal1 != nil) }()
+    return 0, nil
+}
+```
+
 **Important Notes:**
 
-- The directive comment must be placed immediately before the function declaration.
+- The directive comment must be placed immediately before the function declaration, or before a function literal or a statement that holds one (see **Function literals** above).
+- A directive comment that annotates no function (for example, before a statement without a function literal, or at the end of a line) is ignored, and the tool logs a warning with its position.
 - The `//` must not be followed by a space (i.e., `//otelc:span`, not `// otelc:span`).
 - The `directive` field must not include the leading `//`.
 - Functions without the directive comment are not affected.
 - Multiple functions in the same file can carry the directive; each gets the template applied independently with its own placeholder values.
-- `FuncArgumentOfType` and `FuncReturnOfType` match on syntactic type name only (e.g. `context.Context`, `*http.Request`, `error`); they do not perform interface-satisfaction checks, so a custom type that merely implements `context.Context` is not matched.
+- `FuncArgumentOfType` and `FuncReturnOfType` match on syntactic type name only (e.g. `context.Context`, `*http.Request`, `error`); they do not perform interface-satisfaction checks, so a custom type that merely implements `context.Context` is not matched. Use `FuncArgumentThatImplements` and `FuncReturnThatImplements` for that; see [Matching by interface](#matching-by-interface).
 
 ### 6. File Addition Rule
 
@@ -1274,13 +1684,19 @@ This rule adds a new Go source file to the target package.
 - Introducing new functionalities or APIs to an existing package.
 
 **Selectors:** none. File rules apply to the target package as a whole and have no point selector.
+`where.file` predicates are checked against the package as a whole: `has_func: X` holds if any
+file declares `X`, `not` negates that, and the branches of `all-of` can be satisfied by different
+files. Units the toolchain generates, such as the test main, have no source files, so `is_test`
+still applies there but no file-content predicate matches.
+
+A rule targeting `main` also applies to the `main` package that `go test` generates, so the added file — including any `func init()` in it — is compiled into test binaries built by `otelc go test` as well as into the application binary.
 
 **Modifier (`do: - add_file:`):**
 
-- `file` (string, required): The name of the new file to be added (e.g., `newfile.go`).
+- `file` (string, required): The name of the new file to be added (e.g., `newfile.go`). It must be a relative path inside the directory of the package given by `path`. Absolute paths, `..` segments, and symlinks that are absolute or point outside that directory are rejected.
 - `path` (string, required): The import path of the package where the content of the new file is located. The instrumentation tool will find the file within this package.
 
-  The package referenced by `path` must be importable by `go/packages`. If the implementation files are marked with `//go:build ignore` (for example because they rely on otelc compile-time transformations), include a small buildable stub file so the package remains importable during rule resolution.
+  The package referenced by `path` must be importable by `go/packages`. If the implementation files are marked with `//go:build ignore` (for example because they rely on otelc compile-time transformations), include a small buildable stub file so the package remains importable during rule resolution. To ensure `go mod vendor` also copies `//go:build ignore` files into `vendor/`, reference them with `//go:embed <file>` inside a `//go:build tools` file (so `go mod vendor` retains them without embedding their bytes in normal builds).
 
   The package must also be available in the user's module at build time. When using
   `otel.instrumentation.go` (whether written manually or generated automatically), the imported
@@ -1389,7 +1805,7 @@ This rule wraps the existing `http.DefaultTransport` value with `otelhttp.NewTra
 
 ### 8. Composite Literal Rule
 
-This rule sets fields on composite (struct) literals of a given type, wherever those literals are written in the target package. It reaches values that are constructed inline, which the Function Hook Rule and Call Wrapping Rule cannot see because there is no function to hook.
+This rule sets fields on composite (struct) literals of a given type, or wraps the whole literal, wherever those literals are written in the target package. It reaches values that are constructed inline, which the Function Hook Rule and Call Wrapping Rule cannot see because there is no function to hook.
 
 **Use Cases:**
 
@@ -1403,7 +1819,7 @@ This rule sets fields on composite (struct) literals of a given type, wherever t
 **Modifier (`do: - set_fields:`):**
 
 - `field` (list of objects, required): The fields to set on each matched literal. Each object contains:
-  - `name` (string, required): The field name.
+  - `name` (string, required): The field name. It must be a Go identifier other than `_`.
   - `value` (string, optional): A Go expression assigned to the field. When `wrap` is also set, it applies only to literals that omit the field.
   - `wrap` (string, optional): A Go expression template applied to the value the literal already assigns to this field. `{{ . }}` is substituted with that expression.
 
@@ -1470,9 +1886,47 @@ instrument_clients:
 // → &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
 ```
 
+**Modifier (`do: - wrap_literal:`):**
+
+`set_fields` changes one field at a time, so it cannot pass several fields of the same literal to one function. `wrap_literal` wraps the literal as a whole, so the wrapping function receives every field.
+
+- `pointer` (string, optional): A Go expression template applied to `&T{...}`. `{{ . }}` is substituted with the whole `&T{...}` expression.
+- `value` (string, optional): A Go expression template applied to `T{...}`. `{{ . }}` is substituted with the `T{...}` expression.
+
+At least one of `pointer` or `value` must be set, and each must contain `{{ . }}`. `&T{...}` and `T{...}` have different types, so each form has its own template. A form without a template is left alone.
+
+**Example with `wrap_literal`:**
+
+```yaml
+observe_cluster:
+  target:
+    - "**"
+    - not: github.com/gocql/gocql/**
+  where:
+    struct_literal: github.com/gocql/gocql.ClusterConfig
+  do:
+    - wrap_literal:
+        pointer: "gocqltrace.Observe({{ . }})"
+        value: "*gocqltrace.Observe(&{{ . }})"
+  imports:
+    gocqltrace: example.com/gocqltrace
+```
+
+```go
+&gocql.ClusterConfig{Hosts: []string{"10.0.0.1"}, Keyspace: "app"}
+// → gocqltrace.Observe(&gocql.ClusterConfig{Hosts: []string{"10.0.0.1"}, Keyspace: "app"})
+
+gocql.ClusterConfig{Hosts: hosts}
+// → *gocqltrace.Observe(&gocql.ClusterConfig{Hosts: hosts})
+```
+
+The rewritten package imports `gocqltrace`, so `gocqltrace`'s `init` runs before any literal in that package is built, including one in a package-level variable.
+
+`set_fields` and `wrap_literal` can appear in the same rule. They run in `do` order, so with `set_fields` first, the wrapped literal already has its fields set.
+
 **Matching:**
 
-`struct_literal` uses the same qualified form as `function_call`. It matches both the `T{...}` and `&T{...}` spellings, which share one composite-literal node, and resolves the package qualifier through the file's imports, so an aliased import (`import nethttp "net/http"`) matches on the import path rather than the alias.
+`struct_literal` uses the same qualified form as `function_call`. It matches both the `T{...}` and `&T{...}` spellings, which share one composite-literal node, matches a generic type with explicit type arguments (`T[int]{...}`), and resolves the package qualifier through the file's imports, so an aliased import (`import nethttp "net/http"`) matches on the import path rather than the alias.
 
 **Notes:**
 
@@ -1481,5 +1935,7 @@ instrument_clients:
 - Go rejects a literal that mixes keyed and positional elements, so a positional literal (`image.Point{1, 2}`) cannot take these fields. Such literals are skipped with a warning rather than producing code that does not compile.
 - `value` must be a valid Go expression and `wrap` must produce one. Neither is type-checked against the field at rule-definition time, so a mismatch surfaces as a compile error in the instrumented build.
 - `wrap` must contain `{{ . }}`; a template without it is rejected at load time.
-- This rule sets named fields, so it cannot restructure a literal as a whole: no reordering or removing elements, and one field's expression cannot read another's.
+- `set_fields` sets named fields, so it cannot restructure a literal: no reordering or removing elements, and one field's expression cannot read another's. Use `wrap_literal` when the instrumentation needs several fields of the literal.
+- `wrap_literal` treats `&T{...}` and `&(T{...})` as the pointer form, and every other `T{...}` as the value form. It wraps positional literals too, since it adds no elements. Nested literals of the type are wrapped innermost first.
+- The `pointer` and `value` templates are not type-checked at load time. A template whose result has the wrong type surfaces as a compile error in the instrumented build.
 - Setting the same field twice in one rule is rejected at load time.

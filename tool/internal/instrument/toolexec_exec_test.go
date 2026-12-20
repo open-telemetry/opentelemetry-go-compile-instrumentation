@@ -65,11 +65,37 @@ func TestToolexecPassesThroughNonToolCommands(t *testing.T) {
 	assert.FileExists(t, marker)
 }
 
-// TestToolexecNestedGatesInstrumentation checks that the nested flag, not the
-// command shape, decides whether otelc instruments: the same compile-shaped
-// command is instrumented when nested is false (and here fails because no
-// matched.json exists) but passed straight through when nested is true.
-func TestToolexecNestedGatesInstrumentation(t *testing.T) {
+func TestToolexecReportsToolExitStatus(t *testing.T) {
+	ctx := util.ContextWithLogger(t.Context(), slog.Default())
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+
+	for _, stats := range []string{"", "1"} {
+		t.Run("stats="+stats, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcStats, stats)
+			stub := writeStub(t, "vet", "exit 2")
+
+			err := Toolexec(ctx, []string{stub, "-buildid", "x"}, false)
+			var codeErr *util.ExitCodeError
+			require.ErrorAs(t, err, &codeErr)
+			assert.Equal(t, 2, codeErr.Code)
+			assert.EqualError(t, err, "exit status 2")
+		})
+	}
+
+	t.Run("a tool that cannot start keeps its error", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "vet")
+		err := Toolexec(ctx, []string{missing, "-buildid", "x"}, false)
+		require.ErrorContains(t, err, "failed to run command")
+		var codeErr *util.ExitCodeError
+		assert.NotErrorAs(t, err, &codeErr)
+	})
+}
+
+// TestToolexecNestedInstrumentsCompile checks that a nested build instruments
+// compiles too, since it shares the outer build's cache keys. The compile here
+// fails in both modes because no matched.json exists. Other nested commands
+// are run unchanged.
+func TestToolexecNestedInstrumentsCompile(t *testing.T) {
 	ctx := util.ContextWithLogger(t.Context(), slog.Default())
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 
@@ -85,9 +111,20 @@ func TestToolexecNestedGatesInstrumentation(t *testing.T) {
 		assert.NoFileExists(t, marker, "the tool is not run when instrumentation fails first")
 	})
 
-	t.Run("nested passes the command straight through", func(t *testing.T) {
-		require.NoError(t, Toolexec(ctx, compileArgs, true))
-		assert.FileExists(t, marker)
+	t.Run("nested attempts instrumentation too", func(t *testing.T) {
+		err := Toolexec(ctx, compileArgs, true)
+		require.Error(t, err, "instrumentation should try to load the absent matched.json")
+		assert.Contains(t, err.Error(), "otelc setup")
+		assert.NoFileExists(t, marker, "the tool is not run when instrumentation fails first")
+	})
+
+	t.Run("nested runs other commands unchanged", func(t *testing.T) {
+		linkMarker := filepath.Join(t.TempDir(), "ran")
+		linkStub := writeStub(t, "link", "touch "+linkMarker)
+		linkArgs := []string{linkStub, "-o", "exe", "-buildid", "id", "-importcfg", "importcfg.link"}
+		require.True(t, util.IsLinkCommandWithArgs(linkArgs), "stub must look like a link command")
+		require.NoError(t, Toolexec(ctx, linkArgs, true))
+		assert.FileExists(t, linkMarker)
 	})
 }
 
@@ -95,12 +132,17 @@ func TestToolexecPassesThroughLinkWithoutAddedImports(t *testing.T) {
 	ctx := util.ContextWithLogger(t.Context(), slog.Default())
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 
-	// A link command with no recorded added-imports needs no importcfg
-	// rewrite, so the wrapper runs it unchanged. -importcfg only has to be
-	// present for the command to be recognized as a link.
+	// A link command whose importcfg already lists every package, with no
+	// recorded added-imports and no matched rules, needs no importcfg
+	// rewrite, so the wrapper runs it unchanged. The importcfg file itself
+	// must exist: the wrapper reads it to decide whether anything is
+	// missing.
+	cfgPath := filepath.Join(t.TempDir(), "importcfg.link")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("packagefile fmt=/unused/fmt.a\n"), 0o644))
+
 	marker := filepath.Join(t.TempDir(), "ran")
 	stub := writeStub(t, "link", "touch "+marker)
-	linkArgs := []string{stub, "-o", "exe", "-buildid", "id", "-importcfg", "importcfg.link"}
+	linkArgs := []string{stub, "-o", "exe", "-buildid", "id", "-importcfg", cfgPath}
 	require.True(t, util.IsLinkCommandWithArgs(linkArgs), "stub must look like a link command")
 
 	require.NoError(t, Toolexec(ctx, linkArgs, false))

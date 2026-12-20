@@ -4,6 +4,8 @@
 package setup
 
 import (
+	"bytes"
+	"slices"
 	"strings"
 
 	"github.com/dave/dst"
@@ -56,9 +58,51 @@ type matchContext struct {
 	// SourceFile is the absolute path to the source file being evaluated.
 	SourceFile string
 
+	// PackageName is the declared package name of the source file. Used when
+	// AST is nil (fast path).
+	PackageName string
+
 	// AST is the parsed dst tree of the source file. Filters must treat it
 	// as read-only; node updates would corrupt downstream rule matching.
 	AST *dst.File
+
+	// Package, when non-nil, makes leaf predicates hold if any file in it does.
+	Package []*dst.File
+
+	// ResolvedNames maps an import path to a package name, for
+	// signature matching against real names instead of a guess.
+	ResolvedNames map[string]string
+}
+
+func (c *matchContext) anyFile(pred func(*dst.File) bool) bool {
+	if c.Package != nil {
+		return slices.ContainsFunc(c.Package, pred)
+	}
+	if c.AST == nil {
+		return false
+	}
+	return pred(c.AST)
+}
+
+// needsPackage reports whether evaluating f reads the package's parsed source
+// files. Only is_test (and an empty where, which builds no filter) can be
+// decided without them, so a file rule whose where is pure is_test skips
+// parsing the package into an AST.
+func needsPackage(f filter) bool {
+	switch v := f.(type) {
+	case *isTestFilter:
+		return false
+	case allOf:
+		return slices.ContainsFunc(v, needsPackage)
+	case oneOf:
+		return slices.ContainsFunc(v, needsPackage)
+	case *not:
+		return needsPackage(v.Inner)
+	default:
+		// funcFilter, structFilter, packageNameFilter, directiveFilter and any
+		// future leaf read the package; assume a parse is required.
+		return true
+	}
 }
 
 // --- Leaf filters ---
@@ -84,8 +128,10 @@ func (f *funcFilter) Match(ctx *matchContext) bool {
 		Func: f.Func,
 		Recv: f.Recv,
 	}
-	_, ok, _ := ast.FindFuncDecl(ctx.AST, fr)
-	return ok
+	return ctx.anyFile(func(file *dst.File) bool {
+		_, ok, _ := ast.FindFuncDecl(file, fr, ctx.ResolvedNames)
+		return ok
+	})
 }
 
 // structFilter matches source files that declare the named struct.
@@ -96,7 +142,7 @@ type structFilter struct {
 func (f *structFilter) Match(ctx *matchContext) bool {
 	// Only true structs match; an interface or alias of the same name does not.
 	// This inverts under `not`, which now includes files it once excluded.
-	return ast.FindStructType(ctx.AST, f.Struct) != nil
+	return ctx.anyFile(func(file *dst.File) bool { return ast.FindStructType(file, f.Struct) != nil })
 }
 
 // packageNameFilter matches source files whose declared package clause equals
@@ -110,7 +156,10 @@ type packageNameFilter struct {
 }
 
 func (f *packageNameFilter) Match(ctx *matchContext) bool {
-	return ctx.AST.Name.Name == f.Name
+	if ctx.AST == nil && ctx.Package == nil {
+		return ctx.PackageName == f.Name
+	}
+	return ctx.anyFile(func(file *dst.File) bool { return file.Name.Name == f.Name })
 }
 
 // directiveFilter matches source files that contain the specified directive.
@@ -119,7 +168,7 @@ type directiveFilter struct {
 }
 
 func (f *directiveFilter) Match(ctx *matchContext) bool {
-	return ast.FileHasLeadingDirective(ctx.AST, f.Directive)
+	return ctx.anyFile(func(file *dst.File) bool { return ast.FileHasLeadingDirective(file, f.Directive) })
 }
 
 // isTestFilter selects or excludes test builds — compilations the Go toolchain
@@ -180,6 +229,140 @@ var _ filter = (*not)(nil)
 type not struct{ Inner filter }
 
 func (n *not) Match(ctx *matchContext) bool { return !n.Inner.Match(ctx) }
+
+// filterNeedsAST reports whether evaluating f requires a parsed *dst.File.
+func filterNeedsAST(f filter) bool {
+	switch ft := f.(type) {
+	case nil, *isTestFilter, *packageNameFilter:
+		return false
+	case allOf:
+		return slices.ContainsFunc(ft, filterNeedsAST)
+	case oneOf:
+		return slices.ContainsFunc(ft, filterNeedsAST)
+	case *not:
+		return filterNeedsAST(ft.Inner)
+	default:
+		return true
+	}
+}
+
+func filterUsesDirective(f filter) bool {
+	switch ft := f.(type) {
+	case *directiveFilter:
+		return true
+	case allOf:
+		return slices.ContainsFunc(ft, filterUsesDirective)
+	case oneOf:
+		return slices.ContainsFunc(ft, filterUsesDirective)
+	case *not:
+		return filterUsesDirective(ft.Inner)
+	default:
+		return false
+	}
+}
+
+func filterUsesPackageName(f filter) bool {
+	switch ft := f.(type) {
+	case *packageNameFilter:
+		return true
+	case allOf:
+		return slices.ContainsFunc(ft, filterUsesPackageName)
+	case oneOf:
+		return slices.ContainsFunc(ft, filterUsesPackageName)
+	case *not:
+		return filterUsesPackageName(ft.Inner)
+	default:
+		return false
+	}
+}
+
+type wherePreMatch uint8
+
+const (
+	whereUnknown wherePreMatch = iota
+	whereTrue
+	whereFalse
+)
+
+// evalWhereNoAST evaluates as much of f as possible from non-AST context and
+// raw source bytes. It returns whereFalse only when f is guaranteed not to match,
+// and whereTrue only when f is guaranteed to match regardless of AST structure.
+func evalWhereNoAST(f filter, ctx *matchContext, src []byte) wherePreMatch {
+	switch ft := f.(type) {
+	case nil:
+		return whereTrue
+	case *isTestFilter, *packageNameFilter:
+		if ft.Match(ctx) {
+			return whereTrue
+		}
+		return whereFalse
+	case *funcFilter:
+		if !bytes.Contains(src, []byte(ft.Func)) {
+			return whereFalse
+		}
+		if ft.Recv != "" && !bytes.Contains(src, []byte(strings.TrimLeft(ft.Recv, "*"))) {
+			return whereFalse
+		}
+		return whereUnknown
+	case *structFilter:
+		if !bytes.Contains(src, []byte(ft.Struct)) {
+			return whereFalse
+		}
+		return whereUnknown
+	case *directiveFilter:
+		if !bytes.Contains(src, []byte("//"+ft.Directive)) {
+			return whereFalse
+		}
+		return whereUnknown
+	case allOf:
+		return evalAllOfNoAST(ft, ctx, src)
+	case oneOf:
+		return evalOneOfNoAST(ft, ctx, src)
+	case *not:
+		return evalNotNoAST(ft, ctx, src)
+	default:
+		return whereUnknown
+	}
+}
+
+func evalAllOfNoAST(children allOf, ctx *matchContext, src []byte) wherePreMatch {
+	res := whereTrue
+	for _, child := range children {
+		switch evalWhereNoAST(child, ctx, src) {
+		case whereFalse:
+			return whereFalse
+		case whereUnknown:
+			res = whereUnknown
+		case whereTrue:
+		}
+	}
+	return res
+}
+
+func evalOneOfNoAST(children oneOf, ctx *matchContext, src []byte) wherePreMatch {
+	res := whereFalse
+	for _, child := range children {
+		switch evalWhereNoAST(child, ctx, src) {
+		case whereTrue:
+			return whereTrue
+		case whereUnknown:
+			res = whereUnknown
+		case whereFalse:
+		}
+	}
+	return res
+}
+
+func evalNotNoAST(n *not, ctx *matchContext, src []byte) wherePreMatch {
+	switch evalWhereNoAST(n.Inner, ctx, src) {
+	case whereTrue:
+		return whereFalse
+	case whereFalse:
+		return whereTrue
+	case whereUnknown:
+	}
+	return whereUnknown
+}
 
 // --- build ---
 
@@ -288,28 +471,29 @@ func buildFile(def *rule.FilterDef) (filter, error) {
 		return nil, ex.Newf("where.file.has_recv requires where.file.has_func")
 	}
 
-	active := 0
+	var active []string
 	if def.HasFunc != "" {
-		active++
+		active = append(active, "has_func")
 	}
 	if def.HasStruct != "" {
-		active++
+		active = append(active, "has_struct")
 	}
 	if def.HasDirective != "" {
-		active++
+		active = append(active, "has_directive")
 	}
 	if strings.TrimSpace(def.HasPackage) != "" {
-		active++
+		active = append(active, "has_package")
 	}
 	if def.IsTest != nil {
-		active++
+		active = append(active, "is_test")
 	}
 
-	if active == 0 {
+	if len(active) == 0 {
 		return nil, ex.Newf("where.file has no active predicate")
 	}
-	if active > 1 {
-		return nil, ex.Newf("where.file has multiple active predicates; explicit composition is not yet supported")
+	if len(active) > 1 {
+		return nil, ex.Newf("where.file has multiple active predicates (%s); combine them with all-of",
+			strings.Join(active, ", "))
 	}
 
 	switch {

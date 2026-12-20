@@ -1,5 +1,13 @@
 version: "v1.0.0"
 
+wrap_nested_calls:
+  target: main
+  where:
+    function_call: strings.TrimSpace
+  do:
+    - wrap_call:
+        replace: 'recordNestedCall({{ . }})'
+
 hook_helloworld:
   target: main
   where:
@@ -124,6 +132,16 @@ hook_generic:
         after: MyHookGenericAfter
         path: "go.opentelemetry.io/otelc/demo/app/basic/instrumentation"
 
+hook_query:
+  target: main
+  where:
+    func: Query
+  do:
+    - inject_hooks:
+        before: MyHookQueryBefore
+        after: MyHookQueryAfter
+        path: "go.opentelemetry.io/otelc/demo/app/basic/instrumentation"
+
 hook_generic_recv:
   target: main
   where:
@@ -142,6 +160,15 @@ hook_ellipsis:
   do:
     - inject_hooks:
         before: MyHookEllipsisBefore
+        path: "go.opentelemetry.io/otelc/demo/app/basic/instrumentation"
+
+hook_before_only_retvals:
+  target: main
+  where:
+    func: ReturnsValue
+  do:
+    - inject_hooks:
+        before: MyHookRetValsBefore
         path: "go.opentelemetry.io/otelc/demo/app/basic/instrumentation"
 
 hook_function_a:
@@ -180,3 +207,13 @@ hook_unnamed:
     - inject_hooks:
         before: UnnamedBefore
         path: "go.opentelemetry.io/otelc/demo/app/basic/instrumentation"
+
+unused_context:
+  target: main
+  where:
+    func: UnusedContext
+  do:
+    - inject_hooks:
+        before: UnusedContextBefore
+        after: UnusedContextAfter
+        path: go.opentelemetry.io/otelc/demo/app/basic/instrumentation

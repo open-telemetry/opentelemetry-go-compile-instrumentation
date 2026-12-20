@@ -5,54 +5,75 @@
     'helpers:pinGitHubActionDigestsToSemver',
   ],
   schedule: [
-    'before 8am on the 1st and 15th day of the month',
+    '* 0-7 1,15 * *',
   ],
   updateNotScheduled: false,
-  // Cooldown: don't raise a bump PR until a release has aged, so yanked or
-  // compromised releases are caught before they enter the tree. Renovate's
-  // equivalent of Dependabot's `cooldown`.
-  minimumReleaseAge: '5 days',
+  minimumReleaseAge: '7 days',
   internalChecksFilter: 'strict',
-  customManagers: [
-    {
-      customType: 'regex',
-      managerFilePatterns: [
-        '/^Makefile$/',
-      ],
-      matchStrings: [
-        'WEAVER_IMAGE\\s*\\?=\\s*(?<depName>[^:]+):v(?<currentValue>[^\\s]+)',
-      ],
-      datasourceTemplate: 'docker',
-    },
+  platformAutomerge: true,
+  postUpdateOptions: [
+    'gomodTidyAll',
+    'gomodUpdateImportPaths',
   ],
+  vulnerabilityAlerts: {
+    enabled: true,
+    automerge: true,
+  },
   packageRules: [
     {
-      matchFileNames: [
-        '.github/**',
+      dependencyDashboardCategory: 'CI Tooling',
+      matchCategories: [
+        'ci',
       ],
-      enabled: false,
+      matchUpdateTypes: [
+        'major',
+      ],
+      dependencyDashboardApproval: true,
+    },
+    {
+      groupName: 'all ci dependencies',
+      groupSlug: 'all-ci-deps',
+      matchCategories: [
+        'ci',
+      ],
+      matchUpdateTypes: [
+        '!major',
+      ],
+      schedule: '* 0-7 1 * *',
+      automerge: true,
     },
     {
       groupName: 'all dependencies',
       groupSlug: 'all-deps',
+      matchCategories: [
+        '!ci',
+      ],
       matchUpdateTypes: [
         'patch',
         'minor',
-        'major',
         'digest',
       ],
       matchPackageNames: [
         '*',
       ],
+      automerge: true,
     },
     {
-      // Each instrumentation module deliberately targets a single major of the
-      // library it instruments, so supporting a new major means adding a new
-      // module directory (openai-go -> openai-go/v2 -> openai-go/v3), never
-      // bumping in place. Renovate's Go major update instead adds the new
-      // major's module path alongside the old one; `go mod tidy` strips it
-      // again because no code imports it, so such a PR can never go green.
-      // When a new major gains its own module directory, list its path here.
+      groupName: 'all major docker dependencies',
+      matchCategories: [
+        'docker',
+      ],
+      matchUpdateTypes: [
+        'major',
+      ],
+    },
+    {
+      matchManagers: [
+        'gomod',
+      ],
+      separateMultipleMajor: true,
+    },
+    {
       matchManagers: [
         'gomod',
       ],
@@ -60,12 +81,11 @@
         'major',
       ],
       matchPackageNames: [
-        'github.com/openai/openai-go',
-        'github.com/openai/openai-go/v2',
-        'github.com/openai/openai-go/v3',
-        'go.mongodb.org/mongo-driver',
+        '!github.com/stretchr/testify',
+        '!go.opentelemetry.io/**',
       ],
-      enabled: false,
+      dependencyDashboardApproval: true,
+      dependencyDashboardCategory: 'Instrumentation Targets',
     },
   ],
   labels: [

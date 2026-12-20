@@ -6,8 +6,10 @@
 // (and not the helper Connect in other files) by requiring both markers.
 package main
 
+//line /<generated>:1
 import _ "unsafe"
 
+//line /golden/work/main.go:9
 type Driver struct{}
 
 func init() {
@@ -15,18 +17,15 @@ func init() {
 }
 
 func Connect(dsn string) (_unnamedRetVal_671999535_0 error) {
-	//line <generated>:1
-	if hookContext671999535, _ := OtelBeforeTrampoline_Connect671999535(&dsn); false {
+	/*line /<generated>:1*/ if hookContext671999535, _ := OtelBeforeTrampoline_Connect671999535(&dsn); false {
 	} else {
 		defer OtelAfterTrampoline_Connect671999535(hookContext671999535, &_unnamedRetVal_671999535_0)
 	}
-	//line main.go:16:2
-	println("connecting to " + dsn)
-	//line main.go:17:2
+	/*line /golden/work/main.go:16*/ println("connecting to " + dsn)
 	return nil
 }
 
-//line <generated>:1
+//line /<generated>:1
 type HookContextImpl671999535 struct {
 	params      []interface{}
 	returnVals  []interface{}
@@ -111,8 +110,13 @@ func OtelBeforeTrampoline_Connect671999535(param0 *string) (hookContext *HookCon
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec Before hook", "BeforeConnect")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -120,22 +124,23 @@ func OtelBeforeTrampoline_Connect671999535(param0 *string) (hookContext *HookCon
 			}
 		}
 	}()
-	hookContext = &HookContextImpl671999535{}
-	hookContext.params = []interface{}{param0}
-	hookContext.funcName = "Connect"
-	hookContext.packageName = "main"
-	if BeforeConnect != nil {
-		BeforeConnect(hookContext, *param0)
+	if otelc_hook_833968721_BeforeConnect != nil {
+		otelc_hook_833968721_BeforeConnect(nil, *param0)
 	}
-	return hookContext, hookContext.skipCall
+	return nil, false
 }
 
-func OtelAfterTrampoline_Connect671999535(hookContext HookContext, arg0 *error) {
+func OtelAfterTrampoline_Connect671999535(hookContext OtelHookContext, arg0 *error) {
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec After hook", "AfterConnect")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -143,14 +148,13 @@ func OtelAfterTrampoline_Connect671999535(hookContext HookContext, arg0 *error) 
 			}
 		}
 	}()
-	hookContext.(*HookContextImpl671999535).returnVals = []interface{}{arg0}
-	if AfterConnect != nil {
-		AfterConnect(hookContext, *arg0)
+	if otelc_hook_833968721_AfterConnect != nil {
+		otelc_hook_833968721_AfterConnect(nil, *arg0)
 	}
 }
 
-//go:linkname BeforeConnect testdata/golden/all-of-filter-match.BeforeConnect
-func BeforeConnect(hookContext HookContext, param0 string)
+//go:linkname otelc_hook_833968721_BeforeConnect testdata/golden/all-of-filter-match.BeforeConnect
+func otelc_hook_833968721_BeforeConnect(hookContext OtelHookContext, param0 string)
 
-//go:linkname AfterConnect testdata/golden/all-of-filter-match.AfterConnect
-func AfterConnect(hookContext HookContext, arg0 error)
+//go:linkname otelc_hook_833968721_AfterConnect testdata/golden/all-of-filter-match.AfterConnect
+func otelc_hook_833968721_AfterConnect(hookContext OtelHookContext, arg0 error)

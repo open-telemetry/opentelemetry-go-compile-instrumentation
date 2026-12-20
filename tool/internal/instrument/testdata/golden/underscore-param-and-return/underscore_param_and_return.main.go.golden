@@ -3,22 +3,22 @@
 
 package main
 
+//line /<generated>:1
 import _ "unsafe"
 
 // Blank param + blank named return, the collision case from issue #736.
+//line /golden/work/main.go:7
 func UnderscoreParamReturnFunc(_ignoredParam_1353090234_0 int) (_ignoredRetVal_1353090234_0 error) {
-	//line <generated>:1
-	if hookContext1353090234, _ := OtelBeforeTrampoline_UnderscoreParamReturnFunc1353090234(&_ignoredParam_1353090234_0); false {
+	/*line /<generated>:1*/ if hookContext1353090234, _ := OtelBeforeTrampoline_UnderscoreParamReturnFunc1353090234(&_ignoredParam_1353090234_0); false {
 	} else {
 		defer OtelAfterTrampoline_UnderscoreParamReturnFunc1353090234(hookContext1353090234, &_ignoredRetVal_1353090234_0)
 	}
-	//line main.go:8:2
-	return nil
+	/*line /golden/work/main.go:8*/ return nil
 }
 
 func main() {}
 
-//line <generated>:1
+//line /<generated>:1
 type HookContextImpl1353090234 struct {
 	params      []interface{}
 	returnVals  []interface{}
@@ -103,8 +103,13 @@ func OtelBeforeTrampoline_UnderscoreParamReturnFunc1353090234(param0 *int) (hook
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec Before hook", "H12UnderscoreParamReturnBefore")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -112,22 +117,23 @@ func OtelBeforeTrampoline_UnderscoreParamReturnFunc1353090234(param0 *int) (hook
 			}
 		}
 	}()
-	hookContext = &HookContextImpl1353090234{}
-	hookContext.params = []interface{}{param0}
-	hookContext.funcName = "UnderscoreParamReturnFunc"
-	hookContext.packageName = "main"
-	if H12UnderscoreParamReturnBefore != nil {
-		H12UnderscoreParamReturnBefore(hookContext, *param0)
+	if otelc_hook_758298485_H12UnderscoreParamReturnBefore != nil {
+		otelc_hook_758298485_H12UnderscoreParamReturnBefore(nil, *param0)
 	}
-	return hookContext, hookContext.skipCall
+	return nil, false
 }
 
-func OtelAfterTrampoline_UnderscoreParamReturnFunc1353090234(hookContext HookContext, arg0 *error) {
+func OtelAfterTrampoline_UnderscoreParamReturnFunc1353090234(hookContext OtelHookContext, arg0 *error) {
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec After hook", "H12UnderscoreParamReturnAfter")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -135,14 +141,13 @@ func OtelAfterTrampoline_UnderscoreParamReturnFunc1353090234(hookContext HookCon
 			}
 		}
 	}()
-	hookContext.(*HookContextImpl1353090234).returnVals = []interface{}{arg0}
-	if H12UnderscoreParamReturnAfter != nil {
-		H12UnderscoreParamReturnAfter(hookContext, *arg0)
+	if otelc_hook_758298485_H12UnderscoreParamReturnAfter != nil {
+		otelc_hook_758298485_H12UnderscoreParamReturnAfter(nil, *arg0)
 	}
 }
 
-//go:linkname H12UnderscoreParamReturnBefore testdata/golden/underscore-param-and-return.H12UnderscoreParamReturnBefore
-func H12UnderscoreParamReturnBefore(hookContext HookContext, param0 int)
+//go:linkname otelc_hook_758298485_H12UnderscoreParamReturnBefore testdata/golden/underscore-param-and-return.H12UnderscoreParamReturnBefore
+func otelc_hook_758298485_H12UnderscoreParamReturnBefore(hookContext OtelHookContext, param0 int)
 
-//go:linkname H12UnderscoreParamReturnAfter testdata/golden/underscore-param-and-return.H12UnderscoreParamReturnAfter
-func H12UnderscoreParamReturnAfter(hookContext HookContext, arg0 error)
+//go:linkname otelc_hook_758298485_H12UnderscoreParamReturnAfter testdata/golden/underscore-param-and-return.H12UnderscoreParamReturnAfter
+func otelc_hook_758298485_H12UnderscoreParamReturnAfter(hookContext OtelHookContext, arg0 error)

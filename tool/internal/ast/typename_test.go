@@ -4,6 +4,8 @@
 package ast
 
 import (
+	goast "go/ast"
+	goparser "go/parser"
 	"go/token"
 	"testing"
 
@@ -30,8 +32,9 @@ func TestParseTypeName(t *testing.T) {
 		{input: "*T", wantName: "T", wantPtr: true},
 		{input: "example.com/pkg.Type", wantImport: "example.com/pkg", wantName: "Type"},
 		{input: "", wantErr: true},
-		{input: "[]string", wantErr: true},
-		{input: "map[string]int", wantErr: true},
+		{input: "[]", wantErr: true},
+		{input: "map", wantErr: true},
+		{input: "chan", wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -45,6 +48,34 @@ func TestParseTypeName(t *testing.T) {
 			assert.Equal(t, tt.wantImport, got.importPath)
 			assert.Equal(t, tt.wantName, got.name)
 			assert.Equal(t, tt.wantPtr, got.pointer)
+		})
+	}
+}
+
+func TestParseInterfaceName(t *testing.T) {
+	tests := []struct {
+		input      string
+		wantErr    bool
+		wantImport string
+		wantName   string
+	}{
+		{input: "error", wantName: "error"},
+		{input: "context.Context", wantImport: "context", wantName: "Context"},
+		{input: "net/http.Handler", wantImport: "net/http", wantName: "Handler"},
+		{input: "*context.Context", wantErr: true},
+		{input: "[]error", wantErr: true},
+		{input: "", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			importPath, name, err := ParseInterfaceName(tt.input)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantImport, importPath)
+			assert.Equal(t, tt.wantName, name)
 		})
 	}
 }
@@ -157,6 +188,18 @@ func TestTypeNameMatches(t *testing.T) {
 			node:    &dst.FuncType{},
 			want:    false,
 		},
+		{
+			name:    "variadic type does not match element type",
+			typeStr: "string",
+			node:    &dst.Ellipsis{Elt: &dst.Ident{Name: "string"}},
+			want:    false,
+		},
+		{
+			name:    "pointer to slice does not match element type",
+			typeStr: "byte",
+			node:    &dst.StarExpr{X: &dst.ArrayType{Elt: &dst.Ident{Name: "byte"}}},
+			want:    false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -259,9 +302,165 @@ func TestTypeNameMatches_ImportAliasResolution(t *testing.T) {
 	})
 }
 
+// TestTypeNameMatches_StrictImportContext covers the case where the file's
+// imports are known but the qualifying identifier isn't one of them. The
+// path-tail fallback must not run there: it would match an identifier the file
+// never imported under that path (#1271).
+func TestTypeNameMatches_StrictImportContext(t *testing.T) {
+	t.Run("same-tail import of a different path does not match", func(t *testing.T) {
+		// ResolvedImportAliasMap drops this unaliased import because nothing
+		// resolves its package name, so "http" is absent from the map even
+		// though the file does import a package whose tail is "http".
+		p := NewAstParser()
+		file, err := p.ParseSource(`package main
+
+import "example.com/legacy/http"
+
+func f(r *http.Request) {}
+`)
+		require.NoError(t, err)
+
+		imports := ResolvedImportAliasMap(file, nil)
+		require.NotNil(t, imports)
+		require.Empty(t, imports)
+
+		matched, err := MatchesTypeName(firstParamType(t, file), "*net/http.Request", imports)
+		require.NoError(t, err)
+		assert.False(t, matched, "net/http.Request must not match example.com/legacy/http.Request")
+	})
+
+	t.Run("identifier absent from a known import map does not match", func(t *testing.T) {
+		node := &dst.SelectorExpr{X: &dst.Ident{Name: "http"}, Sel: &dst.Ident{Name: "Request"}}
+		tn, err := parseTypeName("net/http.Request")
+		require.NoError(t, err)
+
+		// Non-nil but without "http": the file's imports are known, and "http"
+		// isn't one of them.
+		assert.False(t, tn.matches(node, map[string]string{"fmt": "fmt"}))
+		assert.False(t, tn.matches(node, map[string]string{}))
+	})
+
+	t.Run("nil import map still falls back to the path tail", func(t *testing.T) {
+		node := &dst.SelectorExpr{X: &dst.Ident{Name: "http"}, Sel: &dst.Ident{Name: "Request"}}
+		tn, err := parseTypeName("net/http.Request")
+		require.NoError(t, err)
+
+		assert.True(t, tn.matches(node, nil))
+	})
+}
+
+// firstParamType returns the type expression of the first parameter of the
+// first function declared in file.
+func firstParamType(t *testing.T, file *dst.File) dst.Expr {
+	t.Helper()
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*dst.FuncDecl)
+		if !ok || fn.Type.Params == nil || len(fn.Type.Params.List) == 0 {
+			continue
+		}
+		return fn.Type.Params.List[0].Type
+	}
+	t.Fatal("no function with parameters in file")
+	return nil
+}
+
+func TestFileImports(t *testing.T) {
+	t.Run("nil file imports nothing", func(t *testing.T) {
+		assert.False(t, FileImports(nil, "net/http"))
+	})
+
+	t.Run("finds an import with any import name", func(t *testing.T) {
+		file, err := NewAstParser().ParseSource(`package main
+
+import (
+	"net/http"
+	tpl "text/template"
+	_ "unsafe"
+	. "fmt"
+)
+`)
+		require.NoError(t, err)
+
+		for _, path := range []string{"net/http", "text/template", "unsafe", "fmt"} {
+			assert.True(t, FileImports(file, path), path)
+		}
+		assert.False(t, FileImports(file, "net"))
+		assert.False(t, FileImports(file, "html/template"))
+	})
+
+	t.Run("reads the import declarations of a file without file.Imports", func(t *testing.T) {
+		file := &dst.File{
+			Name: dst.NewIdent("main"),
+			Decls: []dst.Decl{
+				ImportDecl("", "net/http"),
+			},
+		}
+		assert.True(t, FileImports(file, "net/http"))
+		assert.False(t, FileImports(file, "fmt"))
+	})
+}
+
+func TestFileDotImports(t *testing.T) {
+	t.Run("nil file dot-imports nothing", func(t *testing.T) {
+		assert.False(t, FileDotImports(nil, "net/http"))
+	})
+
+	t.Run("only a dot import of the exact path matches", func(t *testing.T) {
+		file, err := NewAstParser().ParseSource(`package main
+
+import (
+	"net/http"
+	tpl "text/template"
+	_ "unsafe"
+	. "fmt"
+)
+`)
+		require.NoError(t, err)
+
+		assert.True(t, FileDotImports(file, "fmt"))
+		assert.False(t, FileDotImports(file, "net/http"), "a plain import does not dot-import its path")
+		assert.False(t, FileDotImports(file, "text/template"), "an aliased import does not dot-import its path")
+		assert.False(t, FileDotImports(file, "unsafe"), "a blank import does not dot-import its path")
+		assert.False(t, FileDotImports(file, "html/template"))
+	})
+
+	t.Run("reads the import declarations of a file without file.Imports", func(t *testing.T) {
+		file := &dst.File{
+			Name: dst.NewIdent("main"),
+			Decls: []dst.Decl{
+				ImportDecl(".", "fmt"),
+			},
+		}
+		assert.True(t, FileDotImports(file, "fmt"))
+		assert.False(t, FileDotImports(file, "net/http"))
+	})
+}
+
+func TestDotImportedPaths(t *testing.T) {
+	t.Run("nil file dot-imports nothing", func(t *testing.T) {
+		assert.Empty(t, DotImportedPaths(nil))
+	})
+
+	t.Run("collects every dot-imported path, skipping plain, aliased, and blank imports", func(t *testing.T) {
+		file, err := NewAstParser().ParseSource(`package main
+
+import (
+	"net/http"
+	tpl "text/template"
+	_ "unsafe"
+	. "fmt"
+	. "io"
+)
+`)
+		require.NoError(t, err)
+
+		assert.Equal(t, map[string]bool{"fmt": true, "io": true}, DotImportedPaths(file))
+	})
+}
+
 func TestImportAliasMap(t *testing.T) {
 	t.Run("nil file returns nil", func(t *testing.T) {
-		assert.Nil(t, ImportAliasMap(nil))
+		assert.Nil(t, ImportAliasMap(nil, nil))
 	})
 
 	t.Run("resolves default and aliased imports, skips blank and dot imports", func(t *testing.T) {
@@ -279,7 +478,7 @@ func f(r *http.Request, r2 *althttp.Request) {}
 `)
 		require.NoError(t, err)
 
-		imports := ImportAliasMap(file)
+		imports := ImportAliasMap(file, nil)
 		assert.Len(t, imports, 2)
 		assert.Equal(t, "net/http", imports["http"])
 		assert.Equal(t, "net/http", imports["althttp"])
@@ -300,7 +499,7 @@ func f(t *jwt.Token, n *yaml.Node) {}
 `)
 		require.NoError(t, err)
 
-		imports := ImportAliasMap(file)
+		imports := ImportAliasMap(file, nil)
 		assert.Equal(t, "github.com/golang-jwt/jwt/v5", imports["jwt"])
 		assert.Equal(t, "gopkg.in/yaml.v3", imports["yaml"])
 	})
@@ -318,7 +517,7 @@ func f(x *foo.T, y *bar.T) {}
 `)
 		require.NoError(t, err)
 
-		imports := ImportAliasMap(file)
+		imports := ImportAliasMap(file, nil)
 		assert.Len(t, imports, 2)
 		assert.Equal(t, "github.com/a/foo/v2", imports["foo"])
 		assert.Equal(t, "github.com/b/bar/v2", imports["bar"])
@@ -335,9 +534,59 @@ func f(c *redis.Client) {}
 `)
 		require.NoError(t, err)
 
-		imports := ImportAliasMap(file)
+		imports := ImportAliasMap(file, nil)
 		assert.NotContains(t, imports, "redis")
 		assert.Equal(t, "github.com/redis/go-redis/v9", imports["go-redis"])
+	})
+
+	t.Run("resolvedNames resolves a package name unrelated to its import path", func(t *testing.T) {
+		// This test uses the same fixture, with the real name supplied.
+		// The import must be keyed by "redis", not the guessed
+		// "go-redis".
+		p := NewAstParser()
+		file, err := p.ParseSource(`package main
+
+import "github.com/redis/go-redis/v9"
+
+func f(c *redis.Client) {}
+`)
+		require.NoError(t, err)
+
+		resolvedNames := map[string]string{"github.com/redis/go-redis/v9": "redis"}
+		imports := ImportAliasMap(file, resolvedNames)
+		assert.Equal(t, "github.com/redis/go-redis/v9", imports["redis"])
+		assert.NotContains(t, imports, "go-redis")
+	})
+
+	t.Run("resolvedNames miss falls back to the guess", func(t *testing.T) {
+		p := NewAstParser()
+		file, err := p.ParseSource(`package main
+
+import "github.com/redis/go-redis/v9"
+
+func f(c *redis.Client) {}
+`)
+		require.NoError(t, err)
+
+		resolvedNames := map[string]string{"example.com/unrelated": "whatever"}
+		imports := ImportAliasMap(file, resolvedNames)
+		assert.Equal(t, "github.com/redis/go-redis/v9", imports["go-redis"])
+	})
+
+	t.Run("explicit alias in the file always wins over resolvedNames", func(t *testing.T) {
+		p := NewAstParser()
+		file, err := p.ParseSource(`package main
+
+import goredis "github.com/redis/go-redis/v9"
+
+func f(c *goredis.Client) {}
+`)
+		require.NoError(t, err)
+
+		resolvedNames := map[string]string{"github.com/redis/go-redis/v9": "redis"}
+		imports := ImportAliasMap(file, resolvedNames)
+		assert.Equal(t, "github.com/redis/go-redis/v9", imports["goredis"])
+		assert.NotContains(t, imports, "redis")
 	})
 
 	t.Run("v-prefixed last segment that is not a version suffix is preserved", func(t *testing.T) {
@@ -352,7 +601,7 @@ func f(c *vault.Client) {}
 `)
 		require.NoError(t, err)
 
-		imports := ImportAliasMap(file)
+		imports := ImportAliasMap(file, nil)
 		assert.Equal(t, "github.com/hashicorp/vault", imports["vault"])
 	})
 
@@ -362,7 +611,7 @@ func f(c *vault.Client) {}
 			{Path: &dst.BasicLit{Value: `"net/http"`}},
 		}}
 
-		imports := ImportAliasMap(file)
+		imports := ImportAliasMap(file, nil)
 		assert.Len(t, imports, 1)
 		assert.Equal(t, "net/http", imports["http"])
 	})
@@ -373,7 +622,7 @@ func f(c *vault.Client) {}
 			{Path: &dst.BasicLit{Value: `"net/http"`}},
 		}}
 
-		imports := ImportAliasMap(file)
+		imports := ImportAliasMap(file, nil)
 		assert.Len(t, imports, 1)
 		assert.Equal(t, "net/http", imports["http"])
 	})
@@ -399,7 +648,7 @@ func f(c *vault.Client) {}
 			},
 		}
 
-		imports := ImportAliasMap(file)
+		imports := ImportAliasMap(file, nil)
 		assert.Len(t, imports, 2)
 		assert.Equal(t, "net/http", imports["http"])
 		assert.Equal(t, "net/http", imports["althttp"])
@@ -423,10 +672,87 @@ func f(c *vault.Client) {}
 			},
 		}
 
-		imports := ImportAliasMap(file)
+		imports := ImportAliasMap(file, nil)
 		assert.Len(t, imports, 1)
 		assert.Equal(t, "net/http", imports["http"])
 		assert.NotContains(t, imports, "ignored")
+	})
+}
+
+func TestResolvedImportAliasMap(t *testing.T) {
+	t.Run("nil file returns nil", func(t *testing.T) {
+		assert.Nil(t, ResolvedImportAliasMap(nil, nil))
+	})
+
+	t.Run("unaliased import with no resolvedNames entry is omitted, not guessed", func(t *testing.T) {
+		p := NewAstParser()
+		file, err := p.ParseSource(`package main
+
+import "github.com/redis/go-redis/v9"
+
+func f(c *redis.Client) {}
+`)
+		require.NoError(t, err)
+
+		imports := ResolvedImportAliasMap(file, nil)
+		assert.Empty(t, imports)
+	})
+
+	t.Run("resolvedNames hit is kept", func(t *testing.T) {
+		p := NewAstParser()
+		file, err := p.ParseSource(`package main
+
+import "github.com/redis/go-redis/v9"
+
+func f(c *redis.Client) {}
+`)
+		require.NoError(t, err)
+
+		resolvedNames := map[string]string{"github.com/redis/go-redis/v9": "redis"}
+		imports := ResolvedImportAliasMap(file, resolvedNames)
+		assert.Equal(t, "github.com/redis/go-redis/v9", imports["redis"])
+	})
+
+	t.Run("explicit alias in the file is kept even without resolvedNames", func(t *testing.T) {
+		p := NewAstParser()
+		file, err := p.ParseSource(`package main
+
+import goredis "github.com/redis/go-redis/v9"
+
+func f(c *goredis.Client) {}
+`)
+		require.NoError(t, err)
+
+		imports := ResolvedImportAliasMap(file, nil)
+		assert.Equal(t, "github.com/redis/go-redis/v9", imports["goredis"])
+	})
+
+	t.Run("unaliased import matching guess is kept via resolvedNames", func(t *testing.T) {
+		p := NewAstParser()
+		file, err := p.ParseSource(`package main
+
+import "net/http"
+
+func f(r *http.Request) {}
+`)
+		require.NoError(t, err)
+
+		resolvedNames := map[string]string{"net/http": "http"}
+		imports := ResolvedImportAliasMap(file, resolvedNames)
+		assert.Equal(t, "net/http", imports["http"])
+	})
+
+	t.Run("unaliased import with no resolvedNames table at all is omitted", func(t *testing.T) {
+		p := NewAstParser()
+		file, err := p.ParseSource(`package main
+
+import "net/http"
+
+func f(r *http.Request) {}
+`)
+		require.NoError(t, err)
+
+		assert.Empty(t, ResolvedImportAliasMap(file, nil))
 	})
 }
 
@@ -490,10 +816,13 @@ func TestFieldListContainsType(t *testing.T) {
 	assert.True(t, mustContains(t, fields, "error"))
 	assert.False(t, mustContains(t, fields, "int"))
 	assert.False(t, mustContains(t, fields, "io.Reader"))
+	// "Contains" is list-level: []byte is not byte, and map[string]string is
+	// not matched by looking inside the map.
+	assert.False(t, mustContains(t, fields, "byte"))
 	assert.False(t, mustContains(t, nil, "error"))
 	assert.False(t, mustContains(t, &dst.FieldList{}, "error"))
 
-	_, err := fieldListContainsType(fields, "[]invalid", nil)
+	_, err := fieldListContainsType(fields, "[]", nil)
 	assert.Error(t, err)
 }
 
@@ -511,7 +840,7 @@ func TestMatchesTypeName(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, matched)
 
-	_, err = MatchesTypeName(ctxType, "[]invalid", nil)
+	_, err = MatchesTypeName(ctxType, "[]", nil)
 	assert.Error(t, err)
 }
 
@@ -521,4 +850,84 @@ func TestMatchesTypeName_UnsupportedNodeDoesNotMatch(t *testing.T) {
 	matched, err := MatchesTypeName(sliceType, "context.Context", nil)
 	require.NoError(t, err)
 	assert.False(t, matched)
+}
+
+func TestGoASTImportAliasMap(t *testing.T) {
+	aliases, imported, dotImported := GoASTImportAliasMap(nil, nil)
+	assert.Nil(t, aliases)
+	assert.Nil(t, imported)
+	assert.Nil(t, dotImported)
+
+	src := `package p
+
+import (
+	"fmt"
+	h "net/http"
+	_ "database/sql"
+	. "strings"
+	"example.com/custom/v2"
+)
+`
+	fset := token.NewFileSet()
+	file, err := goparser.ParseFile(fset, "p.go", src, goparser.ImportsOnly)
+	require.NoError(t, err)
+	file.Imports = append(file.Imports, &goast.ImportSpec{})
+
+	aliases, imported, dotImported = GoASTImportAliasMap(file, map[string]string{
+		"example.com/custom/v2": "custom",
+	})
+	assert.Equal(t, map[string]string{
+		"fmt":    "fmt",
+		"h":      "net/http",
+		"custom": "example.com/custom/v2",
+	}, aliases)
+	assert.True(t, imported["fmt"])
+	assert.True(t, imported["net/http"])
+	assert.True(t, imported["database/sql"])
+	assert.True(t, imported["strings"])
+	assert.True(t, imported["example.com/custom/v2"])
+	assert.Equal(t, map[string]bool{"strings": true}, dotImported)
+}
+
+func TestMatchesTypeName_Parenthesized(t *testing.T) {
+	imports := map[string]string{"http": "net/http"}
+	tests := []struct {
+		name   string
+		filter string
+		source string
+		want   bool
+	}{
+		{
+			name:   "parenthesized builtin",
+			filter: "byte",
+			source: "(byte)",
+			want:   true,
+		},
+		{
+			name:   "parenthesized pointer",
+			filter: "*net/http.Request",
+			source: "(*http.Request)",
+			want:   true,
+		},
+		{
+			name:   "pointer to parenthesized selector",
+			filter: "*net/http.Request",
+			source: "*(http.Request)",
+			want:   true,
+		},
+		{
+			name:   "parenthesized non-pointer does not match pointer filter",
+			filter: "*net/http.Request",
+			source: "(http.Request)",
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			matched, err := MatchesTypeName(typeOf(t, tt.source), tt.filter, imports)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, matched)
+		})
+	}
 }

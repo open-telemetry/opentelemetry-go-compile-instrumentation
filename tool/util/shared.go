@@ -4,20 +4,30 @@
 package util
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"golang.org/x/mod/semver"
 )
 
 const (
-	EnvOtelcWorkDir    = "OTELC_WORK_DIR"
-	EnvOtelcRules      = "OTELC_RULES"
-	EnvOtelcBuildFlags = "OTELC_BUILD_FLAGS"
+	EnvOtelcWorkDir = "OTELC_WORK_DIR"
+	// EnvOtelcInvocationDir holds one build's extracted bundle, metadata,
+	// import tracking files, runtime packages, and session.
+	// otelc sets it for the go command of a build that runs after it
+	// released the build lock, so the next build's setup cannot change them.
+	// When it is unset, these files are in the build temp directory.
+	EnvOtelcInvocationDir = "OTELC_INVOCATION_DIR"
+	EnvOtelcRules         = "OTELC_RULES"
+	EnvOtelcBuildFlags    = "OTELC_BUILD_FLAGS"
 	// EnvOtelcStats enables per-toolexec timing stats when set to "1".
 	// Set automatically when --stats is used; propagated to child processes.
 	EnvOtelcStats = "OTELC_STATS"
@@ -27,13 +37,101 @@ const (
 	// EnvOtelcNestedToolexec marks toolexec invocations spawned by a go
 	// command otelc itself ran (e.g. `go list -export`).
 	EnvOtelcNestedToolexec = "OTELC_NESTED_TOOLEXEC"
-	BuildTempDir           = ".otelc-build"
-	BuildLockFile          = BuildTempDir + ".lock"
-	OtelcRoot              = "go.opentelemetry.io/otelc"
-	OtelcPkgRoot           = OtelcRoot + "/pkg"
-	OtelcInstRoot          = OtelcRoot + "/instrumentation"
-	OtelcToolCmdRoot       = OtelcRoot + "/tool/cmd/otelc"
-	OtelcToolExe           = "otelc"
+	// EnvOtelcHeldBuildLocks lists the build lock files that a parent otelc
+	// invocation holds, as a JSON array of paths. otelc sets it for
+	// the go command it runs, so an otelc invocation started under that
+	// command (for example from a test) does not wait for its own parent.
+	EnvOtelcHeldBuildLocks = "OTELC_HELD_BUILD_LOCKS"
+	// EnvOtelcParentWorkDirs lists the work dirs of the parent otelc
+	// invocations, in the format of EnvOtelcHeldBuildLocks. An otelc
+	// invocation that uses one of them fails, because it would overwrite the
+	// .otelc-build of that parent.
+	EnvOtelcParentWorkDirs = "OTELC_PARENT_WORK_DIRS"
+	// EnvOtelcNestedResolving lists, outermost first, the compiles waiting on
+	// a nested build to resolve an import a rule added, as comma-separated
+	// "package>added import" entries. Import paths cannot contain "," or ">",
+	// so the entries need no escaping.
+	EnvOtelcNestedResolving = "OTELC_NESTED_RESOLVING"
+	// EnvOtelcSessionDir names the session directory the outermost otelc
+	// build owns and every otelc process under it inherits: its toolexec
+	// processes, nested go commands, and nested otelc builds such as the
+	// ones a test binary runs. It holds the export memo and the load slots.
+	// SessionOff disables both.
+	EnvOtelcSessionDir = "OTELC_SESSION_DIR"
+	// EnvOtelcMaxParallelLoads bounds how many heavy package loads otelc
+	// processes of one session run at once. A positive integer sets the
+	// bound, 0 removes it, and anything else falls back to runtime.NumCPU().
+	EnvOtelcMaxParallelLoads = "OTELC_MAX_PARALLEL_LOADS"
+	// EnvOtelcBuildServer carries the address of the in-memory build server
+	// started by `otelc go` ("unix:<path>" or "tcp:<host:port>").
+	EnvOtelcBuildServer = "OTELC_BUILD_SERVER"
+	// OtelcBuildServerOff disables the build server for this build and nested builds.
+	OtelcBuildServerOff = "off"
+	// EnvOtelcBuildServerAuth carries the bearer secret required by a TCP
+	// build server listener.
+	EnvOtelcBuildServerAuth = "OTELC_BUILD_SERVER_AUTH"
+	// EnvOtelcBuildServerDir carries the cleaned invocation directory that owns
+	// the build server, so a toolexec running against a different invocation
+	// directory ignores an inherited server.
+	EnvOtelcBuildServerDir = "OTELC_BUILD_SERVER_DIR"
+	// EnvOtelcBuildDeadline carries the absolute deadline (RFC 3339, nanosecond
+	// precision) that --timeout/OTELC_BUILD_TIMEOUT computed for the whole
+	// build, set once by the outermost `otelc go` and inherited by every
+	// process under it: the go command it runs, the toolexec processes that
+	// spawns, and any nested otelc build. Carrying an absolute deadline
+	// rather than a duration means a nested build shares the outer build's
+	// remaining budget instead of restarting its own full timeout.
+	EnvOtelcBuildDeadline = "OTELC_BUILD_DEADLINE"
+	// SessionOff is the EnvOtelcSessionDir value that disables the session.
+	SessionOff = "off"
+	// SessionTempDir is the build temp entry an owning build uses as its
+	// session directory.
+	SessionTempDir = "session"
+	BuildTempDir   = ".otelc-build"
+	BuildLockFile  = BuildTempDir + ".lock"
+	// ConfigurationSnapshotImportPath is the hook package that exposes the
+	// normalized configuration snapshot embedded into an application.
+	ConfigurationSnapshotImportPath = "go.opentelemetry.io/otelc/pkg/hook"
+	// ConfigurationSnapshotLinkerVariable is populated by the linker's -X
+	// option when the build has a non-empty configuration snapshot.
+	ConfigurationSnapshotLinkerVariable = ConfigurationSnapshotImportPath + ".embeddedConfigurationSnapshot"
+	OtelcRoot                           = "go.opentelemetry.io/otelc"
+	OtelcPkgRoot                        = OtelcRoot + "/pkg"
+	OtelcInstRoot                       = OtelcRoot + "/instrumentation"
+	OtelcToolCmdRoot                    = OtelcRoot + "/tool/cmd/otelc"
+	OtelcToolExe                        = "otelc"
+	DebugLogFilename                    = "debug.log"
+	// InternalPath is a sentinel Path value for compiler-internal rules and
+	// synthetic files (e.g. runtime GLS context propagation) injected directly
+	// by otelc rather than loaded from an external Go package.
+	InternalPath = "<internal>"
+)
+
+// DirectiveIgnore and DirectiveInstrument live in util, not ast or rule. ast
+// already imports rule, so rule importing ast back would cycle. Both
+// packages import util instead.
+const (
+	DirectivePrefix     = "otelc:"
+	DirectiveIgnore     = DirectivePrefix + "ignore"
+	DirectiveInstrument = DirectivePrefix + "instrument"
+)
+
+// BuiltinDirectives lists directive names reserved for otelc. A directive
+// rule using one of these names fails validation.
+//
+//nolint:gochecknoglobals // read-only lookup table
+var BuiltinDirectives = []string{DirectiveIgnore, DirectiveInstrument}
+
+const (
+	// OtelcRuntimeFile is the generated runtime file written into selected
+	// packages during setup.
+	OtelcRuntimeFile = "otelc.runtime.go"
+	// StackHelperGetSymbol is the canonical linkname symbol for the stack
+	// capture helper shared between otelc.runtime.go and otelc.globals.go.
+	StackHelperGetSymbol = "go.opentelemetry.io/otelc/runtime.OtelGetStackImpl"
+	// StackHelperPrintSymbol is the canonical linkname symbol for the stack
+	// printing helper shared between otelc.runtime.go and otelc.globals.go.
+	StackHelperPrintSymbol = "go.opentelemetry.io/otelc/runtime.OtelPrintStackImpl"
 )
 
 // IsRuleFile reports whether name identifies an otelc rule file.
@@ -44,22 +142,103 @@ func IsRuleFile(name string) bool {
 		strings.HasSuffix(name, ".otelc.yaml")
 }
 
+// LinknameSymbolPrefix returns the symbol prefix the Go toolchain uses for the
+// package at importPath, i.e. the part before the final "." of a //go:linkname
+// target. It mirrors cmd/internal/objabi.PathToPrefix: control characters,
+// space, '%', '"', DEL and non-ASCII bytes become %xx, and '.' becomes %2e only in
+// the last path element. A linkname target built from the raw import path of a
+// package such as ".../nats.go" names a symbol the compiler never emits (it
+// emits ".../nats%2ego.F"), so the link fails with "relocation target not
+// defined".
+func LinknameSymbolPrefix(importPath string) string {
+	lastSlash := strings.LastIndex(importPath, "/")
+	var sb strings.Builder
+	for i := range len(importPath) {
+		c := importPath[i]
+		if c <= ' ' || c >= 0x7f || c == '%' || c == '"' || (c == '.' && i > lastSlash) {
+			_, _ = fmt.Fprintf(&sb, "%%%02x", c)
+			continue
+		}
+		_ = sb.WriteByte(c)
+	}
+	return sb.String()
+}
+
 func GetMatchedRuleFile() string {
 	const matchedRuleFile = "matched.json"
-	return GetBuildTemp(matchedRuleFile)
+	return GetInvocationTemp(matchedRuleFile)
+}
+
+// GetImportNamesFile returns the path to the import name table file.
+func GetImportNamesFile() string {
+	const importNamesFile = "import_names.json"
+	return GetInvocationTemp(importNamesFile)
+}
+
+// GetApplicationConfigurationFile returns the invocation-local normalized
+// application configuration snapshot consumed by the link to embed it.
+func GetApplicationConfigurationFile() string {
+	const applicationConfigurationFile = "application_configuration.json"
+	return GetInvocationTemp(applicationConfigurationFile)
+}
+
+// GetApplicationConfigurationStateFile returns the invocation-local state that
+// tells toolexec whether an application snapshot is required and validates it.
+func GetApplicationConfigurationStateFile() string {
+	const applicationConfigurationStateFile = "application_configuration_state.json"
+	return GetInvocationTemp(applicationConfigurationStateFile)
+}
+
+// GetPGOProfileFile returns the path to the file that records the build's PGO
+// profile for the nested builds toolexec runs.
+func GetPGOProfileFile() string {
+	const pgoProfileFile = "pgo_profile"
+	return GetInvocationTemp(pgoProfileFile)
+}
+
+// GetInjectedHashFile returns the path to the file that records the content
+// hash of the packages rules add to the build.
+func GetInjectedHashFile() string {
+	const injectedHashFile = "injected_hash"
+	return GetInvocationTemp(injectedHashFile)
+}
+
+// GetRulesDigestFile returns the path to the file that records the stable
+// digest of loaded rules and build inputs used in the -V=full tool ID.
+func GetRulesDigestFile() string {
+	const rulesDigestFile = "rules_digest"
+	return GetInvocationTemp(rulesDigestFile)
 }
 
 // GetAddedImportsFileForProcess returns the per-process import tracking file.
 // Each compile process writes to its own file to avoid inter-process race conditions.
 func GetAddedImportsFileForProcess() string {
 	pid := os.Getpid()
-	return GetBuildTemp(fmt.Sprintf("added_imports.%d.json", pid))
+	return GetInvocationTemp(fmt.Sprintf("added_imports.%d.json", pid))
 }
 
-// GetAddedImportsPattern returns the glob pattern for all import tracking files.
-// Used by the link phase to discover and merge all per-process import files.
-func GetAddedImportsPattern() string {
-	return GetBuildTemp("added_imports.*.json")
+func StatsEnabled() bool {
+	stats, err := strconv.ParseBool(os.Getenv(EnvOtelcStats))
+	return err == nil && stats
+}
+
+// FormatBuildDeadline encodes deadline for EnvOtelcBuildDeadline.
+func FormatBuildDeadline(deadline time.Time) string {
+	return deadline.Format(time.RFC3339Nano)
+}
+
+// BuildDeadlineFromEnv returns the deadline a parent otelc process set in
+// EnvOtelcBuildDeadline, and whether one was set and well formed.
+func BuildDeadlineFromEnv() (time.Time, bool) {
+	value := os.Getenv(EnvOtelcBuildDeadline)
+	if value == "" {
+		return time.Time{}, false
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return deadline, true
 }
 
 // GetOtelcWorkDir returns the otelc working directory. It first checks the
@@ -108,9 +287,61 @@ func GetBuildTempDir() string {
 	return filepath.Join(GetOtelcWorkDir(), BuildTempDir)
 }
 
+// GetInvocationDir returns the directory of the files that belong to one
+// build: $OTELC_INVOCATION_DIR, else the build temp directory.
+func GetInvocationDir() string {
+	if dir := os.Getenv(EnvOtelcInvocationDir); dir != "" {
+		return dir
+	}
+	return GetBuildTempDir()
+}
+
+// GetInvocationTemp returns the path of name in GetInvocationDir.
+func GetInvocationTemp(name string) string {
+	return filepath.Join(GetInvocationDir(), name)
+}
+
 // GetBuildTemp returns the path to the build temp directory $BUILD_TEMP/name
 func GetBuildTemp(name string) string {
 	return filepath.Join(GetOtelcWorkDir(), BuildTempDir, name)
+}
+
+// GetDebugLogFile returns the path to the debug log file,
+// $OTELC_WORK_DIR/.otelc-build/debug.log.
+func GetDebugLogFile() string {
+	return GetBuildTemp(DebugLogFilename)
+}
+
+// GetSessionDir returns the session directory of this otelc process: the
+// inherited EnvOtelcSessionDir value, else the build temp session directory.
+// It returns SessionOff when the session is disabled.
+func GetSessionDir() string {
+	if dir := os.Getenv(EnvOtelcSessionDir); dir != "" {
+		return dir
+	}
+	return GetInvocationTemp(SessionTempDir)
+}
+
+// InheritedSession reports whether this process runs under a session an outer
+// otelc build owns, as opposed to one it owns itself or none at all.
+func InheritedSession() bool {
+	dir := os.Getenv(EnvOtelcSessionDir)
+	return dir != "" && dir != SessionOff
+}
+
+// GetResolutionScopeFile returns the path to the file in which setup records
+// the digest that scopes the export memo to this build's inputs.
+func GetResolutionScopeFile() string {
+	const resolutionScopeFile = "resolution_scope"
+	return GetInvocationTemp(resolutionScopeFile)
+}
+
+// GetSetupGenerationFile returns the path to the file in which each setup
+// records a fresh token. The resolution scope carries the token of the setup
+// that wrote it, so a scope left by an earlier setup is recognized as stale.
+func GetSetupGenerationFile() string {
+	const setupGenerationFile = "setup_generation"
+	return GetInvocationTemp(setupGenerationFile)
 }
 
 // GetBuildFlags returns the build flags from OTELC_BUILD_FLAGS environment variable.
@@ -196,4 +427,27 @@ func VersionInRange(version, versionRange string) bool {
 
 	// Minimal version only? i.e. "v0.11.0"
 	return semver.Compare(version, versionRange) >= 0
+}
+
+// EscapePackagePath turns a package or module import path into a filesystem-safe
+// directory name for debug artifacts, e.g. "a/b.c" -> "a_b_c".
+func EscapePackagePath(s string) string {
+	s = strings.ReplaceAll(s, "/", "_")
+	return strings.ReplaceAll(s, ".", "_")
+}
+
+// IsHookSourceFile reports whether hook lookup reads the directory entry.
+func IsHookSourceFile(name string, isDir bool) bool {
+	return !isDir && IsGoFile(name) && !strings.HasSuffix(name, "_test.go") &&
+		!strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
+}
+
+// ShortSHA256 returns the first eight bytes of the SHA-256 digest as lowercase hex.
+func ShortSHA256(data []byte) string {
+	return ShortSHA256Sum(sha256.Sum256(data))
+}
+
+// ShortSHA256Sum formats the first eight bytes of a SHA-256 sum as lowercase hex.
+func ShortSHA256Sum(sum [32]byte) string {
+	return hex.EncodeToString(sum[:8])
 }

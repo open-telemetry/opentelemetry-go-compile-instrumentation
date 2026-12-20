@@ -6,23 +6,82 @@ package setup
 import (
 	"context"
 	"fmt"
+	"go/parser"
+	"go/token"
+	"maps"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 
 	"golang.org/x/tools/go/packages"
 
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
-// hookPackagePaths returns the packages otelc.runtime.go blank-imports for the
-// given rules, which is every hook package those rules name.
-func hookPackagePaths(matched []*rule.InstRuleSet) []string {
+// fileRuleSourceImports returns the import paths declared in the source file of an InstFileRule.
+// Only files matching the current build constraints are inspected; if a file does not match,
+// (nil, nil) is returned. Results are cached in sp.fileImportsCache to avoid redundant parsing.
+func (sp *setupPhase) fileRuleSourceImports(r *rule.InstFileRule) ([]string, error) {
+	if r == nil || r.ResolvedPath == "" || r.File == "" {
+		return nil, nil
+	}
+	filePath := filepath.Join(r.ResolvedPath, r.File)
+	if sp.fileImportsCache == nil {
+		sp.fileImportsCache = make(map[string][]string)
+	}
+	if cached, ok := sp.fileImportsCache[filePath]; ok {
+		return cached, nil
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, ex.Wrapf(err, "reading source file %s for rule %q", filePath, r.Name)
+	}
+
+	match, err := ast.MatchFileConstraints(sp.getBuildContext(), r.ResolvedPath, r.File, data)
+	if err != nil {
+		return nil, ex.Wrapf(err, "matching build constraints for rule %q source file %s", r.Name, filePath)
+	}
+	if !match {
+		sp.fileImportsCache[filePath] = nil
+		return nil, nil
+	}
+
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, filePath, data, parser.ImportsOnly)
+	if err != nil {
+		return nil, ex.Wrapf(err, "parsing imports for rule %q source file %s", r.Name, filePath)
+	}
+
+	paths := make([]string, 0, len(f.Imports))
+	for _, imp := range f.Imports {
+		unquoted, _ := strconv.Unquote(imp.Path.Value)
+		if unquoted == "" || unquoted == "C" || unquoted == "unsafe" {
+			continue
+		}
+		paths = append(paths, unquoted)
+	}
+
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	sp.fileImportsCache[filePath] = paths
+	return paths, nil
+}
+
+// hookPackagePaths returns the packages that matched rules bring into the build.
+// For func rules and file rules, this includes the hook package (r.Path).
+// For file rules with source files, this also includes any packages imported
+// by the added source file that satisfy the current build constraints.
+func (sp *setupPhase) hookPackagePaths(matched []*rule.InstRuleSet) []string {
 	seen := make(map[string]bool)
 	paths := make([]string, 0)
 	add := func(path string) {
-		if path == "" || seen[path] {
+		if path == "" || path == util.InternalPath || seen[path] {
 			return
 		}
 		seen[path] = true
@@ -33,7 +92,25 @@ func hookPackagePaths(matched []*rule.InstRuleSet) []string {
 			add(r.Path)
 		}
 		for _, r := range m.FileRules {
+			if r.Path == util.InternalPath {
+				continue
+			}
 			add(r.Path)
+			srcImps, err := sp.fileRuleSourceImports(r)
+			if err != nil {
+				if sp.logger != nil {
+					sp.Warn(
+						"could not inspect file rule source imports",
+						"rule", r.Name,
+						"file", r.File,
+						"error", err,
+					)
+				}
+				continue
+			}
+			for _, imp := range srcImps {
+				add(imp)
+			}
 		}
 	}
 	return paths
@@ -47,19 +124,28 @@ func injectedDeps(
 	known map[string]bool,
 	buildFlags []string,
 ) ([]*Dependency, error) {
+	return injectedDepsFrom(
+		ctx,
+		hookPaths,
+		known,
+		func(ctx context.Context, paths []string) ([]*packages.Package, error) {
+			return loadGraphPackages(ctx, buildFlags, paths)
+		},
+	)
+}
+
+// injectedDepsFrom is injectedDeps with the package graph from load.
+func injectedDepsFrom(
+	ctx context.Context,
+	hookPaths []string,
+	known map[string]bool,
+	load graphLoader,
+) ([]*Dependency, error) {
 	if len(hookPaths) == 0 {
 		return nil, nil
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, packagesLoadTimeout)
-	defer cancel()
-
-	pkgs, err := pkgload.LoadPackages(
-		ctx,
-		packages.NeedName|packages.NeedFiles|packages.NeedImports|packages.NeedDeps,
-		buildFlags,
-		hookPaths...,
-	)
+	pkgs, err := load(ctx, hookPaths)
 	if err != nil {
 		return nil, ex.Wrapf(err, "loading hook packages to complete the build plan")
 	}
@@ -106,7 +192,7 @@ type injectionPass struct {
 }
 
 // runInjectionPasses repeats load-then-match until a pass turns up nothing new.
-func runInjectionPasses(
+func (sp *setupPhase) runInjectionPasses(
 	ctx context.Context,
 	matched []*rule.InstRuleSet,
 	known map[string]bool,
@@ -114,7 +200,7 @@ func runInjectionPasses(
 ) ([]*rule.InstRuleSet, error) {
 	extra := make([]*rule.InstRuleSet, 0)
 	for {
-		injected, err := pass.load(ctx, hookPackagePaths(matched), known)
+		injected, err := pass.load(ctx, sp.hookPackagePaths(matched), known)
 		if err != nil {
 			return nil, err
 		}
@@ -157,7 +243,7 @@ func (sp *setupPhase) matchInjectedDeps(
 	ctx context.Context,
 	matched []*rule.InstRuleSet,
 	deps []*Dependency,
-	moduleDirs map[string]bool,
+	idx *ruleIndex,
 	buildFlags []string,
 ) ([]*rule.InstRuleSet, error) {
 	known := make(map[string]bool, len(deps))
@@ -165,10 +251,12 @@ func (sp *setupPhase) matchInjectedDeps(
 		known[dep.ImportPath] = true
 	}
 
+	load := sp.injectedGraphLoader(buildFlags)
 	pass := injectionPass{
 		load: func(ctx context.Context, hookPaths []string, known map[string]bool) ([]*Dependency, error) {
-			injected, err := injectedDeps(ctx, hookPaths, known, buildFlags)
+			injected, err := injectedDepsFrom(ctx, hookPaths, known, load)
 			if err != nil {
+				sp.injectedDepsIncomplete = true
 				// Completing the plan is an improvement on it, not a
 				// precondition for building, so a closure that will not resolve
 				// leaves the build running on the plan otelc already has. That
@@ -182,22 +270,57 @@ func (sp *setupPhase) matchInjectedDeps(
 				return nil, nil
 			}
 			if len(injected) > 0 {
+				for _, dep := range injected {
+					if dep.Version == "" && len(dep.Sources) > 0 {
+						dep.Version = sp.vendor.packageVersion(dep.ImportPath, dep.Sources[0])
+					}
+				}
 				sp.Info("Matching dependencies otelc injects into the build", "count", len(injected))
 			}
 			return injected, nil
 		},
 		match: func(ctx context.Context, injected []*Dependency) ([]*rule.InstRuleSet, error) {
-			more, err := sp.matchDeps(ctx, injected, moduleDirs)
+			more, err := sp.matchDeps(ctx, injected, idx)
 			if err != nil {
 				return nil, ex.Wrapf(err, "matching injected dependencies to hook rules")
+			}
+			if len(more) > 0 {
+				var moduleDirs []string
+				if idx != nil {
+					moduleDirs = idx.moduleDirs
+				}
+				if err = resolveRulePaths(ctx, more, moduleDirs, buildFlags...); err != nil {
+					return nil, ex.Wrapf(err, "resolving injected rule paths")
+				}
 			}
 			return more, nil
 		},
 	}
 
-	extra, err := runInjectionPasses(ctx, matched, known, pass)
+	extra, err := sp.runInjectionPasses(ctx, matched, known, pass)
 	if err != nil {
 		return nil, err
 	}
 	return extra, nil
+}
+
+func (sp *setupPhase) injectedGraphLoader(
+	buildFlags []string,
+) func(context.Context, []string) ([]*packages.Package, error) {
+	// The graph of the build packages does not hold the injected packages,
+	// so each load adds its packages to it for canCallMethod.
+	graphLoad := sp.graphLoader(buildFlags)
+	return func(ctx context.Context, paths []string) ([]*packages.Package, error) {
+		pkgs, err := graphLoad(ctx, paths)
+		if err == nil {
+			if sp.imports != nil {
+				sp.imports.add(pkgs)
+			}
+			if sp.resolvedNames == nil {
+				sp.resolvedNames = make(map[string]string)
+			}
+			maps.Copy(sp.resolvedNames, pkgload.CollectPackageNames(pkgs))
+		}
+		return pkgs, err
+	}
 }

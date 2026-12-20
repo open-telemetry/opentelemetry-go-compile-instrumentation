@@ -5,6 +5,7 @@ package util
 
 import (
 	"context"
+	"errors"
 	"hash/crc32"
 	"io"
 	"os"
@@ -13,23 +14,50 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 )
 
-func runCmd(ctx context.Context, dir string, env []string, args ...string) error {
+// cancelGrace is how long a canceled command gets to exit after SIGINT
+// before cmd.Cancel's caller falls back to killing it. os/exec's default
+// Cancel (used when WaitDelay is set but Cancel is not overridden) is
+// cmd.Process.Kill, so this still ends in a hard kill if the process does
+// not exit in time.
+const cancelGrace = 10 * time.Second
+
+func runCmd(ctx context.Context, dir string, env []string, stderr io.Writer, args ...string) error {
+	if len(args) == 0 {
+		return ex.New("no command specified")
+	}
 	path := args[0]
 	args = args[1:]
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = stderr
 
 	if dir != "" {
 		cmd.Dir = dir
 	}
 	if env != nil {
 		cmd.Env = env
+	}
+
+	// A canceled context otherwise hard-kills only this direct child: Ctrl-C
+	// reaches the whole foreground process group, but exec.CommandContext's
+	// default Cancel sends SIGKILL to this process alone, so any toolexec or
+	// compile/link child it spawned can keep running after this process
+	// exits. Signaling it to interrupt first gives it a chance to shut down
+	// its own children the way it already does for Ctrl-C, with WaitDelay
+	// falling back to a hard kill if it ignores that. Interrupt is not
+	// implemented on Windows (os/exec.Signal would just return an error),
+	// so Windows keeps the default Kill-only behavior.
+	if !IsWindows() {
+		cmd.Cancel = func() error {
+			return cmd.Process.Signal(os.Interrupt)
+		}
+		cmd.WaitDelay = cancelGrace
 	}
 
 	err := cmd.Run()
@@ -41,17 +69,50 @@ func runCmd(ctx context.Context, dir string, env []string, args ...string) error
 
 // RunCmdWithEnv executes a command with custom environment variables.
 func RunCmdWithEnv(ctx context.Context, env []string, args ...string) error {
-	return runCmd(ctx, "", env, args...)
+	return runCmd(ctx, "", env, os.Stderr, args...)
 }
 
 // RunCmd executes a command with the default environment.
 func RunCmd(ctx context.Context, args ...string) error {
-	return runCmd(ctx, "", nil, args...)
+	return runCmd(ctx, "", nil, os.Stderr, args...)
 }
 
 // RunCmdInDir executes a command in a specific directory.
 func RunCmdInDir(ctx context.Context, dir string, args ...string) error {
-	return runCmd(ctx, dir, nil, args...)
+	return runCmd(ctx, dir, nil, os.Stderr, args...)
+}
+
+// RunCmdInDirWithStderr executes a command in a specific directory, like
+// RunCmdInDir, with its standard error going to stderr instead of os.Stderr,
+// or to os.Stderr when stderr is nil. It takes a file, which the command
+// writes to directly: for any other writer os/exec copies through a pipe and
+// waits for every process that keeps the pipe open, including one the command
+// left running.
+func RunCmdInDirWithStderr(ctx context.Context, dir string, stderr *os.File, args ...string) error {
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	return runCmd(ctx, dir, nil, stderr, args...)
+}
+
+// ExitCodeError reports that a command run by otelc exited with the non-zero
+// status Code. The command has already reported why, so otelc exits with Code
+// and adds nothing.
+type ExitCodeError struct {
+	Code int
+}
+
+func (e *ExitCodeError) Error() string {
+	return "exit status " + strconv.Itoa(e.Code)
+}
+
+// WrapExitCode maps a positive process exit status from a command to
+// ExitCodeError so otelc exits with that status without adding a stack trace.
+func WrapExitCode(err error) error {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() > 0 {
+		return &ExitCodeError{Code: exitErr.ExitCode()}
+	}
+	return err
 }
 
 func IsWindows() bool {
@@ -146,8 +207,14 @@ func ListFiles(dir string) ([]string, error) {
 
 // WriteFileAtomic writes data to a file atomically by first writing to a temporary file and then renaming it.
 // Permission precedence: explicit perm argument > existing file's permissions > default 0644.
+// A symbolic link is followed, so the file it points to is replaced and the
+// link stays in place. Renaming over the link itself would turn it into a
+// regular file and leave its target as it was.
 func WriteFileAtomic(filePath string, data []byte, perm ...os.FileMode) error {
 	const defaultPerm = 0o644
+	if resolved, err := filepath.EvalSymlinks(filePath); err == nil {
+		filePath = resolved
+	}
 	mode := os.FileMode(defaultPerm)
 	if fi, statErr := os.Stat(filePath); statErr == nil {
 		mode = fi.Mode().Perm()

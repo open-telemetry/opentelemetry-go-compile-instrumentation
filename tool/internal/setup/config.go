@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/tools/go/packages"
 
@@ -19,6 +18,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
+	"go.opentelemetry.io/otelc/tool/internal/session"
 	"go.opentelemetry.io/otelc/tool/util"
 )
 
@@ -30,6 +30,7 @@ const (
 
 type instrumentationConfig struct {
 	ImportPath string
+	ModuleDir  string
 	ToolFile   string
 	RuleFiles  []string
 	Error      error
@@ -61,9 +62,9 @@ func findToolFile(moduleDir string) (string, error) {
 	}
 }
 
-func findToolFiles(moduleDirs map[string]bool) ([]string, error) {
+func findToolFiles(moduleDirs []string) ([]string, error) {
 	toolFiles := make([]string, 0, len(moduleDirs))
-	for dir := range moduleDirs {
+	for _, dir := range moduleDirs {
 		toolFile, err := findToolFile(dir)
 		if err != nil {
 			return nil, err
@@ -77,28 +78,28 @@ func findToolFiles(moduleDirs map[string]bool) ([]string, error) {
 	return toolFiles, nil
 }
 
-const packagesLoadTimeout = 30 * time.Second
-
 // resolveInstrumentationConfigs resolves instrumentation configs for the given import paths.
 //
 //nolint:nilnil // nil, nil when no imports are specified
 func resolveInstrumentationConfigs(
 	ctx context.Context,
 	dir string,
+	mainModule bool,
 	importPaths []string,
 ) (map[string]*instrumentationConfig, error) {
 	if len(importPaths) == 0 {
 		return nil, nil
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, packagesLoadTimeout)
-	defer cancel()
-
-	pkgs, loadErr := packages.Load(&packages.Config{
-		Mode:    packages.NeedFiles | packages.NeedModule | packages.NeedName,
-		Context: ctx,
-		Dir:     dir,
-	}, importPaths...)
+	flags := []string{"-C", dir, modfileFlag(ctx, mainModule)}
+	var pkgs []*packages.Package
+	loadErr := session.WithLoadSlot(ctx, func(ctx context.Context) error {
+		var err error
+		pkgs, err = pkgload.LoadPackages(ctx,
+			packages.NeedFiles|packages.NeedModule|packages.NeedName,
+			flags, false, importPaths...)
+		return err
+	})
 	if loadErr != nil {
 		return nil, ex.Wrapf(loadErr, "failed to load instrumentation packages")
 	}
@@ -114,25 +115,15 @@ func resolveInstrumentationConfigs(
 			ImportPath: importPath,
 		}
 
-		if pkg.Module == nil || pkg.Module.Dir == "" {
+		dirs, ok := resolveConfigDirs(pkg, importPath)
+		if !ok {
 			cfgs[importPath].Error = ex.Newf("package %s is not part of a module", importPath)
 			continue
 		}
-
-		modDir := pkg.Module.Dir
-		// Prefer the directory of a real Go file. A tools-only instrumentation
-		// package (its only .go file carries //go:build tools) has no buildable Go
-		// files, so packages.Load reports "build constraints exclude all Go files"
-		// and GoFiles is empty; fall back to deriving the dir from the module path +
-		// import-path suffix (correct even under replace directives). The walk only
-		// needs the directory, not a compilable package.
-		pkgDir := pkgload.PackageDir(pkg)
-		if pkgDir == "" {
-			pkgDir = filepath.Join(modDir, filepath.FromSlash(strings.TrimPrefix(importPath, pkg.Module.Path)))
-		}
+		cfgs[importPath].ModuleDir = dirs.modDir
 
 		// Always look for tool file in the module directory
-		toolFile, findErr := findToolFile(modDir)
+		toolFile, findErr := findToolFile(dirs.modDir)
 		if findErr != nil {
 			cfgs[importPath].Error = ex.Wrapf(
 				findErr,
@@ -142,7 +133,7 @@ func resolveInstrumentationConfigs(
 			continue
 		}
 
-		ruleFiles, walkErr := rulesFromDir(pkgDir, true)
+		ruleFiles, walkErr := rulesFromDir(dirs.pkgDir, true)
 		if walkErr != nil {
 			cfgs[importPath].Error = ex.Wrapf(walkErr, "walking instrumentation package %s", importPath)
 			continue
@@ -173,6 +164,48 @@ func resolveInstrumentationConfigs(
 	}
 
 	return cfgs, nil
+}
+
+type configDirs struct {
+	modDir string
+	pkgDir string
+}
+
+// resolveConfigDirs resolves the module root directory and package directory
+// for pkg. Under -mod=vendor, packages.Load returns pkg.Module != nil with
+// pkg.Module.Dir == "" because vendored dependencies do not keep standalone
+// go.mod files inside vendor/. In that case, derive the module root from
+// pkgDir by stripping the import path suffix relative to pkg.Module.Path.
+func resolveConfigDirs(pkg *packages.Package, importPath string) (configDirs, bool) {
+	if pkg.Module == nil {
+		return configDirs{}, false
+	}
+	pkgDir := pkgload.PackageDir(pkg)
+	if pkg.Module.Dir != "" {
+		modDir := pkg.Module.Dir
+		if pkgDir == "" {
+			// A tools-only instrumentation package (its only .go file carries
+			// //go:build tools) has no buildable Go files, so packages.Load reports
+			// "build constraints exclude all Go files" and PackageDir returns the
+			// directory from go list. If that is empty too, derive the dir from the
+			// module path + import-path suffix (correct even under replace
+			// directives). The walk only needs the directory, not a compilable package.
+			pkgDir = filepath.Join(modDir, filepath.FromSlash(strings.TrimPrefix(importPath, pkg.Module.Path)))
+		}
+		return configDirs{modDir: modDir, pkgDir: pkgDir}, true
+	}
+	if pkgDir == "" {
+		return configDirs{}, false
+	}
+	cleanPkgDir := filepath.Clean(pkgDir)
+	modDir := cleanPkgDir
+	if rel, ok := strings.CutPrefix(importPath, pkg.Module.Path+"/"); ok {
+		suffix := string(filepath.Separator) + filepath.FromSlash(rel)
+		if trimmed, found := strings.CutSuffix(cleanPkgDir, suffix); found {
+			modDir = trimmed
+		}
+	}
+	return configDirs{modDir: modDir, pkgDir: cleanPkgDir}, true
 }
 
 type instrumentationVisit struct {
@@ -232,6 +265,14 @@ func walkInstrumentation(ctx context.Context, toolFiles []string, visit instrume
 		seenToolFiles[toolFile] = true
 	}
 
+	rootDirs := make([]string, 0, len(toolFiles))
+	for _, f := range toolFiles {
+		d := filepath.Dir(f)
+		if !slices.Contains(rootDirs, d) {
+			rootDirs = append(rootDirs, d)
+		}
+	}
+
 	p := ast.NewAstParser()
 	for len(queue) > 0 {
 		toolFile := queue[0]
@@ -247,7 +288,7 @@ func walkInstrumentation(ctx context.Context, toolFiles []string, visit instrume
 			return collectErr
 		}
 
-		cfgs, resolveErr := resolveInstrumentationConfigs(ctx, filepath.Dir(toolFile), importPaths)
+		cfgs, resolveErr := resolveConfigsWithFallback(ctx, filepath.Dir(toolFile), rootDirs, importPaths)
 		if resolveErr != nil {
 			return resolveErr
 		}
@@ -279,4 +320,64 @@ func walkInstrumentation(ctx context.Context, toolFiles []string, visit instrume
 	}
 
 	return nil
+}
+
+// resolveConfigsWithFallback resolves instrumentation configurations for importPaths.
+// When resolving nested tool files in cached module directories (e.g. under GOPATH/pkg/mod),
+// internal relative replace directives cannot resolve. Resolution then falls back to the
+// consumer application's rootDirs where transitive dependencies exist in the module graph.
+func resolveConfigsWithFallback(
+	ctx context.Context,
+	dir string,
+	rootDirs []string,
+	importPaths []string,
+) (map[string]*instrumentationConfig, error) {
+	cfgs, err := resolveInstrumentationConfigs(ctx, dir, slices.Contains(rootDirs, dir), importPaths)
+	if !hasUnresolvedConfigs(cfgs, importPaths) && err == nil {
+		return cfgs, nil
+	}
+
+	for _, rootDir := range rootDirs {
+		if rootDir == "" || rootDir == dir {
+			continue
+		}
+		rootCfgs, rootErr := resolveInstrumentationConfigs(ctx, rootDir, true, importPaths)
+		if rootErr != nil {
+			continue
+		}
+		cfgs = mergeResolvedConfigs(cfgs, rootCfgs, importPaths)
+		if !hasUnresolvedConfigs(cfgs, importPaths) {
+			return cfgs, nil
+		}
+	}
+
+	return cfgs, err
+}
+
+func mergeResolvedConfigs(
+	target, fallback map[string]*instrumentationConfig,
+	importPaths []string,
+) map[string]*instrumentationConfig {
+	if target == nil {
+		return fallback
+	}
+	for _, imp := range importPaths {
+		curr := target[imp]
+		if (curr == nil || curr.Error != nil) && fallback[imp] != nil && fallback[imp].Error == nil {
+			target[imp] = fallback[imp]
+		}
+	}
+	return target
+}
+
+func hasUnresolvedConfigs(cfgs map[string]*instrumentationConfig, importPaths []string) bool {
+	if len(cfgs) == 0 {
+		return true
+	}
+	for _, imp := range importPaths {
+		if cfg := cfgs[imp]; cfg == nil || cfg.Error != nil {
+			return true
+		}
+	}
+	return false
 }

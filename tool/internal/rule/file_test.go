@@ -52,6 +52,15 @@ alpha:
 		},
 		{name: "empty", wantVersion: LegacyVersion, wantLegacy: true},
 		{name: "invalid yaml", content: "rule: {", wantErr: "did not find expected node content"},
+		{name: "second document", content: "a: {}\n---\nb: {}\n", wantErr: "second YAML document starting at line 2"},
+		{name: "invalid second document", content: "a: {}\n---\nb: [x\n", wantErr: "did not find expected"},
+		{
+			name:        "explicit document markers",
+			content:     "---\na: {}\n...\n",
+			wantVersion: LegacyVersion,
+			wantLegacy:  true,
+			wantRules:   []string{"a"},
+		},
 		{name: "non mapping root", content: "- rule", wantErr: "root must be a mapping"},
 		{name: "numeric key", content: "1: {}", wantErr: "mapping keys must be strings"},
 		{name: "complex key", content: "? [rule]\n: {}", wantErr: "mapping keys must be strings"},
@@ -97,6 +106,31 @@ version: "v1.1.0"
 	}
 }
 
+func TestParseLegacyFilePreservesRules(t *testing.T) {
+	// An unversioned file is the legacy baseline: it parses to LegacyVersion
+	// and its entries are returned unchanged.
+	doc, err := ParseFile([]byte(`server_hook:
+  target: net/http
+  where:
+    func: ServeHTTP
+    recv: serverHandler
+  do:
+    - inject_hooks:
+        before: BeforeServeHTTP
+        after: AfterServeHTTP
+        path: example.com/hooks
+`))
+	require.NoError(t, err)
+	assert.Equal(t, LegacyVersion, doc.MinimumVersion)
+	assert.True(t, doc.Legacy)
+
+	rules, err := doc.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	assert.Equal(t, "server_hook", rules[0].GetName())
+	assert.Equal(t, "net/http", rules[0].GetTarget().String())
+}
+
 func TestFileRules(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -135,6 +169,11 @@ func TestFileRules(t *testing.T) {
 			wantType: &InstCallRule{},
 		},
 		{
+			name:     "method call",
+			content:  "rule:\n  target: example.com/pkg\n  method_call: go.uber.org/zap.Logger.Info\n  replace: tracedInfo({{ . }})\n",
+			wantType: &InstCallRule{},
+		},
+		{
 			name:     "struct literal",
 			content:  "rule:\n  target: example.com/pkg\n  struct_literal: example.com/pkg.Client\n  field:\n    - name: Transport\n      value: tracedTransport\n",
 			wantType: &InstLitRule{},
@@ -158,6 +197,11 @@ func TestFileRules(t *testing.T) {
 			name:    "unrecognized selector",
 			content: "rule:\n  target: example.com/pkg\n",
 			wantErr: "no recognised selector",
+		},
+		{
+			name:    "inject_code without func",
+			content: "rule:\n  target: example.com/pkg\n  do:\n    - inject_code:\n        raw: _ = 0\n",
+			wantErr: "func cannot be empty",
 		},
 		{
 			name:    "empty target",
@@ -224,13 +268,303 @@ func TestFileRules(t *testing.T) {
 	}
 }
 
+func TestFileRules_InjectCodeKeepsSignatureFilters(t *testing.T) {
+	file, err := ParseFile([]byte(`rule:
+  target: example.com/pkg
+  where:
+    func: Process
+    signature:
+      args: [context.Context]
+    signature_contains:
+      args: [context.Context]
+    param: context.Context
+    result: error
+    last_result: error
+  do:
+    - inject_code:
+        raw: _ = 0
+`))
+	require.NoError(t, err)
+
+	rules, err := file.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	raw, ok := rules[0].(*InstRawRule)
+	require.True(t, ok)
+	require.NotNil(t, raw.Signature)
+	assert.Equal(t, []string{"context.Context"}, raw.Signature.Args)
+	require.NotNil(t, raw.SignatureContains)
+	assert.Equal(t, []string{"context.Context"}, raw.SignatureContains.Args)
+	assert.Equal(t, "context.Context", raw.Param)
+	assert.Equal(t, "error", raw.Result)
+	assert.Equal(t, "error", raw.LastResult)
+}
+
+func TestFileRules_Order(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantOrder []int
+		wantErr   string
+	}{
+		{
+			name:      "inject_code",
+			content:   "rule:\n  target: main\n  where:\n    func: main\n  do:\n    - inject_code:\n        raw: _ = 0\n        order: 50\n",
+			wantOrder: []int{50},
+		},
+		{
+			name: "expand_directive",
+			content: "rule:\n  target: main\n  where:\n    directive: otelc:span\n" +
+				"  do:\n    - expand_directive:\n        template: _ = 0\n        order: -10\n",
+			wantOrder: []int{-10},
+		},
+		{
+			name:      "map form",
+			content:   "rule:\n  target: main\n  where:\n    func: main\n  do:\n    inject_code:\n      raw: _ = 0\n      order: 7\n",
+			wantOrder: []int{7},
+		},
+		{
+			name: "each do item keeps its own order",
+			content: "rule:\n  target: main\n  where:\n    func: main\n  do:\n" +
+				"    - inject_code:\n        raw: _ = 1\n        order: 2\n" +
+				"    - inject_code:\n        raw: _ = 2\n",
+			wantOrder: []int{2, 0},
+		},
+		{
+			name: "inject_hooks",
+			content: "rule:\n  target: main\n  where:\n    func: main\n" +
+				"  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n        order: 1\n",
+			wantErr: `do[0]: modifier "inject_hooks" does not accept order`,
+		},
+		{
+			name: "add_struct_fields",
+			content: "rule:\n  target: main\n  where:\n    struct: Server\n" +
+				"  do:\n    add_struct_fields:\n      new_field:\n        - name: X\n          type: int\n      order: 1\n",
+			wantErr: `modifier "add_struct_fields" does not accept order`,
+		},
+		{
+			name:    "top level",
+			content: "rule:\n  target: main\n  order: 1\n  where:\n    func: main\n  do:\n    - inject_code:\n        raw: _ = 0\n",
+			wantErr: "order must be set on a do modifier",
+		},
+		{
+			name:    "flat inject_hooks",
+			content: "rule:\n  target: main\n  func: main\n  before: Before\n  path: example.com/hooks\n  order: 1\n",
+			wantErr: "order must be set on a do modifier",
+		},
+		{
+			name:    "flat inject_code",
+			content: "rule:\n  target: main\n  func: main\n  raw: _ = 0\n  order: 1\n",
+			wantErr: "order must be set on a do modifier",
+		},
+		{
+			name:    "string",
+			content: "rule:\n  target: main\n  where:\n    func: main\n  do:\n    - inject_code:\n        raw: _ = 0\n        order: high\n",
+			wantErr: "order must be an integer, got high",
+		},
+		{
+			name:    "float",
+			content: "rule:\n  target: main\n  where:\n    func: main\n  do:\n    - inject_code:\n        raw: _ = 0\n        order: 1.5\n",
+			wantErr: "order must be an integer, got 1.5",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := ParseFile([]byte(test.content))
+			require.NoError(t, err)
+
+			rules, err := file.Rules()
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			got := make([]int, 0, len(rules))
+			for _, r := range rules {
+				got = append(got, r.GetOrder())
+			}
+			assert.Equal(t, test.wantOrder, got)
+		})
+	}
+}
+
 func TestFileRulesDecodeError(t *testing.T) {
 	var node yaml.Node
 	require.NoError(t, yaml.Unmarshal([]byte("- value"), &node))
 	file := File{Entries: []Entry{{Name: "rule", Node: *node.Content[0]}}}
 
 	_, err := file.Rules()
-	require.ErrorContains(t, err, `parsing rule "rule"`)
+	require.ErrorContains(t, err, "parsing rule")
+}
+
+func TestFileRulesIncludesLineAndRejectsUnknownPayloadKeys(t *testing.T) {
+	file, err := ParseFile([]byte(`good_rule:
+  target: main
+  where:
+    func: Run
+  do:
+    - inject_code:
+        raw: _ = 0
+
+typo_payload:
+  target: net/http
+  where:
+    func: ServeHTTP
+  do:
+    - inject_hooks:
+        xbefore: BeforeServeHTTP
+        path: example.com/hooks
+`))
+	require.NoError(t, err)
+
+	_, err = file.Rules()
+	require.ErrorContains(t, err, "line ")
+	require.ErrorContains(t, err, `field xbefore not found`)
+	require.ErrorContains(t, err, `did you mean "before"`)
+}
+
+func TestFileRulesDecodeErrorLocation(t *testing.T) {
+	const header = `version: v1.0.0
+
+# The first rule is valid.
+a_good:
+  target: main
+  where:
+    func: Run
+  do:
+    - inject_hooks:
+        before: BeforeRun
+        path: example.com/hooks
+
+b_bad:
+  target: main
+`
+	tests := []struct {
+		name string
+		path string
+		body string
+		want string
+	}{
+		{
+			name: "typo deep inside a later rule",
+			path: "rules/otelc.yaml",
+			body: `  where:
+    func: Run
+  do:
+    - inject_hooks:
+        path: example.com/hooks
+        xbefore: BeforeRun
+`,
+			want: `rules/otelc.yaml:20:9: rule "b_bad": field xbefore not found in type rule.InstFuncRule (did you mean "before"?)`,
+		},
+		{
+			name: "no path",
+			body: `  where:
+    func: Run
+  do:
+    - inject_hooks:
+        path: example.com/hooks
+        xbefore: BeforeRun
+`,
+			want: `line 20:9: rule "b_bad": field xbefore not found in type rule.InstFuncRule (did you mean "before"?)`,
+		},
+		{
+			name: "every unknown field has its own line",
+			path: "otelc.yaml",
+			body: `  where:
+    func: Run
+  do:
+    - inject_hooks:
+        pth: example.com/hooks
+
+        xbefore: BeforeRun
+`,
+			want: `otelc.yaml:19:9: rule "b_bad": field pth not found in type rule.InstFuncRule (did you mean "path"?)` + "\n" +
+				`otelc.yaml:21:9: rule "b_bad": field xbefore not found in type rule.InstFuncRule (did you mean "before"?)`,
+		},
+		{
+			name: "field valid in an earlier modifier",
+			path: "otelc.yaml",
+			body: `  where:
+    func: Run
+  do:
+    - inject_hooks:
+        before: BeforeRun
+        path: example.com/hooks
+    - inject_code:
+        raw: _ = 0
+        before: BeforeRun
+`,
+			want: `otelc.yaml:23:9: rule "b_bad": field before not found in type rule.InstRawRule`,
+		},
+		{
+			name: "selector not supported by the modifier",
+			path: "otelc.yaml",
+			body: `  where:
+    func: Run
+    kind: var
+  do:
+    - inject_hooks:
+        before: BeforeRun
+        path: example.com/hooks
+`,
+			want: `otelc.yaml:17:5: rule "b_bad": field kind not found in type rule.InstFuncRule`,
+		},
+		{
+			name: "flat rule",
+			path: "otelc.yaml",
+			body: `  func: Run
+  path: example.com/hooks
+  xbefore: BeforeRun
+`,
+			want: `otelc.yaml:17:3: rule "b_bad": field xbefore not found in type rule.InstFuncRule (did you mean "before"?)`,
+		},
+		{
+			name: "wrong value type uses the start of the rule",
+			path: "otelc.yaml",
+			body: `  where:
+    func: Run
+  do:
+    - inject_hooks:
+        before: [BeforeRun]
+        path: example.com/hooks
+`,
+			want: `otelc.yaml:14: rule "b_bad": cannot unmarshal !!seq into string`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := ParseFile([]byte(header + test.body))
+			require.NoError(t, err)
+			file.Path = test.path
+
+			_, err = file.Rules()
+			require.EqualError(t, err, test.want)
+		})
+	}
+}
+
+func TestEntryLocateFieldFallsBackToRuleStart(t *testing.T) {
+	file, err := ParseFile([]byte("version: v1.0.0\n\nrule:\n  target: main\n  func: Run\n  raw: _ = 0\n"))
+	require.NoError(t, err)
+	require.Len(t, file.Entries, 1)
+
+	assert.Equal(t, Diagnostic{Line: 4}, file.Entries[0].locateField("missing"))
+}
+
+func TestFileRulesErrorNamesFileAndRule(t *testing.T) {
+	file, err := ParseFile(
+		[]byte("rule:\n  target: main\n  where:\n    fnc: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n"),
+	)
+	require.NoError(t, err)
+	file.Path = "rules/otelc.yaml"
+
+	_, err = file.Rules()
+	require.ErrorContains(t, err, `unsupported where key "fnc"`)
+	require.ErrorContains(t, err, "line 2")
+	require.ErrorContains(t, err, `rule "rule" in rules/otelc.yaml`)
 }
 
 func TestCheckVersion(t *testing.T) {

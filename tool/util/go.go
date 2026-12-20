@@ -5,7 +5,12 @@ package util
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
@@ -52,11 +57,6 @@ func IsCompileCommandWithArgs(args []string) bool {
 		if !hasFlag(args, flag) {
 			return false
 		}
-	}
-
-	// PGO compile command is different, skip it
-	if hasFlag(args, "-pgoprofile") {
-		return false
 	}
 
 	return true
@@ -129,17 +129,107 @@ func SplitGoflags(goflags string) []string {
 	return tokens
 }
 
+// GoEnvGoflags returns the GOFLAGS value that the go command reads from its
+// environment file, the one `go env -w GOFLAGS=...` writes. It returns the
+// empty string when GOFLAGS is not set there or the go command fails.
+//
+// The go command uses this value only when the GOFLAGS variable is empty, so
+// the variable alone does not show the flags of a build. The -json flag is
+// passed on purpose: a -json entry in GOFLAGS applies to go env as well and
+// would change the output format.
+func GoEnvGoflags(ctx context.Context) string {
+	out, err := exec.CommandContext(ctx, "go", "env", "-json", "GOFLAGS").Output()
+	if err != nil {
+		return ""
+	}
+	var env struct {
+		GOFLAGS string `json:"GOFLAGS"`
+	}
+	if err = json.Unmarshal(out, &env); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(env.GOFLAGS)
+}
+
 // StripToolexecFromGoflags returns goflags without any -toolexec entry. In
 // drop-in mode the go commands otelc spawns would inherit the flag and
 // recursively re-invoke otelc; stripping it lets each command choose its
 // children's toolexec: none for setup discovery, an explicit CLI flag for
-// `otelc go build`, and nested version-only mode during instrumentation.
+// `otelc go build`, and nested mode, which instruments compiles, during
+// instrumentation.
 func StripToolexecFromGoflags(goflags string) string {
+	return filterGoflags(goflags, func(unquoted string) bool {
+		return unquoted == "-toolexec" || strings.HasPrefix(unquoted, "-toolexec=") ||
+			unquoted == "--toolexec" || strings.HasPrefix(unquoted, "--toolexec=")
+	})
+}
+
+// StripJSONFromGoflags returns goflags without any -json entry, and whether the
+// last one turned JSON output on. otelc reads the text output of the go
+// commands it runs for itself, such as go list -f, go env and the build plan of
+// go build -n, and -json makes the go command print JSON instead. A -json entry
+// with a value that is not a boolean is kept, so the go command reports it.
+func StripJSONFromGoflags(goflags string) (string, bool) {
+	jsonOutput := false
+	stripped := filterGoflags(goflags, func(unquoted string) bool {
+		name, value, hasValue := strings.Cut(unquoted, "=")
+		if name != "-json" && name != "--json" {
+			return false
+		}
+		enabled := true
+		if hasValue {
+			var err error
+			if enabled, err = strconv.ParseBool(value); err != nil {
+				return false
+			}
+		}
+		jsonOutput = enabled
+		return true
+	})
+	return stripped, jsonOutput
+}
+
+// StripModfileFromGoflags returns goflags without any -modfile entry, and the
+// value of the last one, which the go command uses.
+//
+//nolint:revive // if we add named returns then nonamedreturns will complain
+func StripModfileFromGoflags(goflags string) (string, string) {
+	modfile := ""
+	stripped := filterGoflags(goflags, func(unquoted string) bool {
+		name, value, ok := strings.Cut(unquoted, "=")
+		if !ok || (name != "-modfile" && name != "--modfile") {
+			return false
+		}
+		modfile = value
+		return true
+	})
+	return stripped, modfile
+}
+
+// HasPackagePattern reports whether a per-package flag value starts with a
+// package pattern, following cmd/go/internal/load.(*PerPackageFlag).set.
+// A value without a pattern applies only to the go command's command-line packages.
+func HasPackagePattern(value string) bool {
+	value = strings.TrimSpace(value)
+	return value != "" && !strings.HasPrefix(value, "-")
+}
+
+// StripUnpatternedGcflagsFromGoflags returns goflags without -gcflags entries
+// that apply only to the go command's command-line packages.
+func StripUnpatternedGcflagsFromGoflags(goflags string) string {
+	return filterGoflags(goflags, func(unquoted string) bool {
+		name, value, ok := strings.Cut(unquoted, "=")
+		return ok && (name == "-gcflags" || name == "--gcflags") && !HasPackagePattern(value)
+	})
+}
+
+// filterGoflags returns goflags without the tokens drop reports. drop sees each
+// token with its surrounding quotes removed; kept tokens are joined verbatim.
+func filterGoflags(goflags string, drop func(unquoted string) bool) string {
 	tokens := SplitGoflags(goflags)
 	kept := make([]string, 0, len(tokens))
 	for _, token := range tokens {
-		unquoted := UnquoteGoflagsToken(token)
-		if unquoted == "-toolexec" || strings.HasPrefix(unquoted, "-toolexec=") {
+		if drop(UnquoteGoflagsToken(token)) {
 			continue
 		}
 		kept = append(kept, token)
@@ -324,6 +414,31 @@ func IsGoFile(path string) bool {
 	return strings.HasSuffix(strings.ToLower(path), ".go")
 }
 
+// IsTestBuild reports whether a compile invocation is part of a `go test` run.
+// The Go toolchain only ever feeds these inputs to the compiler while building
+// a test binary: a package augmented with its in-package _test.go files, the
+// external xxx_test package (whose sources are also _test.go files), and the
+// generated _testmain.go runner. None of them appear in a normal `go build`,
+// so their presence in the source set is the signal. There is no dedicated
+// "is test" compiler flag (verified against the toolchain), so the source set
+// is the only thing to key on.
+//
+// ponytail: known gap, no fix possible at compile granularity. A package whose
+// tests live only in an external xxx_test package (no in-package _test.go) is
+// compiled once and shared between normal and test builds (the toolchain emits
+// no test-only variant of it), so is_test cannot gate that package's production
+// code. The external xxx_test package and any in-package _test.go files are
+// still detected.
+func IsTestBuild(sources []string) bool {
+	for _, src := range sources {
+		base := filepath.Base(src)
+		if base == "_testmain.go" || strings.HasSuffix(base, "_test.go") {
+			return true
+		}
+	}
+	return false
+}
+
 func NewFileScanner(file *os.File, size int) (*bufio.Scanner, error) {
 	if _, err := file.Seek(0, 0); err != nil {
 		return nil, ex.Wrapf(err, "failed to seek file")
@@ -331,4 +446,47 @@ func NewFileScanner(file *os.File, size int) (*bufio.Scanner, error) {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, size), size)
 	return scanner, nil
+}
+
+// ActiveBuildTags returns the build tags of the current go build.
+func ActiveBuildTags() []string {
+	return UserBuildTags(SplitGoflags(os.Getenv("GOFLAGS")), GetBuildFlags())
+}
+
+// UserBuildTags returns the build tags of the effective -tags flag. Flags from
+// buildFlags (the command line) override GOFLAGS, as they do in the go command.
+// A GOFLAGS token may be quoted as a whole, as in GOFLAGS="'-tags=a b'".
+func UserBuildTags(goflags, buildFlags []string) []string {
+	unquoted := make([]string, len(goflags))
+	for i, token := range goflags {
+		unquoted[i] = UnquoteGoflagsToken(token)
+	}
+	value, found := lastTagsValue(unquoted)
+	if v, ok := lastTagsValue(buildFlags); ok {
+		value, found = v, true
+	}
+	if !found {
+		return nil
+	}
+	return strings.FieldsFunc(strings.Trim(value, `"'`), func(r rune) bool {
+		return r == ',' || r == ' '
+	})
+}
+
+func lastTagsValue(flags []string) (string, bool) {
+	value, found := "", false
+	for i := 0; i < len(flags); i++ {
+		flag := flags[i]
+		if strings.HasPrefix(flag, "--") {
+			flag = flag[1:]
+		}
+		switch {
+		case flag == "-tags" && i+1 < len(flags):
+			value, found = flags[i+1], true
+			i++
+		case strings.HasPrefix(flag, "-tags="):
+			value, found = strings.TrimPrefix(flag, "-tags="), true
+		}
+	}
+	return value, found
 }

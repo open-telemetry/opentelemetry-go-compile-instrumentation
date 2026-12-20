@@ -151,6 +151,20 @@ func RequireRedisClientSemconv(
 	}
 }
 
+// RequireMongoClientSemconv verifies that a MongoDB client span follows semantic conventions.
+// Reference: https://opentelemetry.io/docs/specs/semconv/database/mongodb/
+func RequireMongoClientSemconv(
+	t *testing.T,
+	span ptrace.Span,
+	operationName, dbNamespace, collectionName string,
+) {
+	RequireAttribute(t, span, string(semconv.DBSystemNameKey), "mongodb")
+	RequireAttribute(t, span, string(semconv.DBOperationNameKey), operationName)
+	RequireAttribute(t, span, string(semconv.DBNamespaceKey), dbNamespace)
+	RequireAttribute(t, span, string(semconv.DBCollectionNameKey), collectionName)
+	RequireAttribute(t, span, string(semconv.NetworkTransportKey), "tcp")
+}
+
 // RequireGenAIClientSemconv verifies that a GenAI client span follows semantic conventions.
 // Reference: https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-spans/
 func RequireGenAIClientSemconv(
@@ -219,4 +233,26 @@ func RequireAWSClientSemconv(
 	RequireAttribute(t, span, "rpc.system.name", "aws-api")
 	// Recommended attributes
 	RequireAttribute(t, span, "aws.request_id", requestID)
+}
+
+// RequireOpenSearchClientSemconv verifies that an OpenSearch client span
+// follows semantic conventions. The database span conventions do not define a
+// separate OpenSearch page, so the generic database client attributes apply
+// with db.system.name=opensearch.
+// Reference: https://opentelemetry.io/docs/specs/semconv/database/database-spans/
+func RequireOpenSearchClientSemconv(
+	t *testing.T,
+	span ptrace.Span,
+	operationName, index, method, urlPath string,
+	statusCode int64,
+) {
+	RequireAttribute(t, span, string(semconv.DBSystemNameKey), "opensearch")
+	RequireAttribute(t, span, string(semconv.DBOperationNameKey), operationName)
+	if index != "" {
+		RequireAttribute(t, span, string(semconv.DBCollectionNameKey), index)
+	}
+	RequireAttribute(t, span, string(semconv.NetworkTransportKey), "tcp")
+	RequireAttribute(t, span, string(semconv.HTTPRequestMethodKey), method)
+	RequireAttribute(t, span, string(semconv.URLPathKey), urlPath)
+	RequireAttribute(t, span, string(semconv.DBResponseStatusCodeKey), strconv.FormatInt(statusCode, 10))
 }

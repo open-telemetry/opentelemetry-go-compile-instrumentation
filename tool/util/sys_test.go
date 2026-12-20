@@ -4,14 +4,20 @@
 package util
 
 import (
+	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.opentelemetry.io/otelc/tool/ex"
 )
 
 func TestRunCmd(t *testing.T) {
@@ -35,6 +41,11 @@ func TestRunCmd(t *testing.T) {
 			args:      []string{"nonexistent-command-xyz"},
 			expectErr: true,
 		},
+		{
+			name:      "empty command slice",
+			args:      []string{},
+			expectErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -45,6 +56,12 @@ func TestRunCmd(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunCmdEmptyArgs(t *testing.T) {
+	err := RunCmd(t.Context())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no command specified")
 }
 
 func TestRunCmdWithEnv(t *testing.T) {
@@ -130,6 +147,73 @@ func TestRunCmdInDir(t *testing.T) {
 	}
 }
 
+// removeWhenReleased removes dir, retrying for up to 15 seconds while another
+// process still has a file in it open.
+func removeWhenReleased(dir string) {
+	deadline := time.Now().Add(15 * time.Second)
+	for os.RemoveAll(dir) != nil && time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func TestRunCmdInDirWithStderr(t *testing.T) {
+	stderrFile := func(t *testing.T) *os.File {
+		t.Helper()
+		f, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Close() })
+		return f
+	}
+
+	t.Run("stdout is not written to the file", func(t *testing.T) {
+		f := stderrFile(t)
+		require.NoError(t, RunCmdInDirWithStderr(t.Context(), t.TempDir(), f, "go", "version"))
+		got, err := os.ReadFile(f.Name())
+		require.NoError(t, err)
+		assert.Empty(t, string(got))
+	})
+
+	t.Run("stderr is written to the file", func(t *testing.T) {
+		f := stderrFile(t)
+		err := RunCmdInDirWithStderr(t.Context(), t.TempDir(), f, "go", "no-such-command")
+		require.ErrorContains(t, err, "failed to run command")
+		got, readErr := os.ReadFile(f.Name())
+		require.NoError(t, readErr)
+		assert.Contains(t, string(got), "no-such-command")
+	})
+
+	t.Run("nil file", func(t *testing.T) {
+		require.ErrorContains(t, RunCmdInDirWithStderr(t.Context(), t.TempDir(), nil, "go", "no-such-command"),
+			"failed to run command")
+	})
+
+	t.Run("a process left running does not hold it up", func(t *testing.T) {
+		// The command exits at once and leaves a process with its standard
+		// error open for about 8 seconds.
+		binDir := t.TempDir()
+		name, script := "leave-child", "#!/bin/sh\nsleep 8 &\nexit 0\n"
+		if IsWindows() {
+			name, script = "leave-child.bat", "@echo off\r\nstart /b ping -n 9 127.0.0.1 >nul\r\nexit /b 0\r\n"
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755))
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		dir := t.TempDir()
+		f, err := os.Create(filepath.Join(dir, "stderr"))
+		require.NoError(t, err)
+		// On Windows the process left running keeps dir and the file open, and
+		// t.TempDir cannot remove them until it exits.
+		t.Cleanup(func() {
+			_ = f.Close()
+			removeWhenReleased(dir)
+		})
+
+		start := time.Now()
+		require.NoError(t, RunCmdInDirWithStderr(t.Context(), dir, f, "leave-child"))
+		assert.Less(t, time.Since(start), 5*time.Second)
+	})
+}
+
 func TestRunCmdErrorMessages(t *testing.T) {
 	t.Run("error message includes command path", func(t *testing.T) {
 		err := RunCmd(t.Context(), "nonexistent-command-xyz", "arg1", "arg2")
@@ -157,6 +241,81 @@ func TestRunCmdErrorMessages(t *testing.T) {
 			t.Errorf("Error message should contain directory %q, got: %s", dir, errMsg)
 		}
 	})
+}
+
+func TestWrapExitCode(t *testing.T) {
+	if os.Getenv("OTELC_TEST_EXIT_CODE") == "3" {
+		os.Exit(3)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWrapExitCode$")
+	cmd.Env = append(os.Environ(), "OTELC_TEST_EXIT_CODE=3")
+	exitErr := cmd.Run()
+	require.Error(t, exitErr)
+	plainErr := ex.New("go not found")
+
+	for _, tt := range []struct {
+		name string
+		err  error
+		code int
+	}{
+		{name: "nil error", err: nil},
+		{name: "plain error", err: plainErr},
+		{name: "exit error", err: exitErr, code: 3},
+		{name: "wrapped exit error", err: fmt.Errorf("running the tool: %w", exitErr), code: 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := WrapExitCode(tt.err)
+			if tt.code == 0 {
+				assert.Equal(t, tt.err, got)
+				return
+			}
+			var codeErr *ExitCodeError
+			require.ErrorAs(t, got, &codeErr)
+			assert.Equal(t, tt.code, codeErr.Code)
+			assert.EqualError(t, got, "exit status 3")
+		})
+	}
+}
+
+func TestRunCmdCancelSendsInterruptBeforeKilling(t *testing.T) {
+	if IsWindows() {
+		t.Skip("os.Interrupt is not implemented on Windows; Cancel keeps the default Kill")
+	}
+
+	marker := filepath.Join(t.TempDir(), "trapped")
+	ctx, cancel := context.WithCancel(t.Context())
+	start := time.Now()
+	errCh := make(chan error, 1)
+	go func() {
+		// trap writes the marker only if the shell receives SIGINT, not
+		// SIGKILL: SIGKILL cannot be trapped or handled at all. A busy loop
+		// of short sleeps, rather than one long sleep, lets the shell notice
+		// the signal between iterations instead of blocking in a single
+		// wait() call until it completes.
+		errCh <- RunCmd(ctx, "sh", "-c",
+			"trap 'touch "+marker+"; exit 0' INT; while true; do sleep 0.05; done")
+	}()
+
+	// Give the shell a moment to install its trap before canceling.
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-errCh:
+		// A canceled context makes exec.Cmd.Run report ctx.Err() regardless
+		// of how the process exited, so the error itself is not meaningful
+		// here; what matters is that it returned promptly (not after
+		// cancelGrace's hard-kill fallback) and the trap actually ran.
+		if elapsed := time.Since(start); elapsed >= cancelGrace {
+			t.Errorf("RunCmd took %s to return, want well under the %s kill grace, "+
+				"suggesting SIGINT did not reach the process", elapsed, cancelGrace)
+		}
+	case <-time.After(cancelGrace + 5*time.Second):
+		t.Fatal("RunCmd did not return after the context was canceled")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("marker file not written, want the process to have caught SIGINT: %v", err)
+	}
 }
 
 func TestBuildFlagsRoundTrip(t *testing.T) {
@@ -263,7 +422,7 @@ func TestListFiles_HiddenFileDoesNotSkipSiblings(t *testing.T) {
 		case "visible2.txt":
 			foundVisible2 = true
 		case ".hidden":
-			t.Fatalf("hidden file should not be returned")
+			t.Fatal("hidden file should not be returned")
 		}
 	}
 
@@ -312,7 +471,7 @@ func TestListFiles_SkipsHiddenDirectories(t *testing.T) {
 	}
 
 	if !foundVisible {
-		t.Fatalf("expected visible file to be returned")
+		t.Fatal("expected visible file to be returned")
 	}
 }
 
@@ -504,6 +663,50 @@ func TestWriteFileAtomic(t *testing.T) {
 			require.Empty(t, matches)
 		})
 	}
+}
+
+func TestWriteFileAtomic_FollowsSymlink(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	linkDir := filepath.Join(root, "link")
+	require.NoError(t, os.MkdirAll(realDir, 0o755))
+	require.NoError(t, os.MkdirAll(linkDir, 0o755))
+	target := filepath.Join(realDir, "go.mod")
+	require.NoError(t, os.WriteFile(target, []byte("old"), 0o644))
+
+	link := filepath.Join(linkDir, "go.mod")
+	if err := os.Symlink(filepath.Join("..", "real", "go.mod"), link); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	require.NoError(t, WriteFileAtomic(link, []byte("new content")))
+
+	info, err := os.Lstat(link)
+	require.NoError(t, err)
+	assert.NotZero(t, info.Mode()&os.ModeSymlink, "the link must stay a link")
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "new content", string(got), "the file the link points to must be updated")
+
+	for _, dir := range []string{realDir, linkDir} {
+		matches, globErr := filepath.Glob(filepath.Join(dir, "*.tmp-*"))
+		require.NoError(t, globErr)
+		assert.Empty(t, matches)
+	}
+}
+
+func TestWriteFileAtomic_DanglingSymlink(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(root, "go.mod")
+	if err := os.Symlink(filepath.Join(root, "missing"), link); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	require.NoError(t, WriteFileAtomic(link, []byte("new content")))
+
+	got, err := os.ReadFile(link)
+	require.NoError(t, err)
+	assert.Equal(t, "new content", string(got))
 }
 
 func TestCRC32(t *testing.T) {

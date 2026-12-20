@@ -1,0 +1,40 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+//line /golden/work/main.go:6
+import "unsafe"
+
+func Wrapper(size uintptr) uintptr {
+	println("Wrapped!")
+	return size
+}
+
+func main() {
+	x := 42
+	/*line /<generated>:1*/ otelc_SuppressHooks()
+	otelcIgnoreDone0 := false
+	defer func() {
+		if !otelcIgnoreDone0 {
+			otelc_UnsuppressHooks()
+		}
+	}()
+	//otelc:ignore
+	/*line /golden/work/main.go:15*/
+	ignored := unsafe.Sizeof(x)
+	/*line /<generated>:1*/ otelcIgnoreDone0 = true
+	otelc_UnsuppressHooks()
+	/*line /golden/work/main.go:17*/ _ = ignored
+
+	y := "hello"
+	kept := Wrapper(unsafe.Sizeof(y))
+	/*line /golden/work/main.go:21*/ _ = kept
+}
+
+//line /<generated>:1
+//go:linkname otelc_SuppressHooks runtime.SuppressHooks
+func otelc_SuppressHooks()
+
+//go:linkname otelc_UnsuppressHooks runtime.UnsuppressHooks
+func otelc_UnsuppressHooks()

@@ -21,9 +21,18 @@ func TestBasic(t *testing.T) {
 	t.Parallel()
 
 	appsDir := filepath.Join("..", "..", "demo", "app")
-	testutil.Build(t, appsDir, "basic", "go", "build", "-a")
+	testutil.Build(t, appsDir, "basic", "go", "build")
 	output := testutil.Run(t, appsDir, "basic", nil)
 	expect := []string{
+		"UnusedContext before: 41",
+		"UnusedContext after: 42",
+		"UnusedContext result: 42",
+		"failed to exec Before hook",
+		// UnusedContextBefore panics with a string; the recovered value and
+		// stack trace must both be printed.
+		"unused context recovery",
+		"runtime/debug.Stack()",
+		"UnusedContextBefore(",
 		"Every2",
 		"Every3",
 		"MyStruct.Example",
@@ -36,6 +45,9 @@ func TestBasic(t *testing.T) {
 		"Hello, Generic Recv World!",
 		"GenericRecvExample after hook",
 		"traceID: 123, spanID: 456",
+		"Query before hook",
+		"Query: SELECT 1",
+		"Query after hook",
 		"[MyHook]",
 		"RawCode",
 		"funcName:Example",
@@ -44,16 +56,19 @@ func TestBasic(t *testing.T) {
 		"returnValCount:0",
 		"isSkipCall:false",
 		"Ellipsis",
+		"retValCount:0 retVal0:<nil>",
 		"Hello from stdio",
 		"Underscore",
 		"AutoDetect: 00000000-0000-0000-0000-000000000000",
 		"UnnamedBefore 42 2.7",
+		"Nested call wrappers: [[x]]",
 	}
 	for _, e := range expect {
 		require.Contains(t, output, e)
 	}
 
 	verifyGenericHookContextLogs(t, output)
+	verifyQueryHookContextLogs(t, output)
 	verifyExportedHelloWorldSpan(t, output)
 	verifyTracePropagationBetweenFunctionAAndB(t, output)
 }
@@ -90,11 +105,22 @@ func verifyGenericHookContextLogs(t *testing.T, output string) {
 		"[Generic] Skip call: false",
 		"[Generic] Data from Before: test-data",
 		"[Generic] Return value count: 1",
-		"[Generic] SetParam panic (expected): SetParam is unsupported for generic functions",
-		"[Generic] SetReturnVal panic (expected): SetReturnVal is unsupported for generic functions",
+		"[Generic] SetParam panic (expected): SetParam is unsupported for generic parameter at index 0",
+		"[Generic] SetReturnVal panic (expected): SetReturnVal is unsupported for generic return value at index 0",
 	}
 	for _, log := range expectedGenericLogs {
 		require.Contains(t, output, log, "Expected generic HookContext log: %s", log)
+	}
+}
+
+func verifyQueryHookContextLogs(t *testing.T, output string) {
+	expectedQueryLogs := []string{
+		"[Query] GetParam(1): SELECT 1",
+		"[Query] GetReturnVal(1): <nil>",
+		"[Query] GetReturnVal(0) panic (expected): GetReturnVal is unsupported for generic return value at index 0",
+	}
+	for _, log := range expectedQueryLogs {
+		require.Contains(t, output, log, "Expected Query HookContext log: %s", log)
 	}
 }
 

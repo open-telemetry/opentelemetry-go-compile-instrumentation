@@ -8,11 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -97,14 +95,17 @@ func stateManagerFromContext(ctx context.Context) (*stateManager, bool) {
 	return s, true
 }
 
-func getBackupFiles(ctx context.Context, moduleDirs map[string]bool) ([]string, error) {
+// getBackupFiles lists the files setup may rewrite for the modules in moduleDirs
+// and for the go.work.sum of the workspace that dir belongs to. dir is the
+// directory the go command builds in (see buildDir), "" for the current one.
+func getBackupFiles(ctx context.Context, dir string, moduleDirs []string) ([]string, error) {
 	var files []string
 
-	dirs := slices.Sorted(maps.Keys(moduleDirs))
+	dirs := normalizeModuleDirs(moduleDirs)
 	// Find all go.mod, go.sum, and tool files
 	for _, moduleDir := range dirs {
-		goModFile := filepath.Join(moduleDir, goModFileName)
-		goSumFile := filepath.Join(moduleDir, "go.sum")
+		goModFile := modFilePath(ctx, moduleDir)
+		goSumFile := sumFilePath(ctx, moduleDir)
 		canonical := filepath.Join(moduleDir, toolFileCanonical)
 		alias := filepath.Join(moduleDir, toolFileAlias)
 
@@ -125,6 +126,7 @@ func getBackupFiles(ctx context.Context, moduleDirs map[string]bool) ([]string, 
 
 	// Find go.work.sum if go.work exists
 	goWorkCmd := exec.CommandContext(ctx, "go", "env", "GOWORK")
+	goWorkCmd.Dir = dir
 	goWorkOutput, err := goWorkCmd.Output()
 	if err != nil {
 		return nil, ex.Wrapf(err, "failed to get GOWORK environment variable")

@@ -151,7 +151,7 @@ func TestFuncTemplateData_FuncArgumentOfTypeInvalidType(t *testing.T) {
 	funcDecl := parseFunc(t, "package main\nfunc Foo(a int) {}")
 	data := newFuncTemplateData(funcDecl, nil, nil, "h1")
 
-	_, err := data.FuncArgumentOfType("[]invalid")
+	_, err := data.FuncArgumentOfType("[]")
 	require.Error(t, err)
 }
 
@@ -181,7 +181,7 @@ func TestFuncTemplateData_FuncReturnOfTypeInvalidType(t *testing.T) {
 	funcDecl := parseFunc(t, "package main\nfunc Foo() (int, error) { return 0, nil }")
 	data := newFuncTemplateData(funcDecl, nil, nil, "h1")
 
-	_, err := data.FuncReturnOfType("[]invalid")
+	_, err := data.FuncReturnOfType("[]")
 	require.Error(t, err)
 }
 
@@ -251,4 +251,75 @@ func TestFuncTemplateData_DirectiveArgsEmpty(t *testing.T) {
 
 	assert.Empty(t, data.DirectiveArgs())
 	assert.Empty(t, data.DirectiveArg("span.name"))
+}
+
+func TestFuncTemplateData_FuncArgumentOfTypeComposite(t *testing.T) {
+	funcDecl := parseFunc(t, "package main\nfunc Foo(n int, body []byte, opts map[string]any) {}")
+	data := newFuncTemplateData(funcDecl, nil, nil, "h1")
+
+	v, err := data.FuncArgumentOfType("[]byte")
+	require.NoError(t, err)
+	assert.Equal(t, "body", v)
+
+	v, err = data.FuncArgumentOfType("map[string]any")
+	require.NoError(t, err)
+	assert.Equal(t, "opts", v)
+
+	v, err = data.FuncArgumentOfType("[]string")
+	require.NoError(t, err)
+	assert.Empty(t, v)
+}
+
+func TestFuncTemplateData_FuncReturnOfTypeComposite(t *testing.T) {
+	funcDecl := parseFunc(t, "package main\nfunc Foo() ([]byte, error) { return nil, nil }")
+	data := newFuncTemplateData(funcDecl, nil, nil, "h1")
+
+	v, err := data.FuncReturnOfType("[]byte")
+	require.NoError(t, err)
+	assert.Equal(t, "_unnamedRetVal_h1_0", v)
+
+	v, err = data.FuncReturnOfType("[]int")
+	require.NoError(t, err)
+	assert.Empty(t, v)
+}
+
+func TestMaskedFuncTemplateData_CoversAndMasksTargets(t *testing.T) {
+	funcDecl := parseFunc(t, `package main
+func Foo(a int, b error) (int, error) { return a, b }
+`)
+	data := newFuncTemplateData(funcDecl, nil, nil, "h1")
+	assert.Empty(t, data.recordTargetIdent(""))
+
+	masked := &maskedFuncTemplateData{
+		funcTemplateData: data,
+		placeholder:      "__otelcTargetIdent",
+	}
+
+	ret, err := masked.FuncReturn(0)
+	require.NoError(t, err)
+	assert.Equal(t, "__otelcTargetIdent", ret)
+
+	argByType, err := masked.FuncArgumentOfType("int")
+	require.NoError(t, err)
+	assert.Equal(t, "__otelcTargetIdent", argByType)
+
+	missingArgByType, err := masked.FuncArgumentOfType("string")
+	require.NoError(t, err)
+	assert.Empty(t, missingArgByType)
+
+	retByType, err := masked.FuncReturnOfType("error")
+	require.NoError(t, err)
+	assert.Equal(t, "__otelcTargetIdent", retByType)
+
+	missingRetByType, err := masked.FuncReturnOfType("string")
+	require.NoError(t, err)
+	assert.Empty(t, missingRetByType)
+
+	argImpl, err := masked.FuncArgumentThatImplements("error")
+	require.NoError(t, err)
+	assert.Equal(t, "__otelcTargetIdent", argImpl)
+
+	retImpl, err := masked.FuncReturnThatImplements("error")
+	require.NoError(t, err)
+	assert.Equal(t, "__otelcTargetIdent", retImpl)
 }

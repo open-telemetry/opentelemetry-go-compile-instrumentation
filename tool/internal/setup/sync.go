@@ -7,7 +7,7 @@ import (
 	"context"
 	"fmt"
 	goversion "go/version"
-	"io/fs"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -20,6 +20,70 @@ import (
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
 )
+
+type goflagsModfileKey struct{}
+
+// ContextWithGoflagsModfile records the -modfile value that otelc removed from
+// GOFLAGS (see util.StripModfileFromGoflags).
+func ContextWithGoflagsModfile(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, goflagsModfileKey{}, path)
+}
+
+// WithGoflagsModfile returns args with the -modfile that GOFLAGS set. It comes
+// ahead of the user's flags, so a -modfile there still wins, as it does over
+// GOFLAGS.
+func WithGoflagsModfile(ctx context.Context, args []string) []string {
+	path, _ := ctx.Value(goflagsModfileKey{}).(string)
+	if path == "" {
+		return args
+	}
+	return addBuildFlags(args, flagModfile+"="+path)
+}
+
+type modfileKey struct{}
+
+// contextWithModfile records the build's -modfile, resolved against its -C
+// directory. The last flag wins, and an empty value selects go.mod again.
+func contextWithModfile(ctx context.Context, subcommand string, args []string) (context.Context, error) {
+	path := ""
+	for _, a := range classifyArgs(subcommand, args) {
+		if a.FlagName == flagModfile && (a.HasValue || a.Kind == ArgBuildFlagValue) {
+			path = a.Value
+		}
+	}
+	if path != "" && !filepath.IsAbs(path) {
+		dir, err := buildCommandDir(args)
+		if err != nil {
+			return nil, err
+		}
+		path = filepath.Join(dir, path)
+	}
+	return context.WithValue(ctx, modfileKey{}, path), nil
+}
+
+// modfileFlag returns the -modfile flag for a go command that setup runs. The
+// value is empty, which selects go.mod, when the build sets none or the command
+// is for another module than the main one.
+func modfileFlag(ctx context.Context, mainModule bool) string {
+	path, _ := ctx.Value(modfileKey{}).(string)
+	if !mainModule {
+		path = ""
+	}
+	return flagModfile + "=" + path
+}
+
+// modFilePath returns the -modfile path when the build sets one, moduleDir/go.mod otherwise.
+func modFilePath(ctx context.Context, moduleDir string) string {
+	if path, _ := ctx.Value(modfileKey{}).(string); path != "" {
+		return path
+	}
+	return filepath.Join(moduleDir, goModFileName)
+}
+
+// sumFilePath returns the go.sum of modFilePath, named the way the go command names it.
+func sumFilePath(ctx context.Context, moduleDir string) string {
+	return strings.TrimSuffix(modFilePath(ctx, moduleDir), ".mod") + ".sum"
+}
 
 func parseGoMod(gomod string) (*modfile.File, error) {
 	data, err := os.ReadFile(gomod)
@@ -42,26 +106,233 @@ func writeGoMod(gomod string, modfile *modfile.File) error {
 	return util.WriteFileAtomic(gomod, data, perm)
 }
 
+// maxTidyRetries bounds how many times runModTidy requires inner modules and
+// runs go mod tidy again. A retry can report packages the previous run could
+// not reach, such as the imports of a package in a module it just required.
+const maxTidyRetries = 5
+
+// runModTidy runs go mod tidy in moduleDir. When tidy fails because packages
+// are found in two modules, one inside the other, it requires the inner module
+// at the version tidy reports and runs tidy again. See requireInnerModules.
+// When tidy still fails, go.mod is left as it was before the first run.
+//
+// Tidy runs as it does without this handling, printing to os.Stderr. Only
+// after it fails does runModTidy run it again to read its errors.
 func runModTidy(ctx context.Context, moduleDir string) error {
-	return util.RunCmdInDir(ctx, moduleDir, "go", "mod", "tidy")
+	goModFile := modFilePath(ctx, moduleDir)
+	// original is go.mod before the first edit, nil until then.
+	var original []byte
+	// added are the modules runModTidy required, and requiredAll the
+	// path@version of each requirement it wrote.
+	added := make(map[string]bool)
+	var requiredAll []string
+	giveUp := func(err error) error {
+		return restoreGoMod(os.Stderr, goModFile, original, requiredAll, err)
+	}
+	for retry := 0; ; retry++ {
+		err := util.RunCmdInDir(ctx, moduleDir, "go", "mod", "tidy", modfileFlag(ctx, true))
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil || retry == maxTidyRetries {
+			return giveUp(err)
+		}
+		output, rerunErr := tidyErrors(ctx, moduleDir)
+		if rerunErr == nil {
+			return nil
+		}
+		if ctx.Err() != nil || len(innerAmbiguousModules(output)) == 0 {
+			return giveUp(err)
+		}
+		before, readErr := os.ReadFile(goModFile)
+		if readErr != nil {
+			return giveUp(ex.Wrapf(err, "reading %s: %v", goModFile, readErr))
+		}
+		required, requireErr := requireInnerModules(goModFile, output, added)
+		if original == nil && len(required) > 0 {
+			original = before
+		}
+		requiredAll = append(requiredAll, required...)
+		if requireErr != nil {
+			return giveUp(ex.Wrapf(err, "requiring inner modules: %v", requireErr))
+		}
+		if len(required) == 0 {
+			return giveUp(err)
+		}
+		// The errors of this run are already on stderr. Say that they are
+		// handled.
+		_, _ = fmt.Fprintf(os.Stderr, "Requiring %s for the ambiguous imports above and running go mod tidy again\n",
+			strings.Join(required, ", "))
+		util.LoggerFromContext(ctx).InfoContext(ctx,
+			"go mod tidy found packages in more than one module; requiring the inner modules",
+			"modules", required)
+	}
 }
 
-func addReplace(modfile *modfile.File, oldPath, newPath string) (bool, error) {
-	hasReplace := false
-	for _, r := range modfile.Replace {
-		if r.Old.Path == oldPath {
-			hasReplace = true
-			break
+// tidyErrors runs go mod tidy in moduleDir again and returns what it prints to
+// standard error, and its error. Tidy writes to a temporary file rather than
+// a pipe, so a process it leaves running cannot hold up the build.
+func tidyErrors(ctx context.Context, moduleDir string) (string, error) {
+	f, err := os.CreateTemp("", "otelc-tidy-*.log")
+	if err != nil {
+		return "", ex.Wrap(err)
+	}
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
+	runErr := util.RunCmdInDirWithStderr(ctx, moduleDir, f, "go", "mod", "tidy", modfileFlag(ctx, true))
+	output, readErr := os.ReadFile(f.Name())
+	if readErr != nil {
+		return "", ex.Join(runErr, readErr)
+	}
+	return string(output), runErr
+}
+
+// restoreGoMod writes original back to goModFile when runModTidy edited it,
+// and then tells w which requirements it took out. It returns err, with the
+// write error added when the write fails.
+func restoreGoMod(w io.Writer, goModFile string, original []byte, required []string, err error) error {
+	if original == nil {
+		return err
+	}
+	const perm = 0o644
+	if writeErr := util.WriteFileAtomic(goModFile, original, perm); writeErr != nil {
+		return ex.Wrapf(err, "restoring %s: %v", goModFile, writeErr)
+	}
+	_, _ = fmt.Fprintf(w, "go mod tidy still fails after requiring %s; go.mod is restored\n",
+		strings.Join(required, ", "))
+	return err
+}
+
+// innerModule is the module with the longest path among the modules go mod
+// tidy found a package in: the module the package moved into.
+type innerModule struct {
+	version string
+	// outer are the other modules the package was found in.
+	outer []string
+}
+
+// innerAmbiguousModules reads the "ambiguous import" errors in the output of
+// go mod tidy and returns the inner module of each package, by path. It skips
+// a package when fewer than two modules are listed for it, or when a module
+// is listed without a version, as the go command lists the main module. It
+// also skips the check go mod tidy -compat makes for older Go versions, whose
+// "ambiguous import" line names no importing package.
+func innerAmbiguousModules(output string) map[string]innerModule {
+	modules := make(map[string]innerModule)
+	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		if !strings.Contains(lines[i], ": ambiguous import: found package ") ||
+			!strings.HasSuffix(lines[i], " in multiple modules:") {
+			continue
+		}
+		// The modules follow, one per line: "\t<path> <version> (<dir>)".
+		var found []string
+		versions := make(map[string]string)
+		complete := true
+		for i+1 < len(lines) && strings.HasPrefix(lines[i+1], "\t") {
+			i++
+			fields := strings.Fields(lines[i])
+			if len(fields) < 3 || !strings.HasPrefix(fields[2], "(") || !semver.IsValid(fields[1]) {
+				complete = false
+				continue
+			}
+			found = append(found, fields[0])
+			versions[fields[0]] = fields[1]
+		}
+		if !complete || len(found) < 2 {
+			continue
+		}
+		slices.SortFunc(found, func(a, b string) int { return len(b) - len(a) })
+		inner := modules[found[0]]
+		inner.version = versions[found[0]]
+		for _, outer := range found[1:] {
+			if !slices.Contains(inner.outer, outer) {
+				inner.outer = append(inner.outer, outer)
+			}
+		}
+		modules[found[0]] = inner
+	}
+	return modules
+}
+
+// requireInnerModules requires in the go.mod at goModFile each inner module
+// innerAmbiguousModules finds in tidyOutput, at the version listed, as
+// indirect when go.mod does not require it yet. It returns the modules it
+// required.
+//
+// go mod tidy looks for an imported package in the main module's requirements
+// first, and searches the whole module graph only when none of them provides
+// it. That search fails when the graph holds a module that still contains the
+// package and a module the package later moved into, such as a
+// google.golang.org/genproto from before googleapis/rpc became a module of its
+// own, required by an old dependency of the app, and the googleapis/rpc the
+// instrumentation needs. Requiring the module the package moved into, at the
+// version the module graph already selects, lets tidy find the package there.
+//
+// It changes nothing for a package when go.mod requires one of the other
+// modules, other than the modules in added: the app then gets the package from
+// that module, and requiring the inner one too would make the import
+// ambiguous. It also changes nothing when go.mod already requires the inner
+// module at the version listed or later. added holds the modules required by
+// earlier calls, and requireInnerModules adds the ones it requires.
+func requireInnerModules(goModFile, tidyOutput string, added map[string]bool) ([]string, error) {
+	inner := innerAmbiguousModules(tidyOutput)
+	if len(inner) == 0 {
+		return nil, nil
+	}
+	mf, err := parseGoMod(goModFile)
+	if err != nil {
+		return nil, err
+	}
+	requires := func(paths ...string) *modfile.Require {
+		for _, req := range mf.Require {
+			if slices.Contains(paths, req.Mod.Path) {
+				return req
+			}
+		}
+		return nil
+	}
+	// The modules the app requires itself, before this call adds any. A
+	// module required for another package is not the app's choice: with
+	// packages split over three nested modules, requiring the middle one
+	// would otherwise keep the innermost one from being required.
+	appRequires := make(map[string]bool)
+	for _, req := range mf.Require {
+		if !added[req.Mod.Path] {
+			appRequires[req.Mod.Path] = true
 		}
 	}
-	if !hasReplace {
-		err := modfile.AddReplace(oldPath, "", newPath, "")
-		if err != nil {
-			return false, ex.Wrapf(err, "failed to add replace directive")
+	var required, newModules []string
+	for _, path := range slices.Sorted(maps.Keys(inner)) {
+		mod := inner[path]
+		if slices.ContainsFunc(mod.outer, func(outer string) bool { return appRequires[outer] }) {
+			continue
 		}
-		return true, nil
+		switch current := requires(path); {
+		case current == nil:
+			mf.AddNewRequire(path, mod.version, true)
+			newModules = append(newModules, path)
+		case semver.Compare(current.Mod.Version, mod.version) < 0:
+			if err = mf.AddRequire(path, mod.version); err != nil {
+				return nil, ex.Wrapf(err, "requiring %s@%s", path, mod.version)
+			}
+		default:
+			continue
+		}
+		required = append(required, path+"@"+mod.version)
 	}
-	return false, nil
+	if len(required) == 0 {
+		return nil, nil
+	}
+	if err = writeGoMod(goModFile, mf); err != nil {
+		return nil, err
+	}
+	for _, path := range newModules {
+		added[path] = true
+	}
+	return required, nil
 }
 
 // versionSnapshot records go directive and direct dep versions before tidy.
@@ -93,10 +364,13 @@ func warnVersion(ctx context.Context, goModPath string, before versionSnapshot) 
 		return ex.Wrapf(err, "unable to check for version bumps after go mod tidy")
 	}
 
+	// The notices go to stderr, like the go command's own diagnostics. Stdout
+	// carries the output of the build, such as the JSON events of go test -json.
+	//
 	// Go directives use Go toolchain syntax ("1.21"), not module semver.
 	if after.Go != nil && before.goVersion != "" {
 		if goversion.Compare("go"+after.Go.Version, "go"+before.goVersion) > 0 {
-			_, _ = fmt.Fprintf(os.Stdout, "Bumped go version (%s -> %s)\n", before.goVersion, after.Go.Version)
+			_, _ = fmt.Fprintf(os.Stderr, "Bumped go version (%s -> %s)\n", before.goVersion, after.Go.Version)
 			logger.WarnContext(ctx, "bumped go version", "old", before.goVersion, "new", after.Go.Version)
 		}
 	}
@@ -104,7 +378,7 @@ func warnVersion(ctx context.Context, goModPath string, before versionSnapshot) 
 	for _, req := range after.Require {
 		if oldVer, tracked := before.deps[req.Mod.Path]; tracked {
 			if semver.Compare(req.Mod.Version, oldVer) > 0 {
-				_, _ = fmt.Fprintf(os.Stdout, "Bumped dependency %s (%s -> %s)\n",
+				_, _ = fmt.Fprintf(os.Stderr, "Bumped dependency %s (%s -> %s)\n",
 					req.Mod.Path, oldVer, req.Mod.Version)
 				logger.WarnContext(ctx, "bumped dependency",
 					"module", req.Mod.Path,
@@ -116,62 +390,8 @@ func warnVersion(ctx context.Context, goModPath string, before versionSnapshot) 
 	return nil
 }
 
-// discoverNestedModuleReplaces walks dir for go.mod files nested inside it
-// (excluding dir's own go.mod), returning a map of module path to directory.
-// This picks up local helper modules that live inside an instrumentation
-// module's tree but carry no otelc.yaml of their own — e.g. a package shared
-// between several versioned copies of one instrumentation — so they never
-// match as an instrumentation import on their own. Without a replace
-// directive for them here, a downstream consumer's "go mod tidy" tries to
-// fetch them from a real module proxy and fails.
-//
-// The walk can pick up modules the consumer never actually requires — e.g.
-// a matched v1 directory that nests v2/v3 copies inside it, or, with the
-// parent-directory walk in syncDeps, sibling instrumentations under a
-// shared parent. That's intentional and harmless: "go mod tidy" ignores a
-// replace directive for a module that isn't in the build list.
-func discoverNestedModuleReplaces(dir string) (map[string]string, error) {
-	nested := make(map[string]string)
-	topGoMod := filepath.Join(dir, goModFileName)
-
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return ex.Wrap(err)
-		}
-		if d.IsDir() {
-			name := d.Name()
-			if name == "testdata" || name == vendorDirName || strings.HasPrefix(name, ".") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.Name() != goModFileName || filepath.Clean(path) == filepath.Clean(topGoMod) {
-			return nil
-		}
-
-		modFile, parseErr := parseGoMod(path)
-		if parseErr != nil {
-			return ex.Wrapf(parseErr, "loading %s", path)
-		}
-
-		nested[modFile.Module.Mod.Path] = filepath.Dir(path)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return nested, nil
-}
-
-func syncDeps(ctx context.Context, modPaths map[string]bool, moduleDir string) error {
-	if len(modPaths) == 0 {
-		return nil
-	}
-
-	logger := util.LoggerFromContext(ctx)
-
-	goModFile := filepath.Join(moduleDir, goModFileName)
+func syncDeps(ctx context.Context, moduleDir string) error {
+	goModFile := modFilePath(ctx, moduleDir)
 	modfile, err := parseGoMod(goModFile)
 	if err != nil {
 		return err
@@ -179,78 +399,7 @@ func syncDeps(ctx context.Context, modPaths map[string]bool, moduleDir string) e
 
 	before := snapshotVersion(modfile)
 
-	// Add replace directives for modules imported to otel.instrumentation.go
-	replaces := make(map[string]string, len(modPaths))
-	for m := range modPaths {
-		if path, isEmbedded := strings.CutPrefix(m, util.OtelcInstRoot+"/"); isEmbedded {
-			replaces[m] = filepath.Join(util.GetBuildTempDir(), unzippedInstDir, path)
-		}
-	}
-
-	// Some matched instrumentation modules have their own nested local
-	// modules (see discoverNestedModuleReplaces) — either inside the matched
-	// module's own directory, or as a sibling shared by several versioned
-	// copies of one instrumentation (e.g. openai-go's v1/v2/v3 all sharing
-	// openai-go/internal/streaming, which sits under v1's directory, a
-	// sibling of v2/ and v3/ rather than a descendant of either). Walking
-	// each matched directory's parent in addition to the directory itself
-	// catches both shapes. The parent walk can also re-discover sibling
-	// version directories or unrelated instrumentations under a shared
-	// parent; a replace directive for a module the consumer doesn't
-	// actually require is harmless, since "go mod tidy" ignores it.
-	// Capacity hint: each matched dir contributes itself plus its parent.
-	const dirsPerMatch = 2
-	walkDirs := make(map[string]bool, len(replaces)*dirsPerMatch)
-	for _, dir := range replaces {
-		walkDirs[dir] = true
-		walkDirs[filepath.Dir(dir)] = true
-	}
-	for dir := range walkDirs {
-		nested, nestedErr := discoverNestedModuleReplaces(dir)
-		if nestedErr != nil {
-			return ex.Wrapf(nestedErr, "discovering nested modules under %s", dir)
-		}
-		maps.Copy(replaces, nested)
-	}
-
-	// Add replace directive for special pkg module
-	// TODO: Since we haven't published the instrumentation packages yet,
-	// we need to add the replace directive to the local path.
-	// Once the instrumentation packages are published, we can remove this.
-	replaces[util.OtelcPkgRoot] = filepath.Join(util.GetBuildTempDir(), unzippedPkgDir)
-
-	// Add replace directive for special runtime module
-	// runtime module initializes the OpenTelemetry SDK. It is required by all
-	// hook code to be present.
-	replaces[util.OtelcPkgRoot+"/runtime"] = filepath.Join(util.GetBuildTempDir(), unzippedPkgDir, "runtime")
-
-	// Add replace directive for instrumentation module
-	// instrumentation module contains shared semconv packages.
-	replaces[util.OtelcInstRoot] = filepath.Join(util.GetBuildTempDir(), unzippedInstDir)
-
-	// Okay, now add all the replace directives to go.mod in deterministic sorted order
-	changed := false
-	for _, oldPath := range slices.Sorted(maps.Keys(replaces)) {
-		newPath := replaces[oldPath]
-		added, addErr := addReplace(modfile, oldPath, newPath)
-		if addErr != nil {
-			return addErr
-		}
-		changed = changed || added
-		if added {
-			logger.InfoContext(ctx, "Replace dependency", "old", oldPath, "new", newPath)
-		}
-	}
-
-	// Check if any replace directive is added, if so, write to go.mod
-	if changed {
-		if err = writeGoMod(goModFile, modfile); err != nil {
-			return ex.Wrapf(err, "writing updated go.mod at %s", goModFile)
-		}
-	}
-
-	// Run "go mod tidy" to sync the dependencies regardless of
-	// the replace directives. We may have added new dependencies
+	// Run "go mod tidy" to sync the dependencies. We may have added new dependencies
 	// to otel.instrumentation.go that need to be pinned.
 	if err = runModTidy(ctx, moduleDir); err != nil {
 		return ex.Wrapf(err, "running go mod tidy in %s", moduleDir)
@@ -262,7 +411,21 @@ func syncDeps(ctx context.Context, modPaths map[string]bool, moduleDir string) e
 	}
 
 	// Keep the file for debugging
-	keepForDebug(ctx, goModFile)
+	keepForDebug(ctx, goModFile, "")
 
+	return nil
+}
+
+func syncVendor(ctx context.Context, moduleDir string) error {
+	logger := util.LoggerFromContext(ctx)
+	_, _ = fmt.Fprintf(
+		os.Stderr,
+		"Warning: running go mod vendor in %s; any manual edits in vendor/ will be overwritten\n",
+		moduleDir,
+	)
+	logger.WarnContext(ctx, "running go mod vendor; manual edits in vendor/ will be overwritten", "dir", moduleDir)
+	if err := util.RunCmdInDir(ctx, moduleDir, "go", "mod", "vendor"); err != nil {
+		return ex.Wrapf(err, "running go mod vendor in %s", moduleDir)
+	}
 	return nil
 }

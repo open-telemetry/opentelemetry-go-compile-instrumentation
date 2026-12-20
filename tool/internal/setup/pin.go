@@ -10,9 +10,8 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
-	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,10 +22,11 @@ import (
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
+	"golang.org/x/tools/go/packages"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
-	"go.opentelemetry.io/otelc/tool/internal/pkgload"
+	"go.opentelemetry.io/otelc/tool/internal/manifest"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -167,95 +167,6 @@ func generateOtelInstrumentationGo(imports map[string]bool, opts PinOptions) *ds
 	}
 }
 
-type yamlRule struct {
-	Target       rule.Target `yaml:"target"`
-	VersionRange string      `yaml:"version"`
-}
-
-func loadModuleRules(
-	ctx context.Context,
-	moduleDir, module, currentVersion string,
-	loaded map[string][]yamlRule,
-) error {
-	return filepath.WalkDir(moduleDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return ex.Wrap(err)
-		}
-
-		if d.IsDir() {
-			// Skip any submodules
-			if path != moduleDir && util.PathExists(filepath.Join(path, goModFileName)) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
-		if !util.IsRuleFile(d.Name()) {
-			return nil
-		}
-
-		data, readErr := os.ReadFile(path) //nolint:gosec // walking embedded rules from extractOtelcBundle
-		if readErr != nil {
-			return ex.Wrapf(readErr, "reading rule file %s", path)
-		}
-
-		doc, parseErr := rule.ParseFile(data)
-		if parseErr != nil {
-			return ex.Wrapf(parseErr, "parsing rule file %s", path)
-		}
-		if versionErr := checkRuleFileVersion(ctx, path, doc, currentVersion); versionErr != nil {
-			return versionErr
-		}
-
-		for _, entry := range doc.Entries {
-			var r yamlRule
-			if decodeErr := entry.Node.Decode(&r); decodeErr != nil {
-				return ex.Wrapf(decodeErr, "parsing rule %q in %s", entry.Name, path)
-			}
-			if r.Target.IsZero() {
-				continue
-			}
-			if validateErr := r.Target.Validate(); validateErr != nil {
-				return ex.Wrapf(validateErr, "validating target for rule %q in %s", entry.Name, path)
-			}
-			loaded[module] = append(loaded[module], r)
-		}
-
-		return nil
-	})
-}
-
-func loadMinimalRules(
-	ctx context.Context,
-	rulesRoot, currentVersion string,
-) (map[string][]yamlRule, error) {
-	loaded := make(map[string][]yamlRule)
-
-	err := filepath.WalkDir(rulesRoot, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return ex.Wrap(err)
-		}
-		// rulesRoot is instrumentation/
-		// We want to load rules for submodules within instrumentation/
-		// Look for go.mod nested within instrumentation/
-		if d.IsDir() || d.Name() != goModFileName || filepath.Dir(path) == rulesRoot {
-			return nil
-		}
-
-		modFile, err := parseGoMod(path)
-		if err != nil {
-			return ex.Wrapf(err, "loading %s", path)
-		}
-
-		return loadModuleRules(ctx, filepath.Dir(path), modFile.Module.Mod.Path, currentVersion, loaded)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return loaded, nil
-}
-
 func ensureOtelcRequireVersion(f *modfile.File, version string) (bool, error) {
 	if !semver.IsValid(version) || version == "v0.0.0" || module.IsPseudoVersion(version) {
 		return false, nil
@@ -279,8 +190,7 @@ func ensureOtelcRequireVersion(f *modfile.File, version string) (bool, error) {
 	return true, nil
 }
 
-func ensureOtelcRequire(moduleDir, version string) (bool, error) {
-	goModPath := filepath.Join(moduleDir, goModFileName)
+func ensureOtelcRequire(goModPath, version string) (bool, error) {
 	data, err := os.ReadFile(goModPath)
 	if err != nil {
 		return false, ex.Wrap(err)
@@ -335,9 +245,54 @@ func ensureOtelcRequire(moduleDir, version string) (bool, error) {
 	return true, nil
 }
 
+func ensureInstrumentationRequires(
+	goModPath string,
+	imports map[string]bool,
+	versions map[string]string,
+) error {
+	if len(imports) == 0 || len(versions) == 0 {
+		return nil
+	}
+	f, err := parseGoMod(goModPath)
+	if err != nil {
+		return err
+	}
+
+	modified := false
+	for m := range imports {
+		v, ok := versions[m]
+		if !ok || v == "" {
+			continue
+		}
+		needsAdd := true
+		for _, req := range f.Require {
+			if req.Mod.Path == m {
+				if semver.Compare(req.Mod.Version, v) >= 0 {
+					needsAdd = false
+				}
+				break
+			}
+		}
+		if needsAdd {
+			if addErr := f.AddRequire(m, v); addErr != nil {
+				return ex.Wrap(addErr)
+			}
+			modified = true
+		}
+	}
+
+	if modified {
+		if writeErr := writeGoMod(goModPath, f); writeErr != nil {
+			return writeErr
+		}
+	}
+
+	return nil
+}
+
 func matchInstrumentationImports(
 	deps []*Dependency,
-	ruleset map[string][]yamlRule,
+	entries []manifest.Entry,
 	warn func(msg string, args ...any),
 ) map[string]bool {
 	imports := make(map[string]bool)
@@ -347,27 +302,33 @@ func matchInstrumentationImports(
 	// was not imported by any other rule/dep (avoids false positives).
 	skipped := make(map[string]unresolvedSkip)
 
-	// Match only on target + version.
+	// Root targets apply to the main module build itself, not to a
+	// dependency, so they are always added regardless of deps -- including
+	// when deps is empty. They are further matched in setup.
+	for _, entry := range entries {
+		target := rule.NewTarget(entry.Target)
+		if target.IncludesRoot() {
+			imports[entry.ModulePath] = true
+		}
+	}
+
+	// Match the rest only on target + version.
 	for _, dep := range deps {
-		for modPath, rules := range ruleset {
-			for _, r := range rules {
-				tm := instrumentationRuleMatchesDep(dep, r)
-				if tm.isRoot {
-					// always add root targets; they are further matched in setup
-					imports[modPath] = true
-					continue
-				}
-				if !tm.matched {
-					continue
-				}
-
-				if !util.VersionInRange(dep.Version, r.VersionRange) {
-					recordUnresolvedSkip(skipped, modPath, dep, r.VersionRange)
-					continue
-				}
-
-				imports[modPath] = true
+		for _, entry := range entries {
+			target := rule.NewTarget(entry.Target)
+			if target.IncludesRoot() {
+				continue
 			}
+			if !target.Matches(dep.ImportPath, nil) {
+				continue
+			}
+
+			if !util.VersionInRange(dep.Version, entry.VersionRange) {
+				recordUnresolvedSkip(skipped, entry.ModulePath, dep, entry.VersionRange)
+				continue
+			}
+
+			imports[entry.ModulePath] = true
 		}
 	}
 
@@ -378,23 +339,6 @@ func matchInstrumentationImports(
 type unresolvedSkip struct {
 	dep          string
 	versionRange string
-}
-
-type instrumentationTargetMatch struct {
-	matched bool
-	isRoot  bool
-}
-
-// instrumentationRuleMatchesDep reports whether r's target matches dep.
-// Targets that include $root always pin the instrumentation module; setup
-// matches them precisely later. Other targets are matched without the root
-// module paths, so an excluded $root excludes nothing here, which can only
-// pin a module that setup then leaves unused.
-func instrumentationRuleMatchesDep(dep *Dependency, r yamlRule) instrumentationTargetMatch {
-	if r.Target.IncludesRoot() {
-		return instrumentationTargetMatch{matched: true, isRoot: true}
-	}
-	return instrumentationTargetMatch{matched: r.Target.Matches(dep.ImportPath, nil)}
 }
 
 func recordUnresolvedSkip(
@@ -458,7 +402,7 @@ func updateToolFile(ctx context.Context, toolFile string, prunedImports map[stri
 
 	updateGenerateDirective(f, opts)
 
-	updated, printErr := ast.PrintFile(f)
+	updated, printErr := ast.RenderFile(f)
 	if printErr != nil {
 		return printErr
 	}
@@ -470,7 +414,8 @@ func updateToolFile(ctx context.Context, toolFile string, prunedImports map[stri
 		}
 	}
 
-	goModChanged, ensureErr := ensureOtelcRequire(filepath.Dir(toolFile), util.Version)
+	moduleDir := filepath.Dir(toolFile)
+	goModChanged, ensureErr := ensureOtelcRequire(modFilePath(ctx, moduleDir), util.Version)
 	if ensureErr != nil {
 		return ensureErr
 	}
@@ -478,13 +423,25 @@ func updateToolFile(ctx context.Context, toolFile string, prunedImports map[stri
 	// go mod tidy loads the whole module graph, so only run it when otelc
 	// changed the tool file or go.mod, or go.sum is missing. Manual go.mod
 	// edits are left for the user to tidy.
-	goSumPath := filepath.Join(filepath.Dir(toolFile), "go.sum")
+	goSumPath := sumFilePath(ctx, moduleDir)
 	if !toolFileChanged && !goModChanged && util.PathExists(goSumPath) {
 		util.LoggerFromContext(ctx).DebugContext(ctx, skipTidyMessage, "toolFile", toolFile)
+		// Unlike go mod tidy above, standalone `otelc pin` refreshes a stale
+		// vendor/ even when only go.mod changed (e.g. a bumped require version):
+		// needsModMod() only checks package names, so check full manifest sync.
+		if opts.Vendor && vendorSyncNeeded(ctx, moduleDir) {
+			return syncVendor(ctx, moduleDir)
+		}
 		return nil
 	}
 
-	return runModTidy(ctx, filepath.Dir(toolFile))
+	if err := runModTidy(ctx, moduleDir); err != nil {
+		return err
+	}
+	if opts.Vendor && vendoringActive(ctx, moduleDir) {
+		return syncVendor(ctx, moduleDir)
+	}
+	return nil
 }
 
 func validateRuleFiles(ctx context.Context, ruleFiles []string) error {
@@ -500,6 +457,7 @@ func validateRuleFiles(ctx context.Context, ruleFiles []string) error {
 		if err = checkRuleFileVersion(ctx, ruleFile, doc, util.Version); err != nil {
 			return err
 		}
+		doc.Path = ruleFile
 		if _, err = doc.Rules(); err != nil {
 			return err
 		}
@@ -574,7 +532,7 @@ func updatePinnedProjects(
 	return &PinResult{}, nil
 }
 
-func generatePinnedProjects(ctx context.Context, moduleDirs map[string]bool, opts PinOptions) (*PinResult, error) {
+func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOptions) (*PinResult, error) {
 	logger := util.LoggerFromContext(ctx)
 	subcommand := opts.Subcommand
 	if subcommand == "" {
@@ -582,27 +540,30 @@ func generatePinnedProjects(ctx context.Context, moduleDirs map[string]bool, opt
 	}
 
 	// No tool file found? Try generating one.
-	deps, findDepsErr := findDeps(ctx, subcommand, opts.Args)
-	if findDepsErr != nil {
-		return nil, findDepsErr
+	var deps []*Dependency
+	if len(opts.Packages) > 0 {
+		deps = depsFromPackages(opts.Packages)
+	} else {
+		var findDepsErr error
+		deps, findDepsErr = findDeps(ctx, subcommand, opts.Args)
+		if findDepsErr != nil {
+			return nil, findDepsErr
+		}
 	}
 
-	extractErr := extractOtelcBundle()
-	if extractErr != nil {
-		return nil, extractErr
-	}
-
-	ruleset, err := loadMinimalRules(
-		ctx,
-		filepath.Join(util.GetBuildTempDir(), unzippedInstDir),
-		util.Version,
-	)
+	entries, err := manifest.Load()
 	if err != nil {
-		return nil, err
+		return nil, ex.Wrapf(err, "loading instrumentation manifest")
+	}
+	moduleVersions := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		if entry.Version != "" {
+			moduleVersions[entry.ModulePath] = entry.Version
+		}
 	}
 
 	// We expect every built-in instrumentation module to be importable
-	imports := matchInstrumentationImports(deps, ruleset, func(msg string, args ...any) {
+	imports := matchInstrumentationImports(deps, entries, func(msg string, args ...any) {
 		logger.WarnContext(ctx, msg, args...)
 	})
 
@@ -616,48 +577,48 @@ func generatePinnedProjects(ctx context.Context, moduleDirs map[string]bool, opt
 		)
 		logger.WarnContext(ctx, "no instrumentations matched, skipping generating tool file")
 
-		// Ok to re-use deps here, because we do not run "go mod tidy".
-		return &PinResult{AllDeps: deps}, nil
+		// Ok to re-use deps here only when they came from findDeps (with
+		// Sources/CgoFiles/IsTest populated) and we did not run "go mod tidy".
+		if len(opts.Packages) == 0 {
+			return &PinResult{AllDeps: deps}, nil
+		}
+		return &PinResult{}, nil
 	}
 
 	// Generate otel.instrumentation.go file with imports for all matched rules.
 	f := generateOtelInstrumentationGo(imports, opts)
-	dirs := slices.Sorted(maps.Keys(moduleDirs))
-	for _, moduleDir := range dirs {
+	for _, moduleDir := range normalizeModuleDirs(moduleDirs) {
 		path := filepath.Join(moduleDir, toolFileCanonical)
 		if writeErr := ast.WriteFileAtomic(path, f); writeErr != nil {
 			return nil, ex.Wrapf(writeErr, "writing %s", path)
 		}
 
-		if _, ensureErr := ensureOtelcRequire(moduleDir, util.Version); ensureErr != nil {
+		if _, ensureErr := ensureOtelcRequire(modFilePath(ctx, moduleDir), util.Version); ensureErr != nil {
 			return nil, ensureErr
 		}
 
-		if syncErr := syncDeps(ctx, imports, moduleDir); syncErr != nil {
+		ensureErr := ensureInstrumentationRequires(modFilePath(ctx, moduleDir), imports, moduleVersions)
+		if ensureErr != nil {
+			return nil, ensureErr
+		}
+
+		if syncErr := syncDeps(ctx, moduleDir); syncErr != nil {
 			return nil, syncErr
 		}
 
-		keepForDebug(ctx, path)
+		if opts.Vendor && vendoringActive(ctx, moduleDir) {
+			if vendorErr := syncVendor(ctx, moduleDir); vendorErr != nil {
+				return nil, vendorErr
+			}
+		}
+
+		keepForDebug(ctx, path, "")
 	}
 
 	// Intentionally return an empty PinResult
 	// Since we ran syncDeps, the dependencies may have been updated
 	// Therefore, we want to ensure we rerun findDeps in setup phase.
 	return &PinResult{}, nil
-}
-
-func prepareVendoredBuild(ctx context.Context, logger *slog.Logger, args []string) ([]string, error) {
-	if !vendoringActive(ctx, util.GetOtelcWorkDir()) {
-		return args, nil
-	}
-
-	logger.InfoContext(ctx, "vendored project detected; building with -mod=mod")
-
-	if err := os.Setenv("GOFLAGS", forceModMod(os.Getenv("GOFLAGS"))); err != nil {
-		return nil, ex.Wrapf(err, "forcing module mode for vendored build")
-	}
-
-	return rewriteModVendor(args), nil
 }
 
 type PinOptions struct {
@@ -671,9 +632,17 @@ type PinOptions struct {
 	Args []string
 	// Subcommand passed to go in findDeps (defaults to "build")
 	Subcommand string
-	// ModuleDirs is the set of module directories to search for tool files
-	// If empty, module directories will be found using opts.Args
-	ModuleDirs map[string]bool
+	// ModuleDirs lists the module directories to search for tool files.
+	// The list may hold duplicates and entries in any order; Pin normalizes it.
+	// If the list is empty, Pin finds the module directories with opts.Args.
+	ModuleDirs []string
+	// Vendor automatically runs go mod vendor after tidying when a vendor
+	// directory is active. Enabled by `otelc pin`, disabled by autoPin.
+	Vendor bool
+	// Packages is an optional pre-loaded package graph (e.g. from getBuildPackages).
+	// When non-empty, generatePinnedProjects derives dependencies from it instead
+	// of running a build-plan dry run (go build -a -x -n).
+	Packages []*packages.Package
 }
 
 type PinResult struct {
@@ -689,7 +658,8 @@ type PinResult struct {
 // re-parsing compile commands again.
 func Pin(ctx context.Context, opts PinOptions) (*PinResult, error) {
 	var result *PinResult
-	err := withBuildLock(ctx, func(ctx context.Context) error {
+	dir, _ := leadingDirFlag(opts.Args)
+	err := withBuildLock(ctx, dir, func(ctx context.Context) error {
 		var pinErr error
 		result, pinErr = pinLocked(ctx, opts)
 		return pinErr
@@ -697,31 +667,78 @@ func Pin(ctx context.Context, opts PinOptions) (*PinResult, error) {
 	return result, err
 }
 
-func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
-	moduleDirs := opts.ModuleDirs
-	// moduleDirs being empty means Pin was invoked as a standalone command
-	// (not as part of a setup run), so use opts.Args to find module directories.
-	if len(moduleDirs) == 0 {
-		// For same reason as Setup, we have to check vendoring state before
-		// forcing module mode and rewriting vendor/ paths to module mode.
-		args, err := prepareVendoredBuild(ctx, util.LoggerFromContext(ctx), opts.Args)
+func resolvePinModuleDirs(ctx context.Context, opts *PinOptions) (context.Context, []string, error) {
+	subcommand := opts.Subcommand
+	if subcommand == "" {
+		subcommand = subcmdBuild
+	}
+	// Force -mod=mod for standalone `otelc pin` whenever vendoring is active
+	// so it can load packages and refresh a stale vendor/ tree (e.g. after a
+	// go.mod version bump). For autoPin (Vendor == false), only force -mod=mod
+	// when a tool file is missing or has unvendored imports.
+	vs := getVendorState(ctx, buildDir(subcommand, opts.Args))
+	ctx = contextWithVendorState(ctx, vs)
+	if (opts.Vendor && vs.active()) || vs.needsModMod() {
+		args, err := forceModuleMode(ctx, subcommand, opts.Args)
 		if err != nil {
-			return nil, err
+			return ctx, nil, err
 		}
 		opts.Args = args
+	}
+	moduleDirs, err := findBuildModuleDirs(ctx, subcommand, opts.Args)
+	return ctx, moduleDirs, err
+}
 
-		// Use opts.Args to find module directories
-		pkgs, getErr := getBuildPackages(ctx, opts.Args)
-		if getErr != nil {
-			return nil, getErr
-		}
+func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
+	subcommand := opts.Subcommand
+	if subcommand == "" {
+		subcommand = subcmdBuild
+	}
+	ctx, modfileErr := contextWithModfile(ctx, subcommand, opts.Args)
+	if modfileErr != nil {
+		return nil, modfileErr
+	}
+	moduleDirs := normalizeModuleDirs(opts.ModuleDirs)
+	if len(moduleDirs) > 0 {
+		return pinModules(ctx, moduleDirs, opts)
+	}
+	// moduleDirs being empty means Pin was invoked as a standalone command
+	// (not as part of a setup run).
+	return pinStandalone(ctx, opts)
+}
 
-		moduleDirs, err = pkgload.FindModuleDirs(ctx, pkgs)
-		if err != nil {
-			return nil, err
-		}
+// pinStandalone pins the modules that opts.Args builds and restores the
+// files it changed when it fails.
+func pinStandalone(ctx context.Context, opts PinOptions) (*PinResult, error) {
+	if opts.Subcommand == "" {
+		opts.Subcommand = subcmdBuild
+	}
+	// Use opts.Args to find module directories.
+	ctx, moduleDirs, err := resolvePinModuleDirs(ctx, &opts)
+	if err != nil {
+		return nil, err
 	}
 
+	// A standalone pin keeps its edits. When it fails partway, put the files
+	// back: a tool file whose modules are not in go.sum makes every later
+	// build fail. The backup stays in memory: setup's stateManager persists
+	// its manifest in the work directory, and tracking files there would
+	// replace the manifest an interrupted otelc go build left for otelc
+	// cleanup.
+	backup, err := backupPinFiles(ctx, buildDir(opts.Subcommand, opts.Args), moduleDirs)
+	if err != nil {
+		return nil, err
+	}
+	result, err := pinModules(ctx, moduleDirs, opts)
+	if err != nil {
+		return nil, backup.restoreAfter(ctx, os.Stderr, err)
+	}
+	return result, nil
+}
+
+// pinModules updates the tool files of moduleDirs, or generates them when
+// there are none.
+func pinModules(ctx context.Context, moduleDirs []string, opts PinOptions) (*PinResult, error) {
 	toolFiles, findToolErr := findToolFiles(moduleDirs)
 	if findToolErr != nil {
 		return nil, findToolErr
@@ -738,15 +755,47 @@ func pinLocked(ctx context.Context, opts PinOptions) (*PinResult, error) {
 	return generatePinnedProjects(ctx, moduleDirs, opts)
 }
 
+// depsFromPackages builds Dependency entries (ImportPath and Version) from a
+// pre-loaded package graph so auto-pin can match instrumentations without
+// running a separate build-plan dry run.
+func depsFromPackages(pkgs []*packages.Package) []*Dependency {
+	seen := make(map[string]bool)
+	var deps []*Dependency
+	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
+		if pkg.PkgPath == "" || seen[pkg.PkgPath] {
+			return
+		}
+		seen[pkg.PkgPath] = true
+		var version string
+		if pkg.Module != nil {
+			version = pkg.Module.Version
+			if pkg.Module.Replace != nil {
+				version = pkg.Module.Replace.Version
+			}
+		}
+		deps = append(deps, &Dependency{
+			ImportPath: pkg.PkgPath,
+			Version:    version,
+		})
+	})
+	return deps
+}
+
 // autoPin is a convenience function that automatically tracks generated/modified files before calling Pin
 // in order to restore them after the build completes.
-func autoPin(ctx context.Context, moduleDirs map[string]bool, subcommand string, args []string) (*PinResult, error) {
+func autoPin(
+	ctx context.Context,
+	moduleDirs []string,
+	subcommand string,
+	args []string,
+	pkgs []*packages.Package,
+) (*PinResult, error) {
 	stateManager, found := stateManagerFromContext(ctx)
 	if !found {
 		return nil, ex.New("state manager not found in context")
 	}
 
-	backupFiles, getBackupErr := getBackupFiles(ctx, moduleDirs)
+	backupFiles, getBackupErr := getBackupFiles(ctx, buildDir(subcommand, args), moduleDirs)
 	if getBackupErr != nil {
 		return nil, getBackupErr
 	}
@@ -759,7 +808,92 @@ func autoPin(ctx context.Context, moduleDirs map[string]bool, subcommand string,
 		Args:       args,
 		Subcommand: subcommand,
 		ModuleDirs: moduleDirs,
+		Packages:   pkgs,
 	})
 
 	return pinResult, pinErr
+}
+
+// pinFile is a file a standalone pin may change, as it was before the pin.
+type pinFile struct {
+	path    string
+	existed bool
+	data    []byte
+	mode    os.FileMode
+}
+
+// pinBackup holds the files a standalone pin may change.
+type pinBackup []pinFile
+
+// backupPinFiles reads the files getBackupFiles lists for moduleDirs: their
+// go.mod, go.sum and tool file, and the workspace's go.work.sum.
+func backupPinFiles(ctx context.Context, dir string, moduleDirs []string) (pinBackup, error) {
+	paths, err := getBackupFiles(ctx, dir, moduleDirs)
+	if err != nil {
+		return nil, err
+	}
+	backup := make(pinBackup, 0, len(paths))
+	for _, path := range paths {
+		info, statErr := os.Stat(path)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			backup = append(backup, pinFile{path: path})
+			continue
+		}
+		if statErr != nil {
+			return nil, ex.Wrapf(statErr, "backing up %s", path)
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil, ex.Wrapf(readErr, "backing up %s", path)
+		}
+		backup = append(backup, pinFile{path: path, existed: true, data: data, mode: info.Mode().Perm()})
+	}
+	return backup, nil
+}
+
+// restoreAfter restores the files after the pin failed with pinErr, reports
+// the restored files on w and in the log, and returns pinErr joined with any
+// restore error.
+func (b pinBackup) restoreAfter(ctx context.Context, w io.Writer, pinErr error) error {
+	restored, err := b.restore()
+	if len(restored) > 0 {
+		_, _ = fmt.Fprintf(w, "Warning: otelc pin failed; restored %s\n", strings.Join(restored, ", "))
+		util.LoggerFromContext(ctx).WarnContext(ctx, "restored the files a failed pin changed", "files", restored)
+	}
+	if err != nil {
+		return ex.Join(pinErr, err)
+	}
+	return pinErr
+}
+
+// restore puts back each file that changed: it removes a file that did not
+// exist and writes the old content of one that did. It returns the files it
+// restored.
+func (b pinBackup) restore() ([]string, error) {
+	var restored []string
+	var err error
+	for _, file := range b {
+		current, readErr := os.ReadFile(file.path)
+		var restoreErr error
+		switch {
+		case !file.existed:
+			if readErr != nil {
+				continue
+			}
+			restoreErr = os.Remove(file.path)
+		case readErr != nil || !bytes.Equal(current, file.data):
+			restoreErr = util.WriteFileAtomic(file.path, file.data, file.mode)
+		default:
+			continue
+		}
+		if restoreErr != nil {
+			err = ex.Join(err, restoreErr)
+			continue
+		}
+		restored = append(restored, file.path)
+	}
+	if err != nil {
+		return restored, ex.Wrapf(err, "restoring the files otelc pin changed")
+	}
+	return restored, nil
 }

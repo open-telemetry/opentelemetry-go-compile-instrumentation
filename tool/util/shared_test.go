@@ -4,11 +4,14 @@
 package util
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,6 +34,49 @@ func TestIsRuleFile(t *testing.T) {
 	for filename, expected := range tests {
 		t.Run(filename, func(t *testing.T) {
 			assert.Equal(t, expected, IsRuleFile(filename))
+		})
+	}
+}
+
+func TestEscapePackagePathKeepsPackagesWithSameBasenameSeparate(t *testing.T) {
+	assert.Equal(t, "example_com_app_cmd_client", EscapePackagePath("example.com/app/cmd/client"))
+	assert.Equal(t, "example_com_app_internal_client", EscapePackagePath("example.com/app/internal/client"))
+}
+
+// TestLinknameSymbolPrefix uses the cases of the toolchain's own
+// cmd/internal/objabi escapeTests, plus the instrumentation paths that
+// motivated the escaping.
+func TestLinknameSymbolPrefix(t *testing.T) {
+	tests := []struct {
+		path string
+		want string
+	}{
+		// Unchanged: no dot in the last element and nothing else to escape.
+		{"", ""},
+		{"runtime", "runtime"},
+		{"foo/bar/v1", "foo/bar/v1"},
+		{"f.o.o/b.a.r/v1", "f.o.o/b.a.r/v1"},
+		{"golang.org/x/tools/godoc", "golang.org/x/tools/godoc"},
+		{
+			"go.opentelemetry.io/otelc/instrumentation/github.com/IBM/sarama",
+			"go.opentelemetry.io/otelc/instrumentation/github.com/IBM/sarama",
+		},
+		// '.' is escaped only in the last element.
+		{"foo/bar/v.1", "foo/bar/v%2e1"},
+		{"f.o.o/b.a.r/v..1.", "f.o.o/b.a.r/v%2e%2e1%2e"},
+		{"foo.bar/baz.quux", "foo.bar/baz%2equux"},
+		{
+			"go.opentelemetry.io/otelc/instrumentation/github.com/nats-io/nats.go",
+			"go.opentelemetry.io/otelc/instrumentation/github.com/nats-io/nats%2ego",
+		},
+		// '%', control and non-ASCII bytes are escaped in every element.
+		{"f.o.o/b.a.r/v%1", "f.o.o/b.a.r/v%251"},
+		{"%foo%bar", "%25foo%25bar"},
+		{"\x01\x00\x7F\u263a", "%01%00%7f%e2%98%ba"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			assert.Equal(t, tt.want, LinknameSymbolPrefix(tt.path))
 		})
 	}
 }
@@ -214,11 +260,55 @@ func TestGetBuildTempPaths(t *testing.T) {
 	assert.Equal(t, filepath.Join(workDir, BuildTempDir), GetBuildTempDir())
 	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "foo.txt"), GetBuildTemp("foo.txt"))
 	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "matched.json"), GetMatchedRuleFile())
-	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "added_imports.*.json"), GetAddedImportsPattern())
+	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "import_names.json"), GetImportNamesFile())
+	assert.Equal(
+		t,
+		filepath.Join(workDir, BuildTempDir, "application_configuration.json"),
+		GetApplicationConfigurationFile(),
+	)
+	assert.Equal(
+		t,
+		filepath.Join(workDir, BuildTempDir, "application_configuration_state.json"),
+		GetApplicationConfigurationStateFile(),
+	)
+	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "pgo_profile"), GetPGOProfileFile())
+	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "injected_hash"), GetInjectedHashFile())
+	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "rules_digest"), GetRulesDigestFile())
+	assert.Equal(t, filepath.Join(workDir, BuildTempDir, DebugLogFilename), GetDebugLogFile())
 
 	// The per-process import file embeds the current PID.
 	want := filepath.Join(workDir, BuildTempDir, fmt.Sprintf("added_imports.%d.json", os.Getpid()))
 	assert.Equal(t, want, GetAddedImportsFileForProcess())
+}
+
+func TestInvocationPaths(t *testing.T) {
+	workDir := t.TempDir()
+	t.Setenv(EnvOtelcWorkDir, workDir)
+	t.Setenv(EnvOtelcSessionDir, "")
+	for _, invocation := range []string{"", t.TempDir()} {
+		t.Setenv(EnvOtelcInvocationDir, invocation)
+		base := invocation
+		if base == "" {
+			base = filepath.Join(workDir, BuildTempDir)
+		}
+		assert.Equal(t, base, GetInvocationDir())
+		assert.Equal(t, filepath.Join(base, "file.go"), GetInvocationTemp("file.go"))
+		for name, getter := range map[string]func() string{
+			"matched.json":                         GetMatchedRuleFile,
+			"import_names.json":                    GetImportNamesFile,
+			"application_configuration.json":       GetApplicationConfigurationFile,
+			"application_configuration_state.json": GetApplicationConfigurationStateFile,
+			"pgo_profile":                          GetPGOProfileFile,
+			"injected_hash":                        GetInjectedHashFile,
+			"resolution_scope":                     GetResolutionScopeFile,
+			"setup_generation":                     GetSetupGenerationFile,
+			SessionTempDir:                         GetSessionDir,
+			"rules_digest":                         GetRulesDigestFile,
+			fmt.Sprintf("added_imports.%d.json", os.Getpid()): GetAddedImportsFileForProcess,
+		} {
+			assert.Equal(t, filepath.Join(base, name), getter())
+		}
+	}
 }
 
 func TestEncodeBuildFlagsEmpty(t *testing.T) {
@@ -233,6 +323,61 @@ func TestEncodeBuildFlagsRoundTrip(t *testing.T) {
 	// The encoding must be valid JSON that preserves spaces in tokens.
 	assert.True(t, strings.HasPrefix(encoded, "["))
 	assert.Contains(t, encoded, "foo bar")
+}
+
+func TestBuildDeadlineFromEnv(t *testing.T) {
+	t.Run("unset env means no deadline", func(t *testing.T) {
+		t.Setenv(EnvOtelcBuildDeadline, "")
+
+		_, ok := BuildDeadlineFromEnv()
+
+		assert.False(t, ok)
+	})
+
+	t.Run("malformed env means no deadline", func(t *testing.T) {
+		t.Setenv(EnvOtelcBuildDeadline, "not-a-time")
+
+		_, ok := BuildDeadlineFromEnv()
+
+		assert.False(t, ok)
+	})
+
+	t.Run("round trips through FormatBuildDeadline", func(t *testing.T) {
+		want := time.Now().Add(90 * time.Minute)
+		t.Setenv(EnvOtelcBuildDeadline, FormatBuildDeadline(want))
+
+		got, ok := BuildDeadlineFromEnv()
+
+		require.True(t, ok)
+		assert.True(t, want.Equal(got), "got %s, want %s", got, want)
+	})
+}
+
+func TestStatsEnabled(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		unset bool
+		want  bool
+	}{
+		{name: "unset", unset: true, want: false},
+		{name: "empty", value: "", want: false},
+		{name: "0", value: "0", want: false},
+		{name: "false", value: "false", want: false},
+		{name: "FALSE", value: "FALSE", want: false},
+		{name: "1", value: "1", want: true},
+		{name: "true", value: "true", want: true},
+		{name: "invalid", value: "yes", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(EnvOtelcStats, tt.value)
+			if tt.unset {
+				require.NoError(t, os.Unsetenv(EnvOtelcStats))
+			}
+			assert.Equal(t, tt.want, StatsEnabled())
+		})
+	}
 }
 
 func TestDiscoverWorkDir(t *testing.T) {
@@ -284,4 +429,44 @@ func TestDiscoverWorkDir(t *testing.T) {
 			t.Errorf("DiscoverWorkDir() = %q, want empty", got)
 		}
 	})
+}
+
+func TestSessionDirHelpers(t *testing.T) {
+	workDir := t.TempDir()
+	t.Setenv(EnvOtelcWorkDir, workDir)
+
+	t.Setenv(EnvOtelcSessionDir, "")
+	assert.Equal(t, filepath.Join(workDir, BuildTempDir, SessionTempDir), GetSessionDir(),
+		"without an inherited session the build owns one in its build temp dir")
+	assert.False(t, InheritedSession())
+
+	t.Setenv(EnvOtelcSessionDir, SessionOff)
+	assert.Equal(t, SessionOff, GetSessionDir())
+	assert.False(t, InheritedSession(), "a disabled session is not inherited")
+
+	inherited := t.TempDir()
+	t.Setenv(EnvOtelcSessionDir, inherited)
+	assert.Equal(t, inherited, GetSessionDir())
+	assert.True(t, InheritedSession())
+
+	assert.Equal(t, filepath.Join(workDir, BuildTempDir, "resolution_scope"), GetResolutionScopeFile())
+}
+
+func TestShortSHA256(t *testing.T) {
+	assert.Equal(t, "e3b0c44298fc1c14", ShortSHA256(nil))
+	sum := sha256.Sum256([]byte("abc"))
+	want := hex.EncodeToString(sum[:8])
+	assert.Equal(t, want, ShortSHA256([]byte("abc")))
+	assert.Equal(t, want, ShortSHA256Sum(sum))
+	assert.Len(t, want, 16)
+}
+
+func TestIsHookSourceFile(t *testing.T) {
+	for _, name := range []string{"hook.go", "hook_linux.go"} {
+		assert.True(t, IsHookSourceFile(name, false))
+		assert.False(t, IsHookSourceFile(name, true))
+	}
+	for _, name := range []string{"hook_test.go", ".hook.go", "_hook.go", "hook.txt"} {
+		assert.False(t, IsHookSourceFile(name, false))
+	}
 }

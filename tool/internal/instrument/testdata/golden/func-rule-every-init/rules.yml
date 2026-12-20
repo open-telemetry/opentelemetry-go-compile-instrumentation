@@ -1,0 +1,9 @@
+hook_every_init:
+  target: main
+  where:
+    func: init
+  do:
+    - inject_hooks:
+        before: InitBefore
+        after: InitAfter
+        path: testdata/golden/func-rule-every-init

@@ -60,6 +60,10 @@ The following controls are currently in place:
   pending merge.
 - **Workflow hardening** — all GitHub Actions workflows pin dependencies to
   commit SHAs and follow least-privilege permission models.
+- **Release provenance attestations** — release binaries and `checksums.txt`
+  are attested with `actions/attest` in `.github/workflows/release.yml` and can
+  be verified with
+  `gh attestation verify <asset> -R open-telemetry/opentelemetry-go-compile-instrumentation`.
 - **License compliance** — FOSSA checks run on every PR to verify dependency
   license compatibility.
 

@@ -4,10 +4,10 @@
 package rule
 
 import (
+	"go/token"
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
-	"go.yaml.in/yaml/v3"
 )
 
 // InstStructField represents a single field to be added to a struct.
@@ -35,14 +35,14 @@ type InstStructRule struct {
 // NewInstStructRule loads and validates an InstStructRule from YAML data.
 func NewInstStructRule(data []byte, name string) (*InstStructRule, error) {
 	var r InstStructRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid struct rule %q", name)
+		return nil, ex.Wrapf(err, "invalid struct rule")
 	}
 	return &r, nil
 }
@@ -50,6 +50,29 @@ func NewInstStructRule(data []byte, name string) (*InstStructRule, error) {
 func (r *InstStructRule) validate() error {
 	if strings.TrimSpace(r.Struct) == "" {
 		return ex.Newf("struct cannot be empty")
+	}
+	seen := make(map[string]bool, len(r.NewField))
+	for i, f := range r.NewField {
+		if f == nil {
+			return ex.Newf("new_field[%d] cannot be empty", i)
+		}
+		if strings.TrimSpace(f.Name) == "" {
+			return ex.Newf("new_field[%d].name cannot be empty", i)
+		}
+		if !token.IsIdentifier(f.Name) {
+			return ex.Newf("new_field[%d].name %q is not a valid Go identifier", i, f.Name)
+		}
+		if strings.TrimSpace(f.Type) == "" {
+			return ex.Newf("new_field[%d].type cannot be empty", i)
+		}
+		// Go allows a struct to declare the blank identifier as a field name
+		// any number of times (e.g. padding fields), so "_" is exempt here.
+		if f.Name != "_" {
+			if seen[f.Name] {
+				return ex.Newf("new_field %q is declared more than once", f.Name)
+			}
+			seen[f.Name] = true
+		}
 	}
 	return nil
 }

@@ -3,10 +3,18 @@ on:
   pull_request:
     paths:
       - '**/*.md'
+      - '.tools/markdownlint.yaml'
+      - '.github/workflows/lint-markdown.yaml'
+      - 'Makefile'
   push:
-    branches: [main]
+    branches:
+      - main
+      - 'release/v*.*.x'
     paths:
       - '**/*.md'
+      - '.tools/markdownlint.yaml'
+      - '.github/workflows/lint-markdown.yaml'
+      - 'Makefile'
 
 permissions:
   contents: read

@@ -4,6 +4,7 @@
 package ast
 
 import (
+	goast "go/ast"
 	"go/token"
 	"regexp"
 	"strconv"
@@ -16,7 +17,7 @@ import (
 
 // typeNameRe parses type-name strings of the form [*][pkg.]Name.
 // It handles identifiers, qualified identifiers, and pointers to those.
-// Limitations: does not handle chan, func, map, slice, or interface literals.
+// Composite forms such as []byte or map[string]any are read by parseTypeExpr.
 var typeNameRe = regexp.MustCompile(
 	`\A(\*)?\s*(?:([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)\.)?([A-Za-z_][A-Za-z0-9_]*)\z`,
 )
@@ -26,14 +27,22 @@ type parsedTypeName struct {
 	importPath string // package qualifier (e.g. "context"), empty for builtins
 	name       string // leaf name (e.g. "Context", "error", "int")
 	pointer    bool   // whether the type is a pointer
+
+	// composite is set instead of the fields above when the name is a slice,
+	// array, map, chan, func or other composite type, such as []byte.
+	composite *typeExpr
 }
 
-// parseTypeName parses a string like "error", "int", "context.Context", or
-// "*http.Request" into a parsedTypeName.
+// parseTypeName parses a string like "error", "int", "context.Context",
+// "*http.Request" or "[]byte" into a parsedTypeName.
 func parseTypeName(s string) (parsedTypeName, error) {
 	m := typeNameRe.FindStringSubmatch(s)
-	if m == nil {
-		return parsedTypeName{}, ex.Newf("invalid type name %q", s)
+	if m == nil || (m[2] == "" && isTypeKeyword(m[3])) || strings.HasPrefix(m[2], ".") {
+		composite, ok := parseTypeExpr(s)
+		if !ok {
+			return parsedTypeName{}, ex.Newf("invalid type name %q", s)
+		}
+		return parsedTypeName{composite: composite}, nil
 	}
 	return parsedTypeName{pointer: m[1] == "*", importPath: m[2], name: m[3]}, nil
 }
@@ -45,6 +54,12 @@ func parseTypeName(s string) (parsedTypeName, error) {
 // tests that have no backing *dst.File, in which case matching falls back to
 // comparing against importPath's last segment.
 func (t parsedTypeName) matches(node dst.Expr, imports map[string]string) bool {
+	if t.composite != nil {
+		return t.composite.matches(node, imports)
+	}
+	if paren, ok := node.(*dst.ParenExpr); ok {
+		return t.matches(paren.X, imports)
+	}
 	switch n := node.(type) {
 	case *dst.Ident:
 		return !t.pointer && t.importPath == n.Path && t.name == n.Name
@@ -58,13 +73,17 @@ func (t parsedTypeName) matches(node dst.Expr, imports map[string]string) bool {
 			// Populated by a resolving decorator; already the real import path.
 			return t.importPath == ident.Path && t.name == n.Sel.Name
 		}
-		if resolved, importOk := imports[ident.Name]; importOk {
-			return t.importPath == resolved && t.name == n.Sel.Name
+		if imports != nil {
+			// The file's imports are known, so the identifier either resolves
+			// through them or it is not the package we are looking for. Falling
+			// back to the path tail here would match a name the file never
+			// imported, which is what #1271 reported.
+			resolved, importOk := imports[ident.Name]
+			return importOk && t.importPath == resolved && t.name == n.Sel.Name
 		}
 		// No import context at all (imports == nil, e.g. hand-built AST nodes in
 		// tests with no backing *dst.File): compare against importPath's last
-		// segment. Note this cannot rescue a miskeyed map — a tail match here
-		// would imply ident.Name is a key, so the lookup above would have hit.
+		// segment.
 		return defaultImportAlias(t.importPath) == ident.Name && t.name == n.Sel.Name
 
 	case *dst.StarExpr:
@@ -81,11 +100,17 @@ func (t parsedTypeName) matches(node dst.Expr, imports map[string]string) bool {
 
 	case *dst.InterfaceType:
 		// Only the empty interface matches "any".
-		return len(n.Methods.List) == 0 && t.importPath == "" && t.name == "any"
+		return len(n.Methods.List) == 0 && t.importPath == "" && t.name == nameAny
+
+	case *dst.ArrayType, *dst.ChanType, *dst.MapType, *dst.FuncType, *dst.Ellipsis:
+		// A plain name cannot satisfy a composite or variadic type.
+		// "Contains" applies to the parameter/result list, not to nested
+		// element types: []string is not string. A filter that names the
+		// composite itself, such as []string, takes the composite path above.
+		return false
 
 	default:
-		// Unsupported AST node types (chan, func, map, slice, array, interface
-		// literals) can never satisfy a plain type-name filter.
+		// Unrecognized type expressions are a no-match, not a fatal error.
 		return false
 	}
 }
@@ -122,60 +147,210 @@ func MatchesTypeName(node dst.Expr, typeStr string, imports map[string]string) (
 	return tn.matches(node, imports), nil
 }
 
-// importAliasMap builds a map from the local identifier used to reference an
-// imported package within file (its explicit alias, or its default package
-// name when unaliased) to that package's real import path. It correctly disambiguates:
-//   - aliased imports (e.g. `import althttp "net/http"`)
-//   - distinct import paths that happen to share a last path segment (e.g.
-//     "text/template" vs "html/template", both conventionally "template")
+// ParseInterfaceName splits an interface type name of the form [pkg.]Name into
+// its import path and its type name, in that order. The import path is empty
+// for a predeclared or unqualified name. A pointer type is an error.
 //
-// This deliberately duplicates tool/internal/imports.parseFile rather than reusing
-// it: that resolves unaliased imports with pkgload.ResolvePackageName (a
-// go/packages load that ex.Fatalf's on failure), which is too costly and too fatal
-// for the setup/match path, where this runs for every compiled package in the build.
-// The cost is that the default name here is a syntactic guess; see defaultImportAlias.
+//nolint:revive // confusing-results conflicts with nonamedreturns
+func ParseInterfaceName(name string) (string, string, error) {
+	tn, err := parseTypeName(name)
+	if err != nil {
+		return "", "", err
+	}
+	if tn.pointer || tn.composite != nil {
+		return "", "", ex.Newf("%q is not an interface type", name)
+	}
+	return tn.importPath, tn.name, nil
+}
+
+// ImportAliasMap builds a map from the local identifier used to reference an
+// imported package within file (its explicit alias, or its default package
+// name when unaliased) to that package's real import path.
+//
+// An aliased import always resolves to its own path, because the alias is
+// the local identifier. But two unaliased imports that share a package name
+// (e.g. "text/template" and "html/template", both "template") collide: only
+// one of them survives in the map, and a type match through that identifier
+// may then resolve to the wrong path.
+//
+// resolvedNames maps an import path to a package name. Pass nil, or
+// leave a path out, to use a guess instead. A live package lookup here
+// would be too costly.
+// Best to be used when matching existing code.
 //
 // Returns nil when file is nil.
-func ImportAliasMap(file *dst.File) map[string]string {
+func ImportAliasMap(file *dst.File, resolvedNames map[string]string) map[string]string {
+	return importAliasMap(file, resolvedNames, true)
+}
+
+// ResolvedImportAliasMap builds the same map as ImportAliasMap, but omits any
+// unaliased import whose package name isn't in resolvedNames.
+// Best to be used when generating new code.
+// Returns nil when file is nil.
+func ResolvedImportAliasMap(file *dst.File, resolvedNames map[string]string) map[string]string {
+	return importAliasMap(file, resolvedNames, false)
+}
+
+// GoASTImportAliasMap is the go/ast counterpart of ImportAliasMap. It returns
+// the local-identifier -> import-path map, the set of all imported paths in
+// file (including blank and dot imports), and the set of paths file
+// dot-imports, avoiding DST decoration when only import inspection is needed.
+//
+//nolint:revive // confusing-results conflicts with nonamedreturns
+func GoASTImportAliasMap(
+	file *goast.File,
+	resolvedNames map[string]string,
+) (map[string]string, map[string]bool, map[string]bool) {
+	if file == nil {
+		return nil, nil, nil
+	}
+	aliases := make(map[string]string, len(file.Imports))
+	imported := make(map[string]bool, len(file.Imports))
+	dotImported := make(map[string]bool, len(file.Imports))
+	for _, imp := range file.Imports {
+		if imp.Path == nil {
+			continue
+		}
+		var explicitName string
+		if imp.Name != nil {
+			explicitName = imp.Name.Name
+		}
+		entry, ok := parseImportEntry(imp.Path.Value, explicitName, resolvedNames, true)
+		if !ok {
+			continue
+		}
+		imported[entry.path] = true
+		if explicitName == "." {
+			dotImported[entry.path] = true
+		}
+		if entry.alias != "" {
+			aliases[entry.alias] = entry.path
+		}
+	}
+	return aliases, imported, dotImported
+}
+
+// FileImports reports whether file imports the package at path, with any
+// import name. It returns false when file is nil.
+func FileImports(file *dst.File, path string) bool {
+	for _, imp := range importSpecs(file) {
+		if imp.Path == nil {
+			continue
+		}
+		if importPath, err := strconv.Unquote(imp.Path.Value); err == nil && importPath == path {
+			return true
+		}
+	}
+	return false
+}
+
+// FileDotImports reports whether file dot-imports the package at path, so an
+// unqualified identifier in file can refer to one of that package's
+// exported names. A qualified import of the same path, under any alias,
+// does not bring its identifiers into file's own scope. Returns false when
+// file is nil.
+func FileDotImports(file *dst.File, path string) bool {
+	return DotImportedPaths(file)[path]
+}
+
+// DotImportedPaths returns the set of import paths that file dot-imports, so
+// an unqualified identifier in file can refer to one of that path's exported
+// names. Callers that check membership for many paths or many call sites in
+// the same file should compute this once and look up in the result, rather
+// than calling FileDotImports repeatedly, since each call re-scans file's
+// import specs. Returns an empty, non-nil map when file is nil or has no dot
+// imports.
+func DotImportedPaths(file *dst.File) map[string]bool {
+	paths := make(map[string]bool)
+	for _, imp := range importSpecs(file) {
+		if imp.Path == nil || imp.Name == nil || imp.Name.Name != "." {
+			continue
+		}
+		if importPath, err := strconv.Unquote(imp.Path.Value); err == nil {
+			paths[importPath] = true
+		}
+	}
+	return paths
+}
+
+// importSpecs returns the import specs of file. A file built in memory can
+// leave file.Imports empty, so its import declarations are read instead.
+func importSpecs(file *dst.File) []*dst.ImportSpec {
 	if file == nil {
 		return nil
 	}
-	var specs []*dst.ImportSpec
 	if len(file.Imports) > 0 {
-		specs = file.Imports
-	} else {
-		for _, decl := range file.Decls {
-			genDecl, ok := decl.(*dst.GenDecl)
-			if !ok || genDecl.Tok != token.IMPORT {
-				continue
-			}
-			for _, spec := range genDecl.Specs {
-				if importSpec, isImport := spec.(*dst.ImportSpec); isImport {
-					specs = append(specs, importSpec)
-				}
+		return file.Imports
+	}
+	var specs []*dst.ImportSpec
+	for _, decl := range file.Decls {
+		genDecl, ok := decl.(*dst.GenDecl)
+		if !ok || genDecl.Tok != token.IMPORT {
+			continue
+		}
+		for _, spec := range genDecl.Specs {
+			if importSpec, isImport := spec.(*dst.ImportSpec); isImport {
+				specs = append(specs, importSpec)
 			}
 		}
 	}
+	return specs
+}
+
+type importEntry struct {
+	path  string
+	alias string
+}
+
+func parseImportEntry(
+	rawPath, explicitName string,
+	resolvedNames map[string]string,
+	allowGuess bool,
+) (importEntry, bool) {
+	path, err := strconv.Unquote(rawPath)
+	if err != nil {
+		return importEntry{}, false
+	}
+	alias := defaultImportAlias(path)
+	name, resolved := resolvedNames[path]
+	if resolved && name != "" {
+		alias = name
+	}
+	if explicitName != "" {
+		alias = explicitName
+		resolved = true
+	}
+	if !allowGuess && !resolved {
+		return importEntry{path: path}, true
+	}
+	// Blank and dot imports don't introduce a qualified identifier that a
+	// type reference could use, so they can't participate in matching.
+	if alias == "" || alias == "_" || alias == "." {
+		return importEntry{path: path}, true
+	}
+	return importEntry{path: path, alias: alias}, true
+}
+
+func importAliasMap(file *dst.File, resolvedNames map[string]string, allowGuess bool) map[string]string {
+	if file == nil {
+		return nil
+	}
+	specs := importSpecs(file)
 
 	aliases := make(map[string]string, len(specs))
 	for _, imp := range specs {
 		if imp.Path == nil {
 			continue
 		}
-		path, err := strconv.Unquote(imp.Path.Value)
-		if err != nil {
-			continue
-		}
-		alias := defaultImportAlias(path)
+		var explicitName string
 		if imp.Name != nil {
-			alias = imp.Name.Name
+			explicitName = imp.Name.Name
 		}
-		// Blank and dot imports don't introduce a qualified identifier that a
-		// type reference could use, so they can't participate in matching.
-		if alias == "" || alias == "_" || alias == "." {
+		entry, ok := parseImportEntry(imp.Path.Value, explicitName, resolvedNames, allowGuess)
+		if !ok || entry.alias == "" {
 			continue
 		}
-		aliases[alias] = path
+		aliases[entry.alias] = entry.path
 	}
 	return aliases
 }

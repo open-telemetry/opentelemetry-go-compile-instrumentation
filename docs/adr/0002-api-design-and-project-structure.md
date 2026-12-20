@@ -23,6 +23,7 @@ The full design is documented in [`docs/api-design-and-project-structure.md`](..
 **Semantic conventions as pure functions**: Attribute extraction helpers live in `semconv` sub-packages and are pure functions. They have no side effects and no dependency on the hook lifecycle.
 
 **Two-phase build**:
+
 1. *Setup* (`tool/internal/setup`): Discovers dependencies, matches hook rules, generates `otel_import.go`, and runs `go mod tidy`.
 2. *Instrument* (`tool/internal/instrument`): Intercepts compilation via `-toolexec`, rewrites source files with AST manipulation using `github.com/dave/dst`, and compiles the modified files.
 

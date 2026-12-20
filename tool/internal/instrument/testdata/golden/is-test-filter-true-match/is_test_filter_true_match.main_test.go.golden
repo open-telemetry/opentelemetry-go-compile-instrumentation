@@ -3,25 +3,24 @@
 
 package main
 
+//line /<generated>:1
 import _ "unsafe"
 
 // ProcessRequest lives in a _test.go file, so the Go toolchain compiles it only
 // as part of `go test`. The is_test: true rule matches that test build and the
 // golden captures the injected trampolines — the positive counterpart to
 // is-test-filter-no-match, where the same rule is gated out of a normal build.
+//line /golden/work/main_test.go:10
 func ProcessRequest(req string) (_unnamedRetVal_2587785677_0 error) {
-	//line <generated>:1
-	if hookContext2587785677, _ := OtelBeforeTrampoline_ProcessRequest2587785677(&req); false {
+	/*line /<generated>:1*/ if hookContext2587785677, _ := OtelBeforeTrampoline_ProcessRequest2587785677(&req); false {
 	} else {
 		defer OtelAfterTrampoline_ProcessRequest2587785677(hookContext2587785677, &_unnamedRetVal_2587785677_0)
 	}
-	//line main_test.go:11:2
-	println("processing:", req)
-	//line main_test.go:12:2
+	/*line /golden/work/main_test.go:11*/ println("processing:", req)
 	return nil
 }
 
-//line <generated>:1
+//line /<generated>:1
 type HookContextImpl2587785677 struct {
 	params      []interface{}
 	returnVals  []interface{}
@@ -106,8 +105,13 @@ func OtelBeforeTrampoline_ProcessRequest2587785677(param0 *string) (hookContext 
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec Before hook", "BeforeProcessRequest")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -115,22 +119,23 @@ func OtelBeforeTrampoline_ProcessRequest2587785677(param0 *string) (hookContext 
 			}
 		}
 	}()
-	hookContext = &HookContextImpl2587785677{}
-	hookContext.params = []interface{}{param0}
-	hookContext.funcName = "ProcessRequest"
-	hookContext.packageName = "main"
-	if BeforeProcessRequest != nil {
-		BeforeProcessRequest(hookContext, *param0)
+	if otelc_hook_3591031566_BeforeProcessRequest != nil {
+		otelc_hook_3591031566_BeforeProcessRequest(nil, *param0)
 	}
-	return hookContext, hookContext.skipCall
+	return nil, false
 }
 
-func OtelAfterTrampoline_ProcessRequest2587785677(hookContext HookContext, arg0 *error) {
+func OtelAfterTrampoline_ProcessRequest2587785677(hookContext OtelHookContext, arg0 *error) {
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec After hook", "AfterProcessRequest")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -138,14 +143,13 @@ func OtelAfterTrampoline_ProcessRequest2587785677(hookContext HookContext, arg0 
 			}
 		}
 	}()
-	hookContext.(*HookContextImpl2587785677).returnVals = []interface{}{arg0}
-	if AfterProcessRequest != nil {
-		AfterProcessRequest(hookContext, *arg0)
+	if otelc_hook_3591031566_AfterProcessRequest != nil {
+		otelc_hook_3591031566_AfterProcessRequest(nil, *arg0)
 	}
 }
 
-//go:linkname BeforeProcessRequest testdata/golden/is-test-filter-true-match.BeforeProcessRequest
-func BeforeProcessRequest(hookContext HookContext, param0 string)
+//go:linkname otelc_hook_3591031566_BeforeProcessRequest testdata/golden/is-test-filter-true-match.BeforeProcessRequest
+func otelc_hook_3591031566_BeforeProcessRequest(hookContext OtelHookContext, param0 string)
 
-//go:linkname AfterProcessRequest testdata/golden/is-test-filter-true-match.AfterProcessRequest
-func AfterProcessRequest(hookContext HookContext, arg0 error)
+//go:linkname otelc_hook_3591031566_AfterProcessRequest testdata/golden/is-test-filter-true-match.AfterProcessRequest
+func otelc_hook_3591031566_AfterProcessRequest(hookContext OtelHookContext, arg0 error)

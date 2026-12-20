@@ -4,8 +4,13 @@
 package rule
 
 import (
+	"encoding/json"
 	"fmt"
+	"go/version"
+	"iter"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/util"
@@ -24,6 +29,7 @@ type InstRule interface {
 	GetTarget() *Target  // The packages the rule applies to
 	GetVersion() string  // The version range of target module if available, e.g "v1.0.0,v2.0.0"
 	GetWhere() *WhereDef // Optional non-package selectors that remain after normalization
+	GetOrder() int       // The order in which the rule is applied to a file, lowest first
 }
 
 // FilterDef describes file predicates nested under where.file.
@@ -60,6 +66,7 @@ type WhereDef struct {
 	Struct        string     `json:"struct,omitempty"         yaml:"struct,omitempty"`
 	StructLiteral string     `json:"struct_literal,omitempty" yaml:"struct_literal,omitempty"`
 	FunctionCall  string     `json:"function_call,omitempty"  yaml:"function_call,omitempty"`
+	MethodCall    string     `json:"method_call,omitempty"    yaml:"method_call,omitempty"`
 	Directive     string     `json:"directive,omitempty"      yaml:"directive,omitempty"`
 	Kind          string     `json:"kind,omitempty"           yaml:"kind,omitempty"`
 	Identifier    string     `json:"identifier,omitempty"     yaml:"identifier,omitempty"`
@@ -72,6 +79,11 @@ type InstBaseRule struct {
 	Version string            `json:"version,omitempty" yaml:"version,omitempty"`
 	Imports map[string]string `json:"imports,omitempty" yaml:"imports,omitempty"`
 	Where   *WhereDef         `json:"where,omitempty"   yaml:"where,omitempty"`
+	// Order is the order in which the rule is applied to a file. Rules with
+	// a lower order are applied first, and rules with the same order keep
+	// the order they are matched in. Only the inject_code and
+	// expand_directive modifiers accept it.
+	Order int `json:"order,omitempty" yaml:"order,omitempty"`
 }
 
 func (ibr *InstBaseRule) String() string      { return ibr.Name }
@@ -79,6 +91,12 @@ func (ibr *InstBaseRule) GetName() string     { return ibr.Name }
 func (ibr *InstBaseRule) GetTarget() *Target  { return &ibr.Target }
 func (ibr *InstBaseRule) GetVersion() string  { return ibr.Version }
 func (ibr *InstBaseRule) GetWhere() *WhereDef { return ibr.Where }
+func (ibr *InstBaseRule) GetOrder() int       { return ibr.Order }
+
+// Base returns the embedded base rule. Every rule kind promotes this method,
+// so code that holds any rule kind can reach the fields all kinds share, such
+// as the imports the rule declares.
+func (ibr *InstBaseRule) Base() *InstBaseRule { return ibr }
 
 // InstRuleSet represents a collection of instrumentation rules that apply to a
 // single Go package within a specific module. It acts as a container for rules,
@@ -104,11 +122,17 @@ type InstRuleSet struct {
 	RawRules       map[string][]*InstRawRule       `json:"raw_rules"`
 	FuncRules      map[string][]*InstFuncRule      `json:"func_rules"`
 	StructRules    map[string][]*InstStructRule    `json:"struct_rules"`
-	CallRules      map[string][]*InstCallRule      `json:"call_rules"`
+	CallRules      CallRulesByFile                 `json:"call_rules"`
 	LitRules       map[string][]*InstLitRule       `json:"lit_rules"`
 	DirectiveRules map[string][]*InstDirectiveRule `json:"directive_rules"`
 	DeclRules      map[string][]*InstDeclRule      `json:"decl_rules"`
 	FileRules      []*InstFileRule                 `json:"file_rules"`
+	// IgnoredCallFiles lists source files that hold a //otelc:ignore comment
+	// above a call.
+	IgnoredCallFiles []string `json:"ignored_call_files,omitempty"`
+	// IsTest reports whether the set was matched against a test build of the
+	// package. A go test run can compile the same import path both ways.
+	IsTest bool `json:"is_test,omitempty"`
 }
 
 func NewInstRuleSet(importPath string) *InstRuleSet {
@@ -119,7 +143,7 @@ func NewInstRuleSet(importPath string) *InstRuleSet {
 		RawRules:       make(map[string][]*InstRawRule),
 		FuncRules:      make(map[string][]*InstFuncRule),
 		StructRules:    make(map[string][]*InstStructRule),
-		CallRules:      make(map[string][]*InstCallRule),
+		CallRules:      make(CallRulesByFile),
 		LitRules:       make(map[string][]*InstLitRule),
 		DirectiveRules: make(map[string][]*InstDirectiveRule),
 		DeclRules:      make(map[string][]*InstDeclRule),
@@ -150,7 +174,46 @@ func (irs *InstRuleSet) IsEmpty() bool {
 			len(irs.LitRules) == 0 &&
 			len(irs.DirectiveRules) == 0 &&
 			len(irs.DeclRules) == 0 &&
-			len(irs.FileRules) == 0)
+			len(irs.FileRules) == 0 &&
+			len(irs.IgnoredCallFiles) == 0)
+}
+
+// MaxRequiredLang returns the highest minimum Go language version required
+// across all raw rules in this rule set, or an empty string if no rule specifies a language version.
+func (irs *InstRuleSet) MaxRequiredLang() string {
+	if irs == nil {
+		return ""
+	}
+	var maxLang string
+	for _, rawRules := range irs.RawRules {
+		for _, r := range rawRules {
+			if r.Lang != "" {
+				if maxLang == "" || version.Compare(r.Lang, maxLang) > 0 {
+					maxLang = r.Lang
+				}
+			}
+		}
+	}
+	return maxLang
+}
+
+// IsInternal reports whether the rule set consists of compiler-internal
+// rules (such as runtime GLS context propagation) rather than external instrumentation.
+func (irs *InstRuleSet) IsInternal() bool {
+	if irs == nil || irs.IsEmpty() {
+		return false
+	}
+	for _, fr := range irs.FileRules {
+		if fr.Path == util.InternalPath {
+			return true
+		}
+	}
+	for _, fr := range irs.AllFuncRules() {
+		if fr.Path == util.InternalPath {
+			return true
+		}
+	}
+	return false
 }
 
 // AddRule is a generic method that adds any type of rule to the appropriate map.
@@ -188,8 +251,108 @@ func (irs *InstRuleSet) AddDeclRule(file string, rule *InstDeclRule) {
 	addRule(file, rule, irs.DeclRules)
 }
 
+// AddIgnoredCallFile records that file holds a //otelc:ignore comment above
+// a call.
+func (irs *InstRuleSet) AddIgnoredCallFile(file string) {
+	util.Assert(filepath.IsAbs(file), "file must be an absolute path")
+	irs.IgnoredCallFiles = append(irs.IgnoredCallFiles, file)
+}
+
 func (irs *InstRuleSet) AddFileRule(rule *InstFileRule) {
 	irs.FileRules = append(irs.FileRules, rule)
+}
+
+// Merge adds the rules of other to irs, after the rules irs already has. Both
+// sets must be for the same package compile. Merge adds a rule only once for a
+// file, so a rule that both sets have is applied once.
+func (irs *InstRuleSet) Merge(other *InstRuleSet) {
+	util.Assert(irs.ModulePath == other.ModulePath && irs.IsTest == other.IsTest,
+		"rule sets of different compiles cannot be merged")
+	if irs.PackageName == "" {
+		irs.PackageName = other.PackageName
+	}
+	if irs.CgoFileMap == nil && len(other.CgoFileMap) > 0 {
+		irs.CgoFileMap = make(map[string]string, len(other.CgoFileMap))
+	}
+	for file, cgoFile := range other.CgoFileMap {
+		if _, ok := irs.CgoFileMap[file]; !ok {
+			irs.CgoFileMap[file] = cgoFile
+		}
+	}
+
+	irs.RawRules = mergeRuleMap(irs.RawRules, other.RawRules)
+	irs.FuncRules = mergeRuleMap(irs.FuncRules, other.FuncRules)
+	irs.StructRules = mergeRuleMap(irs.StructRules, other.StructRules)
+	irs.CallRules = mergeRuleMap(irs.CallRules, other.CallRules)
+	irs.LitRules = mergeRuleMap(irs.LitRules, other.LitRules)
+	irs.DirectiveRules = mergeRuleMap(irs.DirectiveRules, other.DirectiveRules)
+	irs.DeclRules = mergeRuleMap(irs.DeclRules, other.DeclRules)
+	irs.FileRules = appendNewRules(irs.FileRules, other.FileRules)
+	for _, file := range other.IgnoredCallFiles {
+		if !slices.Contains(irs.IgnoredCallFiles, file) {
+			irs.IgnoredCallFiles = append(irs.IgnoredCallFiles, file)
+		}
+	}
+}
+
+// mergeRuleMap adds the rules of src to dst, file by file, and returns dst.
+func mergeRuleMap[T InstRule](dst, src map[string][]T) map[string][]T {
+	if dst == nil && len(src) > 0 {
+		dst = make(map[string][]T, len(src))
+	}
+	for file, rules := range src {
+		dst[file] = appendNewRules(dst[file], rules)
+	}
+	return dst
+}
+
+// appendNewRules appends to dst the rules of src that dst does not have.
+// Two rules are the same when their JSON encodings are equal, because the
+// instrument phase reads the rules from that encoding.
+func appendNewRules[T InstRule](dst, src []T) []T {
+	seen := make(map[string]bool, len(dst)+len(src))
+	key := func(r T) string {
+		data, err := json.Marshal(r)
+		// Setup writes the same rules to matched.json, so they always encode.
+		util.Assert(err == nil, "encoding a rule")
+		return string(data)
+	}
+	for _, r := range dst {
+		seen[key(r)] = true
+	}
+	for _, r := range src {
+		k := key(r)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		dst = append(dst, r)
+	}
+	return dst
+}
+
+// AllRules returns every rule in the set in a stable order. Rule maps are
+// traversed by sorted source file, with rule kinds visited in a fixed order.
+func (irs *InstRuleSet) AllRules() iter.Seq[InstRule] {
+	return func(yield func(InstRule) bool) {
+		if irs == nil {
+			return
+		}
+		if !yieldRuleMap(irs.RawRules, yield) ||
+			!yieldRuleMap(irs.FuncRules, yield) ||
+			!yieldRuleMap(irs.StructRules, yield) ||
+			!yieldRuleMap(irs.CallRules, yield) ||
+			!yieldRuleMap(irs.LitRules, yield) ||
+			!yieldRuleMap(irs.DirectiveRules, yield) ||
+			!yieldRuleMap(irs.DeclRules, yield) {
+			return
+		}
+		for _, r := range irs.FileRules {
+			if !yield(r) {
+				return
+			}
+		}
+	}
 }
 
 func (irs *InstRuleSet) SetPackageName(name string) {
@@ -202,28 +365,48 @@ func (irs *InstRuleSet) SetCgoFileMap(cgoFiles map[string]string) {
 	irs.CgoFileMap = cgoFiles
 }
 
-// AllFuncRules returns all function rules from the rule set as a flat slice.
-func (irs *InstRuleSet) AllFuncRules() []*InstFuncRule {
+// allRules flattens a per-file rule map into one slice, visiting files in
+// sorted order so the result does not depend on map iteration order.
+func allRules[T InstRule](rulesByFile map[string][]T) []T {
 	n := 0
-	for _, rs := range irs.FuncRules {
-		n += len(rs)
+	for _, rules := range rulesByFile {
+		n += len(rules)
 	}
-	rules := make([]*InstFuncRule, 0, n)
-	for _, rs := range irs.FuncRules {
-		rules = append(rules, rs...)
+	rules := make([]T, 0, n)
+	for _, file := range slices.Sorted(maps.Keys(rulesByFile)) {
+		rules = append(rules, rulesByFile[file]...)
 	}
 	return rules
 }
 
-// AllStructRules returns all struct rules from the rule set as a flat slice.
+func yieldRuleMap[T InstRule](rulesByFile map[string][]T, yield func(InstRule) bool) bool {
+	for _, r := range allRules(rulesByFile) {
+		if !yield(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// AllFuncRules returns all function rules from the rule set as a flat slice,
+// ordered by the source file each rule matched.
+func (irs *InstRuleSet) AllFuncRules() []*InstFuncRule {
+	return allRules(irs.FuncRules)
+}
+
+// AnySetHasIgnoredCallFiles reports whether any rule set in sets records a
+// //otelc:ignore comment above a call.
+func AnySetHasIgnoredCallFiles(sets []*InstRuleSet) bool {
+	for _, set := range sets {
+		if len(set.IgnoredCallFiles) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// AllStructRules returns all struct rules from the rule set as a flat slice,
+// ordered by the source file each rule matched.
 func (irs *InstRuleSet) AllStructRules() []*InstStructRule {
-	n := 0
-	for _, rs := range irs.StructRules {
-		n += len(rs)
-	}
-	rules := make([]*InstStructRule, 0, n)
-	for _, rs := range irs.StructRules {
-		rules = append(rules, rs...)
-	}
-	return rules
+	return allRules(irs.StructRules)
 }

@@ -15,7 +15,9 @@ import (
 	"testing"
 
 	"github.com/dave/dst"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/packages"
 )
 
 func TestFindToolFile(t *testing.T) {
@@ -86,6 +88,46 @@ func TestFindToolFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFindToolFiles(t *testing.T) {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	dirC := t.TempDir()
+
+	require.NoError(t, os.WriteFile(filepath.Join(dirA, toolFileCanonical), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dirB, toolFileAlias), nil, 0o644))
+	// dirC has no tool file
+
+	expectedA := filepath.Join(dirA, toolFileCanonical)
+	expectedB := filepath.Join(dirB, toolFileAlias)
+	wantSorted := []string{expectedA, expectedB}
+	slices.Sort(wantSorted)
+
+	t.Run("empty moduleDirs returns empty slice", func(t *testing.T) {
+		got, err := findToolFiles([]string{})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("collects and sorts tool files", func(t *testing.T) {
+		input := []string{dirC, dirB, dirA}
+		inputOrig := append([]string(nil), input...)
+
+		got, err := findToolFiles(input)
+		require.NoError(t, err)
+		assert.Equal(t, wantSorted, got)
+		assert.Equal(t, inputOrig, input, "input slice must not be mutated")
+	})
+
+	t.Run("propagates error on conflicting tool files", func(t *testing.T) {
+		errDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(errDir, toolFileCanonical), nil, 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(errDir, toolFileAlias), nil, 0o644))
+
+		_, err := findToolFiles([]string{dirA, errDir})
+		require.Error(t, err)
+	})
 }
 
 func TestResolveInstrumentationConfig(t *testing.T) {
@@ -385,7 +427,7 @@ func TestResolveInstrumentationConfig(t *testing.T) {
 			dir := t.TempDir()
 			tt.setup(t, dir)
 
-			cfgs, err := resolveInstrumentationConfigs(t.Context(), dir, tt.importPaths)
+			cfgs, err := resolveInstrumentationConfigs(t.Context(), dir, true, tt.importPaths)
 			require.NoError(t, err)
 			require.Len(t, cfgs, len(tt.want))
 
@@ -816,7 +858,7 @@ func TestFindToolFilesBothExist(t *testing.T) {
 	err = os.WriteFile(filepath.Join(dir, toolFileAlias), []byte("package main"), 0o644)
 	require.NoError(t, err)
 
-	_, err = findToolFiles(map[string]bool{dir: true})
+	_, err = findToolFiles([]string{dir})
 	require.Error(t, err)
 	require.ErrorContains(t, err, "only one instrumentation config file")
 }
@@ -837,4 +879,134 @@ func TestWalkInstrumentationParseError(t *testing.T) {
 		func(v *instrumentationVisit) (bool, error) { return false, nil },
 	)
 	require.Error(t, err)
+}
+
+func TestHasUnresolvedConfigs(t *testing.T) {
+	require.True(t, hasUnresolvedConfigs(nil, []string{"a"}))
+	require.True(t, hasUnresolvedConfigs(map[string]*instrumentationConfig{}, []string{"a"}))
+	require.True(t, hasUnresolvedConfigs(map[string]*instrumentationConfig{
+		"a": nil,
+	}, []string{"a"}))
+	require.True(t, hasUnresolvedConfigs(map[string]*instrumentationConfig{
+		"a": {Error: errors.New("err")},
+	}, []string{"a"}))
+	require.True(t, hasUnresolvedConfigs(map[string]*instrumentationConfig{
+		"a": {},
+	}, []string{"a", "b"}))
+	require.False(t, hasUnresolvedConfigs(map[string]*instrumentationConfig{
+		"a": {},
+		"b": {},
+	}, []string{"a", "b"}))
+}
+
+func TestMergeResolvedConfigs(t *testing.T) {
+	valid := &instrumentationConfig{ImportPath: "example.com/mod"}
+	errCfg := &instrumentationConfig{ImportPath: "example.com/mod", Error: errors.New("failed")}
+
+	// nil target returns fallback
+	merged := mergeResolvedConfigs(
+		nil,
+		map[string]*instrumentationConfig{"example.com/mod": valid},
+		[]string{"example.com/mod"},
+	)
+	require.Equal(t, valid, merged["example.com/mod"])
+
+	// target with error is replaced by valid fallback
+	target := map[string]*instrumentationConfig{"example.com/mod": errCfg}
+	fallback := map[string]*instrumentationConfig{"example.com/mod": valid}
+	merged = mergeResolvedConfigs(target, fallback, []string{"example.com/mod"})
+	require.Equal(t, valid, merged["example.com/mod"])
+
+	// target with valid config is not overwritten
+	customValid := &instrumentationConfig{ImportPath: "example.com/mod"}
+	target = map[string]*instrumentationConfig{"example.com/mod": customValid}
+	merged = mergeResolvedConfigs(target, fallback, []string{"example.com/mod"})
+	require.Equal(t, customValid, merged["example.com/mod"])
+
+	// fallback with error does not overwrite target error
+	fallbackErr := map[string]*instrumentationConfig{"example.com/mod": errCfg}
+	target = map[string]*instrumentationConfig{"example.com/mod": errCfg}
+	merged = mergeResolvedConfigs(target, fallbackErr, []string{"example.com/mod"})
+	require.Equal(t, errCfg, merged["example.com/mod"])
+}
+
+func TestResolveConfigsWithFallback(t *testing.T) {
+	tmp := t.TempDir()
+
+	// Root module knows where both foo and bar live
+	rootDir := filepath.Join(tmp, "app")
+	writeInstrumentationModule(t, rootDir, "example.com/app", false, map[string]string{
+		"example.com/foo": filepath.Join(tmp, "foo"),
+		"example.com/bar": filepath.Join(tmp, "bar"),
+	})
+
+	// Foo module has no replace directive for bar
+	fooDir := filepath.Join(tmp, "foo")
+	writeInstrumentationModule(t, fooDir, "example.com/foo", true, nil)
+
+	// Bar module
+	barDir := filepath.Join(tmp, "bar")
+	writeInstrumentationModule(t, barDir, "example.com/bar", true, nil)
+
+	// Resolving bar from fooDir alone fails or cannot find bar
+	// But passing rootDir in rootDirs allows resolving bar via fallback
+	cfgs, err := resolveConfigsWithFallback(t.Context(), fooDir, []string{rootDir}, []string{"example.com/bar"})
+	require.NoError(t, err)
+	require.NotNil(t, cfgs["example.com/bar"])
+	require.NoError(t, cfgs["example.com/bar"].Error)
+	require.NotEmpty(t, cfgs["example.com/bar"].RuleFiles)
+}
+
+func TestResolveConfigDirs_VendoredEmptyModuleDir(t *testing.T) {
+	modDir := t.TempDir()
+	vendorPkgRoot := filepath.Join(t.TempDir(), "vendor", "example.com", "inst")
+	subDir := filepath.Join(vendorPkgRoot, "net", "http")
+
+	tests := []struct {
+		name       string
+		pkg        *packages.Package
+		importPath string
+		wantDirs   configDirs
+		wantOK     bool
+	}{
+		{
+			name:       "nil module fails",
+			pkg:        &packages.Package{Dir: vendorPkgRoot},
+			importPath: "example.com/inst",
+		},
+		{
+			name:       "empty module dir and empty pkg dir fails",
+			pkg:        &packages.Package{Module: &packages.Module{Path: "example.com/inst"}},
+			importPath: "example.com/inst",
+		},
+		{
+			name:       "tools-only package with module dir and empty pkg dir",
+			pkg:        &packages.Package{Module: &packages.Module{Path: "example.com/inst", Dir: modDir}},
+			importPath: "example.com/inst/tools/otel",
+			wantDirs:   configDirs{modDir: modDir, pkgDir: filepath.Join(modDir, "tools", "otel")},
+			wantOK:     true,
+		},
+		{
+			name:       "exact module root inside vendor",
+			pkg:        &packages.Package{Dir: vendorPkgRoot, Module: &packages.Module{Path: "example.com/inst"}},
+			importPath: "example.com/inst",
+			wantDirs:   configDirs{modDir: vendorPkgRoot, pkgDir: vendorPkgRoot},
+			wantOK:     true,
+		},
+		{
+			name:       "subpackage inside vendor strips relative suffix",
+			pkg:        &packages.Package{Dir: subDir, Module: &packages.Module{Path: "example.com/inst"}},
+			importPath: "example.com/inst/net/http",
+			wantDirs:   configDirs{modDir: vendorPkgRoot, pkgDir: subDir},
+			wantOK:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dirs, ok := resolveConfigDirs(tt.pkg, tt.importPath)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.wantDirs, dirs)
+		})
+	}
 }

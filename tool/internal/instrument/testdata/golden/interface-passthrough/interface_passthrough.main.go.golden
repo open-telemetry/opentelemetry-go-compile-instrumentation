@@ -3,23 +3,23 @@
 
 package main
 
+//line /<generated>:1
 import _ "unsafe"
 
-// interface{}/any params and returns take the passthrough path in the
-// generated SetParam/SetReturnVal (stored directly, no pointer, no nil check).
+// interface{}/any params and returns are read and written through the stored
+// pointer in the generated accessors, like every other type.
+//line /golden/work/main.go:8
 func InterfacePassthrough(v interface{}) (r any) {
-	//line <generated>:1
-	if hookContext3881633898, _ := OtelBeforeTrampoline_InterfacePassthrough3881633898(&v); false {
+	/*line /<generated>:1*/ if hookContext3881633898, _ := OtelBeforeTrampoline_InterfacePassthrough3881633898(&v); false {
 	} else {
 		defer OtelAfterTrampoline_InterfacePassthrough3881633898(hookContext3881633898, &r)
 	}
-	//line main.go:9:2
-	return v
+	/*line /golden/work/main.go:9*/ return v
 }
 
 func main() {}
 
-//line <generated>:1
+//line /<generated>:1
 type HookContextImpl3881633898 struct {
 	params      []interface{}
 	returnVals  []interface{}
@@ -60,7 +60,7 @@ func (c *HookContextImpl3881633898) HasKeyData(key string) bool {
 func (c *HookContextImpl3881633898) GetParam(idx int) interface{} {
 	switch idx {
 	case 0:
-		return c.params[0]
+		return *(c.params[0].(*interface{}))
 	}
 	return nil
 }
@@ -68,14 +68,18 @@ func (c *HookContextImpl3881633898) GetParam(idx int) interface{} {
 func (c *HookContextImpl3881633898) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
-		c.params[0] = val
+		if val == nil {
+			*(c.params[0].(*interface{})) = *new(interface{})
+		} else {
+			*(c.params[0].(*interface{})) = val.(interface{})
+		}
 	}
 }
 
 func (c *HookContextImpl3881633898) GetReturnVal(idx int) interface{} {
 	switch idx {
 	case 0:
-		return c.returnVals[0]
+		return *(c.returnVals[0].(*any))
 	}
 	return nil
 }
@@ -83,7 +87,11 @@ func (c *HookContextImpl3881633898) GetReturnVal(idx int) interface{} {
 func (c *HookContextImpl3881633898) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	case 0:
-		c.returnVals[0] = val
+		if val == nil {
+			*(c.returnVals[0].(*any)) = *new(any)
+		} else {
+			*(c.returnVals[0].(*any)) = val.(any)
+		}
 	}
 }
 func (c *HookContextImpl3881633898) GetParamCount() int     { return len(c.params) }
@@ -96,8 +104,13 @@ func OtelBeforeTrampoline_InterfacePassthrough3881633898(param0 *interface{}) (h
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec Before hook", "H15InterfaceBefore")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -105,22 +118,23 @@ func OtelBeforeTrampoline_InterfacePassthrough3881633898(param0 *interface{}) (h
 			}
 		}
 	}()
-	hookContext = &HookContextImpl3881633898{}
-	hookContext.params = []interface{}{param0}
-	hookContext.funcName = "InterfacePassthrough"
-	hookContext.packageName = "main"
-	if H15InterfaceBefore != nil {
-		H15InterfaceBefore(hookContext, *param0)
+	if otelc_hook_2381018360_H15InterfaceBefore != nil {
+		otelc_hook_2381018360_H15InterfaceBefore(nil, *param0)
 	}
-	return hookContext, hookContext.skipCall
+	return nil, false
 }
 
-func OtelAfterTrampoline_InterfacePassthrough3881633898(hookContext HookContext, arg0 *any) {
+func OtelAfterTrampoline_InterfacePassthrough3881633898(hookContext OtelHookContext, arg0 *any) {
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec After hook", "H15InterfaceAfter")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -128,14 +142,13 @@ func OtelAfterTrampoline_InterfacePassthrough3881633898(hookContext HookContext,
 			}
 		}
 	}()
-	hookContext.(*HookContextImpl3881633898).returnVals = []interface{}{arg0}
-	if H15InterfaceAfter != nil {
-		H15InterfaceAfter(hookContext, *arg0)
+	if otelc_hook_2381018360_H15InterfaceAfter != nil {
+		otelc_hook_2381018360_H15InterfaceAfter(nil, *arg0)
 	}
 }
 
-//go:linkname H15InterfaceBefore testdata/golden/interface-passthrough.H15InterfaceBefore
-func H15InterfaceBefore(hookContext HookContext, param0 interface{})
+//go:linkname otelc_hook_2381018360_H15InterfaceBefore testdata/golden/interface-passthrough.H15InterfaceBefore
+func otelc_hook_2381018360_H15InterfaceBefore(hookContext OtelHookContext, param0 interface{})
 
-//go:linkname H15InterfaceAfter testdata/golden/interface-passthrough.H15InterfaceAfter
-func H15InterfaceAfter(hookContext HookContext, arg0 interface{})
+//go:linkname otelc_hook_2381018360_H15InterfaceAfter testdata/golden/interface-passthrough.H15InterfaceAfter
+func otelc_hook_2381018360_H15InterfaceAfter(hookContext OtelHookContext, arg0 interface{})

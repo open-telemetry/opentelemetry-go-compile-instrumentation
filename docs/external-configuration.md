@@ -18,15 +18,16 @@ reference. This document is the authoritative protocol specification.
 - [Per-Package Rule Files](#per-package-rule-files)
 - [Discovery and Resolution Protocol](#discovery-and-resolution-protocol)
 - [Rule Source Precedence](#rule-source-precedence)
+- [Vendored Projects](#vendored-projects)
 - [Errors and Diagnostics](#errors-and-diagnostics)
 - [Composing Instrumentation Packages](#composing-instrumentation-packages)
 - [See Also](#see-also)
 
 ## Overview
 
-By default, `otelc` instruments every dependency it finds using its embedded rule bundle.
-This all-or-nothing model works for getting started, but it does not give you reproducible
-builds: adding a new version of `otelc` may silently change which libraries get instrumented.
+By default, `otelc` instruments every dependency it finds using manifest-based automatic discovery.
+This zero-configuration model works for getting started, but an explicit tool file gives you reproducible,
+source-controlled builds.
 
 The tool file mechanism gives you explicit, source-controlled control. You declare which
 instrumentation packages to enable using the standard Go `tools.go` pattern. `otelc` reads
@@ -66,8 +67,8 @@ The tool file follows the standard Go `tools.go` pattern:
 package tools
 
 import (
-    _ "go.opentelemetry.io/otelc/instrumentation/net/http/server"
-    _ "go.opentelemetry.io/otelc/instrumentation/google.golang.org/grpc"
+    _ "go.opentelemetry.io/otelc-contrib/instrumentation/net/http/otelchttp/server"
+    _ "go.opentelemetry.io/otelc-contrib/instrumentation/google.golang.org/grpc/otelcgrpc/server"
 )
 ```
 
@@ -125,7 +126,7 @@ Each rule file should declare its minimum required `otelc` version with the rese
 top-level `version` key:
 
 ```yaml
-version: "v1.0.0"
+version: "v1.2.0"
 
 my_rule:
   target: example.com/package
@@ -134,8 +135,13 @@ my_rule:
 
 The requirement is evaluated per file. If a package contains multiple rule files, the
 highest declared minimum is the package's effective requirement. This also keeps standalone
-files supplied through `--rules` self-contained. For compatibility, an unversioned file is
-currently treated as requiring `v1.0.0` and produces a warning.
+files supplied through `--rules` self-contained. An unversioned file is treated as
+requiring `v1.0.0` and produces a warning.
+
+> [!NOTE]
+> `otelc` v1.2.0 is the first release that supports the top-level `version` key, so
+> `v1.2.0` is the lowest meaningful value. Earlier releases parse every top-level key
+> as a rule and fail on a scalar `version` entry.
 
 ## Discovery and Resolution Protocol
 
@@ -177,6 +183,22 @@ The full precedence model is documented in [Rule Sources and Precedence](configu
 In short: `OTELC_RULES` > `--rules` > tool files > embedded defaults. Each source entirely
 replaces those below it; there is no merging.
 
+## Vendored Projects
+
+`otelc` handles single-module projects with a `vendor/` directory in two ways:
+
+- **Offline vendored builds (`-mod=vendor` preserved):** When `otel.instrumentation.go` (or `otelc.tool.go`) exists and all of its external imports are present in `vendor/modules.txt`, `otelc` keeps `-mod=vendor`, does not mutate `go.mod` or `GOFLAGS`, and reads instrumentation rules and dependency versions directly from `vendor/` (allowing `GOPROXY=off` builds with an empty module cache). Run `otelc pin` to pin and run `go mod vendor` automatically (emitting a warning before overwriting `vendor/`).
+- **Zero-config fallback (`-mod=mod`):** If no tool file exists or any external tool-file import is missing from `vendor/modules.txt`, `otelc` forces `-mod=mod` for the build so `vendor/` is left untouched.
+
+Cases to be aware of:
+
+- **Files outside imported package directories:** `go mod vendor` only copies package files (`otel.instrumentation.go`, `metadata.yaml`, `*.otelc.yml`) from directories of **imported packages** — it neither copies parent module-root files nor unimported subdirectories. Regular module builds walk subdirectories of the module cache and find them, whereas vendored builds drop them:
+  - Placing `otel.instrumentation.go` or `metadata.yaml` at module root `mod/` while applications import `mod/pkg` drops `mod/` files in `vendor/`.
+  - Placing `*.otelc.yml` or `metadata.yaml` in an unimported subdirectory `mod/sub/` while applications import `mod/` drops `mod/sub/` in `vendor/`.
+- **Recommended vendor-safe layout:** Keep `go.mod`, `*.otelc.yml`, `metadata.yaml`, and `otel.instrumentation.go` in the **same imported package directory** (one module per instrumentation package), or blank-import any rule-bearing subpackage from a normal `.go` file. When an instrumentation depends on rules from another instrumentation module, include both `otel.instrumentation.go` (`//go:build tools`) and a regular `stub.go` blank-importing that dependency so `go mod tidy` and `go mod vendor` include it in `go.mod` and `vendor/`.
+- **`add_file` sources (`//go:build ignore`):** `go mod vendor` skips files tagged `//go:build ignore` unless matched by `//go:embed`. See [File Addition Rule](rules.md#6-file-addition-rule).
+- **Go workspaces (`go.work`):** Workspace vendoring (`go work vendor`) is not yet supported.
+
 ## Errors and Diagnostics
 
 **Both config file names present in the same module.** Only one is allowed. Remove
@@ -200,22 +222,9 @@ retrying. See [Troubleshooting](troubleshooting.md#package-resolution-failures) 
 Instrumentation packages can re-use other instrumentation packages by including their own
 tool file. `otelc` discovers these nested tool files recursively.
 
-The `test/apps/gincustom` fixture in this repository demonstrates two-level composition:
+The `test/apps/customrules` fixture in this repository demonstrates two-level composition:
 
-**`test/apps/gincustom/otel.instrumentation.go`** — the application's tool file:
-
-```go
-//go:build tools
-
-package tools
-
-import (
-    _ "go.opentelemetry.io/otelc/test/apps/gincustom/instrumentation"
-)
-```
-
-**`test/apps/gincustom/instrumentation/otel.instrumentation.go`** — the intermediate
-package's tool file, which activates the standard HTTP server instrumentation:
+**`test/apps/customrules/otel.instrumentation.go`** — the application's tool file:
 
 ```go
 //go:build tools
@@ -223,33 +232,45 @@ package's tool file, which activates the standard HTTP server instrumentation:
 package tools
 
 import (
-    _ "go.opentelemetry.io/otelc/instrumentation/net/http/server"
+    _ "go.opentelemetry.io/otelc/test/apps/customrules/instrumentation"
 )
 ```
 
-**`test/apps/gincustom/instrumentation/otelc.yaml`** — a custom rule for Gin, shipped
-alongside the intermediate package:
+**`test/apps/customrules/instrumentation/otel.instrumentation.go`** — the intermediate
+package's tool file, which activates the base instrumentation:
+
+```go
+//go:build tools
+
+package tools
+
+import (
+    _ "go.opentelemetry.io/otelc/test/apps/customrules/base"
+)
+```
+
+**`test/apps/customrules/instrumentation/otelc.yaml`** — a custom rule shipped alongside the intermediate package:
 
 ```yaml
-gin_custom:
-  target: github.com/gin-gonic/gin
+custom_rule:
+  target: main
   where:
-    func: New
+    func: CustomTarget
   do:
     - inject_hooks:
-        after: afterNew
-        path: go.opentelemetry.io/otelc/test/apps/gincustom/instrumentation
+        before: BeforeCustom
+        path: go.opentelemetry.io/otelc/test/apps/customrules/instrumentation
 ```
 
 When `otelc` processes the application's tool file, it:
 
-1. Resolves `test/apps/gincustom/instrumentation` and finds `otelc.yaml` there.
+1. Resolves `test/apps/customrules/instrumentation` and finds `otelc.yaml` there.
 2. Finds `instrumentation/otel.instrumentation.go` in the same module — recurses.
-3. Resolves `instrumentation/net/http/server` and finds its `*.otelc.yml` rules.
-4. Loads both the custom gin rule and the standard HTTP server rules.
+3. Resolves `test/apps/customrules/base` and finds its `otelc.yaml` rules.
+4. Loads both the custom rule and the base rules.
 
 This pattern lets library authors or platform teams distribute pre-configured instrumentation
-bundles that applications activate with a single blank import.
+packages that applications activate with a single blank import.
 
 ## See Also
 

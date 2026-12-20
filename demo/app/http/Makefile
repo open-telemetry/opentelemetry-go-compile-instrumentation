@@ -5,8 +5,8 @@
 
 build: ## Build HTTP server and client
 	@rm -f server/otelc.runtime.go client/otelc.runtime.go
-	(cd server && go build -a -o server .)
-	(cd client && go build -a -o client .)
+	(cd server && go build -o server .)
+	(cd client && go build -o client .)
 
 generate: ## No code generation needed
 	@echo "No generation needed for HTTP demo"

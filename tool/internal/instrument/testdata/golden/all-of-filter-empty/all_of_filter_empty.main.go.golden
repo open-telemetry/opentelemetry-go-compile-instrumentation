@@ -6,23 +6,22 @@
 // gates nothing out and Open below IS instrumented.
 package main
 
+//line /<generated>:1
 import _ "unsafe"
 
+//line /golden/work/main.go:9
 type Driver struct{}
 
 func Open(dsn string) (_unnamedRetVal_3522809524_0 error) {
-	//line <generated>:1
-	if hookContext3522809524, _ := OtelBeforeTrampoline_Open3522809524(&dsn); false {
+	/*line /<generated>:1*/ if hookContext3522809524, _ := OtelBeforeTrampoline_Open3522809524(&dsn); false {
 	} else {
 		defer OtelAfterTrampoline_Open3522809524(hookContext3522809524, &_unnamedRetVal_3522809524_0)
 	}
-	//line main.go:12:2
-	println("opening " + dsn)
-	//line main.go:13:2
+	/*line /golden/work/main.go:12*/ println("opening " + dsn)
 	return nil
 }
 
-//line <generated>:1
+//line /<generated>:1
 type HookContextImpl3522809524 struct {
 	params      []interface{}
 	returnVals  []interface{}
@@ -107,8 +106,13 @@ func OtelBeforeTrampoline_Open3522809524(param0 *string) (hookContext *HookConte
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec Before hook", "BeforeOpen")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -116,22 +120,23 @@ func OtelBeforeTrampoline_Open3522809524(param0 *string) (hookContext *HookConte
 			}
 		}
 	}()
-	hookContext = &HookContextImpl3522809524{}
-	hookContext.params = []interface{}{param0}
-	hookContext.funcName = "Open"
-	hookContext.packageName = "main"
-	if BeforeOpen != nil {
-		BeforeOpen(hookContext, *param0)
+	if otelc_hook_589931152_BeforeOpen != nil {
+		otelc_hook_589931152_BeforeOpen(nil, *param0)
 	}
-	return hookContext, hookContext.skipCall
+	return nil, false
 }
 
-func OtelAfterTrampoline_Open3522809524(hookContext HookContext, arg0 *error) {
+func OtelAfterTrampoline_Open3522809524(hookContext OtelHookContext, arg0 *error) {
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec After hook", "AfterOpen")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -139,14 +144,13 @@ func OtelAfterTrampoline_Open3522809524(hookContext HookContext, arg0 *error) {
 			}
 		}
 	}()
-	hookContext.(*HookContextImpl3522809524).returnVals = []interface{}{arg0}
-	if AfterOpen != nil {
-		AfterOpen(hookContext, *arg0)
+	if otelc_hook_589931152_AfterOpen != nil {
+		otelc_hook_589931152_AfterOpen(nil, *arg0)
 	}
 }
 
-//go:linkname BeforeOpen testdata/golden/all-of-filter-empty.BeforeOpen
-func BeforeOpen(hookContext HookContext, param0 string)
+//go:linkname otelc_hook_589931152_BeforeOpen testdata/golden/all-of-filter-empty.BeforeOpen
+func otelc_hook_589931152_BeforeOpen(hookContext OtelHookContext, param0 string)
 
-//go:linkname AfterOpen testdata/golden/all-of-filter-empty.AfterOpen
-func AfterOpen(hookContext HookContext, arg0 error)
+//go:linkname otelc_hook_589931152_AfterOpen testdata/golden/all-of-filter-empty.AfterOpen
+func otelc_hook_589931152_AfterOpen(hookContext OtelHookContext, arg0 error)

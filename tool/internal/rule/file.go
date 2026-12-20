@@ -4,7 +4,12 @@
 package rule
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"sort"
+	"strconv"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/module"
@@ -24,14 +29,15 @@ type Entry struct {
 
 // File is a parsed rule file with entries sorted by name.
 type File struct {
+	Path           string
 	MinimumVersion string
 	Legacy         bool
 	Entries        []Entry
 }
 
 func ParseFile(data []byte) (File, error) {
-	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
+	root, err := decodeSingleDocument(data)
+	if err != nil {
 		return File{}, err
 	}
 	if len(root.Content) == 0 {
@@ -82,36 +88,96 @@ func ParseFile(data []byte) (File, error) {
 func (f File) Rules() ([]InstRule, error) {
 	rules := make([]InstRule, 0)
 	for _, entry := range f.Entries {
-		var fields map[string]any
-		if err := entry.Node.Decode(&fields); err != nil {
-			return nil, ex.Wrapf(err, "parsing rule %q", entry.Name)
-		}
-		flatRules, err := Normalize(fields)
+		entryRules, err := entry.rules()
 		if err != nil {
-			return nil, err
+			return nil, f.locateError(entry, err)
 		}
-		for _, flatFields := range flatRules {
-			raw, marshalErr := yaml.Marshal(flatFields)
-			if marshalErr != nil {
-				return nil, ex.Wrap(marshalErr)
-			}
-			r, ruleErr := newRule(raw, entry.Name, flatFields)
-			if ruleErr != nil {
-				return nil, ruleErr
-			}
-			if r.GetTarget().IsZero() {
-				return nil, ex.Newf("rule %q has an empty target; target is required", entry.Name)
-			}
-			if validateErr := r.GetTarget().Validate(); validateErr != nil {
-				return nil, ex.Wrapf(validateErr, "rule %q", entry.Name)
-			}
-			if validateErr := util.ValidateVersionRange(r.GetVersion()); validateErr != nil {
-				return nil, ex.Wrapf(validateErr, "rule %q", entry.Name)
-			}
-			rules = append(rules, r)
-		}
+		rules = append(rules, entryRules...)
 	}
 	return rules, nil
+}
+
+func (f File) locateError(entry Entry, err error) error {
+	decodeErr, ok := errors.AsType[*decodeError](err)
+	if !ok {
+		if f.Path == "" {
+			return err
+		}
+		return ex.Wrapf(err, "rule %q in %s", entry.Name, f.Path)
+	}
+
+	located := make([]string, len(decodeErr.messages))
+	for i, msg := range decodeErr.messages {
+		msg = decodeLinePattern.ReplaceAllString(msg, "")
+		diag := Diagnostic{
+			File:    f.Path,
+			Line:    entry.Node.Line,
+			Rule:    entry.Name,
+			Message: annotateUnknownField(msg),
+		}
+		if m := unknownFieldPattern.FindStringSubmatch(msg); m != nil {
+			pos := entry.locateField(m[2])
+			diag.Line, diag.Column = pos.Line, pos.Column
+		}
+		located[i] = diag.String()
+	}
+	return ex.New(strings.Join(located, "\n"))
+}
+
+func (e Entry) locateField(field string) Diagnostic {
+	node := resolveAlias(&e.Node)
+	entries := mappingEntries(node)
+	l := &fileLinter{}
+	l.lintStructuredRule(e.Name, node, entries, indexEntries(entries))
+	for _, d := range l.diags {
+		if strings.Contains(d.Message, strconv.Quote(field)) {
+			return d
+		}
+	}
+	if key := findNestedKeyNode(node, field); key != nil {
+		return Diagnostic{Line: key.Line, Column: key.Column}
+	}
+	return Diagnostic{Line: e.Node.Line}
+}
+
+func (e Entry) rules() ([]InstRule, error) {
+	var fields map[string]any
+	if err := e.Node.Decode(&fields); err != nil {
+		return nil, wrapEntryLine(ex.Wrapf(err, "parsing rule"), e.Node.Line)
+	}
+	flatRules, err := Normalize(fields)
+	if err != nil {
+		return nil, wrapEntryLine(err, e.Node.Line)
+	}
+	rules := make([]InstRule, 0, len(flatRules))
+	for _, flatFields := range flatRules {
+		raw, marshalErr := yaml.Marshal(flatFields)
+		if marshalErr != nil {
+			return nil, wrapEntryLine(ex.Wrap(marshalErr), e.Node.Line)
+		}
+		r, ruleErr := newRule(raw, e.Name, flatFields)
+		if ruleErr != nil {
+			return nil, wrapEntryLine(ruleErr, e.Node.Line)
+		}
+		if r.GetTarget().IsZero() {
+			return nil, wrapEntryLine(ex.New("rule has an empty target; target is required"), e.Node.Line)
+		}
+		if validateErr := r.GetTarget().Validate(); validateErr != nil {
+			return nil, wrapEntryLine(validateErr, e.Node.Line)
+		}
+		if validateErr := util.ValidateVersionRange(r.GetVersion()); validateErr != nil {
+			return nil, wrapEntryLine(validateErr, e.Node.Line)
+		}
+		rules = append(rules, r)
+	}
+	return rules, nil
+}
+
+func wrapEntryLine(err error, line int) error {
+	if line <= 0 || strings.Contains(err.Error(), "line ") {
+		return err
+	}
+	return ex.Wrapf(err, "line %d", line)
 }
 
 func newRule(raw []byte, name string, fields map[string]any) (InstRule, error) {
@@ -126,14 +192,14 @@ func newRule(raw []byte, name string, fields map[string]any) (InstRule, error) {
 		return NewInstRawRule(raw, name)
 	case fields[selFunc] != nil:
 		return NewInstFuncRule(raw, name)
-	case fields[selFunctionCall] != nil:
+	case fields[selFunctionCall] != nil, fields[selMethodCall] != nil:
 		return NewInstCallRule(raw, name)
 	case fields[selStructLiteral] != nil:
 		return NewInstLitRule(raw, name)
 	case fields[selIdentifier] != nil:
 		return NewInstDeclRule(raw, name)
 	default:
-		return nil, ex.Newf("rule %q has no recognised selector", name)
+		return nil, ex.New("rule has no recognised selector")
 	}
 }
 
@@ -145,4 +211,27 @@ func CheckVersion(current, required string) error {
 		return ex.Newf("requires otelc >= %s, current version is %s", required, current)
 	}
 	return nil
+}
+
+// decodeSingleDocument decodes data as one YAML document. yaml.Unmarshal reads
+// only the first document of a stream, so a rule file split with "---" would
+// silently lose every rule after the first separator, along with any syntax
+// error in them.
+func decodeSingleDocument(data []byte) (yaml.Node, error) {
+	var root yaml.Node
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&root); err != nil && !errors.Is(err, io.EOF) {
+		return yaml.Node{}, err
+	}
+	var extra yaml.Node
+	switch err := dec.Decode(&extra); {
+	case errors.Is(err, io.EOF):
+		return root, nil
+	case err != nil:
+		return yaml.Node{}, err
+	default:
+		return yaml.Node{}, ex.Newf(
+			"rule file contains a second YAML document starting at line %d; put all rules in one document",
+			extra.Line)
+	}
 }

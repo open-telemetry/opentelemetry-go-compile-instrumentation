@@ -4,12 +4,12 @@
 package rule
 
 import (
+	"go/token"
 	"strconv"
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
-	"go.yaml.in/yaml/v3"
 )
 
 // FuncSignature specifies the argument and result types used by signature
@@ -46,6 +46,14 @@ type FuncSignature struct {
 //	result: error
 //	last_result: error
 //	param: context.Context
+//
+// The *_implements sub-filters match a type that is the named interface or
+// implements it. They need type information, so the setup phase ignores them
+// and the instrument phase checks them:
+//
+//	param_implements: context.Context
+//	result_implements: error
+//	last_result_implements: error
 type InstFuncRule struct {
 	InstBaseRule `yaml:",inline"`
 
@@ -60,19 +68,26 @@ type InstFuncRule struct {
 	Result            string         `json:"result,omitempty"             yaml:"result"`
 	LastResult        string         `json:"last_result,omitempty"        yaml:"last_result"`
 	Param             string         `json:"param,omitempty"              yaml:"param"`
+
+	ParamImplements      string `json:"param_implements,omitempty"       yaml:"param_implements"`
+	ResultImplements     string `json:"result_implements,omitempty"      yaml:"result_implements"`
+	LastResultImplements string `json:"last_result_implements,omitempty" yaml:"last_result_implements"`
+
+	// Instance tells apart the init functions of one package that the rule instruments.
+	Instance int `json:"-" yaml:"-"`
 }
 
 // NewInstFuncRule loads and validates an InstFuncRule from YAML data.
 func NewInstFuncRule(data []byte, name string) (*InstFuncRule, error) {
 	var r InstFuncRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid func rule %q", name)
+		return nil, ex.Wrapf(err, "invalid func rule")
 	}
 	return &r, nil
 }
@@ -81,13 +96,46 @@ func (r *InstFuncRule) validate() error {
 	if strings.TrimSpace(r.Func) == "" {
 		return ex.Newf("func cannot be empty")
 	}
+	if err := validateFuncName(r.Func, r.Recv); err != nil {
+		return err
+	}
 	if strings.TrimSpace(r.Before) == "" && strings.TrimSpace(r.After) == "" {
 		return ex.Newf("before or after must be set")
 	}
 	if strings.TrimSpace(r.Path) == "" {
 		return ex.Newf("path cannot be empty")
 	}
+	for _, f := range [...]struct{ key, name string }{
+		{"param_implements", r.ParamImplements},
+		{"result_implements", r.ResultImplements},
+		{"last_result_implements", r.LastResultImplements},
+	} {
+		if strings.HasPrefix(strings.TrimSpace(f.name), "*") {
+			return ex.Newf("%s must name an interface type, got %q", f.key, f.name)
+		}
+	}
 	return nil
+}
+
+// validateFuncName rejects a func or recv that no declaration can have. A
+// declaration matches only when its name equals funcName and its receiver
+// type, without type parameters, equals recv, so any other spelling would
+// load and then match nothing.
+func validateFuncName(funcName, recv string) error {
+	if !token.IsIdentifier(funcName) {
+		return ex.Newf("func %q is not a valid Go identifier", funcName)
+	}
+	if recv != "" && !token.IsIdentifier(strings.TrimPrefix(recv, "*")) {
+		return ex.Newf("recv %q must be a type name with an optional leading *, "+
+			"without package or type parameters, such as *DB", recv)
+	}
+	return nil
+}
+
+// HasImplementsFilters reports whether r sets any of the *_implements
+// sub-filters.
+func (r *InstFuncRule) HasImplementsFilters() bool {
+	return r.ParamImplements != "" || r.ResultImplements != "" || r.LastResultImplements != ""
 }
 
 // Identity returns a content-derived key used to generate trampoline and
@@ -134,6 +182,14 @@ func (r *InstFuncRule) Identity() string {
 		enc(r.Before), enc(r.After), enc(r.Path),
 		enc(r.Result), enc(r.LastResult), enc(r.Param),
 		encSig(r.Signature), encSig(r.SignatureContains),
+	}
+	// Appended only when set, so the identity of a rule without them stays
+	// the same.
+	if r.HasImplementsFilters() {
+		parts = append(parts, enc(r.ParamImplements), enc(r.ResultImplements), enc(r.LastResultImplements))
+	}
+	if r.Instance > 0 {
+		parts = append(parts, enc(strconv.Itoa(r.Instance)))
 	}
 	return util.CRC32(strings.Join(parts, ""))
 }
