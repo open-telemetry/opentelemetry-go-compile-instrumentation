@@ -809,6 +809,85 @@ func callExtAlias(c extConfig)
 		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{intRS, extRS}, nil))
 	})
 
+	t.Run("external test host sees export_test declarations and test vars", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		writeFile(t, filepath.Join(f.modDir, "hooks", "bytes_hook.go"), `package hooks
+
+func HookBytes(b [4]byte) {}
+`)
+		writeFile(t, filepath.Join(f.modDir, "app", "export_test.go"), `package app
+
+import "example.com/linktest/hooks"
+
+type TestConfig = hooks.Config
+
+var testData = [4]byte{}
+
+type TestArg = [len(testData)]byte
+
+func (*LocalState) testOnlyMethod() {}
+`)
+		writeFile(t, filepath.Join(f.modDir, "app", "app_ext_test.go"), `package app_test
+
+import (
+	"testing"
+
+	"example.com/linktest/app"
+)
+
+type extConfig = app.TestConfig
+
+var extData = [4]byte{}
+
+type extArg = [len(extData)]byte
+
+func TestExtDummy(t *testing.T) {}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "ext_export_bridge.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callExtExport example.com/linktest/hooks.HookConfig
+func callExtExport(c extConfig)
+
+//go:linkname callExtBytes example.com/linktest/hooks.HookBytes
+func callExtBytes(b extArg)
+`)
+		extRS := rule.NewInstRuleSet("example.com/linktest/app_test")
+		extRS.IsTest = true
+		extRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "ext_export_rule", Target: rule.NewTarget("**")},
+			File:         "ext_export_bridge.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{extRS}, nil))
+
+		// Also verify internal test host using inferred-type var dependency (TestArg).
+		writeFile(t, filepath.Join(f.rulesDir, "int_bytes_bridge.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callIntBytes example.com/linktest/hooks.HookBytes
+func callIntBytes(b TestArg)
+`)
+		intRS := rule.NewInstRuleSet("example.com/linktest/app")
+		intRS.IsTest = true
+		intRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "int_bytes_rule", Target: rule.NewTarget("**")},
+			File:         "int_bytes_bridge.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{intRS}, nil))
+	})
+
 	t.Run("importer Import delegates and errors cleanly on missing pkg", func(t *testing.T) {
 		imp := linknameImporterFunc(map[string]*packages.Package{})
 		pkg, err := imp.Import("unsafe")
@@ -1162,7 +1241,7 @@ func callTarget(x int) string
 		testHosts := make(map[linknameHostKey]*packages.Package)
 		resolveTestHostPackages(
 			[]linknameHostKey{missingKey},
-			map[linknameHostKey]*packages.Package{},
+			&testHostSyntaxSet{},
 			map[string]*packages.Package{
 				"example.com/linktest/missing_test": fallbackPkg,
 			},

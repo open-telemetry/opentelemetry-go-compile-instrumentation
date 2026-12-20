@@ -12,6 +12,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -566,7 +567,7 @@ func (sp *setupPhase) loadLinknamePackages(
 		}
 	}
 
-	var testHostSyntax map[linknameHostKey]*packages.Package
+	var testHostSyntax *testHostSyntaxSet
 	if len(testTargets) > 0 {
 		var err error
 		testHostSyntax, err = sp.loadTestHostSyntax(ctx, testTargets)
@@ -813,10 +814,15 @@ func typeCheckCmdLineHostPackage(
 	}
 }
 
+type testHostSyntaxSet struct {
+	hosts         map[linknameHostKey]*packages.Package
+	augmentedBase map[string]*packages.Package
+}
+
 func (sp *setupPhase) loadTestHostSyntax(
 	ctx context.Context,
 	targets []linknameHostKey,
-) (map[linknameHostKey]*packages.Package, error) {
+) (*testHostSyntaxSet, error) {
 	basePatterns := make([]string, 0, len(targets))
 	seenBase := make(map[string]struct{})
 	for _, h := range targets {
@@ -831,7 +837,18 @@ func (sp *setupPhase) loadTestHostSyntax(
 	if err != nil {
 		return nil, ex.Wrapf(err, "loading test packages for //go:linkname validation")
 	}
-	matched := make(map[linknameHostKey]*packages.Package, len(targets))
+	res := &testHostSyntaxSet{
+		hosts:         make(map[linknameHostKey]*packages.Package, len(targets)),
+		augmentedBase: make(map[string]*packages.Package),
+	}
+	for _, pkg := range loaded {
+		if pkg == nil || pkg.PkgPath == "" || strings.HasSuffix(pkg.PkgPath, "_test") {
+			continue
+		}
+		if strings.HasSuffix(pkg.ID, ".test]") {
+			res.augmentedBase[pkg.PkgPath] = pkg
+		}
+	}
 	for _, h := range targets {
 		isExternalTest := strings.HasSuffix(h.importPath, "_test")
 		for _, pkg := range loaded {
@@ -841,37 +858,45 @@ func (sp *setupPhase) loadTestHostSyntax(
 			if !isExternalTest && !strings.HasSuffix(pkg.ID, ".test]") {
 				continue
 			}
-			matched[h] = pkg
+			res.hosts[h] = pkg
 			break
 		}
 	}
-	return matched, nil
+	return res, nil
 }
 
 func mergeTestHostPatterns(
 	patterns []string,
 	targets []linknameHostKey,
-	testHostSyntax map[linknameHostKey]*packages.Package,
+	syntaxSet *testHostSyntaxSet,
 ) []string {
+	if syntaxSet == nil {
+		return patterns
+	}
 	seen := make(map[string]struct{}, len(patterns))
 	for _, p := range patterns {
 		seen[p] = struct{}{}
 	}
-	for _, h := range targets {
-		pkg := testHostSyntax[h]
+	addPkg := func(importPath string, pkg *packages.Package) {
 		if pkg == nil {
-			continue
+			return
 		}
-		if !strings.HasSuffix(h.importPath, "_test") && hasNonTestGoFile(pkg) {
-			if _, ok := seen[h.importPath]; !ok {
-				seen[h.importPath] = struct{}{}
-				patterns = append(patterns, h.importPath)
+		if !strings.HasSuffix(importPath, "_test") && hasNonTestGoFile(pkg) {
+			if _, ok := seen[importPath]; !ok {
+				seen[importPath] = struct{}{}
+				patterns = append(patterns, importPath)
 			}
 		}
 		patterns = mergeCmdLineImports(patterns, pkg)
 		for _, p := range patterns {
 			seen[p] = struct{}{}
 		}
+	}
+	for base, augPkg := range syntaxSet.augmentedBase {
+		addPkg(base, augPkg)
+	}
+	for _, h := range targets {
+		addPkg(h.importPath, syntaxSet.hosts[h])
 	}
 	slices.Sort(patterns)
 	return patterns
@@ -888,26 +913,58 @@ func hasNonTestGoFile(pkg *packages.Package) bool {
 
 func resolveTestHostPackages(
 	targets []linknameHostKey,
-	testHostSyntax map[linknameHostKey]*packages.Package,
+	syntaxSet *testHostSyntaxSet,
 	byPath map[string]*packages.Package,
 	hostPkgs map[linknameHostKey]*packages.Package,
 	typeCtx *types.Context,
 ) {
+	extByPath := byPath
+	if syntaxSet != nil && len(syntaxSet.augmentedBase) > 0 {
+		extByPath = make(map[string]*packages.Package, len(byPath)+len(syntaxSet.augmentedBase))
+		maps.Copy(extByPath, byPath)
+		for base, augPkg := range syntaxSet.augmentedBase {
+			typeCheckTestHostPackage(augPkg, byPath[base], byPath, typeCtx)
+			extByPath[base] = augPkg
+		}
+	}
 	for _, h := range targets {
-		testPkg, ok := testHostSyntax[h]
-		if !ok {
+		var testPkg *packages.Package
+		if syntaxSet != nil {
+			testPkg = syntaxSet.hosts[h]
+		}
+		if testPkg == nil {
 			if fallback, exists := byPath[h.importPath]; exists {
 				hostPkgs[h] = fallback
 			}
 			continue
 		}
-		var basePkg *packages.Package
-		if !strings.HasSuffix(h.importPath, "_test") {
-			basePkg = byPath[h.importPath]
+		if strings.HasSuffix(h.importPath, "_test") {
+			typeCheckTestHostPackage(testPkg, nil, extByPath, typeCtx)
+		} else if testPkg.Types == nil {
+			typeCheckTestHostPackage(testPkg, byPath[h.importPath], byPath, typeCtx)
 		}
-		typeCheckTestHostPackage(testPkg, basePkg, byPath, typeCtx)
 		hostPkgs[h] = testPkg
 	}
+}
+
+func sanitizeTestFileForTypeCheck(file *goast.File, omitMethods bool) *goast.File {
+	decls := make([]goast.Decl, 0, len(file.Decls))
+	for _, d := range file.Decls {
+		fd, ok := d.(*goast.FuncDecl)
+		if !ok {
+			decls = append(decls, d)
+			continue
+		}
+		if omitMethods && fd.Recv != nil {
+			continue
+		}
+		declCopy := *fd
+		declCopy.Body = nil
+		decls = append(decls, &declCopy)
+	}
+	fileCopy := *file
+	fileCopy.Decls = decls
+	return &fileCopy
 }
 
 func typeCheckTestHostPackage(
@@ -937,7 +994,7 @@ func typeCheckTestHostPackage(
 		if basePkg != nil && !strings.HasSuffix(testPkg.Fset.Position(f.Pos()).Filename, "_test.go") {
 			continue
 		}
-		files = append(files, sanitizeFileForSignatureCheck(f))
+		files = append(files, sanitizeTestFileForTypeCheck(f, basePkg != nil))
 	}
 	if len(files) > 0 {
 		var checkErrors []packages.Error
