@@ -8,8 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"os"
-	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -163,12 +162,14 @@ func TestLoadImportNames_ReadErrorOtherThanMissing(t *testing.T) {
 }
 
 func TestLoadAndMatchLegacyMatchedJSON(t *testing.T) {
+	handlerPath, err := filepath.Abs("handler.go")
+	require.NoError(t, err)
 	writeMatchedJSONForLoad(t, `[{
 		"package_name":"svc",
 		"module_path":"example.com/svc",
 		"raw_rules":{},
 		"func_rules":{
-			"/abs/handler.go":[{
+			`+strconv.Quote(handlerPath)+`:[{
 				"name":"hook-handler",
 				"target":"example.com/svc",
 				"func":"Handler",
@@ -190,7 +191,7 @@ func TestLoadAndMatchLegacyMatchedJSON(t *testing.T) {
 	assert.Empty(t, sets[0].Version)
 	assert.Nil(t, sets[0].Candidates)
 
-	got := ip.match(sets, []string{"compile", "-p", "example.com/svc", "handler.go"})
+	got := ip.match(sets, []string{"compile", "-p", "example.com/svc", handlerPath})
 	require.NotNil(t, got)
 	require.Len(t, got.AllFuncRules(), 1)
 	assert.Equal(t, "hook-handler", got.AllFuncRules()[0].Name)
@@ -198,6 +199,8 @@ func TestLoadAndMatchLegacyMatchedJSON(t *testing.T) {
 }
 
 func TestLoadAndMatchMatchedJSONWithCandidates(t *testing.T) {
+	handlerPath, err := filepath.Abs("handler.go")
+	require.NoError(t, err)
 	writeMatchedJSONForLoad(t, `[{
 		"package_name":"svc",
 		"module_path":"example.com/svc",
@@ -214,7 +217,7 @@ func TestLoadAndMatchMatchedJSONWithCandidates(t *testing.T) {
 		},
 		"raw_rules":{},
 		"func_rules":{
-			"/abs/handler.go":[{
+			`+strconv.Quote(handlerPath)+`:[{
 				"name":"hook-handler",
 				"target":"example.com/svc",
 				"func":"Handler",
@@ -239,8 +242,8 @@ func TestLoadAndMatchMatchedJSONWithCandidates(t *testing.T) {
 	require.Len(t, sets[0].Candidates.FuncRules, 1)
 	assert.Equal(t, "/mod/hooks", sets[0].Candidates.FuncRules[0].ResolvedPath)
 
-	got := ip.match(sets, []string{"compile", "-p", "example.com/svc", "handler.go"})
+	got := ip.match(sets, []string{"compile", "-p", "example.com/svc", handlerPath})
 	require.NotNil(t, got)
-	require.Contains(t, got.FuncRules, "/abs/handler.go")
+	require.Contains(t, got.FuncRules, handlerPath)
 	assert.Equal(t, "hook-handler", got.AllFuncRules()[0].Name)
 }

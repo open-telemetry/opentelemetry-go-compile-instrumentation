@@ -1822,13 +1822,11 @@ func TestRuntimeImportPathUsesBuildFlags(t *testing.T) {
 		name     string
 		hooksSrc string
 		args     func(t *testing.T, moduleDir string) []string
-		args     func(t *testing.T, moduleDir string) []string
 		want     string
 	}{
 		{
 			name:     "build tags",
 			hooksSrc: "//go:build foo\n\npackage hooks\n",
-			args: func(_ *testing.T, moduleDir string) []string {
 			args: func(_ *testing.T, moduleDir string) []string {
 				return []string{"-C", moduleDir, "-tags", "foo", "hooks/hooks.go"}
 			},
@@ -1865,7 +1863,7 @@ func TestRuntimeImportPathUsesBuildFlags(t *testing.T) {
 			mustWriteFile(t, filepath.Join(moduleDir, "hooks", "hooks.go"), tt.hooksSrc)
 
 			args := tt.args(t, moduleDir)
-			pkgs, err := getBuildPackages(t.Context(), args)
+			pkgs, _, err := getBuildPackages(t.Context(), subcmdBuild, args)
 			require.NoError(t, err)
 			require.Len(t, pkgs, 1)
 

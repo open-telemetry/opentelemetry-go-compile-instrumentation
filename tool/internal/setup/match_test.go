@@ -2459,7 +2459,9 @@ func TestMatchDeps_RetainsASTRejectedCandidates(t *testing.T) {
 		},
 	}
 
-	matched, err := sp.matchDeps(t.Context(), deps, nil)
+	idx, err := sp.loadRuleIndex(t.Context(), nil)
+	require.NoError(t, err)
+	matched, err := sp.matchDeps(t.Context(), deps, idx)
 	require.NoError(t, err)
 
 	require.Len(t, matched, 1, "candidate-bearing package must be retained")

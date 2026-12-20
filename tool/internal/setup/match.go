@@ -257,6 +257,9 @@ func (sp *setupPhase) runMatch(
 	}
 
 	filteredRules := sp.filterCandidateRules(dep, relevantRules)
+	// Package-level candidates: target+version only. File-keyed maps below
+	// remain the setup-time AST match that toolexec consumes today.
+	set.SetCandidates(filteredRules)
 	return sp.matchFilteredRules(ctx, dep, filteredRules, set)
 }
 
@@ -279,9 +282,6 @@ func (sp *setupPhase) filterCandidateRules(dep *Dependency, rules []rule.InstRul
 		}
 		filteredRules = append(filteredRules, r)
 	}
-	// Package-level candidates: target+version only. File-keyed maps below
-	// remain the setup-time AST match that toolexec consumes today.
-	set.SetCandidates(filteredRules)
 	return filteredRules
 }
 

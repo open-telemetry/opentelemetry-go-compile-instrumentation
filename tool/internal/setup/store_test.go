@@ -337,7 +337,7 @@ func TestResolveRulePaths_Candidates(t *testing.T) {
 	err := resolveRulePaths(
 		t.Context(),
 		[]*rule.InstRuleSet{rs},
-		map[string]bool{dir: true},
+		[]string{dir},
 	)
 	require.NoError(t, err)
 
@@ -1559,7 +1559,7 @@ func TestResolveRulePaths_UnresolvedCandidateDoesNotFail(t *testing.T) {
 		},
 	}
 
-	err := resolveRulePaths(t.Context(), []*rule.InstRuleSet{rs}, map[string]bool{dir: true})
+	err := resolveRulePaths(t.Context(), []*rule.InstRuleSet{rs}, []string{dir})
 
 	require.NoError(t, err)
 	assert.Equal(t, hooksDir, matchedRule.ResolvedPath)
@@ -1597,7 +1597,7 @@ func TestResolveRulePaths_CandidateDoesNotModifyGoMod(t *testing.T) {
 	require.NoError(t, resolveRulePaths(
 		t.Context(),
 		[]*rule.InstRuleSet{rs},
-		map[string]bool{dir: true},
+		[]string{dir},
 	))
 
 	updated, err := os.ReadFile(goMod)
