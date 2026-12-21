@@ -380,7 +380,7 @@ cd %s
 		args ...string,
 	) *exec.Cmd {
 		assert.Equal(t, "go", name)
-		assert.Equal(t, []string{"build", "-a", "-x", "-n", "./..."}, args)
+		assert.Equal(t, []string{"build", "-a", "-x", "-n", "-o", os.DevNull, "./..."}, args)
 
 		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestHelperProcess$")
 		cmd.Env = append(os.Environ(),
@@ -523,7 +523,7 @@ echo ignored
 				".../compile -o /tmp/out.a -buildid abc -p main main.go",
 			},
 			expectedGoCmd: []string{
-				"build", "-a", "-x", "-n", "./...",
+				"build", "-a", "-x", "-n", "-o", os.DevNull, "./...",
 			},
 		},
 		{
@@ -536,7 +536,7 @@ echo ignored
 				".../compile -o /tmp/out.a -buildid abc -p main main.go",
 			},
 			expectedGoCmd: []string{
-				"build", "-a", "-x", "-n",
+				"build", "-a", "-x", "-n", "-o", os.DevNull,
 				"-tags=integration",
 				"./cmd",
 			},
@@ -551,7 +551,7 @@ echo ignored
 				".../compile -o /tmp/out.a -buildid abc -p main main.go",
 			},
 			expectedGoCmd: []string{
-				"build", "-C", "app", "-a", "-x", "-n", ".",
+				"build", "-C", "app", "-a", "-x", "-n", "-o", os.DevNull, ".",
 			},
 		},
 		{
@@ -563,7 +563,7 @@ go: module example.com missing
 			buildFails: true,
 			wantErr:    true,
 			expectedGoCmd: []string{
-				"build", "-a", "-x", "-n", "./bad",
+				"build", "-a", "-x", "-n", "-o", os.DevNull, "./bad",
 			},
 		},
 		{
@@ -602,7 +602,7 @@ echo nothing useful
 `,
 			args: []string{"./..."},
 			expectedGoCmd: []string{
-				"build", "-a", "-x", "-n", "./...",
+				"build", "-a", "-x", "-n", "-o", os.DevNull, "./...",
 			},
 		},
 		{
@@ -613,7 +613,7 @@ echo nothing useful
 `,
 			args:          []string{"./..."},
 			expected:      nil,
-			expectedGoCmd: []string{"build", "-a", "-x", "-n", "./..."},
+			expectedGoCmd: []string{"build", "-a", "-x", "-n", "-o", os.DevNull, "./..."},
 		},
 		{
 			// -json makes `go test` write the plan to stdout as JSON events
@@ -640,7 +640,40 @@ echo nothing useful
 			expected: []string{
 				".../compile -o /tmp/out.a -buildid abc -p main main.go",
 			},
-			expectedGoCmd: []string{"build", "-a", "-x", "-n", "-json=false", "./cmd"},
+			expectedGoCmd: []string{"build", "-a", "-x", "-n", "-o", os.DevNull, "-json=false", "./cmd"},
+		},
+		{
+			name: "keeps explicit -o flag",
+			buildPlan: `
+.../compile -o /tmp/out.a -buildid abc -p main main.go
+`,
+			args: []string{"-o", "custom", "./app"},
+			expected: []string{
+				".../compile -o /tmp/out.a -buildid abc -p main main.go",
+			},
+			expectedGoCmd: []string{"build", "-a", "-x", "-n", "-o", "custom", "./app"},
+		},
+		{
+			name: "keeps explicit -o= flag",
+			buildPlan: `
+.../compile -o /tmp/out.a -buildid abc -p main main.go
+`,
+			args: []string{"-o=custom", "./app"},
+			expected: []string{
+				".../compile -o /tmp/out.a -buildid abc -p main main.go",
+			},
+			expectedGoCmd: []string{"build", "-a", "-x", "-n", "-o=custom", "./app"},
+		},
+		{
+			name: "ignores -o after -- terminator",
+			buildPlan: `
+.../compile -o /tmp/out.a -buildid abc -p main main.go
+`,
+			args: []string{"--", "-o"},
+			expected: []string{
+				".../compile -o /tmp/out.a -buildid abc -p main main.go",
+			},
+			expectedGoCmd: []string{"build", "-a", "-x", "-n", "-o", os.DevNull, "--", "-o"},
 		},
 		{
 			// The test subcommand must list a `go test` plan, which surfaces the
@@ -1240,4 +1273,46 @@ func TestFindDeps_VendoredModuleVersion(t *testing.T) {
 	}
 	require.NotNil(t, found)
 	assert.Equal(t, "v1.2.3", found.Version)
+}
+
+func TestFindDeps_MainPackageMatchingDirAndLibrary(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOTOOLCHAIN", "local")
+
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "app"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "lib"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, util.BuildTempDir), 0o755))
+	t.Setenv(util.EnvOtelcWorkDir, root)
+
+	require.NoError(t, os.WriteFile(
+		filepath.Join(root, "go.mod"),
+		[]byte("module example.com/repro\n\ngo 1.25.0\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(root, "app", "main.go"),
+		[]byte("package main\n\nfunc main() {}\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(root, "lib", "lib.go"),
+		[]byte("package lib\n\nfunc Hello() {}\n"),
+		0o644,
+	))
+
+	appDeps, err := findDeps(t.Context(), subcmdBuild, []string{"-C", root, "./app"})
+	require.NoError(t, err)
+	assert.NotEmpty(t, appDeps)
+
+	libDeps, err := findDeps(t.Context(), subcmdBuild, []string{"-C", root, "./lib"})
+	require.NoError(t, err)
+	var foundLib *Dependency
+	for _, dep := range libDeps {
+		if dep.ImportPath == "example.com/repro/lib" {
+			foundLib = dep
+			break
+		}
+	}
+	require.NotNil(t, foundLib)
 }

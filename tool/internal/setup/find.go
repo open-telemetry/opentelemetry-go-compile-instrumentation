@@ -84,6 +84,16 @@ func findCommands(buildPlanLog *os.File) ([]string, error) {
 	return commands, nil
 }
 
+// hasOutputFlag reports whether args already sets Go's -o output flag.
+func hasOutputFlag(subcommand string, args []string) bool {
+	for _, arg := range classifyArgs(subcommand, args) {
+		if arg.Kind == ArgBuildFlag && arg.FlagName == "-o" {
+			return true
+		}
+	}
+	return false
+}
+
 // disableJSONOutput keeps the build plan on stderr as shell commands.
 // Retain the flag position: removing a flag after go test's package list
 // could turn a test-binary argument into another package target.
@@ -128,9 +138,16 @@ func listBuildPlan(ctx context.Context, subcommand string, cmdArgs []string) ([]
 	if subcommand == subcmdTest {
 		planVerb = subcmdTest
 	}
-	// The full command is: "go build/test [-C dir] -a -x -n {...}"
+	// The full command is: "go build/test [-C dir] -a -x -n [-o os.DevNull] {...}"
 	planArgs := disableJSONOutput(subcommand, cmdArgs)
 	planFlags := []string{"-a", "-x", "-n"}
+	// The dry run never writes an artifact, so discarding output avoids
+	// failing when a package directory matches the default executable name
+	// (for example, ./app). os.DevNull also preserves non-main library plans,
+	// unlike -o <dir>/ which fails with "no main packages to build".
+	if planVerb == subcmdBuild && !hasOutputFlag(subcommand, planArgs) {
+		planFlags = append(planFlags, "-o", os.DevNull)
+	}
 	args := make([]string, 0, len(planArgs)+len(planFlags)+1)
 	args = append(args, planVerb)
 	args = append(args, addBuildFlags(planArgs, planFlags...)...)
