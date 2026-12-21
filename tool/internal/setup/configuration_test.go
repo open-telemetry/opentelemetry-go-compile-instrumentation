@@ -479,12 +479,36 @@ func TestMatchedRuleTypesRetainModuleOwnershipOutsideRules(t *testing.T) {
 }
 
 func TestWarnIfNoInstrumentationMatched(t *testing.T) {
-	var logs bytes.Buffer
-	sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	t.Run("nil matched", func(t *testing.T) {
+		var logs bytes.Buffer
+		sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&logs, nil))}
 
-	sp.warnIfNoInstrumentationMatched(nil)
+		sp.warnIfNoInstrumentationMatched(nil)
 
-	assert.Contains(t, logs.String(), "no instrumentation rules matched any dependencies")
+		assert.Contains(t, logs.String(), "no instrumentation rules matched any dependencies")
+	})
+
+	t.Run("candidate-only non-internal set still warns", func(t *testing.T) {
+		var logs bytes.Buffer
+		sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&logs, nil))}
+
+		set := rule.NewInstRuleSet("example.com/svc")
+		set.SetCandidates([]rule.InstRule{
+			&rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "absent-hook",
+					Target: rule.NewTarget("example.com/svc"),
+				},
+				Func:   "Absent",
+				Before: "BeforeAbsent",
+				Path:   "example.com/hooks",
+			},
+		})
+
+		sp.warnIfNoInstrumentationMatched([]*rule.InstRuleSet{set})
+
+		assert.Contains(t, logs.String(), "no instrumentation rules matched any dependencies")
+	})
 }
 
 type configurationTestModule struct {

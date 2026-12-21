@@ -161,7 +161,7 @@ func resolvePaths(
 
 	flags := forwarded
 	if readOnly {
-		flags = append(slices.Clone(forwarded), "-mod=readonly")
+		flags = readonlyBuildFlags(forwarded)
 	}
 
 	for _, moduleDir := range dirs {

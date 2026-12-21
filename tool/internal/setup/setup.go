@@ -820,7 +820,7 @@ func ensureStateManager(ctx context.Context) context.Context {
 func (sp *setupPhase) warnIfNoInstrumentationMatched(matched []*rule.InstRuleSet) {
 	hasNonInternal := false
 	for _, m := range matched {
-		if !m.IsInternal() {
+		if !m.IsEmpty() && !m.IsInternal() {
 			hasNonInternal = true
 			break
 		}

@@ -271,6 +271,10 @@ func (irs *InstRuleSet) Merge(other *InstRuleSet) {
 	if irs.PackageName == "" {
 		irs.PackageName = other.PackageName
 	}
+	if irs.Version == "" {
+		irs.Version = other.Version
+	}
+	irs.Candidates = mergeCandidates(irs.Candidates, other.Candidates)
 	if irs.CgoFileMap == nil && len(other.CgoFileMap) > 0 {
 		irs.CgoFileMap = make(map[string]string, len(other.CgoFileMap))
 	}

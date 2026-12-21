@@ -1604,3 +1604,43 @@ func TestResolveRulePaths_CandidateDoesNotModifyGoMod(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, original, updated)
 }
+
+func TestResolveRulePaths_CandidatePreservesModVendor(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "go.mod"),
+		[]byte("module example.com/test\n\ngo 1.25\n\nrequire example.com/hook v1.0.0\n"),
+		0o644,
+	))
+
+	vendorHookDir := filepath.Join(dir, "vendor", "example.com", "hook")
+	require.NoError(t, os.MkdirAll(vendorHookDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "vendor", "modules.txt"),
+		[]byte("# example.com/hook v1.0.0\n## explicit; go 1.25\nexample.com/hook\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(vendorHookDir, "hook.go"),
+		[]byte("package hook\n"),
+		0o644,
+	))
+
+	t.Setenv("GOPROXY", "off")
+
+	candidate := &rule.InstFuncRule{Path: "example.com/hook"}
+	rs := &rule.InstRuleSet{
+		Candidates: &rule.InstRuleCandidates{
+			FuncRules: []*rule.InstFuncRule{candidate},
+		},
+	}
+
+	require.NoError(t, resolveRulePaths(
+		t.Context(),
+		[]*rule.InstRuleSet{rs},
+		[]string{dir},
+		"-mod=vendor",
+	))
+
+	assert.Equal(t, vendorHookDir, candidate.ResolvedPath)
+}

@@ -178,3 +178,32 @@ func TestSetCandidatesAllRuleTypes(t *testing.T) {
 	assert.Equal(t, "directive", set.Candidates.DirectiveRules[0].Name)
 	assert.Equal(t, "decl", set.Candidates.DeclRules[0].Name)
 }
+
+func TestInstRuleSetMerge_VersionAndCandidates(t *testing.T) {
+	base := func(name string) InstBaseRule {
+		return InstBaseRule{Name: name, Target: NewTarget("example.com/svc")}
+	}
+	dst := NewInstRuleSet("example.com/svc")
+	dst.SetCandidates([]InstRule{&InstFuncRule{InstBaseRule: base("first"), Func: "First"}})
+
+	other := NewInstRuleSet("example.com/svc")
+	other.Version = "v1.4.2"
+	other.SetCandidates([]InstRule{
+		&InstFuncRule{InstBaseRule: base("first"), Func: "First"},
+		&InstFuncRule{InstBaseRule: base("second"), Func: "Second"},
+	})
+
+	dst.Merge(other)
+
+	assert.Equal(t, "v1.4.2", dst.Version)
+	require.NotNil(t, dst.Candidates)
+	require.Len(t, dst.Candidates.FuncRules, 2)
+	assert.Equal(t, "first", dst.Candidates.FuncRules[0].Name)
+	assert.Equal(t, "second", dst.Candidates.FuncRules[1].Name)
+
+	// Existing Version is preserved when other has a different or empty Version.
+	another := NewInstRuleSet("example.com/svc")
+	another.Version = "v2.0.0"
+	dst.Merge(another)
+	assert.Equal(t, "v1.4.2", dst.Version)
+}

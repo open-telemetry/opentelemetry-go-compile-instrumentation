@@ -31,14 +31,16 @@ and the build continues without injecting any hooks. This is not a build error.
 ### Checking what matched
 
 The file `.otelc-build/matched.json` is written after every build and lists every package that
-matched a dependency. An empty array (`[]`) confirms that no rules matched. Each object has
-`module_path`, a resolved `version`, file-keyed rule maps (`func_rules`, `raw_rules`,
-`struct_rules`, `call_rules`, `directive_rules`, `decl_rules`, …), a flat `file_rules` array,
-and a `candidates` object of typed arrays (`func_rules`, `file_rules`, etc.) holding
-target+version filtered rules (not keyed by source path):
+matched a dependency's target and version. An empty array (`[]`), or entries whose file-keyed
+rule maps and `file_rules` array are all empty (carrying only `candidates`), confirms that no
+instrumentation rules applied. Each object has `module_path`, a resolved `version`, file-keyed
+rule maps (`func_rules`, `raw_rules`, `struct_rules`, `call_rules`, `directive_rules`,
+`decl_rules`, …), a flat `file_rules` array, and a `candidates` object of typed arrays
+(`func_rules`, `file_rules`, etc.) holding target+version filtered rules (not keyed by source
+path):
 
 ```bash
-cat .otelc-build/matched.json | jq '.[].module_path'
+cat .otelc-build/matched.json | jq '.[] | select((.file_rules // [] | length) > 0 or ([.raw_rules, .func_rules, .struct_rules, .call_rules, .directive_rules, .decl_rules, .lit_rules] | any((. // {}) | length > 0))) | .module_path'
 ```
 
 ### Common causes

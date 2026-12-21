@@ -418,10 +418,13 @@ dependency. Each entry includes:
   holding the same package's rules after `target` and `version` filtering, not
   keyed by source path (package-level schema for later toolexec file matching)
 
-Inspect it to confirm that the instrumentations you expect are active:
+Inspect `.otelc-build/matched.json` to confirm which instrumentations are active. Entries whose
+file-keyed rule maps and `file_rules` array are all empty carry only `candidates` (target and
+version matches where no symbol or file rule applied), so filter for entries with at least one
+applied rule:
 
 ```bash
-cat .otelc-build/matched.json | jq '.[].module_path'
+cat .otelc-build/matched.json | jq '.[] | select((.file_rules // [] | length) > 0 or ([.raw_rules, .func_rules, .struct_rules, .call_rules, .directive_rules, .decl_rules, .lit_rules] | any((. // {}) | length > 0))) | .module_path'
 ```
 
 If instrumentation is not applied, `otelc` prints a warning to stderr:

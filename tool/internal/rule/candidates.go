@@ -58,3 +58,21 @@ func candidatesFromRules(rules []InstRule) *InstRuleCandidates {
 	}
 	return c
 }
+
+func mergeCandidates(dst, src *InstRuleCandidates) *InstRuleCandidates {
+	if src == nil {
+		return dst
+	}
+	if dst == nil {
+		dst = &InstRuleCandidates{}
+	}
+	dst.RawRules = appendNewRules(dst.RawRules, src.RawRules)
+	dst.FuncRules = appendNewRules(dst.FuncRules, src.FuncRules)
+	dst.StructRules = appendNewRules(dst.StructRules, src.StructRules)
+	dst.CallRules = appendNewRules(dst.CallRules, src.CallRules)
+	dst.DirectiveRules = appendNewRules(dst.DirectiveRules, src.DirectiveRules)
+	dst.DeclRules = appendNewRules(dst.DeclRules, src.DeclRules)
+	dst.LitRules = appendNewRules(dst.LitRules, src.LitRules)
+	dst.FileRules = appendNewRules(dst.FileRules, src.FileRules)
+	return dst
+}
