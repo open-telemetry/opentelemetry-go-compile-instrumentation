@@ -201,9 +201,17 @@ func TestInstRuleSetMerge_VersionAndCandidates(t *testing.T) {
 	assert.Equal(t, "first", dst.Candidates.FuncRules[0].Name)
 	assert.Equal(t, "second", dst.Candidates.FuncRules[1].Name)
 
-	// Existing Version is preserved when other has a different or empty Version.
+	// Existing Version is preserved when other has a different or empty Version,
+	// and merging a set with nil Candidates preserves dst.Candidates.
 	another := NewInstRuleSet("example.com/svc")
 	another.Version = "v2.0.0"
 	dst.Merge(another)
 	assert.Equal(t, "v1.4.2", dst.Version)
+	require.Len(t, dst.Candidates.FuncRules, 2)
+
+	// Merging into a set with nil Candidates initializes dst.Candidates.
+	emptyDst := NewInstRuleSet("example.com/svc")
+	emptyDst.Merge(other)
+	require.NotNil(t, emptyDst.Candidates)
+	require.Len(t, emptyDst.Candidates.FuncRules, 2)
 }
