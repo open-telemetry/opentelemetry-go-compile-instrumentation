@@ -1296,6 +1296,47 @@ func TestLoadRules_ExtraRulesCombinedWithToolFiles(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestLoadRules_DeduplicatesOverlappingBaseAndExtraFiles(t *testing.T) {
+	tmp := t.TempDir()
+	shared := writeCustomRules(t, "shared.yaml", `shared:
+  target: main
+  func: Handler
+  path: example.com/hooks
+  before: BeforeHook
+  after: AfterHook`)
+	extra := writeCustomRules(t, "extra.yaml", `extra:
+  target: main
+  file: extra.go
+  path: example.com/extra`)
+
+	writeInstrumentationModule(t, tmp, "example.com/root", false, map[string]string{
+		"example.com/foo": filepath.Join(tmp, "foo"),
+	})
+	writeInstrumentationModule(t, filepath.Join(tmp, "foo"), "example.com/foo", true, nil)
+	toolRuleFile := filepath.Join(tmp, "foo", "dummy.otelc.yml")
+
+	// Overlapping --rules and --extra-rules on the same file loads its rules once.
+	t.Setenv(util.EnvOtelcRules, "")
+	t.Setenv(util.EnvOtelcExtraRules, "")
+	sp := newTestSetupPhase()
+	sp.ruleConfig = shared
+	sp.extraRuleConfig = shared + "," + extra
+	rules, err := sp.loadRules(t.Context(), []string{tmp})
+	require.NoError(t, err)
+	require.Len(t, rules, 2, "shared rule should appear once plus extra")
+	assert.Equal(t, "shared", rules[0].GetName())
+	assert.Equal(t, "extra", rules[1].GetName())
+
+	// Overlapping tool-file rule and --extra-rules loads the tool rule file once.
+	sp.ruleConfig = ""
+	sp.extraRuleConfig = toolRuleFile + "," + extra
+	rules, err = sp.loadRules(t.Context(), []string{tmp})
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+	assert.Equal(t, "dummyrule", rules[0].GetName())
+	assert.Equal(t, "extra", rules[1].GetName())
+}
+
 func TestPreciseMatching_WhereFileFilter(t *testing.T) {
 	matchFile := writeGoSource(t, "match.go", "package main\n\ntype Server struct{}\n\nfunc Handler() {}\n")
 	noMatchFile := writeGoSource(t, "nomatch.go", "package main\n\nfunc Handler() {}\n")

@@ -587,8 +587,9 @@ Only the highest-precedence base source that is present is used:
 
 Unlike `--rules` and `OTELC_RULES`, which replace tool-file discovery, `--extra-rules` (and `OTELC_EXTRA_RULES`) are **additive**: they load additional rule files or directories (comma-separated, using the same format as `--rules`) and append them after the resolved base rules.
 
-- When both `--extra-rules` and `OTELC_EXTRA_RULES` are set, `--extra-rules` takes precedence over `OTELC_EXTRA_RULES`.
+- When both `--extra-rules` and `OTELC_EXTRA_RULES` are set, `--extra-rules` takes precedence over `OTELC_EXTRA_RULES` (passing `--extra-rules=` disables `OTELC_EXTRA_RULES`).
 - Rules loaded from `--extra-rules` / `OTELC_EXTRA_RULES` are combined with `otel.instrumentation.go` (or whichever base rule source is active) in deterministic order: base rules first, followed by extra rules.
+- If a canonical rule file was already loaded by the active base source, it is skipped in `--extra-rules` / `OTELC_EXTRA_RULES` so its rules are not applied twice.
 
 For task-oriented guidance on choosing between these sources and verifying your
 configuration, see [Configuration and Fine-Tuning](configuration.md). For the full

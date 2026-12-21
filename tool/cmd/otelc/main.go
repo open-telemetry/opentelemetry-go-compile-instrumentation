@@ -60,7 +60,7 @@ func rootFlags() []cli.Flag {
 		&cli.StringFlag{
 			Name:      "extra-rules",
 			Sources:   cli.EnvVars(util.EnvOtelcExtraRules),
-			Usage:     "Additional rule files or directories to layer on top of tool files (comma-separated)",
+			Usage:     "Additional rule files or directories to layer on top of the active base rule source (comma-separated)",
 			TakesFile: true,
 			Value:     "",
 		},
