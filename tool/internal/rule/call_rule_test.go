@@ -115,6 +115,30 @@ replace: "{{ range $i := .CallArgumentCount }}{{ end }}{{ $.CallReceiver }}.Info
 			ruleName: "wrap_zap_info",
 		},
 		{
+			name: "replace with CallReceiver, CallMethodName, and CallArguments",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "{{ .CallReceiver }}.With(fields()...).{{ .CallMethodName }}({{ .CallArguments }})"
+`,
+			ruleName: "wrap_zap_logs",
+		},
+		{
+			name: "replace with CallFuncName and CallArguments",
+			yaml: `
+function_call: net/http.Get
+replace: "tracedhttp.{{ .CallFuncName }}({{ .CallArguments }})"
+`,
+			ruleName: "wrap_http_calls",
+		},
+		{
+			name: "method_call replace with FuncName stays allowed alongside CallMethodName",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: 'trace("{{ .FuncName }}", {{ . }})'
+`,
+			ruleName: "wrap_zap_with_enclosing",
+		},
+		{
 			name: "append_args only",
 			yaml: `
 function_call: net/http.Get
@@ -234,6 +258,56 @@ replace: "{{ .CallReceiver }}.Println({{ .CallArguments }})"
 			ruleName:    "bad",
 			wantErr:     true,
 			errContains: "replace uses {{ .CallReceiver }}, which requires method_call, but the rule uses function_call",
+		},
+		{
+			name: "function_call with CallMethodName",
+			yaml: `
+function_call: fmt.Println
+replace: "traced.{{ .CallMethodName }}({{ .CallArguments }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace uses {{ .CallMethodName }}, which requires method_call, but the rule uses function_call",
+		},
+		{
+			name: "method_call with CallFuncName",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "{{ .CallReceiver }}.With(fields()...).{{ .CallFuncName }}({{ .CallArguments }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace uses {{ .CallFuncName }}, which requires function_call, but the rule uses method_call",
+		},
+		{
+			name: "replace with CallMethodName as a prefix of another name",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "wrapper({{ .CallMethodNameExtra }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} or {{ .CallReceiver }} placeholder",
+		},
+		{
+			name: "replace with only CallMethodName",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "record({{ .CallMethodName }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} or {{ .CallReceiver }} placeholder",
+		},
+		{
+			name: "replace with only CallFuncName",
+			yaml: `
+function_call: net/http.Get
+replace: "record({{ .CallFuncName }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} or {{ .CallReceiver }} placeholder",
 		},
 		{
 			name: "replace with only Receiver",

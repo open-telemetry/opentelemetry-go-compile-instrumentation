@@ -437,6 +437,77 @@ func TestNormalize(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "where one-of with method_call alternatives",
+			fields: map[string]any{
+				"target": "$root",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"method_call": "go.uber.org/zap.*Logger.Debug"},
+						map[string]any{"method_call": "go.uber.org/zap.*Logger.Info"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_call": map[string]any{
+						"replace": "{{ .CallReceiver }}.With(fields...).{{ .CallMethodName }}({{ .CallArguments }})",
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target":      "$root",
+					"method_call": "go.uber.org/zap.*Logger.Debug",
+					"replace":     "{{ .CallReceiver }}.With(fields...).{{ .CallMethodName }}({{ .CallArguments }})",
+				},
+				{
+					"target":      "$root",
+					"method_call": "go.uber.org/zap.*Logger.Info",
+					"replace":     "{{ .CallReceiver }}.With(fields...).{{ .CallMethodName }}({{ .CallArguments }})",
+				},
+			},
+		},
+		{
+			name: "where one-of with struct_literal alternatives and sibling file filter",
+			fields: map[string]any{
+				"target": "$root",
+				"where": map[string]any{
+					"file": map[string]any{
+						"is_test": false,
+					},
+					"one-of": []any{
+						map[string]any{"struct_literal": "net/http.Client"},
+						map[string]any{"struct_literal": "net/http.Transport"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_literal": map[string]any{
+						"pointer": "wrap({{ . }})",
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target":         "$root",
+					"struct_literal": "net/http.Client",
+					"where": map[string]any{
+						"file": map[string]any{
+							"is_test": false,
+						},
+					},
+					"pointer": "wrap({{ . }})",
+				},
+				{
+					"target":         "$root",
+					"struct_literal": "net/http.Transport",
+					"where": map[string]any{
+						"file": map[string]any{
+							"is_test": false,
+						},
+					},
+					"pointer": "wrap({{ . }})",
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -696,12 +767,12 @@ func TestNormalize_Errors(t *testing.T) {
 				"target": "database/sql",
 				"where": map[string]any{
 					"one-of": []any{
-						map[string]any{"method_call": "database/sql.DB.Query"},
+						map[string]any{"struct": "DB"},
 					},
 				},
 				"do": map[string]any{
-					"wrap_call": map[string]any{
-						"replace": "traced({{ . }})",
+					"add_struct_fields": map[string]any{
+						"fields": []any{},
 					},
 				},
 			},
@@ -736,6 +807,40 @@ func TestNormalize_Errors(t *testing.T) {
 				"do": map[string]any{
 					"wrap_call": map[string]any{
 						"replace": "traced({{ . }})",
+					},
+				},
+			},
+		},
+		{
+			name: "where method_call next to one-of",
+			fields: map[string]any{
+				"target": "main",
+				"where": map[string]any{
+					"method_call": "go.uber.org/zap.*Logger.Info",
+					"one-of": []any{
+						map[string]any{"method_call": "go.uber.org/zap.*Logger.Warn"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_call": map[string]any{
+						"replace": "traced({{ . }})",
+					},
+				},
+			},
+		},
+		{
+			name: "where struct_literal next to one-of",
+			fields: map[string]any{
+				"target": "main",
+				"where": map[string]any{
+					"struct_literal": "net/http.Client",
+					"one-of": []any{
+						map[string]any{"struct_literal": "net/http.Transport"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_literal": map[string]any{
+						"pointer": "wrap({{ . }})",
 					},
 				},
 			},
