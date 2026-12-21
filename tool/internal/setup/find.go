@@ -119,7 +119,10 @@ func (e *buildPlanExitError) Unwrap() error { return e.err }
 
 // listBuildPlan lists the build plan by running `go build -a -x -n`
 // and then filtering the commands (cd, cgo, compile) from the build plan log.
-func listBuildPlan(ctx context.Context, subcommand string, cmdArgs []string) ([]string, error) {
+// When discardOutput is true and planVerb is build, -o os.DevNull is added
+// (unless the caller already passed -o) so dry runs do not fail on layouts
+// like ./app where a directory matches the default executable name.
+func listBuildPlan(ctx context.Context, subcommand string, cmdArgs []string, discardOutput bool) ([]string, error) {
 	const buildPlanLogName = "build-plan.log"
 
 	logger := util.LoggerFromContext(ctx)
@@ -145,7 +148,7 @@ func listBuildPlan(ctx context.Context, subcommand string, cmdArgs []string) ([]
 	// failing when a package directory matches the default executable name
 	// (for example, ./app). os.DevNull also preserves non-main library plans,
 	// unlike -o <dir>/ which fails with "no main packages to build".
-	if planVerb == subcmdBuild && !hasOutputFlag(subcommand, planArgs) {
+	if discardOutput && planVerb == subcmdBuild && !hasOutputFlag(subcommand, planArgs) {
 		planFlags = append(planFlags, "-o", os.DevNull)
 	}
 	args := make([]string, 0, len(planArgs)+len(planFlags)+1)
@@ -283,13 +286,13 @@ func findGoSources(ctx context.Context, args []string, dir string, cgoObjDirs ma
 }
 
 // findDeps finds dependencies by listing the build plan.
-func findDeps(ctx context.Context, subcommand string, cmdArgs []string) ([]*Dependency, error) {
+func findDeps(ctx context.Context, subcommand string, cmdArgs []string, discardOutput bool) ([]*Dependency, error) {
 	logger := util.LoggerFromContext(ctx)
 
 	var buildPlan []string
 	err := session.WithLoadSlot(ctx, func(ctx context.Context) error {
 		var planErr error
-		buildPlan, planErr = listBuildPlan(ctx, subcommand, cmdArgs)
+		buildPlan, planErr = listBuildPlan(ctx, subcommand, cmdArgs, discardOutput)
 		return planErr
 	})
 	if err != nil {

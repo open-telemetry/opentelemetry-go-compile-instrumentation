@@ -248,7 +248,7 @@ func getBuildPackages(
 		return nil, nil, err
 	}
 	if len(allPkgs) == 0 {
-		if _, planErr := findDeps(ctx, subcommand, args); planErr != nil {
+		if _, planErr := findDeps(ctx, subcommand, args, false); planErr != nil {
 			return nil, nil, planErr
 		}
 		return nil, nil, ex.New("no valid packages found in build targets")
@@ -626,7 +626,7 @@ func (sp *setupPhase) buildDeps(
 			return pinResult.AllDeps, nil
 		}
 	}
-	return findDeps(ctx, subcommand, args)
+	return findDeps(ctx, subcommand, args, len(sp.buildPackages) > 0)
 }
 
 func setupLocked(ctx context.Context, cmd *cli.Command) error {

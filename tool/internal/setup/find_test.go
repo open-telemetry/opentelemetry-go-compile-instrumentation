@@ -390,7 +390,7 @@ cd %s
 		return cmd
 	}
 
-	deps, err := findDeps(t.Context(), subcmdBuild, []string{"./..."})
+	deps, err := findDeps(t.Context(), subcmdBuild, []string{"./..."}, true)
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, "example.com/sample", deps[0].ImportPath)
@@ -434,7 +434,7 @@ cd %s
 		return cmd
 	}
 
-	deps, err := findDeps(t.Context(), subcmdBuild, []string{"-C", appDir, "./cmd"})
+	deps, err := findDeps(t.Context(), subcmdBuild, []string{"-C", appDir, "./cmd"}, true)
 	require.NoError(t, err)
 	require.Len(t, deps, 1)
 	assert.Equal(t, []string{sourceFile}, deps[0].Sources)
@@ -479,7 +479,7 @@ func TestFindDepsMergesIdenticalCompiles(t *testing.T) {
 		return cmd
 	}
 
-	deps, err := findDeps(t.Context(), subcmdBuild, []string{"./..."})
+	deps, err := findDeps(t.Context(), subcmdBuild, []string{"./..."}, true)
 	require.NoError(t, err)
 
 	got := make([]string, 0, len(deps))
@@ -506,6 +506,7 @@ func TestListBuildPlan(t *testing.T) {
 		expected      []string
 		wantErr       bool
 		buildFails    bool
+		keepOutput    bool
 		expectedGoCmd []string
 	}{
 		{
@@ -643,6 +644,18 @@ echo nothing useful
 			expectedGoCmd: []string{"build", "-a", "-x", "-n", "-o", os.DevNull, "-json=false", "./cmd"},
 		},
 		{
+			name: "keeps bare go build when discardOutput is false",
+			buildPlan: `
+.../compile -o /tmp/out.a -buildid abc -p main main.go
+`,
+			args:       []string{"./mainpkg"},
+			keepOutput: true,
+			expected: []string{
+				".../compile -o /tmp/out.a -buildid abc -p main main.go",
+			},
+			expectedGoCmd: []string{"build", "-a", "-x", "-n", "./mainpkg"},
+		},
+		{
 			name: "keeps explicit -o flag",
 			buildPlan: `
 .../compile -o /tmp/out.a -buildid abc -p main main.go
@@ -728,7 +741,7 @@ echo nothing useful
 				subcommand = "build"
 			}
 			readStdout := captureStdout(t)
-			buildPlan, err := listBuildPlan(t.Context(), subcommand, tt.args)
+			buildPlan, err := listBuildPlan(t.Context(), subcommand, tt.args, !tt.keepOutput)
 			assert.Empty(t, readStdout())
 			if tt.wantErr {
 				require.Error(t, err)
@@ -1137,7 +1150,7 @@ func TestListBuildPlan_JSONPreservesPackageBoundary(t *testing.T) {
 	for _, flag := range []string{"-json", "--json", "-json=true", "-json=false"} {
 		t.Run(flag, func(t *testing.T) {
 			// ./missing is a test-binary argument. Loading it as a package would fail.
-			plan, planErr := listBuildPlan(t.Context(), subcmdTest, []string{"./a", flag, "./missing"})
+			plan, planErr := listBuildPlan(t.Context(), subcmdTest, []string{"./a", flag, "./missing"}, false)
 			require.NoError(t, planErr)
 			assert.Contains(t, strings.Join(plan, "\n"), "-p testmodule/a ")
 		})
@@ -1157,7 +1170,7 @@ func TestListBuildPlan_KeepsTestOutputOffStdout(t *testing.T) {
 	// Package a has no tests, so the go test dry run writes
 	// "?   testmodule/a [no test files]" to its stdout.
 	readStdout := captureStdout(t)
-	plan, err := listBuildPlan(t.Context(), subcmdTest, []string{"./a"})
+	plan, err := listBuildPlan(t.Context(), subcmdTest, []string{"./a"}, false)
 	require.NoError(t, err)
 	assert.Contains(t, strings.Join(plan, "\n"), "-p testmodule/a ")
 	assert.Empty(t, readStdout())
@@ -1173,7 +1186,7 @@ func TestListBuildPlan_PreservesGoExitCodeAndOutput(t *testing.T) {
 	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join("a", "main.go"), []byte("package a\n"), 0o644))
 
-	_, planErr := listBuildPlan(t.Context(), subcmdTest, []string{"-count=abc", "./a"})
+	_, planErr := listBuildPlan(t.Context(), subcmdTest, []string{"-count=abc", "./a"}, false)
 	var bpErr *buildPlanExitError
 	require.ErrorAs(t, planErr, &bpErr)
 	assert.Equal(t, 2, bpErr.code)
@@ -1191,7 +1204,7 @@ func TestListBuildPlan_PreservesGoExitCodeAndOutput(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, cancelErr := listBuildPlan(ctx, subcmdTest, []string{"./a"})
+	_, cancelErr := listBuildPlan(ctx, subcmdTest, []string{"./a"}, false)
 	require.ErrorContains(t, cancelErr, "failed to run build plan")
 	assert.NotErrorAs(t, cancelErr, &bpErr)
 }
@@ -1261,7 +1274,7 @@ func TestFindDeps_VendoredModuleVersion(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
 
-	deps, err := findDeps(t.Context(), subcmdBuild, []string{"-C", appDir, "."})
+	deps, err := findDeps(t.Context(), subcmdBuild, []string{"-C", appDir, "."}, true)
 	require.NoError(t, err)
 
 	var found *Dependency
@@ -1301,11 +1314,11 @@ func TestFindDeps_MainPackageMatchingDirAndLibrary(t *testing.T) {
 		0o644,
 	))
 
-	appDeps, err := findDeps(t.Context(), subcmdBuild, []string{"-C", root, "./app"})
+	appDeps, err := findDeps(t.Context(), subcmdBuild, []string{"-C", root, "./app"}, true)
 	require.NoError(t, err)
 	assert.NotEmpty(t, appDeps)
 
-	libDeps, err := findDeps(t.Context(), subcmdBuild, []string{"-C", root, "./lib"})
+	libDeps, err := findDeps(t.Context(), subcmdBuild, []string{"-C", root, "./lib"}, true)
 	require.NoError(t, err)
 	var foundLib *Dependency
 	for _, dep := range libDeps {
