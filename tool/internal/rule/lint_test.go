@@ -690,6 +690,53 @@ r_flat_bad_lang:
 	})
 }
 
+func TestLintFile_InjectCodeWithoutFunc(t *testing.T) {
+	valid := `wrap_errors:
+  target: [$root, main]
+  where:
+    last_result: error
+  do:
+    - inject_code:
+        raw: println("wrapped")
+
+literals_only:
+  target: main
+  where:
+    kind: func_literal
+    signature_contains:
+      returns: [error]
+  do:
+    - inject_code:
+        raw: println("literal")
+
+declarations_by_name:
+  target: main
+  where:
+    func: Run
+    kind: func
+  do:
+    - inject_code:
+        raw: println("declaration")
+`
+	assert.Empty(t, rule.LintFile("otelc.yaml", []byte(valid)))
+
+	missing := `no_selector:
+  target: main
+  where:
+    kind: func_literal
+  do:
+    - inject_code:
+        raw: println("x")
+`
+	diags := rule.LintFile("otelc.yaml", []byte(missing))
+	require.Len(t, diags, 1)
+	assert.Contains(
+		t,
+		diags[0].Message,
+		`modifier "inject_code" requires func or signature or signature_contains or result or last_result or param in where`,
+	)
+}
+
 func TestLint_OmitsRuleConstructorWrapper(t *testing.T) {
 	tests := []struct {
 		name    string

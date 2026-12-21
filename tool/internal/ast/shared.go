@@ -169,16 +169,7 @@ func FindFuncDeclsReporting[R rule.InstFuncRule | rule.InstRawRule | rule.Filter
 	case *rule.InstRawRule:
 		funcName = rr.Func
 		recv = rr.Recv
-		// InstRawRule carries the same signature sub-filters as InstFuncRule.
-		// Reuse the InstFuncRule matcher rather than duplicating the five
-		// fields' evaluation. FilterDef stays name/receiver-only.
-		funcRule = &rule.InstFuncRule{
-			Signature:         rr.Signature,
-			SignatureContains: rr.SignatureContains,
-			Result:            rr.Result,
-			LastResult:        rr.LastResult,
-			Param:             rr.Param,
-		}
+		funcRule = rawRuleFilters(rr)
 	case *rule.FilterDef:
 		funcName = rr.HasFunc
 		recv = rr.HasRecv
@@ -213,6 +204,148 @@ func FindFuncDeclsReporting[R rule.InstFuncRule | rule.InstRawRule | rule.Filter
 		*reason = "signature_mismatch"
 	}
 	return matched, nil
+}
+
+// rawRuleFilters returns an InstFuncRule that holds only the signature
+// sub-filters of r. InstRawRule carries the same signature sub-filters as
+// InstFuncRule, so the InstFuncRule matcher checks them too.
+func rawRuleFilters(r *rule.InstRawRule) *rule.InstFuncRule {
+	return &rule.InstFuncRule{
+		Signature:         r.Signature,
+		SignatureContains: r.SignatureContains,
+		Result:            r.Result,
+		LastResult:        r.LastResult,
+		Param:             r.Param,
+	}
+}
+
+// FuncBody is a function body that a rule can inject code into. Exactly one
+// of Decl and Lit is set. Enclosing is the top-level declaration that holds
+// Lit: a *dst.FuncDecl, or a *dst.GenDecl if Lit is outside any function (for
+// example in a package-level var).
+type FuncBody struct {
+	Decl      *dst.FuncDecl
+	Lit       *dst.FuncLit
+	Enclosing dst.Decl
+}
+
+// FindFuncBodiesReporting returns every function body of root that r targets,
+// in source order, with an outer function before the literals it holds.
+//
+// A rule with func targets the declarations that FindFuncDeclsReporting
+// returns. A rule without func targets every function declaration, method
+// declaration, and function literal whose signature satisfies the rule's
+// sub-filters, limited by its kind. A declaration without a body is skipped.
+//
+// It reports its rejection reason like FindFuncDeclReporting does.
+func FindFuncBodiesReporting(
+	root *dst.File, r *rule.InstRawRule, resolvedNames map[string]string, reason *string,
+) ([]FuncBody, error) {
+	if r.Func != "" {
+		decls, err := FindFuncDeclsReporting(root, r, resolvedNames, reason)
+		if err != nil {
+			return nil, err
+		}
+		bodies := make([]FuncBody, 0, len(decls))
+		for _, decl := range decls {
+			bodies = append(bodies, FuncBody{Decl: decl})
+		}
+		return bodies, nil
+	}
+
+	filters := rawRuleFilters(r)
+	imports := ImportAliasMap(root, resolvedNames)
+	var (
+		bodies     []FuncBody
+		candidates int
+		enclosing  dst.Decl
+		err        error
+	)
+	visit := func(n dst.Node) bool {
+		if err != nil {
+			return false
+		}
+		var (
+			body FuncBody
+			ft   *dst.FuncType
+		)
+		switch fn := n.(type) {
+		case *dst.FuncDecl:
+			if !r.MatchesDecls() || fn.Body == nil {
+				return true
+			}
+			body, ft = FuncBody{Decl: fn}, fn.Type
+		case *dst.FuncLit:
+			if !r.MatchesLiterals() || isCgoCallWrapper(fn) {
+				return true
+			}
+			body, ft = FuncBody{Lit: fn, Enclosing: enclosing}, fn.Type
+		default:
+			return true
+		}
+		candidates++
+		var ok bool
+		ok, err = funcTypeMatchesFilters(ft, filters, imports)
+		if ok {
+			bodies = append(bodies, body)
+		}
+		return err == nil
+	}
+	for _, decl := range root.Decls {
+		enclosing = decl
+		dst.Inspect(decl, visit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if reason != nil {
+		switch {
+		case candidates == 0:
+			*reason = "function_not_found"
+		case len(bodies) == 0:
+			*reason = "signature_mismatch"
+		default:
+			*reason = ""
+		}
+	}
+	return bodies, nil
+}
+
+// isCgoCallWrapper reports whether lit is a function literal that cgo writes
+// around a call to a C function, such as
+// func() { _cgo0 := p; _cgoCheckPointer(_cgo0, nil); _Cfunc_f(_cgo0) }().
+// Its last statement calls or returns a call to a _Cfunc_ or _C2func_
+// function, which only cgo can declare. For a deferred C call, cgo writes a
+// literal that returns such a wrapper, and that literal is one too. A C call
+// in user code is written as (_Cfunc_f)(...), so user literals do not match.
+func isCgoCallWrapper(lit *dst.FuncLit) bool {
+	if lit.Body == nil || len(lit.Body.List) == 0 {
+		return false
+	}
+	switch last := lit.Body.List[len(lit.Body.List)-1].(type) {
+	case *dst.ExprStmt:
+		return isCgoCall(last.X)
+	case *dst.ReturnStmt:
+		if len(last.Results) != 1 {
+			return false
+		}
+		if inner, ok := last.Results[0].(*dst.FuncLit); ok {
+			return isCgoCallWrapper(inner)
+		}
+		return isCgoCall(last.Results[0])
+	}
+	return false
+}
+
+// isCgoCall reports whether expr calls a _Cfunc_ or _C2func_ function by its
+// bare name.
+func isCgoCall(expr dst.Expr) bool {
+	call, ok := expr.(*dst.CallExpr)
+	if !ok {
+		return false
+	}
+	fun, ok := call.Fun.(*dst.Ident)
+	return ok && (strings.HasPrefix(fun.Name, "_Cfunc_") || strings.HasPrefix(fun.Name, "_C2func_"))
 }
 
 func listFuncDecls(root *dst.File) []*dst.FuncDecl {
@@ -415,12 +548,22 @@ func funcDeclMatchesFilters(
 	root *dst.File,
 	resolvedNames map[string]string,
 ) (bool, error) {
-	if r.Signature == nil && r.SignatureContains == nil && r.Result == "" && r.LastResult == "" && r.Param == "" {
+	if !hasSignatureFilters(r) {
 		return true, nil
 	}
-	imports := ImportAliasMap(root, resolvedNames)
-	ft := funcDecl.Type
+	return funcTypeMatchesFilters(funcDecl.Type, r, ImportAliasMap(root, resolvedNames))
+}
 
+// hasSignatureFilters reports whether r sets any of the signature sub-filters
+// that funcTypeMatchesFilters checks.
+func hasSignatureFilters(r *rule.InstFuncRule) bool {
+	return r.Signature != nil || r.SignatureContains != nil || r.Result != "" || r.LastResult != "" || r.Param != ""
+}
+
+// funcTypeMatchesFilters reports whether ft satisfies all signature
+// sub-filters in r, as funcDeclMatchesFilters does. imports is the
+// ImportAliasMap of the file that declares ft.
+func funcTypeMatchesFilters(ft *dst.FuncType, r *rule.InstFuncRule, imports map[string]string) (bool, error) {
 	if r.Signature != nil {
 		ok, err := matchesExactSignature(ft, r.Signature, imports)
 		if err != nil {

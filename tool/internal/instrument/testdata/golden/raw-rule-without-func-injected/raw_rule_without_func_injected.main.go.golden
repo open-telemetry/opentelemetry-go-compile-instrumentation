@@ -1,0 +1,17 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+//line /golden/work/main.go:6
+func main() {
+	/*line /<generated>:1*/ check := func() error {
+		return nil
+	}
+	_ = check()
+	/*line /golden/work/main.go:7*/ run := func() (_unnamedRetVal0 error) {
+		/*line /<generated>:1*/ println("wrapped")
+		/*line /golden/work/main.go:8*/ return nil
+	}
+	/*line /golden/work/main.go:10*/ _ = run()
+}

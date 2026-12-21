@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -152,6 +153,19 @@ type rawAliasContext struct {
 	typeInfo *funcTypes
 }
 
+// rawTarget is a function body that a raw rule injects code into.
+type rawTarget struct {
+	body ast.FuncBody
+	// decl is body.Decl, or the FuncDecl view of body.Lit (see funcLitDecl).
+	decl *dst.FuncDecl
+	// name names the function in logs and errors.
+	name string
+	// scope holds the names in scope around body.Lit in its enclosing
+	// declaration, or is nil to find them for this target alone.
+	scope map[string]bool
+}
+
+// insertRaw injects the raw code of r into the function declaration decl.
 func insertRaw(
 	ctx context.Context,
 	r *rule.InstRawRule,
@@ -159,28 +173,36 @@ func insertRaw(
 	root *dst.File,
 	aliases rawAliasContext,
 ) error {
-	_, err := insertRawCollecting(ctx, r, decl, root, aliases)
+	_, err := insertRawCollecting(
+		ctx,
+		r,
+		rawTarget{body: ast.FuncBody{Decl: decl}, decl: decl, name: decl.Name.Name},
+		root,
+		aliases,
+	)
 	return err
 }
 
 // prepareRawStmts renders and parses the raw snippet into AST statements and
-// returns the rule import aliases used in the rendered code.
+// returns the rule import aliases used in the rendered code. name names the
+// function in errors.
 func prepareRawStmts(
 	r *rule.InstRawRule,
 	decl *dst.FuncDecl,
+	name string,
 	aliases rawAliasContext,
 ) ([]dst.Stmt, map[string]bool, error) {
 	if !strings.Contains(r.Raw, "{{") {
 		stmts, err := ast.NewAstParser().ParseSnippet(r.Raw)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, ex.Wrapf(err, "parsing code for func %s", name)
 		}
 		return stmts, injectedStmtsRuleAliases(r.Imports, stmts), nil
 	}
 
 	tmpl, err := rule.ParseFuncTemplate(r.Raw)
 	if err != nil {
-		return nil, nil, ex.Wrapf(err, "rendering template for func %s", decl.Name.Name)
+		return nil, nil, ex.Wrapf(err, "rendering template for func %s", name)
 	}
 	data := newFuncTemplateData(decl, nil, aliases.imports, r.Identity())
 	data.typeInfo = aliases.typeInfo
@@ -188,19 +210,22 @@ func prepareRawStmts(
 		tmpl,
 		data,
 		r.Imports,
-		func(e error) error { return ex.Wrapf(e, "rendering template for func %s", decl.Name.Name) },
-		func(e error) error { return e },
+		func(e error) error { return ex.Wrapf(e, "rendering template for func %s", name) },
+		func(e error) error { return ex.Wrapf(e, "parsing code for func %s", name) },
 	)
 }
 
+// insertRawCollecting injects the raw code of r into target and returns the
+// rule import aliases the injected code uses.
 func insertRawCollecting(
 	ctx context.Context,
 	r *rule.InstRawRule,
-	decl *dst.FuncDecl,
+	target rawTarget,
 	root *dst.File,
 	aliases rawAliasContext,
 ) (map[string]bool, error) {
-	util.Assert(decl.Name.Name == r.Func, "sanity check")
+	decl := target.decl
+	util.Assert(r.Func == "" || decl.Name.Name == r.Func, "sanity check")
 	if err := requireFuncBody(r.Name, decl); err != nil {
 		return nil, err
 	}
@@ -208,7 +233,7 @@ func insertRawCollecting(
 	// Rename the unnamed return values so that the raw code can reference them
 	renameReturnValues(decl)
 
-	stmts, ruleAliases, err := prepareRawStmts(r, decl, aliases)
+	stmts, ruleAliases, err := prepareRawStmts(r, decl, target.name, aliases)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +260,7 @@ func insertRawCollecting(
 			ruleAliases: ruleAliases,
 		})
 		if insertErr != nil {
-			return nil, insertErr
+			return nil, wrapTargetErr(target, insertErr)
 		}
 		if !inserted {
 			return nil, &noPatternMatchError{pattern: r.Pattern}
@@ -244,13 +269,24 @@ func insertRawCollecting(
 		return ruleAliases, nil
 	}
 
-	if err = checkRuleAliasShadowing(ruleAliases, decl); err != nil {
-		return nil, err
+	if target.scope != nil {
+		err = checkLiteralRuleAliases(ruleAliases, decl, target.scope)
+	} else {
+		err = checkFuncBodyRuleAliases(ruleAliases, decl, target.body.Lit, target.body.Enclosing)
+	}
+	if err != nil {
+		return nil, wrapTargetErr(target, err)
 	}
 
 	// Insert the raw code into target function body
 	decl.Body.List = append(stmts, decl.Body.List...)
 	return ruleAliases, nil
+}
+
+// wrapTargetErr adds the name of target, with its receiver and position, to
+// err.
+func wrapTargetErr(target rawTarget, err error) error {
+	return ex.Wrapf(err, "func %s", target.name)
 }
 
 // noPatternMatchError reports that no statement of a function matches the
@@ -267,84 +303,219 @@ func (e *noPatternMatchError) Error() string {
 // the beginning of the function or at the position the rule's pattern selects.
 // A file can hold several declarations of the same name only for init, and the
 // rule applies to each of them. When the rule has a pattern, an init that has
-// no matching statement is left alone as long as another one has.
+// no matching statement is left alone as long as another one has. A rule
+// without func applies to every function body whose signature matches, and
+// only to the ones in the original source, not to code that other rules
+// injected. Finding no such body is not an error.
 func (ip *instrumentPhase) applyRawRule(ctx context.Context, rule *rule.InstRawRule, root *dst.File) error {
+	_, err := ip.applyRawRuleReporting(ctx, rule, root)
+	return err
+}
+
+// applyRawRuleReporting is applyRawRule, and also reports whether it injected
+// code.
+func (ip *instrumentPhase) applyRawRuleReporting(
+	ctx context.Context,
+	rule *rule.InstRawRule,
+	root *dst.File,
+) (bool, error) {
 	// Find the target functions to be instrumented
 	var reason string
 	var rejection *string
 	if DiffDebugEnabled() {
 		rejection = &reason
 	}
-	funcDecls, err := ast.FindFuncDeclsReporting(root, rule, ip.importNames, rejection)
+	bodies, err := ast.FindFuncBodiesReporting(root, rule, ip.importNames, rejection)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if len(funcDecls) == 0 {
+	if rule.Func == "" {
+		bodies = ip.originalFuncBodies(bodies)
+		if len(bodies) == 0 {
+			// A rule without func names no function that could be missing.
+			// Another rule can remove the body setup matched, for example a
+			// call rule that drops a literal argument, and the bodies that
+			// match can all be injected code. The caller reports no_joinpoint.
+			ip.Debug("No function matches raw rule", "rule", rule.Name)
+			return false, nil
+		}
+	}
+	if len(bodies) == 0 {
 		if rejection != nil {
 			ip.reportDecision(rule, reason)
 		}
-		return ex.Newf("can not find function %s", rule.Func)
+		return false, ex.Newf("can not find function %s", rule.Func)
 	}
 
+	var scopes *literalScopes
+	if rule.Func == "" && len(rule.Imports) > 0 {
+		scopes = newLiteralScopes(bodies)
+	}
 	applied := false
 	var patternErr error
-	for _, funcDecl := range funcDecls {
-		err = ip.applyRawRuleTo(ctx, rule, root, funcDecl)
+	usedAliases := make(map[string]bool)
+	for _, body := range bodies {
+		target := ip.rawTarget(body)
+		if scopes != nil && body.Lit != nil {
+			target.scope = scopes.at(body)
+		}
+		var used map[string]bool
+		used, err = ip.applyRawRuleTo(ctx, rule, root, target)
+		maps.Copy(usedAliases, used)
 		var noMatch *noPatternMatchError
-		if errors.As(err, &noMatch) && len(funcDecls) > 1 {
+		if errors.As(err, &noMatch) && len(bodies) > 1 {
 			patternErr = err
 			continue
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		applied = true
 	}
 	if !applied {
-		return patternErr
+		return false, patternErr
+	}
+	// Add the imports once for the whole file, since a rule without func can
+	// apply to every function in it.
+	if err = ip.addRuleImports(ctx, root, selectedRuleImports(rule.Imports, usedAliases), rule.Name); err != nil {
+		return false, err
 	}
 	ip.Debug("Apply raw rule", "rule", rule)
-	return nil
+	return true, nil
 }
 
-// applyRawRuleTo injects the raw code of the rule into funcDecl.
+// literalScopes finds the names in scope around each function literal that a
+// rule targets, walking each enclosing declaration once instead of once per
+// literal.
+type literalScopes struct {
+	targets map[dst.Decl]map[dst.Node]bool
+	names   map[dst.Node]map[string]bool
+}
+
+func newLiteralScopes(bodies []ast.FuncBody) *literalScopes {
+	s := &literalScopes{
+		targets: make(map[dst.Decl]map[dst.Node]bool),
+		names:   make(map[dst.Node]map[string]bool),
+	}
+	for _, body := range bodies {
+		if body.Lit == nil {
+			continue
+		}
+		if s.targets[body.Enclosing] == nil {
+			s.targets[body.Enclosing] = make(map[dst.Node]bool)
+		}
+		s.targets[body.Enclosing][body.Lit] = true
+	}
+	return s
+}
+
+// at returns the names in scope around body.Lit. The first call for a
+// declaration walks it.
+func (s *literalScopes) at(body ast.FuncBody) map[string]bool {
+	if targets, ok := s.targets[body.Enclosing]; ok {
+		maps.Copy(s.names, scopeNamesAt(body.Enclosing, targets))
+		delete(s.targets, body.Enclosing)
+	}
+	return s.names[body.Lit]
+}
+
+// originalFuncBodies returns the bodies that are in the source file ip
+// parsed, leaving out the function literals and declarations that other rules
+// injected.
+func (ip *instrumentPhase) originalFuncBodies(bodies []ast.FuncBody) []ast.FuncBody {
+	if ip.parser == nil {
+		return bodies
+	}
+	original := bodies[:0]
+	for _, body := range bodies {
+		var node dst.Node = body.Decl
+		if body.Lit != nil {
+			node = body.Lit
+		}
+		if pos := ip.parser.FindPosition(node); pos.IsValid() {
+			original = append(original, body)
+		}
+	}
+	return original
+}
+
+// rawTarget returns the rawTarget for body.
+func (ip *instrumentPhase) rawTarget(body ast.FuncBody) rawTarget {
+	if body.Lit == nil {
+		name := funcDeclLabel(body.Decl)
+		if pos := ip.position(body.Decl); pos != "" {
+			name += " at " + pos
+		}
+		return rawTarget{body: body, decl: body.Decl, name: name}
+	}
+	name := "literal"
+	if pos := ip.position(body.Lit); pos != "" {
+		name += " at " + pos
+	}
+	return rawTarget{body: body, decl: funcLitDecl(body.Lit), name: name}
+}
+
+// funcDeclLabel names funcDecl with its receiver type, as in (*T).Do or T.Do.
+func funcDeclLabel(funcDecl *dst.FuncDecl) string {
+	if funcDecl.Recv == nil || len(funcDecl.Recv.List) == 0 {
+		return funcDecl.Name.Name
+	}
+	recv := funcDecl.Recv.List[0].Type
+	pointer := false
+	if star, ok := recv.(*dst.StarExpr); ok {
+		recv, pointer = star.X, true
+	}
+	recv = ast.WithoutTypeArguments(recv)
+	typeName := "?"
+	if ident, ok := recv.(*dst.Ident); ok {
+		typeName = ident.Name
+	}
+	if pointer {
+		return "(*" + typeName + ")." + funcDecl.Name.Name
+	}
+	return typeName + "." + funcDecl.Name.Name
+}
+
+// applyRawRuleTo injects the raw code of the rule into target and returns the
+// rule import aliases the injected code uses. The caller adds the imports.
 func (ip *instrumentPhase) applyRawRuleTo(
 	ctx context.Context,
 	rule *rule.InstRawRule,
 	root *dst.File,
-	funcDecl *dst.FuncDecl,
-) error {
-	// De-duplicate injection for the same application on this *dst.FuncDecl.
+	target rawTarget,
+) (map[string]bool, error) {
+	// De-duplicate injection for the same application on this function.
 	// Identity() omits Pattern, Placement, and Imports (those do not change
 	// template names), so the key includes them. The map is keyed by the
 	// target function so a package with several func init() declarations
-	// still injects into each one.
+	// still injects into each one. A literal is keyed by its *dst.FuncLit,
+	// because its FuncDecl view is built again for each rule.
+	var node dst.Node = target.body.Decl
+	if target.body.Lit != nil {
+		node = target.body.Lit
+	}
 	key := rawRuleDedupKey(rule)
-	if seen := ip.appliedRawIdentities[funcDecl]; seen != nil {
+	if seen := ip.appliedRawIdentities[node]; seen != nil {
 		if _, dup := seen[key]; dup {
-			ip.Debug("Skipping duplicate raw rule", "rule", rule.Name, "func", rule.Func)
-			return nil
+			ip.Debug("Skipping duplicate raw rule", "rule", rule.Name, "func", target.name)
+			return map[string]bool{}, nil
 		}
 	}
 
 	aliases := rawAliasContext{imports: ip.importAliasMap(root), typeInfo: ip.fileTypes()}
-	usedAliases, err := insertRawCollecting(ctx, rule, funcDecl, root, aliases)
+	usedAliases, err := insertRawCollecting(ctx, rule, target, root, aliases)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	// Handle imports if specified in the rule.
-	if err = ip.addRuleImports(ctx, root, selectedRuleImports(rule.Imports, usedAliases), rule.Name); err != nil {
-		return err
-	}
 	if ip.appliedRawIdentities == nil {
-		ip.appliedRawIdentities = make(map[*dst.FuncDecl]map[string]struct{})
+		ip.appliedRawIdentities = make(map[dst.Node]map[string]struct{})
 	}
-	if ip.appliedRawIdentities[funcDecl] == nil {
-		ip.appliedRawIdentities[funcDecl] = make(map[string]struct{})
+	if ip.appliedRawIdentities[node] == nil {
+		ip.appliedRawIdentities[node] = make(map[string]struct{})
 	}
-	ip.appliedRawIdentities[funcDecl][key] = struct{}{}
-	return nil
+	ip.appliedRawIdentities[node][key] = struct{}{}
+	return usedAliases, nil
 }
 
 // rawRuleDedupKey identifies one inject_code application. Identity() covers

@@ -878,10 +878,11 @@ This rule injects a string of raw Go code at the beginning of a target function.
 
 **Selectors (under `where`):**
 
-- `func` (string, required): The name of the target function.
-- `recv` (string, optional): The receiver type for a method, written as for [Function Hook Rule](#1-function-hook-rule).
+- `func` (string, optional): The name of the target function. Without `func`, the rule targets every function, method, and function literal whose signature satisfies the signature sub-filters, so at least one of them is required. See [Selecting functions by signature](#selecting-functions-by-signature).
+- `recv` (string, optional): The receiver type for a method, written as for [Function Hook Rule](#1-function-hook-rule). Requires `func`.
 - `signature`, `signature_contains`, `param`, `result`, `last_result` (optional): The same signature sub-filters as [Function Hook Rule](#signature-sub-filters). They narrow the match to functions whose parameter and result types satisfy the filter. A filter that does not match leaves the function uninstrumented.
-- `pattern` (string, optional): The position within the function where the raw code should be injected. By default, the code is injected at the start of the function body. If provided, the value must be a valid regular expression.
+- `kind` (string, optional): `func` limits the rule to function and method declarations, and `func_literal` to function literals. `func_literal` requires a rule without `func`. When `kind` is not set, a rule with `func` targets declarations, and a rule without `func` targets both.
+- `pattern` (string, optional): The position within the function where the raw code should be injected. By default, the code is injected at the start of the function body. If provided, the value must be a valid regular expression. Requires `func`.
 
   The pattern is matched against the canonical gofmt representation for each statement in the function body (not always the exact original source formatting). The injected code is placed immediately before/after the first statement that matches the pattern.
 
@@ -901,7 +902,7 @@ Top-level `imports` (map[string]string, optional): A map of imports to inject in
 
 | Placeholder                             | Replaced with                                                                                 |
 | --------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `{{.FuncName}}`                         | The name of the target function                                                               |
+| `{{.FuncName}}`                         | The name of the target function, or "" for a function literal                                 |
 | `{{.FuncArgument N}}`                   | The identifier of the N-th (0-indexed) parameter, excluding the receiver                      |
 | `{{.FuncReturn N}}`                     | The identifier of the N-th (0-indexed) return value                                           |
 | `{{.FuncArgumentCount}}`                | The number of parameters, excluding the receiver                                              |
@@ -1021,6 +1022,33 @@ A `//line` comment of the user inside a function body (for example, in code that
 A rule can also put generated code inside a statement that the user wrote (for example, a call rule that replaces a call with a wrapper of several lines, or a struct rule that adds a field to a type declaration). The tool does not put a directive on this code: it keeps the line of the statement. Known limit: a stack frame in this code shows the user file, and not `/<generated>`. The extra printed lines move the lines after it, so the tool restores the next original statement (or the closing brace of the block, or the next top-level declaration). The same is true for a `//line` comment of the user inside an expression (for example, in the arguments of a call or in a composite literal): the printer indents it, so the tool restores the code after it.
 
 With `go build -trimpath`, the Go compiler rewrites the original file path in the same way as for normal Go files. Injected code stays in `/<generated>` (on Windows, `<generated>` at the root of the volume), because the compiler does not rewrite this name. For a UNC path, the name includes the server and the share (for an extended UNC path, only with Go 1.27 and later).
+
+#### Selecting functions by signature
+
+A rule without `func` targets every function body of its target packages whose signature satisfies the signature sub-filters: function declarations, method declarations, and function literals, nested literals and literals in package-level variables included. A declaration without a body is skipped. The rule only targets function bodies of the source, not code that other rules inject.
+
+This rule wraps the returned error of every function, method, and function literal of the application, `main` included:
+
+```yaml
+wrap_errors:
+  target: [$root, main]
+  where:
+    last_result: error
+  do:
+    - inject_code:
+        raw: |-
+          {{- with .FuncReturnOfType "error" }}
+          defer func() {
+            if {{ . }} != nil {
+              {{ . }} = otelcfmt.Errorf("wrapped: %w", {{ . }})
+            }
+          }()
+          {{- end }}
+  imports:
+    otelcfmt: fmt
+```
+
+Add `kind: func_literal` to only change function literals, or `kind: func` to only change declarations. `recv` and `pattern` cannot be used without `func`.
 
 ### 4. Call Wrapping Rule
 
