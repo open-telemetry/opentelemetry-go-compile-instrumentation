@@ -1496,15 +1496,15 @@ func interceptVet(ctx context.Context, args []string) ([]string, error) {
 
 	var updated bool
 	for i, file := range goFiles {
-		if !strings.HasSuffix(file, ".cgo1.go") {
+		if !isGeneratedSource(file) {
 			continue
 		}
-		vetFile := cgoVetSourcePath(file)
+		vetFile := generatedVetSourcePath(file)
 		if _, statErr := os.Stat(vetFile); statErr != nil {
 			if os.IsNotExist(statErr) {
 				continue
 			}
-			return nil, ex.Wrapf(statErr, "checking preserved cgo source")
+			return nil, ex.Wrapf(statErr, "checking preserved generated source")
 		}
 		goFiles[i] = vetFile
 		updated = true
@@ -1528,7 +1528,10 @@ func interceptVet(ctx context.Context, args []string) ([]string, error) {
 	return args, nil
 }
 
-const coverToolName = "cover"
+const (
+	coverToolName         = "cover"
+	otelcRuntimeCoverFile = "otelc.runtime.cover.go"
+)
 
 func interceptCover(ctx context.Context, args []string) ([]string, error) {
 	rewritten, err := skipRuntimeFileInCover(args)
@@ -1580,7 +1583,6 @@ func skipRuntimeFileInCover(args []string) ([]string, error) {
 
 	keptInputs := make([]string, 0, len(inputs)-1)
 	keptOutputs := slices.Clone(outputs[:1])
-	runtimeOutput := strings.TrimSuffix(util.OtelcRuntimeFile, ".go") + ".cover.go"
 	for k, input := range inputs {
 		output := outputs[k+1]
 		if !isOtelcRuntimeFile(input) {
@@ -1588,7 +1590,7 @@ func skipRuntimeFileInCover(args []string) ([]string, error) {
 			keptOutputs = append(keptOutputs, output)
 			continue
 		}
-		if filepath.Base(output) != runtimeOutput {
+		if filepath.Base(output) != otelcRuntimeCoverFile {
 			return nil, ex.Newf("unexpected cover output %q for %q", output, input)
 		}
 		src, readErr := os.ReadFile(input)
@@ -1614,6 +1616,17 @@ func skipRuntimeFileInCover(args []string) ([]string, error) {
 
 func isOtelcRuntimeFile(path string) bool {
 	return filepath.Base(path) == util.OtelcRuntimeFile
+}
+
+func isGeneratedSource(path string) bool {
+	return strings.HasSuffix(path, ".cgo1.go") || strings.HasSuffix(path, ".cover.go")
+}
+
+func generatedVetSourcePath(path string) string {
+	if strings.HasSuffix(path, ".cgo1.go") {
+		return cgoVetSourcePath(path)
+	}
+	return strings.TrimSuffix(path, ".go") + ".otelc.vet.go"
 }
 
 func cgoVetSourcePath(path string) string {

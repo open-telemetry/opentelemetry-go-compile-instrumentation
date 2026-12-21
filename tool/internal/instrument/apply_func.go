@@ -11,7 +11,6 @@ import (
 	"go/token"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/dave/dst"
 
@@ -349,11 +348,11 @@ func (ip *instrumentPhase) writeGlobals(pkgName string) error {
 }
 
 // runtimeFileDeclaresStackHelpers reports whether this compile invocation
-// includes a generated otelc.runtime.go that already declares the stack helper
-// variables OtelGetStackImpl and OtelPrintStackImpl.
+// includes a generated otelc.runtime.go, or its cover output, that already
+// declares the stack helper variables OtelGetStackImpl and OtelPrintStackImpl.
 func (ip *instrumentPhase) runtimeFileDeclaresStackHelpers() bool {
 	for _, arg := range ip.compileArgs {
-		if filepath.Base(arg) != util.OtelcRuntimeFile {
+		if !slices.Contains([]string{util.OtelcRuntimeFile, otelcRuntimeCoverFile}, filepath.Base(arg)) {
 			continue
 		}
 		root, err := ast.ParseFileFast(arg)
@@ -408,12 +407,13 @@ func renameHookContextDecl(decls []dst.Decl) {
 func (ip *instrumentPhase) writeInstrumented(root *dst.File, oldFile string, changes []ruleChange) error {
 	// Write the instrumented AST to the new file in the working directory
 	newFile := filepath.Join(ip.workDir, filepath.Base(oldFile))
-	if strings.HasSuffix(oldFile, ".cgo1.go") {
-		// The vet configuration refers to cgo's generated source. Preserve that
-		// source because vet must not analyze otelc's injected declarations.
-		vetFile := cgoVetSourcePath(oldFile)
+	if oldFile == newFile && isGeneratedSource(oldFile) {
+		// The vet configuration refers to cgo's or cover's generated source.
+		// Preserve that source because vet must not analyze otelc's injected
+		// declarations.
+		vetFile := generatedVetSourcePath(oldFile)
 		if err := util.CopyFile(oldFile, vetFile); err != nil {
-			return ex.Wrapf(err, "preserving cgo source for vet %s", oldFile)
+			return ex.Wrapf(err, "preserving generated source for vet %s", oldFile)
 		}
 	}
 	err := ast.WriteFile(newFile, root)

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/mod/module"
@@ -58,7 +59,7 @@ func parseCdDir(line string) (string, bool) {
 }
 
 // findCommands scans the build plan log and returns relevant commands
-// (cd, cgo, and compile) for processing by findDeps.
+// (cd, cgo, cover, and compile) for processing by findDeps.
 func findCommands(buildPlanLog *os.File) ([]string, error) {
 	scanner, err := util.NewFileScanner(buildPlanLog, maxBuildPlanBufferSize)
 	if err != nil {
@@ -73,8 +74,9 @@ func findCommands(buildPlanLog *os.File) ([]string, error) {
 		}
 		line = filepath.ToSlash(line)
 
+		args := util.SplitCompileCmds(line)
 		if _, ok := parseCdDir(line); ok || util.IsCgoCommand(line) ||
-			util.IsCompileCommandWithArgs(util.SplitCompileCmds(line)) {
+			util.IsCompileCommandWithArgs(args) || isCoverCommand(args) {
 			commands = append(commands, line)
 		}
 	}
@@ -108,7 +110,7 @@ func (e *buildPlanExitError) Error() string { return e.err.Error() }
 func (e *buildPlanExitError) Unwrap() error { return e.err }
 
 // listBuildPlan lists the build plan by running `go build -a -x -n`
-// and then filtering the commands (cd, cgo, compile) from the build plan log.
+// and then filtering the commands (cd, cgo, cover, compile) from the build plan log.
 func listBuildPlan(ctx context.Context, subcommand string, cmdArgs []string) ([]string, error) {
 	const buildPlanLogName = "build-plan.log"
 
@@ -173,11 +175,68 @@ func listBuildPlan(ctx context.Context, subcommand string, cmdArgs []string) ([]
 }
 
 const (
-	cgoSuffix = ".cgo1.go"
-	goSuffix  = ".go"
+	cgoSuffix      = ".cgo1.go"
+	coverSuffix    = ".cover.go"
+	coverCgoSuffix = ".cover.cgo1.go"
+	goSuffix       = ".go"
 )
 
-// resolveCgoFile maps a CGO-generated file back to its original source.
+func isCoverCommand(args []string) bool {
+	return len(args) > 0 && strings.TrimSuffix(filepath.Base(args[0]), ".exe") == "cover" &&
+		slices.Contains(args, "-outfilelist")
+}
+
+func coverSourceDir(args []string, objDir string) (string, bool) {
+	i := 1
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		switch args[i] {
+		case "-pkgcfg", "-mode", "-var", "-outfilelist":
+		default:
+			return "", false
+		}
+		i += 2
+	}
+	if i >= len(args) {
+		return "", false
+	}
+	objDir = util.NormalizePath(objDir)
+	sourceDir := ""
+	for _, input := range args[i:] {
+		if !filepath.IsAbs(input) {
+			input = filepath.Join(objDir, input)
+		}
+		dir := util.NormalizePath(filepath.Dir(input))
+		if dir == objDir {
+			continue
+		}
+		if sourceDir != "" && sourceDir != dir {
+			return "", false
+		}
+		sourceDir = dir
+	}
+	return sourceDir, sourceDir != ""
+}
+
+func resolveGeneratedFile(file, sourceDir string) (string, error) {
+	baseName := filepath.Base(file)
+	if name, ok := strings.CutSuffix(baseName, coverCgoSuffix); ok {
+		return resolveCgoFile(name+cgoSuffix, sourceDir)
+	}
+	name, ok := strings.CutSuffix(baseName, coverSuffix)
+	if !ok {
+		return resolveCgoFile(file, sourceDir)
+	}
+	if sourceDir == "" {
+		return "", ex.Newf("sourceDir cannot be empty, file: %q", file)
+	}
+	abs := filepath.Join(sourceDir, name+goSuffix)
+	if !util.PathExists(abs) {
+		return "", ex.Newf("file %s does not exist", abs)
+	}
+	return abs, nil
+}
+
+// resolveCgoFile maps a CGO-generated file, or cover's output of one, back to its original source.
 func resolveCgoFile(cgoFile, sourceDir string) (string, error) {
 	if cgoFile == "" || sourceDir == "" {
 		return "", ex.Newf("cgoFile and sourceDir cannot be empty, cgoFile: %q, sourceDir: %q", cgoFile, sourceDir)
@@ -209,7 +268,7 @@ func findModVersion(path string) string {
 }
 
 // findGoSources extracts Go source files from compile command arguments,
-// resolving CGO files using the provided objDir->sourceDir mapping. The build
+// resolving CGO and cover generated files using the provided objDir->sourceDir mapping. The build
 // plan prints source paths relative to the directory of the last cd line, dir,
 // which is not ours when the build runs with -C.
 func findGoSources(ctx context.Context, args []string, dir string, cgoObjDirs map[string]string) (*Dependency, error) {
@@ -233,21 +292,21 @@ func findGoSources(ctx context.Context, args []string, dir string, cgoObjDirs ma
 			path = filepath.Join(dir, path)
 		}
 		if !util.PathExists(path) {
-			// Try to resolve as CGO generated file
+			// Try to resolve as CGO or cover generated file
 			objDir := util.NormalizePath(filepath.Dir(arg))
 			sourceDir, ok := cgoObjDirs[objDir]
 			if !ok {
 				logger.DebugContext(ctx, "Skip generated file - unknown objdir", "file", arg, "objDir", objDir)
 				continue
 			}
-			originalAbsFile, err := resolveCgoFile(arg, sourceDir)
+			originalAbsFile, err := resolveGeneratedFile(arg, sourceDir)
 			if err != nil {
 				logger.DebugContext(ctx, "Skip generated file", "file", arg, "error", err)
 				continue
 			}
 			dep.CgoFiles[originalAbsFile] = filepath.Base(arg)
 			dep.Sources = append(dep.Sources, originalAbsFile)
-			logger.DebugContext(ctx, "Resolved CGO source", "cgo", arg, "original", originalAbsFile)
+			logger.DebugContext(ctx, "Resolved generated source", "generated", arg, "original", originalAbsFile)
 			continue
 		}
 
@@ -298,7 +357,8 @@ func findDeps(ctx context.Context, subcommand string, cmdArgs []string) ([]*Depe
 		}
 
 		args := util.SplitCompileCmds(cmd)
-		if util.IsCompileCommandWithArgs(args) {
+		switch {
+		case util.IsCompileCommandWithArgs(args):
 			dep, err1 := findGoSources(ctx, args, currentDir, cgoObjDirs)
 			if err1 != nil {
 				return nil, err1
@@ -313,11 +373,20 @@ func findDeps(ctx context.Context, subcommand string, cmdArgs []string) ([]*Depe
 			seen[key] = true
 			deps = append(deps, dep)
 			logger.DebugContext(ctx, "Found dependency", "dep", dep)
-		} else if util.IsCgoCommand(cmd) && currentDir != "" {
+		case util.IsCgoCommand(cmd) && currentDir != "":
 			objDir := util.FindFlagValue(args, "-objdir")
 			util.Assert(objDir != "", "sanity check")
 			cgoObjDirs[util.NormalizePath(objDir)] = currentDir
 			logger.DebugContext(ctx, "Found CGO objdir mapping", "objDir", objDir, "sourceDir", currentDir)
+		case isCoverCommand(args) && currentDir != "":
+			objDir := util.NormalizePath(currentDir)
+			if _, exists := cgoObjDirs[objDir]; exists {
+				continue
+			}
+			if sourceDir, ok := coverSourceDir(args, currentDir); ok {
+				cgoObjDirs[objDir] = sourceDir
+				logger.DebugContext(ctx, "Found cover objdir mapping", "objDir", objDir, "sourceDir", sourceDir)
+			}
 		}
 	}
 	return deps, nil
