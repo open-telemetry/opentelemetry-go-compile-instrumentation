@@ -839,7 +839,7 @@ func TestExit(t *testing.T) {
 		exit(ex.New("setup failed"))
 	case "usage":
 		goCmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: setup.GoBuild}
-		exit(goCmd.Run(context.Background(), []string{"go", "buidl"}))
+		exit(goCmd.Run(context.Background(), []string{"go", "vet"}))
 	}
 	t.Setenv(envProfilePath, "")
 	t.Setenv(envEnabledProfiles, "")
@@ -853,7 +853,7 @@ func TestExit(t *testing.T) {
 		{mode: "go run", code: 3},
 		{mode: "other", code: 1, output: "setup failed"},
 		// A bad command line is the user's mistake: report it without a stack trace.
-		{mode: "usage", code: 1, output: "unsupported command: buidl", noOutput: "Stack:"},
+		{mode: "usage", code: 1, output: "unsupported command: vet", noOutput: "Stack:"},
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestExit$")
