@@ -25,10 +25,10 @@ import (
 type InstFileRule struct {
 	InstBaseRule `yaml:",inline"`
 
-	File         string   `json:"file"          yaml:"file"`
-	Path         string   `json:"path"          yaml:"path"`
+	File         string   `json:"file"           yaml:"file"`
+	Path         string   `json:"path"           yaml:"path"`
 	Links        []string `json:"links,omitzero" yaml:"links"`
-	ResolvedPath string   `json:"resolved_path" yaml:"-"` // local dir Path resolves to
+	ResolvedPath string   `json:"resolved_path"  yaml:"-"` // local dir Path resolves to
 }
 
 // NewInstFileRule loads and validates an InstFileRule from YAML data.
@@ -92,6 +92,9 @@ func hasParentTraversal(p string) bool {
 }
 
 func (r *InstFileRule) validate() error {
+	if r.Path == util.InternalPath && len(r.Links) > 0 {
+		return ex.Newf("links cannot be set for path %s", util.InternalPath)
+	}
 	for _, path := range r.Links {
 		if err := module.CheckImportPath(path); err != nil {
 			return ex.Wrapf(err, "invalid add_file link")

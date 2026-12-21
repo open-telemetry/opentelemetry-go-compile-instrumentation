@@ -132,6 +132,18 @@ path: github.com/example/pkg
 	}
 }
 
+func TestFileRuleInternalLinks(t *testing.T) {
+	const source = "file: runtime_gls.go\npath: <internal>\n"
+	_, invalidErr := NewInstFileRule([]byte(source+"links: [example.com/hooks]"), "internal")
+	require.ErrorContains(t, invalidErr, "links cannot be set for path <internal>")
+
+	for _, links := range []string{"", "links: []"} {
+		r, err := NewInstFileRule([]byte(source+links), "internal")
+		require.NoError(t, err)
+		assert.Empty(t, r.LinkPaths())
+	}
+}
+
 func TestFileRuleLinkPaths(t *testing.T) {
 	const source = "file: bridge.go\npath: example.com/source\n"
 	for _, tc := range []struct {
