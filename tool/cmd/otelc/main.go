@@ -377,11 +377,20 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 // wrote. cleanup removes the directory, and a log file open in it would
 // prevent that on Windows.
 func needsBuildTempDir(args cli.Args) bool {
+	next := args.Get(1)
 	switch args.First() {
-	case nameToolexec, "pin":
+	case nameToolexec:
 		return true
-	case "go", "setup":
-		return !isHelpArg(args.Get(1))
+	case "pin", "setup":
+		return next != "help" && !isHelpArg(next)
+	case "go":
+		// The go subcommands that otelc go runs. Anything else, including
+		// help, fails or prints help without building.
+		switch next {
+		case "build", "install", "run", "test":
+			return true
+		}
+		return false
 	default:
 		return false
 	}

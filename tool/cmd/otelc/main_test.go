@@ -756,7 +756,7 @@ func TestInitLoggerKeepsWorkDirOutOfGit(t *testing.T) {
 // newWorkDirTestApp returns an app with the real commands that must not touch
 // the work directory.
 func newWorkDirTestApp() *cli.Command {
-	setupCmd, goCmd, rulesCmd, versionCmd := commandSetup, commandGo, commandRules, commandVersion
+	setupCmd, goCmd, pinCmd, rulesCmd, versionCmd := commandSetup, commandGo, commandPin, commandRules, commandVersion
 	lintCmd := commandRulesLint
 	rulesCmd.Commands = []*cli.Command{&lintCmd}
 	return &cli.Command{
@@ -764,7 +764,7 @@ func newWorkDirTestApp() *cli.Command {
 		Writer:   io.Discard,
 		Flags:    rootFlags(),
 		Before:   initLogger,
-		Commands: []*cli.Command{&setupCmd, &goCmd, &rulesCmd, &versionCmd},
+		Commands: []*cli.Command{&setupCmd, &goCmd, &pinCmd, &rulesCmd, &versionCmd},
 		After: func(ctx context.Context, _ *cli.Command) error {
 			return closeLogger(ctx)
 		},
@@ -779,7 +779,12 @@ func TestCommandsWithoutArtifactsLeaveNoWorkDir(t *testing.T) {
 		{"rules"},
 		{"rules", "lint"},
 		{"go", "--help"},
+		{"go", "help"},
+		{"go"},
+		{"go", "vet"},
 		{"setup", "-h"},
+		{"setup", "help"},
+		{"pin", "help"},
 	}
 	for _, args := range tests {
 		t.Run(strings.Join(append([]string{"otelc"}, args...), " "), func(t *testing.T) {
@@ -792,7 +797,9 @@ func TestCommandsWithoutArtifactsLeaveNoWorkDir(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(sub, "otelc.yaml"), nil, 0o644))
 			t.Chdir(sub)
 
-			require.NoError(t, newWorkDirTestApp().Run(t.Context(), append([]string{"otelc"}, args...)))
+			// Only the work directory matters here: a bare or unknown go
+			// subcommand fails by design.
+			_ = newWorkDirTestApp().Run(t.Context(), append([]string{"otelc"}, args...))
 
 			assert.NoDirExists(t, filepath.Join(sub, util.BuildTempDir))
 			assert.Equal(t, module, util.DiscoverWorkDir(sub),
@@ -807,9 +814,19 @@ func TestNeedsBuildTempDir(t *testing.T) {
 		want bool
 	}{
 		{args: []string{"go", "build"}, want: true},
+		{args: []string{"go", "install"}, want: true},
+		{args: []string{"go", "run", "."}, want: true},
 		{args: []string{"go", "test", "-h"}, want: true},
 		{args: []string{"setup"}, want: true},
+		{args: []string{"setup", "./..."}, want: true},
 		{args: []string{"pin"}, want: true},
+		{args: []string{"pin", "--prune=false"}, want: true},
+		{args: []string{"go", "help"}},
+		{args: []string{"go", "help", "build"}},
+		{args: []string{"go", "version"}},
+		{args: []string{"go"}},
+		{args: []string{"setup", "help"}},
+		{args: []string{"pin", "-h"}},
 		{args: []string{nameToolexec, "compile"}, want: true},
 		{args: []string{"go", "-help"}},
 		{args: []string{"cleanup"}},
