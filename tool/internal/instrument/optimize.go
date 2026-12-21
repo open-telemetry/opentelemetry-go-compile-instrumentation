@@ -83,6 +83,7 @@ type tJump struct {
 	ifStmt        *dst.IfStmt        // Trampoline-jump-if statement
 	rule          *rule.InstFuncRule // Rule associated with the trampoline-jump-if
 	unusedContext bool               // Neither hook references its HookContext parameter
+	beforeRetVals bool               // The Before trampoline also receives the return values
 }
 
 func mustTJump(ifStmt *dst.IfStmt) {
@@ -317,29 +318,28 @@ func isPanicClause(clause *dst.CaseClause) bool {
 	return ok && ident.Name == "panic"
 }
 
-// canFlattenTJump checks if the tjump can be safely flattened based on
-// the hook function's usage of HookContext. Returns true if:
-// 1. SetSkipCall is never called (so skip is always false)
-// 2. The HookContext parameter is only used as a receiver for method calls
-func canFlattenTJump(hookFunc *dst.FuncDecl) bool {
+// hookContextParam returns the name of the HookContext parameter of hookFunc,
+// which is always its first one, or "" when the hook cannot refer to it.
+func hookContextParam(hookFunc *dst.FuncDecl) string {
 	if hookFunc.Type == nil || hookFunc.Type.Params == nil || len(hookFunc.Type.Params.List) == 0 {
-		return true
+		return ""
 	}
-	firstParam := hookFunc.Type.Params.List[0]
-	if len(firstParam.Names) == 0 {
-		// If the parameter is unnamed, it cannot be referenced in the body
-		// Thus it doesn't escape and SetSkipCall cannot be called.
-		return true
+	names := hookFunc.Type.Params.List[0].Names
+	if len(names) == 0 || names[0].Name == ast.IdentIgnore {
+		return ""
 	}
+	return names[0].Name
+}
 
-	// The hook context parameter is always the first parameter of the hook function.
-	hookContextParam := firstParam.Names[0].Name
-
-	// Check if the hook function references SetSkipCall on the hook context.
-	// If found, the trampoline-jump-if cannot be flattened. Match the bare
-	// selector rather than requiring a CallExpr, so the method-value form
-	// (f := ctx.SetSkipCall) is caught too: the escape analysis below treats
-	// it as a valid receiver use and would otherwise allow flattening.
+// usesContextMethod reports whether hookFunc selects method on its HookContext
+// parameter. It matches the bare selector rather than requiring a CallExpr, so
+// the method-value form (f := ctx.SetSkipCall) is caught too: contextEscapes
+// treats it as a valid receiver use.
+func usesContextMethod(hookFunc *dst.FuncDecl, method string) bool {
+	param := hookContextParam(hookFunc)
+	if param == "" {
+		return false
+	}
 	found := false
 	dst.Inspect(hookFunc, func(node dst.Node) bool {
 		if found {
@@ -350,22 +350,23 @@ func canFlattenTJump(hookFunc *dst.FuncDecl) bool {
 			return true
 		}
 		id, isID := sel.X.(*dst.Ident)
-		if isID && id.Name == hookContextParam && sel.Sel.Name == trampolineSetSkipCallName {
+		if isID && id.Name == param && sel.Sel.Name == method {
 			found = true
 			return false
 		}
 		return true
 	})
-	if found {
+	return found
+}
+
+// contextEscapes reports whether hookFunc uses its HookContext parameter for
+// anything but selecting a method on it, such as passing it to a helper.
+func contextEscapes(hookFunc *dst.FuncDecl) bool {
+	param := hookContextParam(hookFunc)
+	if param == "" {
 		return false
 	}
-
-	// Check if the hook context parameter escapes (used for non-method calls)
 	escape := false
-	if hookContextParam == ast.IdentIgnore {
-		// If the parameter is ignored, it doesn't escape because it is not used
-		return true
-	}
 	dst.Inspect(hookFunc.Body, func(n dst.Node) bool {
 		if escape {
 			return false
@@ -373,7 +374,7 @@ func canFlattenTJump(hookFunc *dst.FuncDecl) bool {
 		switch n := n.(type) {
 		case *dst.SelectorExpr:
 			// Check if ictx is used as method receiver: ictx.Method()
-			if id, ok := n.X.(*dst.Ident); ok && id.Name == hookContextParam {
+			if id, ok := n.X.(*dst.Ident); ok && id.Name == param {
 				// Valid usage.
 				// Return false to stop visiting children, so we don't visit
 				// the Ident "ictx", which would be caught by the case below.
@@ -383,14 +384,31 @@ func canFlattenTJump(hookFunc *dst.FuncDecl) bool {
 			// If we encounter ictx here, it means it wasn't part of a method
 			// call receiver (because we returned false above). So it is an
 			// invalid usage.
-			if n.Name == hookContextParam {
+			if n.Name == param {
 				escape = true
 				return false
 			}
 		}
 		return true
 	})
-	return !escape
+	return escape
+}
+
+// canFlattenTJump checks if the tjump can be safely flattened based on
+// the hook function's usage of HookContext. Returns true if:
+// 1. SetSkipCall is never called (so skip is always false)
+// 2. The HookContext parameter is only used as a receiver for method calls
+func canFlattenTJump(hookFunc *dst.FuncDecl) bool {
+	return !usesContextMethod(hookFunc, trampolineSetSkipCallName) && !contextEscapes(hookFunc)
+}
+
+// mayReplaceCall checks if a Before hook may skip the target call and set the
+// values it returns instead. A hook that passes its HookContext on can do both
+// in a helper, so it counts as well.
+func mayReplaceCall(hookFunc *dst.FuncDecl) bool {
+	return contextEscapes(hookFunc) ||
+		usesContextMethod(hookFunc, trampolineSetSkipCallName) &&
+			usesContextMethod(hookFunc, trampolineSetReturnValName)
 }
 
 // flattenTJump transforms the trampoline-jump-if AST to a flattened form.
@@ -496,13 +514,16 @@ func (ip *instrumentPhase) omitUnusedContext(tjump *tJump) error {
 
 // removeAfterTrampoline removes the After trampoline of a rule that has no
 // After hook: its deferred call, its declaration, and the HookContext methods
-// that only it would have used.
+// that only it would have used, unless the Before hook uses them.
 func (ip *instrumentPhase) removeAfterTrampoline(tjump *tJump) error {
 	if err := removeAfterTrampolineCall(tjump); err != nil {
 		return err
 	}
 	if err := removeAfterTrampolineDecl(ip.target, tjump); err != nil {
 		return err
+	}
+	if tjump.beforeRetVals {
+		return nil
 	}
 	return emptyUnusedHookContextMethods(ip.target, tjump)
 }

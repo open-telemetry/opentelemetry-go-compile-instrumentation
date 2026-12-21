@@ -1006,6 +1006,14 @@ func mergeTypeParamLists(recvParams, funcParams *dst.FieldList) *dst.FieldList {
 	return util.AssertType[*dst.FieldList](dst.Clone(combined))
 }
 
+// pointTo replaces the types of fields with pointers to them, so that the
+// trampoline function can modify the target function's parameters and results.
+func pointTo(fields *dst.FieldList) {
+	for _, field := range fields.List {
+		field.Type = ast.DereferenceOf(desugarType(field))
+	}
+}
+
 func (ip *instrumentPhase) buildTrampSignature(before bool) {
 	_ = ip.buildTrampSignatureWithContext(context.Background(), "", before)
 }
@@ -1046,13 +1054,7 @@ func (ip *instrumentPhase) buildTrampSignatureWithContext(
 		afterTramp.Type.TypeParams = typeParams
 		fields = afterTramp.Type.Params
 	}
-	// All types should be replaced with dereferenced types, so that the trampoline
-	// function can modify the target function's parameters.
-	for i := range len(fields.List) {
-		paramField := fields.List[i]
-		paramFieldType := desugarType(paramField)
-		paramField.Type = ast.DereferenceOf(paramFieldType)
-	}
+	pointTo(fields)
 
 	// If it's after trampoline, add hook context as the first parameter
 	if !before {
@@ -1956,6 +1958,51 @@ func (ip *instrumentPhase) callHookFunc(ctx context.Context, t *rule.InstFuncRul
 	if !ip.populateHookContext(before) {
 		return ex.New("failed to populate hook context")
 	}
+	return nil
+}
+
+// passRetValsToBefore hands the target's return values to the Before trampoline
+// of a hook that may replace the call, so that SetReturnVal can set what the
+// skipped call returns:
+//
+//	if ctx, skip := otel_trampoline_before(&arg, &retval); skip {
+//
+// Other Before hooks don't get them: taking their address makes the return
+// values of every call escape to the heap.
+func (ip *instrumentPhase) passRetValsToBefore(tjump *tJump, retVals []string) error {
+	if tjump.rule.Before == "" || len(retVals) == 0 {
+		return nil
+	}
+	hookFunc, err := ip.getHookFunc(tjump.rule, trampolineBefore)
+	if err != nil {
+		return err
+	}
+	if !mayReplaceCall(hookFunc) {
+		return nil
+	}
+	tjump.beforeRetVals = true
+
+	results := findTargetResultType(tjump.target)
+	pointTo(results)
+	params := ip.beforeTrampFunc.Type.Params
+	params.List = append(params.List, results.List...)
+
+	// hookContext.returnVals = []interface{}{arg0, arg1, ...}
+	vals := make([]dst.Expr, 0, len(retVals))
+	for _, name := range getNames(results) {
+		vals = append(vals, ast.Ident(name))
+	}
+	assign := ast.AssignStmt(
+		ast.SelectorExpr(ast.Ident(trampolineHookContextName), trampolineReturnValsIdentifier),
+		ast.CompositeLit(ast.ArrayType(ast.InterfaceType()), vals),
+	)
+	// The template starts with the panic guard and the creation of hookContext.
+	const afterContextCreation = 2
+	insertAt(ip.beforeTrampFunc, assign, afterContextCreation)
+
+	init := util.AssertType[*dst.AssignStmt](tjump.ifStmt.Init)
+	call := util.AssertType[*dst.CallExpr](init.Rhs[0])
+	call.Args = append(call.Args, createTrampArgs(retVals)...)
 	return nil
 }
 
