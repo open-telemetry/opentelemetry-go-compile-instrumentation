@@ -1528,6 +1528,94 @@ func interceptVet(ctx context.Context, args []string) ([]string, error) {
 	return args, nil
 }
 
+const coverToolName = "cover"
+
+func interceptCover(ctx context.Context, args []string) ([]string, error) {
+	rewritten, err := skipRuntimeFileInCover(args)
+	if err != nil {
+		util.LoggerFromContext(ctx).DebugContext(ctx,
+			"running cover unchanged", "args", args, "error", err)
+		return args, nil
+	}
+	return rewritten, nil
+}
+
+func skipRuntimeFileInCover(args []string) ([]string, error) {
+	if !slices.ContainsFunc(args[1:], isOtelcRuntimeFile) {
+		return args, nil
+	}
+	listFlag := -1
+	i := 1
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		switch args[i] {
+		case "-pkgcfg", "-mode", "-var", "-outfilelist":
+		default:
+			return nil, ex.Newf("unexpected cover flag %q", args[i])
+		}
+		if i+1 >= len(args) {
+			return nil, ex.Newf("cover flag %q has no value", args[i])
+		}
+		if args[i] == "-outfilelist" {
+			listFlag = i + 1
+		}
+		i += 2
+	}
+	inputs := args[i:]
+	if listFlag < 0 {
+		return nil, ex.New("cover command has no -outfilelist flag")
+	}
+	if len(inputs) == 1 {
+		return nil, ex.New("otelc runtime file is the only cover input")
+	}
+
+	listPath := args[listFlag]
+	data, err := os.ReadFile(listPath)
+	if err != nil {
+		return nil, ex.Wrapf(err, "reading cover output list")
+	}
+	outputs := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(outputs) != len(inputs)+1 {
+		return nil, ex.Newf("cover output list has %d entries for %d inputs", len(outputs), len(inputs))
+	}
+
+	keptInputs := make([]string, 0, len(inputs)-1)
+	keptOutputs := slices.Clone(outputs[:1])
+	runtimeOutput := strings.TrimSuffix(util.OtelcRuntimeFile, ".go") + ".cover.go"
+	for k, input := range inputs {
+		output := outputs[k+1]
+		if !isOtelcRuntimeFile(input) {
+			keptInputs = append(keptInputs, input)
+			keptOutputs = append(keptOutputs, output)
+			continue
+		}
+		if filepath.Base(output) != runtimeOutput {
+			return nil, ex.Newf("unexpected cover output %q for %q", output, input)
+		}
+		src, readErr := os.ReadFile(input)
+		if readErr != nil {
+			return nil, ex.Wrapf(readErr, "reading %s", input)
+		}
+		content := append([]byte("//line "+input+":1:1\n"), src...)
+		if writeErr := util.WriteFileAtomic(output, content); writeErr != nil {
+			return nil, ex.Wrapf(writeErr, "writing %s", output)
+		}
+	}
+
+	newListPath := filepath.Join(filepath.Dir(listPath), "otelc."+filepath.Base(listPath))
+	newList := strings.Join(keptOutputs, "\n") + "\n"
+	if err = util.WriteFileAtomic(newListPath, []byte(newList)); err != nil {
+		return nil, ex.Wrapf(err, "writing cover output list")
+	}
+
+	rewritten := slices.Clone(args[:i])
+	rewritten[listFlag] = newListPath
+	return append(rewritten, keptInputs...), nil
+}
+
+func isOtelcRuntimeFile(path string) bool {
+	return filepath.Base(path) == util.OtelcRuntimeFile
+}
+
 func cgoVetSourcePath(path string) string {
 	return strings.TrimSuffix(path, ".cgo1.go") + ".otelc.vet.go"
 }
@@ -1769,8 +1857,8 @@ func Toolexec(ctx context.Context, args []string, nested bool) error {
 	return util.WrapExitCode(err)
 }
 
-// interceptToolCommand rewrites the compile, link, and vet commands otelc cares
-// about; every other tool invocation is returned unchanged.
+// interceptToolCommand rewrites the compile, link, vet, and cover commands otelc
+// cares about; every other tool invocation is returned unchanged.
 func interceptToolCommand(ctx context.Context, args []string) ([]string, error) {
 	// Intercept compile commands for instrumentation
 	if util.IsCompileCommandWithArgs(args) {
@@ -1782,6 +1870,9 @@ func interceptToolCommand(ctx context.Context, args []string) ([]string, error) 
 	}
 	if len(args) > 0 && strings.TrimSuffix(filepath.Base(args[0]), ".exe") == vetToolName {
 		return interceptVet(ctx, args)
+	}
+	if len(args) > 0 && strings.TrimSuffix(filepath.Base(args[0]), ".exe") == coverToolName {
+		return interceptCover(ctx, args)
 	}
 	return args, nil
 }
