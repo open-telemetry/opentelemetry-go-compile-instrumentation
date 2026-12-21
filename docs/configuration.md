@@ -200,7 +200,7 @@ for the supported metadata fields and shared catalog.
 4. **Manifest-based automatic discovery** — dynamically discovers rules for dependencies matching the
    instrumentation manifest when no explicit tool file or `--rules` flag is provided.
 
-Each source entirely replaces those below it. There is no merging: when `--rules` is provided,
+Each base source entirely replaces those below it. Base sources are not merged: when `--rules` is provided,
 tool files and manifest discovery are not consulted.
 
 To layer additional rule files on top of `otel.instrumentation.go` (or an active base source)
