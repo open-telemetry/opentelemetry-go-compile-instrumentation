@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -57,6 +58,7 @@ func TestInitLogger(t *testing.T) {
 		if debug {
 			args = append(args, "--debug")
 		}
+		args = append(args, "setup")
 		if err := app.Run(context.Background(), args); err != nil {
 			t.Fatal(err)
 		}
@@ -713,7 +715,7 @@ func TestInitLoggerWorkDirError(t *testing.T) {
 		Before: initLogger,
 		Action: func(context.Context, *cli.Command) error { return nil },
 	}
-	require.ErrorContains(t, app.Run(t.Context(), []string{"otelc", "--" + flagWorkDir, workDir}),
+	require.ErrorContains(t, app.Run(t.Context(), []string{"otelc", "--" + flagWorkDir, workDir, "setup"}),
 		"failed to create work directory")
 }
 
@@ -745,10 +747,105 @@ func TestInitLoggerKeepsWorkDirOutOfGit(t *testing.T) {
 			return closeLogger(ctx)
 		},
 	}
-	require.NoError(t, app.Run(t.Context(), []string{"otelc", "--" + flagWorkDir, module}))
+	require.NoError(t, app.Run(t.Context(), []string{"otelc", "--" + flagWorkDir, module, "setup"}))
 
 	assert.FileExists(t, filepath.Join(module, util.BuildTempDir, debugLogFilename))
 	assert.Empty(t, git("status", "--porcelain", "--untracked-files=all"))
+}
+
+// newWorkDirTestApp returns an app with the real commands that must not touch
+// the work directory.
+func newWorkDirTestApp() *cli.Command {
+	setupCmd, goCmd, pinCmd, rulesCmd, versionCmd := commandSetup, commandGo, commandPin, commandRules, commandVersion
+	lintCmd := commandRulesLint
+	rulesCmd.Commands = []*cli.Command{&lintCmd}
+	return &cli.Command{
+		Name:     "otelc",
+		Writer:   io.Discard,
+		Flags:    rootFlags(),
+		Before:   initLogger,
+		Commands: []*cli.Command{&setupCmd, &goCmd, &pinCmd, &rulesCmd, &versionCmd},
+		After: func(ctx context.Context, _ *cli.Command) error {
+			return closeLogger(ctx)
+		},
+	}
+}
+
+func TestCommandsWithoutArtifactsLeaveNoWorkDir(t *testing.T) {
+	tests := [][]string{
+		{},
+		{"help"},
+		{"version"},
+		{"rules"},
+		{"rules", "lint"},
+		{"go", "--help"},
+		{"go", "help"},
+		{"go"},
+		{"go", "vet"},
+		{"setup", "-h"},
+		{"setup", "help"},
+		{"pin", "help"},
+	}
+	for _, args := range tests {
+		t.Run(strings.Join(append([]string{"otelc"}, args...), " "), func(t *testing.T) {
+			t.Setenv(util.EnvOtelcDebug, "")
+			t.Setenv(util.EnvOtelcWorkDir, "")
+			module := t.TempDir()
+			sub := filepath.Join(module, "sub")
+			require.NoError(t, os.MkdirAll(filepath.Join(module, util.BuildTempDir), 0o755))
+			require.NoError(t, os.Mkdir(sub, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(sub, "otelc.yaml"), nil, 0o644))
+			t.Chdir(sub)
+
+			// Only the work directory matters here: a bare or unknown go
+			// subcommand fails by design.
+			_ = newWorkDirTestApp().Run(t.Context(), append([]string{"otelc"}, args...))
+
+			assert.NoDirExists(t, filepath.Join(sub, util.BuildTempDir))
+			assert.Equal(t, module, util.DiscoverWorkDir(sub),
+				"a drop-in build in the subdirectory must still find the directory setup wrote")
+		})
+	}
+}
+
+func TestNeedsBuildTempDir(t *testing.T) {
+	tests := []struct {
+		args []string
+		want bool
+	}{
+		{args: []string{"go", "build"}, want: true},
+		{args: []string{"go", "install"}, want: true},
+		{args: []string{"go", "run", "."}, want: true},
+		{args: []string{"go", "test", "-h"}, want: true},
+		{args: []string{"setup"}, want: true},
+		{args: []string{"setup", "./..."}, want: true},
+		{args: []string{"pin"}, want: true},
+		{args: []string{"pin", "--prune=false"}, want: true},
+		{args: []string{"go", "help"}},
+		{args: []string{"go", "help", "build"}},
+		{args: []string{"go", "version"}},
+		{args: []string{"go"}},
+		{args: []string{"setup", "help"}},
+		{args: []string{"pin", "-h"}},
+		{args: []string{nameToolexec, "compile"}, want: true},
+		{args: []string{"go", "-help"}},
+		{args: []string{"cleanup"}},
+		{args: []string{"unknown"}},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			var got bool
+			app := &cli.Command{
+				SkipFlagParsing: true,
+				Action: func(_ context.Context, cmd *cli.Command) error {
+					got = needsBuildTempDir(cmd.Args())
+					return nil
+				},
+			}
+			require.NoError(t, app.Run(t.Context(), append([]string{"otelc"}, tt.args...)))
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestCleanupSubcommand(t *testing.T) {
