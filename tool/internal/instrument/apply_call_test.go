@@ -4207,3 +4207,65 @@ func main() {
 	assert.Contains(t, out, `import . "strings"`)
 	assert.Contains(t, out, "Clone")
 }
+
+func TestApplyCallRule_SkipsCallsInsideIgnoredFunction(t *testing.T) {
+	root := parseFile(t, `package main
+
+import "net/http"
+
+//otelc:ignore
+func Ignored() {
+	http.Get("ignored")
+	go func() {
+		http.Get("ignored in literal")
+	}()
+}
+
+func Kept() {
+	http.Get("kept")
+}
+`)
+	ip := newTestPhase()
+
+	modified, err := ip.applyCallRule(context.Background(), httpGetRule("traced({{ . }})"), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	assert.Equal(t, 2, ip.ignoredSites, "both calls inside the ignored function must be skipped")
+	src := renderFile(t, root)
+	assert.Contains(t, src, `traced(http.Get("kept"))`)
+	assert.NotContains(
+		t,
+		src,
+		`traced(http.Get("ignored`,
+		"calls inside an ignored function must not be wrapped:\n%s",
+		src,
+	)
+}
+
+func TestApplyCallRule_AppendArgsSkipsCallsInsideIgnoredFunction(t *testing.T) {
+	root := parseFile(t, `package main
+
+import "net/http"
+
+//otelc:ignore
+func Ignored() {
+	http.Get("ignored")
+}
+
+func Kept() {
+	http.Get("kept")
+}
+`)
+	r := httpGetRule("")
+	r.AppendArgs = []string{"traced.Context()"}
+	r.Imports = map[string]string{"traced": "fmt"}
+
+	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+
+	require.NoError(t, err)
+	ignoredCall := findFuncDeclInFile(t, root, "Ignored").Body.List[0].(*dst.ExprStmt).X.(*dst.CallExpr)
+	assert.Len(t, ignoredCall.Args, 1, "a call inside an ignored function must not gain the appended argument")
+	keptCall := findFuncDeclInFile(t, root, "Kept").Body.List[0].(*dst.ExprStmt).X.(*dst.CallExpr)
+	assert.Len(t, keptCall.Args, 2)
+}

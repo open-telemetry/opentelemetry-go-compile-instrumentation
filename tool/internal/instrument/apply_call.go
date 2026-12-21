@@ -187,8 +187,8 @@ func (ip *instrumentPhase) applyCallReplace(
 		if !ip.matchesRule(ctx, call, r, importAliases, dotImportedPaths) {
 			return true
 		}
-		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
-			ip.ignoredCallSites++
+		if funcIgnored(enclosing.funcDecl) || ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
+			ip.ignoredSites++
 			ip.Debug("Skip call site due to //otelc:ignore", "rule", r.Name)
 			return true
 		}
@@ -526,8 +526,8 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 		if !ip.matchesRule(ctx, call, r, importAliases, dotImportedPaths) {
 			return true
 		}
-		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
-			ip.ignoredCallSites++
+		if funcIgnored(enclosing.funcDecl) || ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
+			ip.ignoredSites++
 			ip.Debug("Skip call site due to //otelc:ignore", "rule", r.Name)
 			return true
 		}

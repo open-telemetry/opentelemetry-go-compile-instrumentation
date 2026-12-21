@@ -495,7 +495,7 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 	// A function-level //otelc:ignore opts this function out even when a rule
 	// matches it. The func rule then contributes no instrumented function, so it
 	// must not force a globals file to be written for the package.
-	if ast.FuncLeadHasDirective(funcDecl, util.DirectiveIgnore) {
+	if funcIgnored(funcDecl) {
 		if DiffDebugEnabled() {
 			ip.reportDecision(rule, "ignored")
 		}

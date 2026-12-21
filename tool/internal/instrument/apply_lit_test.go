@@ -840,3 +840,18 @@ func litFromReturn(t *testing.T, root *dst.File, funcName string) *dst.Composite
 	require.True(t, ok, "expected *dst.CompositeLit, got %T", unary.X)
 	return lit
 }
+
+func TestApplyLitRule_SkipsLiteralInsideIgnoredFunction(t *testing.T) {
+	lit := transportLit()
+	file := makeLitFile(lit)
+	file.Decls[0].(*dst.FuncDecl).Decs.Start.Append("//otelc:ignore")
+	r := transportRule(&rule.InstLitField{Name: "Internal", Value: "true"})
+	ip := newTestPhase()
+
+	modified, err := ip.applyLitRule(context.Background(), r, file)
+
+	require.NoError(t, err)
+	assert.False(t, modified)
+	assert.Empty(t, litKeys(t, lit), "a literal inside an ignored function must be unchanged")
+	assert.Equal(t, 1, ip.ignoredSites)
+}

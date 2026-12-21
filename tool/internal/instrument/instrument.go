@@ -114,7 +114,10 @@ func (ip *instrumentPhase) applyOneRule(ctx context.Context, r rule.InstRule, ro
 	case *rule.InstDeclRule:
 		return ruleResult{needsGlobals: false, modified: true}, ip.applyDeclRule(ctx, rt, root)
 	case *rule.InstRawRule:
-		return ruleResult{needsGlobals: true, modified: true}, ip.applyRawRule(ctx, rt, root)
+		// applyRawRule reports whether it changed a function; a raw rule whose
+		// only targets carry //otelc:ignore changes nothing.
+		applied, err := ip.applyRawRule(ctx, rt, root)
+		return ruleResult{needsGlobals: applied, modified: applied}, err
 	case *rule.InstCallRule:
 		modified, err := ip.applyCallRule(ctx, rt, root)
 		return ruleResult{needsGlobals: false, modified: modified}, err
@@ -129,6 +132,13 @@ func (ip *instrumentPhase) applyOneRule(ctx context.Context, r rule.InstRule, ro
 		util.ShouldNotReachHere()
 		return ruleResult{needsGlobals: false, modified: false}, nil
 	}
+}
+
+// funcIgnored reports whether funcDecl has //otelc:ignore in the comment
+// directly above it. Such a function is left unchanged by every rule: rules
+// that target it and rules that match a call or literal inside it.
+func funcIgnored(funcDecl *dst.FuncDecl) bool {
+	return funcDecl != nil && ast.FuncLeadHasDirective(funcDecl, util.DirectiveIgnore)
 }
 
 // skipRuleForFileIgnore reports whether r must be skipped because a file-level
