@@ -1072,3 +1072,24 @@ func TestMatchContext_AnyFileNilSafe(t *testing.T) {
 		t.Fatal("anyFile(Package) = false, want true")
 	}
 }
+
+func TestEvalWhereNoAST_DirectiveWithCarriageReturn(t *testing.T) {
+	ctx := &matchContext{IsTest: false, PackageName: "app"}
+	f := &directiveFilter{Directive: "my:dir"}
+
+	for _, tt := range []struct {
+		name string
+		src  string
+		want wherePreMatch
+	}{
+		{"without_cr", "package app\n\n//my:dir\nfunc F() {}\n", whereUnknown},
+		{"with_cr", "package app\n\n//my:\rdir\nfunc F() {}\n", whereUnknown},
+		{"absent_with_cr", "package app\r\n\r\nfunc F() {}\r\n", whereFalse},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := evalWhereNoAST(f, ctx, []byte(tt.src)); got != tt.want {
+				t.Fatalf("evalWhereNoAST() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

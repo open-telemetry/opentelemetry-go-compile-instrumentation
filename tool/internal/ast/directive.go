@@ -165,8 +165,37 @@ func scanArgs(input string) ([]DirectiveArg, error) {
 
 const directiveScanBufSize = 16 * 1024
 
+// ContainsIgnoringCR reports whether src holds needle once carriage returns
+// are ignored. Go's scanner drops '\r' inside comments, so a directive such
+// as "//custom:\rtrace" is parsed as "//custom:trace" even though the raw
+// bytes do not contain the literal text. Raw-byte prechecks that may only skip
+// work when a directive is definitely absent must use this instead of
+// bytes.Contains. Sources without a carriage return take the plain byte search.
+func ContainsIgnoringCR(src []byte, needle string) bool {
+	if bytes.Contains(src, []byte(needle)) {
+		return true
+	}
+	if bytes.IndexByte(src, '\r') < 0 {
+		return false
+	}
+	return bytes.Contains(bytes.ReplaceAll(src, []byte{'\r'}, nil), []byte(needle))
+}
+
+// stripCR removes every '\r' from b in place and returns the new length.
+func stripCR(b []byte) int {
+	n := 0
+	for _, c := range b {
+		if c != '\r' {
+			b[n] = c
+			n++
+		}
+	}
+	return n
+}
+
 // FileContainsDirectiveText reports whether the raw bytes of the file at path
-// hold the literal text "//" + directive anywhere in the file.
+// hold the text "//" + directive anywhere in the file, ignoring carriage
+// returns because Go's scanner drops them inside comments.
 func FileContainsDirectiveText(path, directive string) (bool, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -180,7 +209,7 @@ func FileContainsDirectiveText(path, directive string) (bool, error) {
 		if readErr != nil {
 			return false, readErr
 		}
-		return bytes.Contains(content, needle), nil
+		return ContainsIgnoringCR(content, string(needle)), nil
 	}
 
 	var buf [directiveScanBufSize]byte
@@ -188,6 +217,9 @@ func FileContainsDirectiveText(path, directive string) (bool, error) {
 	start := 0
 	for {
 		n, readErr := file.Read(buf[start:])
+		if bytes.IndexByte(buf[start:start+n], '\r') >= 0 {
+			n = stripCR(buf[start : start+n])
+		}
 		total := start + n
 		if total > 0 && bytes.Contains(buf[:total], needle) {
 			return true, nil

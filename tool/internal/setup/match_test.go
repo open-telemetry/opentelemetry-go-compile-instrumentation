@@ -5494,3 +5494,49 @@ func TestRuleItselfNeedsASTWithoutFunc(t *testing.T) {
 		})
 	}
 }
+
+func TestPreciseMatching_DirectiveWithCarriageReturn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		src  string
+	}{
+		{"without_cr", "package main\n\n//custom:trace\nfunc target() {}\n"},
+		{"with_cr", "package main\n\n//custom:\rtrace\nfunc target() {}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := writeGoSource(t, "a.go", tc.src)
+			dep := &Dependency{ImportPath: "example.com/svc", Sources: []string{f}}
+			dr := &rule.InstDirectiveRule{
+				InstBaseRule: rule.InstBaseRule{Name: "d", Target: rule.NewTarget("example.com/svc")},
+				Directive:    "custom:trace",
+			}
+			sp := newTestSetupPhase()
+			res, err := sp.preciseMatching(
+				t.Context(), dep, []rule.InstRule{dr}, rule.NewInstRuleSet(dep.ImportPath),
+			)
+			require.NoError(t, err)
+			require.Contains(t, res.DirectiveRules, f)
+			assert.Len(t, res.DirectiveRules[f], 1)
+		})
+	}
+}
+
+func TestMarkIgnoredCallFiles_DirectiveWithCarriageReturn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		src  string
+	}{
+		{"without_cr", "package caller\n\nfunc Foo() {\n\t//otelc:ignore\n\tBar()\n}\n\nfunc Bar() {}\n"},
+		{"with_cr", "package caller\n\nfunc Foo() {\n\t//otelc:\rignore\n\tBar()\n}\n\nfunc Bar() {}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srcFile := writeGoSource(t, "caller.go", tc.src)
+			dep := &Dependency{Sources: []string{srcFile}}
+
+			set := rule.NewInstRuleSet("example.com/caller")
+			require.NoError(t, markIgnoredCallFiles(dep, set))
+
+			assert.Equal(t, []string{srcFile}, set.IgnoredCallFiles)
+		})
+	}
+}

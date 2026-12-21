@@ -595,13 +595,13 @@ func (sp *setupPhase) matchCallLitFile(env *preciseMatchEnv, source string) erro
 	}
 	env.set.SetPackageName(impFile.Name.Name)
 
-	if bytes.Contains(src, []byte("//"+util.DirectivePrefix)) {
+	if ast.ContainsIgnoringCR(src, "//"+util.DirectivePrefix) {
 		dstTree, parseErr := ast.ParseBytesFast(source, src)
 		if parseErr != nil {
 			return parseErr
 		}
 		sp.warnUnknownDirectives(source, dstTree, env.known)
-		if bytes.Contains(src, []byte("//"+util.DirectiveIgnore)) &&
+		if ast.ContainsIgnoringCR(src, "//"+util.DirectiveIgnore) &&
 			ast.FileHasIgnoredCall(dstTree, util.DirectiveIgnore) {
 			env.set.AddIgnoredCallFile(source)
 		}
@@ -973,7 +973,7 @@ func (sp *setupPhase) ruleItselfNeedsAST(r rule.InstRule, src []byte) astRequire
 		}
 		return astWithoutComments
 	case *rule.InstDirectiveRule:
-		if !bytes.Contains(src, []byte("//"+rt.Directive)) {
+		if !ast.ContainsIgnoringCR(src, "//"+rt.Directive) {
 			return astNotNeeded
 		}
 		return astWithComments
@@ -1012,7 +1012,7 @@ func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string, tree
 	if tree != nil {
 		return sp.matchParsedGeneralFile(env, source, src, tree, true)
 	}
-	if bytes.Contains(src, []byte("//"+util.DirectivePrefix)) {
+	if ast.ContainsIgnoringCR(src, "//"+util.DirectivePrefix) {
 		return sp.matchGeneralFileAST(env, source, src, true)
 	}
 
@@ -1202,9 +1202,9 @@ func (sp *setupPhase) matchParsedGeneralFile(
 	// this is idempotent across iterations; SetPackageName asserts non-empty.
 	env.set.SetPackageName(tree.Name.Name)
 
-	if withComments && bytes.Contains(src, []byte("//"+util.DirectivePrefix)) {
+	if withComments && ast.ContainsIgnoringCR(src, "//"+util.DirectivePrefix) {
 		sp.warnUnknownDirectives(source, tree, env.known)
-		if bytes.Contains(src, []byte("//"+util.DirectiveIgnore)) &&
+		if ast.ContainsIgnoringCR(src, "//"+util.DirectiveIgnore) &&
 			ast.FileHasIgnoredCall(tree, util.DirectiveIgnore) {
 			env.set.AddIgnoredCallFile(source)
 		}

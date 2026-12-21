@@ -1188,3 +1188,24 @@ func BenchmarkInstrumentFile_CallRuleNoMatch(b *testing.B) {
 		}
 	}
 }
+
+func TestCanFastSkipCallLit_DirectiveWithCarriageReturn(t *testing.T) {
+	callRule := &rule.InstCallRule{ImportPath: "net/http", FuncName: "Get"}
+	for _, tt := range []struct {
+		name     string
+		source   string
+		wantSkip bool
+	}{
+		{"no directive", "package p\n\nfunc f() {\n\tother()\n}\n", true},
+		{"directive without cr", "package p\n\nfunc f() {\n\t//otelc:ignore\n\tother()\n}\n", false},
+		{"directive with cr", "package p\n\nfunc f() {\n\t//otel\rc:ignore\n\tother()\n}\n", false},
+		{"crlf without directive", "package p\r\n\r\nfunc f() {\r\n\tother()\r\n}\r\n", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "source.go")
+			require.NoError(t, os.WriteFile(file, []byte(tt.source), 0o600))
+			skipped, _ := canFastSkipCallLit(file, []rule.InstRule{callRule})
+			require.Equal(t, tt.wantSkip, skipped)
+		})
+	}
+}
