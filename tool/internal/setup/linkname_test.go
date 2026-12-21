@@ -755,6 +755,139 @@ func callExt(c hooks.Config)
 		assert.Contains(t, err.Error(), "signature mismatch")
 	})
 
+	t.Run("internal and external test hosts share type universe with target packages", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		writeFile(t, filepath.Join(f.modDir, "app", "app_ext_test.go"), `package app_test
+
+import (
+	"testing"
+
+	"example.com/linktest/hooks"
+)
+
+type extConfig = hooks.Config
+
+func TestExtDummy(t *testing.T) {}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "internal_same_pkg_bridge.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callLocal example.com/linktest/app.unexportedTarget
+func callLocal(s *LocalState) int
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "ext_alias_bridge.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callExtAlias example.com/linktest/hooks.HookConfig
+func callExtAlias(c extConfig)
+`)
+		intRS := rule.NewInstRuleSet("example.com/linktest/app")
+		intRS.IsTest = true
+		intRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "int_same_pkg", Target: rule.NewTarget("**")},
+			File:         "internal_same_pkg_bridge.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+
+		extRS := rule.NewInstRuleSet("example.com/linktest/app_test")
+		extRS.IsTest = true
+		extRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "ext_alias_rule", Target: rule.NewTarget("**")},
+			File:         "ext_alias_bridge.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{intRS, extRS}, nil))
+	})
+
+	t.Run("external test host sees export_test declarations and test vars", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		writeFile(t, filepath.Join(f.modDir, "hooks", "bytes_hook.go"), `package hooks
+
+func HookBytes(b [4]byte) {}
+`)
+		writeFile(t, filepath.Join(f.modDir, "app", "export_test.go"), `package app
+
+import "example.com/linktest/hooks"
+
+type TestConfig = hooks.Config
+
+var testData = [4]byte{}
+
+type TestArg = [len(testData)]byte
+
+func (*LocalState) testOnlyMethod() {}
+`)
+		writeFile(t, filepath.Join(f.modDir, "app", "app_ext_test.go"), `package app_test
+
+import (
+	"testing"
+
+	"example.com/linktest/app"
+)
+
+type extConfig = app.TestConfig
+
+var extData = [4]byte{}
+
+type extArg = [len(extData)]byte
+
+func TestExtDummy(t *testing.T) {}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "ext_export_bridge.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callExtExport example.com/linktest/hooks.HookConfig
+func callExtExport(c extConfig)
+
+//go:linkname callExtBytes example.com/linktest/hooks.HookBytes
+func callExtBytes(b extArg)
+`)
+		extRS := rule.NewInstRuleSet("example.com/linktest/app_test")
+		extRS.IsTest = true
+		extRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "ext_export_rule", Target: rule.NewTarget("**")},
+			File:         "ext_export_bridge.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{extRS}, nil))
+
+		// Also verify internal test host using inferred-type var dependency (TestArg).
+		writeFile(t, filepath.Join(f.rulesDir, "int_bytes_bridge.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callIntBytes example.com/linktest/hooks.HookBytes
+func callIntBytes(b TestArg)
+`)
+		intRS := rule.NewInstRuleSet("example.com/linktest/app")
+		intRS.IsTest = true
+		intRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "int_bytes_rule", Target: rule.NewTarget("**")},
+			File:         "int_bytes_bridge.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{intRS}, nil))
+	})
+
 	t.Run("importer Import delegates and errors cleanly on missing pkg", func(t *testing.T) {
 		imp := linknameImporterFunc(map[string]*packages.Package{})
 		pkg, err := imp.Import("unsafe")
@@ -1092,32 +1225,58 @@ func callTarget(x int) string
 		typeCheckCmdLineHostPackage(syntheticCmd, byPath, types.NewContext())
 		require.NotEmpty(t, syntheticCmd.Errors)
 
-		// Cover loadTestHostPackages cancellation & missing-test fallback to byPath.
+		// Cover loadTestHostSyntax cancellation, mergeTestHostPatterns, and resolveTestHostPackages fallback.
 		hostKey := linknameHostKey{importPath: "example.com/linktest/hooks", isTest: true}
-		require.Error(
+		_, err = badCmdLineSp.loadTestHostSyntax(cancelledCtx, []linknameHostKey{hostKey})
+		require.Error(t, err)
+
+		missingKey := linknameHostKey{importPath: "example.com/linktest/missing_test", isTest: true}
+		assert.Equal(
 			t,
-			badCmdLineSp.loadTestHostPackages(
-				cancelledCtx,
-				[]linknameHostKey{hostKey},
-				byPath,
-				map[linknameHostKey]*packages.Package{},
-			),
+			[]string{"time"},
+			mergeTestHostPatterns([]string{"time"}, []linknameHostKey{missingKey}, nil),
 		)
+
 		fallbackPkg := &packages.Package{PkgPath: "example.com/linktest/missing_test"}
 		testHosts := make(map[linknameHostKey]*packages.Package)
-		err = spGood.loadTestHostPackages(
-			t.Context(),
-			[]linknameHostKey{{importPath: "example.com/linktest/missing_test", isTest: true}},
+		resolveTestHostPackages(
+			[]linknameHostKey{missingKey},
+			&testHostSyntaxSet{},
 			map[string]*packages.Package{
 				"example.com/linktest/missing_test": fallbackPkg,
 			},
 			testHosts,
+			types.NewContext(),
 		)
-		require.NoError(t, err)
-		assert.Equal(
-			t,
-			fallbackPkg,
-			testHosts[linknameHostKey{importPath: "example.com/linktest/missing_test", isTest: true}],
+		assert.Equal(t, fallbackPkg, testHosts[missingKey])
+
+		// Cover typeCheckTestHostPackage nil/empty syntax, fallback name, import alias, and error recording.
+		typeCheckTestHostPackage(nil, nil, byPath, types.NewContext())
+		assert.False(t, hasNonTestGoFile(&packages.Package{GoFiles: []string{"only_test.go"}}))
+		badTestFset := token.NewFileSet()
+		parsedBadTest, parseTestErr := parser.ParseFile(
+			badTestFset,
+			"bad_test.go",
+			"package p\nimport \"missing/alias\"\nvar _ undefinedType\n",
+			0,
 		)
+		require.NoError(t, parseTestErr)
+		syntheticTestPkg := &packages.Package{
+			PkgPath: "example.com/linktest/app_test",
+			Fset:    badTestFset,
+			Syntax:  []*goast.File{parsedBadTest},
+			Module:  &packages.Module{GoVersion: "1.25.0"},
+			Imports: map[string]*packages.Package{
+				"missing/alias": {PkgPath: "example.com/real"},
+			},
+		}
+		typeCheckTestHostPackage(
+			syntheticTestPkg,
+			&packages.Package{Name: "app_test"},
+			byPath,
+			types.NewContext(),
+		)
+		require.NotNil(t, syntheticTestPkg.Types)
+		require.NotEmpty(t, syntheticTestPkg.Errors)
 	})
 }
