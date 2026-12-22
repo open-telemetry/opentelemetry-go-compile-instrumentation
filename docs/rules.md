@@ -903,6 +903,8 @@ This rule injects a string of raw Go code at the beginning of a target function.
 
 - `lang` (string, optional): The minimum Go language version required by the injected code (e.g. `go1.18` or `go1.21`). When set, `otelc` raises the `-lang` flag on the compile command when the target module declares an older Go version. This allows modern language features like `any` or generics to compile. Language versions higher than `lang` are never lowered.
 
+- **`//go:nosplit` safety check:** When `inject_code` injects statements into a function marked `//go:nosplit`, calls to functions or methods declared with a Go body in the same package (including `add_file` sources) that lack `//go:nosplit` fail instrumentation with a descriptive error. Mark helper functions called from `//go:nosplit` targets with `//go:nosplit`.
+
 Top-level `imports` (map[string]string, optional): A map of imports to inject into the target file. Required when the injected code references packages not already imported by the target. Same format as [Top-level fields](#top-level-fields).
 
 **Template Placeholders:**

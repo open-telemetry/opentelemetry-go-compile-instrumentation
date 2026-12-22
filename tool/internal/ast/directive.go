@@ -6,6 +6,8 @@ package ast
 import (
 	"bytes"
 	"errors"
+	goast "go/ast"
+	"go/token"
 	"io"
 	"os"
 	"sort"
@@ -274,8 +276,59 @@ func FileHasDirective(file *dst.File, directive string) bool {
 // decorations (the comments directly above the func), not the body or trailing
 // decorations, mirroring FileHasLeadingDirective for files.
 func FuncLeadHasDirective(funcDecl *dst.FuncDecl, directive string) bool {
+	if funcDecl == nil {
+		return false
+	}
 	for _, dec := range funcDecl.Decs.Start {
 		if _, matched := matchDirective(dec, directive); matched {
+			return true
+		}
+	}
+	return false
+}
+
+// GoFuncCommentsHaveDirective reports whether fn's doc comment or any leading
+// comment group between prevEnd and fn.Pos() in file contains directive. Go's
+// compiler keeps //go: pragmas active across blank lines until the next
+// declaration, while go/parser records blank-line-separated comments in
+// file.Comments rather than fn.Doc.
+func GoFuncCommentsHaveDirective(
+	file *goast.File,
+	prevEnd token.Pos,
+	fn *goast.FuncDecl,
+	directive string,
+) bool {
+	if fn == nil {
+		return false
+	}
+	if CommentGroupHasDirective(fn.Doc, directive) {
+		return true
+	}
+	if file == nil {
+		return false
+	}
+	funcPos := fn.Pos()
+	for _, cg := range file.Comments {
+		if cg == nil || cg == fn.Doc {
+			continue
+		}
+		if cg.Pos() > funcPos {
+			break
+		}
+		if cg.Pos() >= prevEnd && cg.End() <= funcPos && CommentGroupHasDirective(cg, directive) {
+			return true
+		}
+	}
+	return false
+}
+
+// CommentGroupHasDirective reports whether any comment in cg matches directive.
+func CommentGroupHasDirective(cg *goast.CommentGroup, directive string) bool {
+	if cg == nil {
+		return false
+	}
+	for _, comment := range cg.List {
+		if _, matched := matchDirective(comment.Text, directive); matched {
 			return true
 		}
 	}
