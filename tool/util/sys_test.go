@@ -5,6 +5,7 @@ package util
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -730,4 +731,12 @@ func TestNormalizePath(t *testing.T) {
 	assert.Equal(t, "a/b/c", NormalizePath("a/b/./c"))
 	assert.Equal(t, "a/c", NormalizePath("a/b/../c"))
 	assert.Equal(t, ".", NormalizePath(""))
+}
+
+func TestUsageErrorf(t *testing.T) {
+	err := UsageErrorf("otelc %s takes no arguments, got %q", "version", "extra")
+
+	usageErr, ok := errors.AsType[*UsageError](err)
+	require.True(t, ok)
+	assert.Equal(t, `otelc version takes no arguments, got "extra"`, usageErr.Error())
 }
