@@ -543,6 +543,52 @@ func TestSetupPhaseInjectedHashFuncRulePath(t *testing.T) {
 	assert.NotEqual(t, untagged, hash(), "selecting a previously ignored file must change the injected hash")
 }
 
+func TestComputeRulesDigestFileLinks(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	write := func(name, content string) {
+		t.Helper()
+		mustWriteFile(t, filepath.Join(dir, name), content)
+	}
+	write("go.mod", "module example.com/m\n\ngo 1.25.0\n")
+	write("rules/bridge.go", "//go:build ignore\n\npackage rules\n")
+	write("helper/helper.go", "package helper\nconst Tag = 1\n")
+	const hook = "package hooks\nimport \"example.com/m/helper\"\nconst Tag = helper.Tag\n"
+	write("hooks/hook.go", hook)
+	const excluded = "//go:build otelc_hash_probe\n\npackage hooks\n"
+	write("hooks/ignored.go", excluded)
+
+	fr := &rule.InstFileRule{
+		Path: "example.com/m/rules", File: "bridge.go", ResolvedPath: filepath.Join(dir, "rules"),
+		Links: []string{"example.com/m/hooks"},
+	}
+	matched := []*rule.InstRuleSet{newTestRuleSet("example.com/m", nil, []*rule.InstFileRule{fr})}
+	info := collectMatchedRuleInfo(matched)
+	assert.True(t, info.imports["example.com/m/hooks"])
+	assert.False(t, info.imports[fr.Path])
+
+	sp := newTestSetupPhase()
+	sp.loadedRules = []rule.InstRule{fr}
+	compute := func() rulesDigestResult {
+		t.Helper()
+		result, err := sp.computeRulesDigest(t.Context(), matched, []string{dir}, nil)
+		require.NoError(t, err)
+		return result
+	}
+	before := compute()
+	for _, change := range []struct{ file, content string }{
+		{"hooks/hook.go", hook + "const Extra = true\n"},
+		{"helper/helper.go", "package helper\nconst Tag = 2\n"},
+		{"hooks/ignored.go", excluded + "const Ignored = true\n"},
+	} {
+		write(change.file, change.content)
+		after := compute()
+		assert.NotEqual(t, before.injected, after.injected, change.file)
+		assert.NotEqual(t, before.digest, after.digest, change.file)
+		before = after
+	}
+}
+
 // TestStoreInjectedHashSkipsUnloadableImports covers rule imports that do not
 // load from the main module: a package that does not exist, a package that
 // imports one that does not exist, and a package of a module that is in the

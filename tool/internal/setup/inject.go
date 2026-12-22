@@ -74,7 +74,7 @@ func (sp *setupPhase) fileRuleSourceImports(r *rule.InstFileRule) ([]string, err
 }
 
 // hookPackagePaths returns the packages that matched rules bring into the build.
-// For func rules and file rules, this includes the hook package (r.Path).
+// This includes function hook packages and the link targets of file rules.
 // For file rules with source files, this also includes any packages imported
 // by the added source file that satisfy the current build constraints.
 func (sp *setupPhase) hookPackagePaths(matched []*rule.InstRuleSet) []string {
@@ -95,7 +95,9 @@ func (sp *setupPhase) hookPackagePaths(matched []*rule.InstRuleSet) []string {
 			if r.Path == util.InternalPath {
 				continue
 			}
-			add(r.Path)
+			for _, path := range r.LinkPaths() {
+				add(path)
+			}
 			srcImps, err := sp.fileRuleSourceImports(r)
 			if err != nil {
 				if sp.logger != nil {
