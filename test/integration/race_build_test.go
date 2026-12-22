@@ -137,3 +137,135 @@ func main() {
 	require.NoError(t, err, "running %s:\n%s", bin, output)
 	require.Contains(t, string(output), "contexts cloned")
 }
+
+func TestRaceGoroutineGLSRecyclingAndPartialPropagation(t *testing.T) {
+	t.Parallel()
+	skipIfRaceUnsupported(t)
+
+	otelcPath, err := testutil.OtelcPath()
+	require.NoError(t, err)
+	otelcPath, err = filepath.Abs(otelcPath)
+	require.NoError(t, err)
+
+	moduleDir := t.TempDir()
+	writeTestFile(t, moduleDir, "go.mod", "module example.com/otelc-race-gls-recycle\n\ngo 1.25.0\n")
+	writeTestFile(t, moduleDir, "gls_test.go", `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package recycle
+
+import (
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+type cloner struct {
+	loads *atomic.Int64
+	tag   string
+}
+
+func (c *cloner) Clone() any {
+	// Touch shared memory so -race exercises the borrowed racectx on g0.
+	c.loads.Load()
+	return &cloner{loads: c.loads, tag: c.tag}
+}
+
+func TestNilGLSRecycledGoroutinesStayClean(t *testing.T) {
+	prev := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(prev)
+
+	dirty := &cloner{loads: new(atomic.Int64), tag: "stale"}
+	for range 64 {
+		done := make(chan struct{})
+		go func() {
+			runtime.SetTraceContextToGLS(dirty)
+			runtime.SetBaggageContainerToGLS(dirty)
+			runtime.SuppressHooks()
+			close(done)
+		}()
+		<-done
+	}
+
+	runtime.SetTraceContextToGLS(nil)
+	runtime.SetBaggageContainerToGLS(nil)
+	for range 128 {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if got := runtime.GetTraceContextFromGLS(); got != nil {
+				t.Errorf("recycled goroutine leaked trace context: %v", got)
+			}
+			if got := runtime.GetBaggageContainerFromGLS(); got != nil {
+				t.Errorf("recycled goroutine leaked baggage container: %v", got)
+			}
+			if runtime.HooksSuppressed() {
+				t.Errorf("recycled goroutine leaked hook suppression state")
+			}
+		})
+		wg.Wait()
+	}
+}
+
+func TestPartialGLSPropagation(t *testing.T) {
+	prev := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(prev)
+
+	traceVal := &cloner{loads: new(atomic.Int64), tag: "trace-only"}
+	baggageVal := &cloner{loads: new(atomic.Int64), tag: "baggage-only"}
+
+	for range 32 {
+		done := make(chan struct{})
+		go func() {
+			runtime.SetTraceContextToGLS(traceVal)
+			runtime.SetBaggageContainerToGLS(baggageVal)
+			close(done)
+		}()
+		<-done
+	}
+
+	runtime.SetTraceContextToGLS(traceVal)
+	runtime.SetBaggageContainerToGLS(nil)
+	for range 64 {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			gotTrace, ok := runtime.GetTraceContextFromGLS().(*cloner)
+			if !ok || gotTrace.tag != "trace-only" {
+				t.Errorf("trace-only child got trace=%v", runtime.GetTraceContextFromGLS())
+			}
+			if gotBag := runtime.GetBaggageContainerFromGLS(); gotBag != nil {
+				t.Errorf("trace-only child leaked baggage=%v", gotBag)
+			}
+		})
+		wg.Wait()
+	}
+
+	runtime.SetTraceContextToGLS(nil)
+	runtime.SetBaggageContainerToGLS(baggageVal)
+	for range 64 {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if gotTrace := runtime.GetTraceContextFromGLS(); gotTrace != nil {
+				t.Errorf("baggage-only child leaked trace=%v", gotTrace)
+			}
+			gotBag, ok := runtime.GetBaggageContainerFromGLS().(*cloner)
+			if !ok || gotBag.tag != "baggage-only" {
+				t.Errorf("baggage-only child got baggage=%v", runtime.GetBaggageContainerFromGLS())
+			}
+		})
+		wg.Wait()
+	}
+
+	runtime.SetTraceContextToGLS(nil)
+	runtime.SetBaggageContainerToGLS(nil)
+}
+`)
+
+	nonRaceOut := runOtelcCommand(t, moduleDir, os.Environ(), otelcPath, "go", "test", "-count=1", "-v", ".")
+	require.Contains(t, nonRaceOut, "--- PASS: TestNilGLSRecycledGoroutinesStayClean")
+	require.Contains(t, nonRaceOut, "--- PASS: TestPartialGLSPropagation")
+
+	output := runOtelcCommand(t, moduleDir, os.Environ(), otelcPath, "go", "test", "-race", "-count=1", "-v", ".")
+	require.Contains(t, output, "--- PASS: TestNilGLSRecycledGoroutinesStayClean")
+	require.Contains(t, output, "--- PASS: TestPartialGLSPropagation")
+}

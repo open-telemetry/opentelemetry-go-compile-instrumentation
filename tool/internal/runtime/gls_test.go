@@ -79,6 +79,14 @@ func TestRules(t *testing.T) {
 	assert.Contains(t, rr.Raw, "propagateGoroutineContext")
 	assert.Contains(t, rr.Raw, "{{.FuncReturn 0}}")
 
+	cr := CleanupRawRule()
+	require.NotNil(t, cr)
+	assert.Equal(t, "goroutine_cleanup", cr.Name)
+	assert.Equal(t, "gfput", cr.Func)
+	assert.Contains(t, cr.Raw, "gp.otel_trace_context = nil")
+	assert.Contains(t, cr.Raw, "gp.otel_baggage_container = nil")
+	assert.Contains(t, cr.Raw, "gp.otel_ignored_call_count = 0")
+
 	fr := FileRule()
 	require.NotNil(t, fr)
 	assert.Equal(t, "gls_linker", fr.Name)
@@ -87,33 +95,74 @@ func TestRules(t *testing.T) {
 	assert.Empty(t, fr.ResolvedPath)
 }
 
-func TestRawRuleClonesBeforeDefer(t *testing.T) {
+func TestRawRuleGatesDeferOnNilCheckAndClonesBeforeDefer(t *testing.T) {
 	body := strings.ReplaceAll(RawRule().Raw, "{{.FuncReturn 0}}", "newg")
 	file, err := parser.ParseFile(token.NewFileSet(), "proc.go", "package runtime\nfunc newproc1() {\n"+body+"\n}", 0)
 	require.NoError(t, err)
 
-	stmts := file.Decls[0].(*goast.FuncDecl).Body.List
-	require.Len(t, stmts, 3)
+	topStmts := file.Decls[0].(*goast.FuncDecl).Body.List
+	require.Len(t, topStmts, 1, "newproc1 propagation must be gated by a single top-level if statement")
+
+	gate, ok := topStmts[0].(*goast.IfStmt)
+	require.True(t, ok, "top-level statement must be a nil-check if gate")
+	assert.Nil(t, gate.Init)
+	assert.Nil(t, gate.Else)
+
+	condBin, ok := gate.Cond.(*goast.BinaryExpr)
+	require.True(t, ok)
+	assert.Equal(t, token.LOR, condBin.Op)
+
+	stmts := gate.Body.List
+	require.GreaterOrEqual(t, len(stmts), 2)
 	countClones := func(stmt goast.Stmt) int {
 		clones := 0
 		goast.Inspect(stmt, func(n goast.Node) bool {
-			if ident, ok := n.(*goast.Ident); ok && ident.Name == "propagateGoroutineContext" {
+			if ident, isIdent := n.(*goast.Ident); isIdent && ident.Name == "propagateGoroutineContext" {
 				clones++
 			}
 			return true
 		})
 		return clones
 	}
-	for _, stmt := range stmts[:2] {
-		assert.IsType(t, &goast.AssignStmt{}, stmt)
-		assert.Equal(t, 1, countClones(stmt))
+
+	deferIdx := -1
+	totalClonesBeforeDefer := 0
+	for i, stmt := range stmts {
+		if _, isDefer := stmt.(*goast.DeferStmt); isDefer {
+			require.Equal(t, -1, deferIdx, "expected exactly one defer inside gate")
+			deferIdx = i
+			assert.Zero(t, countClones(stmt), "defer body must not call propagateGoroutineContext")
+			continue
+		}
+		if deferIdx == -1 {
+			totalClonesBeforeDefer += countClones(stmt)
+		}
 	}
-	assert.IsType(t, &goast.DeferStmt{}, stmts[2])
-	assert.Zero(t, countClones(stmts[2]))
+	assert.Equal(t, len(stmts)-1, deferIdx, "defer must be the last statement inside the nil-check gate")
+	assert.Equal(t, 2, totalClonesBeforeDefer, "both trace and baggage contexts must clone before defer")
+}
+
+func TestCleanupRawRuleParsesAndGuardsWrites(t *testing.T) {
+	file, err := parser.ParseFile(
+		token.NewFileSet(),
+		"proc.go",
+		"package runtime\nfunc gfput(pp *p, gp *g) {\n"+CleanupRawRule().Raw+"\n}",
+		0,
+	)
+	require.NoError(t, err)
+
+	stmts := file.Decls[0].(*goast.FuncDecl).Body.List
+	require.Len(t, stmts, 3)
+	for _, stmt := range stmts {
+		ifStmt, ok := stmt.(*goast.IfStmt)
+		require.True(t, ok, "each cleanup write must be guarded by a non-zero check")
+		assert.Nil(t, ifStmt.Else)
+		assert.Len(t, ifStmt.Body.List, 1)
+	}
 }
 
 func TestGLSRules(t *testing.T) {
-	assert.Equal(t, []rule.InstRule{StructRule(), RawRule(), FileRule()}, Rules())
+	assert.Equal(t, []rule.InstRule{StructRule(), RawRule(), CleanupRawRule(), FileRule()}, Rules())
 }
 
 func TestReadInternalFile(t *testing.T) {
@@ -136,7 +185,9 @@ func TestBuildRuleSet(t *testing.T) {
 	assert.Equal(t, TargetRuntime, rset.PackageName)
 	assert.False(t, rset.IsTest)
 	assert.Len(t, rset.StructRules[runtime2File], 1)
-	assert.Len(t, rset.RawRules[procFile], 1)
+	assert.Len(t, rset.RawRules[procFile], 2)
+	assert.Equal(t, "goroutine_propagate", rset.RawRules[procFile][0].Name)
+	assert.Equal(t, "goroutine_cleanup", rset.RawRules[procFile][1].Name)
 	require.Len(t, rset.FileRules, 1)
 	assert.Empty(t, rset.FileRules[0].ResolvedPath)
 }

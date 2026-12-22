@@ -227,7 +227,11 @@ hook_answer:
 	require.Len(t, sets, 1, "runtime must have one rule set")
 	assert.Equal(t, []namedRule{{Name: "runtime_accessors"}, {Name: "gls_linker"}}, sets[0].FileRules)
 	assert.Equal(t, []string{"runtime_field", "add_gls_field"}, ruleNames(sets[0].StructRules))
-	assert.Equal(t, []string{"runtime_goexit1_reset", "goroutine_propagate"}, ruleNames(sets[0].RawRules))
+	assert.Equal(
+		t,
+		[]string{"runtime_goexit1_reset", "goroutine_propagate", "goroutine_cleanup"},
+		ruleNames(sets[0].RawRules),
+	)
 }
 
 // TestIgnoreDirectiveLinknameAcrossFilesAndRuntimeAlias verifies that
