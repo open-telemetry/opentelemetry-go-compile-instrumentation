@@ -1279,28 +1279,23 @@ func stripBuildServerEnv(env []string) []string {
 	})
 }
 
-// usageError reports an otelc go command line that otelc cannot run. Unlike
-// the errors ex creates, it carries no stack trace: the mistake is in the
-// command line, not in otelc, and a trace would only bury the message.
-type usageError struct {
-	msg string
-}
-
-func (e *usageError) Error() string { return e.msg }
-
 func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 	// Validate the invocation before taking the build lock: a bad command
 	// line must fail immediately, not wait behind a running build.
 	if !cmd.Args().Present() {
-		return &usageError{"no command provided. Only 'go build', 'go install', 'go run' and 'go test' are supported"}
+		return util.UsageErrorf(
+			"no command provided. Only 'go build', 'go install', 'go run' and 'go test' are supported",
+		)
 	}
 
 	switch cmd.Args().First() {
 	case subcmdBuild, subcmdInstall, subcmdRun, subcmdTest:
 		// supported
 	default:
-		return &usageError{"unsupported command: " + cmd.Args().First() +
-			". Only 'go build', 'go install', 'go run' and 'go test' are supported"}
+		return util.UsageErrorf(
+			"unsupported command: %s. Only 'go build', 'go install', 'go run' and 'go test' are supported",
+			cmd.Args().First(),
+		)
 	}
 
 	// Serialize with other otelc invocations in this module before touching

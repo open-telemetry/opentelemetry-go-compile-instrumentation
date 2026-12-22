@@ -33,7 +33,7 @@ func initProfiling(ctx context.Context, cmd *cli.Command) (context.Context, erro
 
 	// --profile requires --profile-path.
 	if profilePath == "" {
-		return ctx, ex.Newf("--profile-path is required when --profile is set")
+		return ctx, util.UsageErrorf("--profile-path is required when --profile is set")
 	}
 
 	// Resolve to absolute path so child processes with a different CWD can find it.
@@ -50,7 +50,7 @@ func initProfiling(ctx context.Context, cmd *cli.Command) (context.Context, erro
 		return ctx, ex.Wrapf(err, "verify profile-path %q is outside the build temp directory", profilePath)
 	}
 	if inside {
-		return ctx, ex.Newf(
+		return ctx, util.UsageErrorf(
 			"profile-path %q must not be inside the build temp directory %q",
 			profilePath, buildTemp,
 		)

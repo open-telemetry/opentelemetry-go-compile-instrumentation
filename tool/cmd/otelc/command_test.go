@@ -47,6 +47,8 @@ func TestCommandsRejectArguments(t *testing.T) {
 			app := &cli.Command{Name: "otelc", Writer: &bytes.Buffer{}, Commands: []*cli.Command{&cmd}}
 			err := app.Run(context.Background(), []string{"otelc", cmd.Name, "./other"})
 			require.ErrorContains(t, err, "otelc "+cmd.Name+" takes no arguments")
+			var usageErr *util.UsageError
+			require.ErrorAs(t, err, &usageErr, "a bad command line is reported without a stack trace")
 		})
 	}
 }
