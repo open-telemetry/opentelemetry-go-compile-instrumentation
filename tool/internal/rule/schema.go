@@ -59,6 +59,7 @@ const (
 	modifierAssignValue     modifier = "assign_value"
 	modifierSetFields       modifier = "set_fields"
 	modifierWrapLiteral     modifier = "wrap_literal"
+	modifierExposeVars      modifier = "expose_vars"
 )
 
 // String forms used as YAML / map keys. Existing call sites (normalize,
@@ -131,6 +132,7 @@ const (
 	fieldAccessors    = "accessors"
 	fieldVariadicType = "variadic_type"
 	fieldAppendArgs   = "append_args"
+	fieldNames        = "names"
 )
 
 const (
@@ -230,6 +232,7 @@ func allModifiers() []modifier {
 		modifierAssignValue,
 		modifierSetFields,
 		modifierWrapLiteral,
+		modifierExposeVars,
 	}
 }
 
@@ -348,6 +351,10 @@ func lookupModifierSchema(m modifier) (modifierSchema, bool) {
 			payloadKeys:   []string{fieldPointer, fieldValue},
 			requiredWhere: []string{selStructLiteral},
 			allowedWhere:  []string{selStructLiteral},
+		}, true
+	case modifierExposeVars:
+		return modifierSchema{
+			payloadKeys: []string{fieldNames},
 		}, true
 	default:
 		return modifierSchema{}, false

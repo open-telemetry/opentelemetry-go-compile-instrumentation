@@ -1376,6 +1376,13 @@ func collectRuleSetImports(
 			paths[path] = struct{}{}
 		}
 	}
+	for _, varRule := range set.VarRules {
+		for _, rv := range varRule.ResolvedVars {
+			for _, path := range rv.Imports {
+				paths[path] = struct{}{}
+			}
+		}
+	}
 }
 
 // linkedBinaryName returns the name go gives the binary a link builds: the
@@ -1407,6 +1414,11 @@ func mainSetPackageDirs(set *rule.InstRuleSet) map[string]struct{} {
 	addSourceDirs(dirs, set.LitRules)
 	addSourceDirs(dirs, set.DirectiveRules)
 	addSourceDirs(dirs, set.DeclRules)
+	for _, vr := range set.VarRules {
+		if vr != nil && vr.TargetFile != "" {
+			dirs[filepath.Base(filepath.Dir(vr.TargetFile))] = struct{}{}
+		}
+	}
 	return dirs
 }
 

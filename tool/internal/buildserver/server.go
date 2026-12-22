@@ -1048,6 +1048,13 @@ func collectRuleImportsByPkg(sets []*rule.InstRuleSet, baseBuildFlags []string) 
 				addCandidateImport(pkgSeen, imp)
 			}
 		}
+		for _, vr := range set.VarRules {
+			for _, rv := range vr.ResolvedVars {
+				for _, imp := range rv.Imports {
+					addCandidateImport(pkgSeen, imp)
+				}
+			}
+		}
 		maps.Copy(allSeen, pkgSeen)
 	}
 	if len(allSeen) == 0 {

@@ -92,5 +92,17 @@ func (ip *instrumentPhase) compilesRuleFiles(rset *rule.InstRuleSet, compiled ma
 			return false
 		}
 	}
+	for _, vr := range rset.VarRules {
+		if vr == nil || vr.TargetFile == "" {
+			continue
+		}
+		file := vr.TargetFile
+		if cgoBase, ok := rset.CgoFileMap[file]; ok {
+			file = filepath.Join(ip.workDir, cgoBase)
+		}
+		if !compiled[file] {
+			return false
+		}
+	}
 	return true
 }

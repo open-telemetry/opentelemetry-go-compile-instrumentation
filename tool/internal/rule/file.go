@@ -198,6 +198,8 @@ func newRule(raw []byte, name string, fields map[string]any) (InstRule, error) {
 		return NewInstLitRule(raw, name)
 	case fields[selIdentifier] != nil:
 		return NewInstDeclRule(raw, name)
+	case fields[fieldNames] != nil:
+		return NewInstVarRule(raw, name)
 	default:
 		return nil, ex.New("rule has no recognised selector")
 	}

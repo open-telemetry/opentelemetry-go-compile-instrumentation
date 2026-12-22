@@ -301,18 +301,11 @@ func (sp *setupPhase) matchFilteredRules(
 		return trees, nil
 	}
 	for _, r := range filteredRules {
-		if fr, ok := r.(*rule.InstFileRule); ok {
-			applies, matchErr := fileRuleApplies(dep, fr, parseTrees)
-			if matchErr != nil {
-				return nil, matchErr
-			}
-			if !applies {
-				sp.Debug("Skip file rule, where clause did not match", "rule", fr, "dep", dep)
-				continue
-			}
-			set.AddFileRule(fr)
-			sp.reportDecision("", r, "")
-			sp.Debug("Match file rule", "rule", fr, "dep", dep)
+		handled, matchErr := sp.matchPackageLevelRule(dep, r, set, parseTrees)
+		if matchErr != nil {
+			return nil, matchErr
+		}
+		if handled {
 			continue
 		}
 		// We can't decide whether the rule is applicable yet, add it to the
@@ -371,15 +364,55 @@ func parsePackageSources(ctx context.Context, dep *Dependency) ([]*dst.File, err
 	return trees, nil
 }
 
-// fileRuleApplies evaluates a file rule's where clause across the package.
-// parseTrees supplies the ASTs lazily so a pure is_test clause needs no parse.
-func fileRuleApplies(dep *Dependency, fr *rule.InstFileRule, parseTrees func() ([]*dst.File, error)) (bool, error) {
-	if fr.GetWhere() == nil {
+func (sp *setupPhase) matchPackageLevelRule(
+	dep *Dependency,
+	r rule.InstRule,
+	set *rule.InstRuleSet,
+	parseTrees func() ([]*dst.File, error),
+) (bool, error) {
+	switch rt := r.(type) {
+	case *rule.InstFileRule:
+		applies, err := packageRuleApplies(dep, rt, parseTrees)
+		if err != nil {
+			return true, err
+		}
+		if !applies {
+			sp.Debug("Skip file rule, where clause did not match", "rule", rt, "dep", dep)
+			return true, nil
+		}
+		set.AddFileRule(rt)
+		sp.reportDecision("", r, "")
+		sp.Debug("Match file rule", "rule", rt, "dep", dep)
+		return true, nil
+	case *rule.InstVarRule:
+		applies, err := packageRuleApplies(dep, rt, parseTrees)
+		if err != nil {
+			return true, err
+		}
+		if !applies {
+			sp.Debug("Skip var rule, where clause did not match", "rule", rt, "dep", dep)
+			return true, nil
+		}
+		cloned := rt.Clone()
+		if len(dep.Sources) > 0 {
+			cloned.TargetFile = dep.Sources[0]
+		}
+		set.AddVarRule(cloned)
+		sp.reportDecision("", r, "")
+		sp.Debug("Match var rule", "rule", rt, "dep", dep)
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func packageRuleApplies(dep *Dependency, r rule.InstRule, parseTrees func() ([]*dst.File, error)) (bool, error) {
+	if r.GetWhere() == nil {
 		return true, nil
 	}
-	f, err := build(fr.GetWhere())
+	f, err := build(r.GetWhere())
 	if err != nil {
-		return false, ex.Wrapf(err, "build where filter for rule %q", fr.GetName())
+		return false, ex.Wrapf(err, "build where filter for rule %q", r.GetName())
 	}
 	if f == nil {
 		return true, nil

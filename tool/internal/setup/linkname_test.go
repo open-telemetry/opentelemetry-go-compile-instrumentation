@@ -1120,7 +1120,7 @@ func okFunc()
 		err = validateBundleLinknames(bundle, &linknameLoadedPackages{
 			byPath:   map[string]*packages.Package{},
 			hostPkgs: map[linknameHostKey]*packages.Package{},
-		}, types.NewContext())
+		}, types.NewContext(), nil)
 		require.Error(t, err)
 
 		// checkTargetMatch when target pkg is missing in byPath.
@@ -1134,6 +1134,7 @@ func okFunc()
 			},
 			nil,
 			map[string]*packages.Package{},
+			nil,
 		)
 		require.ErrorContains(t, err, "could not be loaded")
 
