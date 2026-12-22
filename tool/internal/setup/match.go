@@ -233,7 +233,7 @@ func (sp *setupPhase) runMatch(
 
 	if len(dep.CgoFiles) > 0 {
 		set.SetCgoFileMap(dep.CgoFiles)
-		sp.Debug("Set CGO file map", "dep", dep.ImportPath, "cgoFiles", dep.CgoFiles)
+		sp.Debug("Set CGO and cover file map", "dep", dep.ImportPath, "cgoFiles", dep.CgoFiles)
 	}
 
 	// Fast path: exact-target rules via a single map lookup.

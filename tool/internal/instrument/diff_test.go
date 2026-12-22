@@ -817,3 +817,74 @@ func TestWriteAddedSourceDiff_HeaderWithoutNewline(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "# header line\n--- /dev/null\n+++ "+srcFile+"\n@@ -0,0 +1 @@\n+package test\n", string(content))
 }
+
+func TestWriteInstrumentedCoverSourceKeepsVetCopy(t *testing.T) {
+	const before = "package main\n\nvar X = 1\n"
+	const after = "package main\n\nvar X = 2\n"
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	t.Setenv(util.EnvOtelcDebug, "1")
+
+	ip := newTestPhase()
+	ip.workDir = t.TempDir()
+	source := filepath.Join(ip.workDir, "source.cover.go")
+	ip.compileArgs = []string{"compile", "-p", "example.com/main", source}
+	require.NoError(t, os.WriteFile(source, []byte(before), 0o600))
+	root, err := ast.NewAstParser().ParseSource(after)
+	require.NoError(t, err)
+
+	require.NoError(t, ip.writeInstrumented(root, source, nil))
+
+	preserved, err := os.ReadFile(filepath.Join(ip.workDir, "source.cover.otelc.vet.go"))
+	require.NoError(t, err)
+	assert.Equal(t, before, string(preserved))
+	compiled, err := os.ReadFile(source)
+	require.NoError(t, err)
+	assert.Equal(t, after, string(compiled))
+	content, err := os.ReadFile(filepath.Join(ip.debugArtifactDir(), "source.cover.go.diff"))
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "-var X = 1\n+var X = 2\n")
+}
+
+func TestWriteInstrumentedReportsVetCopyFailure(t *testing.T) {
+	ip := newTestPhase()
+	ip.workDir = t.TempDir()
+	source := filepath.Join(ip.workDir, "missing.cover.go")
+	root, err := ast.NewAstParser().ParseSource("package main\n")
+	require.NoError(t, err)
+
+	err = ip.writeInstrumented(root, source, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "preserving generated source for vet")
+}
+
+func TestWriteInstrumentedUserSourceNamedLikeGeneratedHasNoVetCopy(t *testing.T) {
+	const before = "package main\n\nvar X = 1\n"
+	const after = "package main\n\nvar X = 2\n"
+	for _, name := range []string{"foo.cover.go", "foo.cgo1.go"} {
+		t.Run(name, func(t *testing.T) {
+			sourceDir := t.TempDir()
+			source := filepath.Join(sourceDir, name)
+			require.NoError(t, os.WriteFile(source, []byte(before), 0o600))
+			ip := newTestPhase()
+			ip.workDir = t.TempDir()
+			ip.compileArgs = []string{"compile", "-p", "example.com/main", source}
+			root, err := ast.NewAstParser().ParseSource(after)
+			require.NoError(t, err)
+
+			require.NoError(t, ip.writeInstrumented(root, source, nil))
+
+			entries, err := os.ReadDir(sourceDir)
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			assert.Equal(t, name, entries[0].Name())
+			original, err := os.ReadFile(source)
+			require.NoError(t, err)
+			assert.Equal(t, before, string(original))
+			newFile := filepath.Join(ip.workDir, name)
+			compiled, err := os.ReadFile(newFile)
+			require.NoError(t, err)
+			assert.Equal(t, after, string(compiled))
+			assert.Equal(t, newFile, ip.compileArgs[3])
+		})
+	}
+}
