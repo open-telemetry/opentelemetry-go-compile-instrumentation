@@ -17,6 +17,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 const (
@@ -52,7 +53,7 @@ var commandRulesLint = cli.Command{
 func lintRulesAction(_ context.Context, cmd *cli.Command) error {
 	format := cmd.String("format")
 	if format != formatText && format != formatJSON {
-		return ex.Newf("unsupported --format %q: expected text or json", format)
+		return util.UsageErrorf("unsupported --format %q: expected text or json", format)
 	}
 
 	targets := cmd.Args().Slice()

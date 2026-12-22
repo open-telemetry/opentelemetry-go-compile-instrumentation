@@ -377,6 +377,9 @@ func TestInitRoot(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "--profile-path is required") {
 			t.Fatalf("err = %v, want the --profile-path error", err)
 		}
+		if _, ok := errors.AsType[*util.UsageError](err); !ok {
+			t.Fatalf("err = %v, want a *util.UsageError so it is reported without a stack trace", err)
+		}
 	})
 }
 

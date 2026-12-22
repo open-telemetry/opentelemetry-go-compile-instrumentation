@@ -40,7 +40,7 @@ var commandGo = cli.Command{
 func noArgs(action cli.ActionFunc) cli.ActionFunc {
 	return func(ctx context.Context, cmd *cli.Command) error {
 		if cmd.Args().Present() {
-			return ex.Newf("otelc %s takes no arguments, got %q", cmd.Name, cmd.Args().First())
+			return util.UsageErrorf("otelc %s takes no arguments, got %q", cmd.Name, cmd.Args().First())
 		}
 		return action(ctx, cmd)
 	}
