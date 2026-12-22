@@ -2893,7 +2893,7 @@ func TestMatchOneRule(t *testing.T) {
 			name: "struct rule matches declared struct",
 			rule: &rule.InstStructRule{
 				InstBaseRule: rule.InstBaseRule{Target: rule.NewTarget("example.com/sample")},
-				Struct:       "Widget",
+				Struct:       rule.NewStructSelector("Widget"),
 			},
 			verify: func(t *testing.T, set *rule.InstRuleSet) {
 				assert.Len(t, set.StructRules[source], 1)
@@ -3594,7 +3594,7 @@ func TestRunMatch_FileRuleWhere(t *testing.T) {
 
 			var matched []rule.InstRule
 			sp := newTestSetupPhase()
-			sp.decision = func(_ string, r rule.InstRule, reason string) {
+			sp.decision = func(_ string, r rule.InstRule, reason string, _ []string) {
 				if reason == "" {
 					matched = append(matched, r)
 				}
@@ -4535,7 +4535,7 @@ func TestPreciseMatching_StructRuleTriggersConservativeCallFallback(t *testing.T
 	}
 	structRule := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "add-field", Target: rule.NewTarget("example.com/p")},
-		Struct:       "MyStruct",
+		Struct:       rule.NewStructSelector("MyStruct"),
 		NewField:     []*rule.InstStructField{{Name: "pad", Type: "[unsafe.Sizeof(0)]byte"}},
 	}
 	callRule := &rule.InstCallRule{
@@ -5080,7 +5080,7 @@ func BenchmarkMatchDeps_GeneralMixedRules(b *testing.B) {
 					Name:   "struct-server",
 					Target: rule.NewTarget("example.com/genpkg001"),
 				},
-				Struct:   "Server",
+				Struct:   rule.NewStructSelector("Server"),
 				NewField: []*rule.InstStructField{{Name: "otel", Type: "int"}},
 			},
 		},
@@ -5208,7 +5208,7 @@ func TestMatchGeneralFile_SkipsUnneededASTParsing(t *testing.T) {
 			},
 			&rule.InstStructRule{
 				InstBaseRule: rule.InstBaseRule{Name: "st", Target: rule.NewTarget("example.com/p")},
-				Struct:       "TargetStruct",
+				Struct:       rule.NewStructSelector("TargetStruct"),
 				NewField:     []*rule.InstStructField{{Name: "f", Type: "int"}},
 			},
 			&rule.InstRawRule{
@@ -5284,7 +5284,7 @@ func TestMatchGeneralFile_SkipsUnneededASTParsing(t *testing.T) {
 			},
 			&rule.InstStructRule{
 				InstBaseRule: rule.InstBaseRule{Name: "st", Target: rule.NewTarget("example.com/p")},
-				Struct:       "TargetStruct",
+				Struct:       rule.NewStructSelector("TargetStruct"),
 				NewField:     []*rule.InstStructField{{Name: "f", Type: "int"}},
 			},
 			&rule.InstDeclRule{
@@ -5365,7 +5365,7 @@ func TestMatchGeneralFile_SkipsUnneededASTParsing(t *testing.T) {
 					Name:   "st-miss",
 					Target: rule.NewTarget(dep.ImportPath),
 				},
-				Struct: "MissingStruct",
+				Struct: rule.NewStructSelector("MissingStruct"),
 			},
 			&rule.InstDeclRule{
 				InstBaseRule: rule.InstBaseRule{
@@ -5851,7 +5851,7 @@ func TestMatchOneRule_IgnoredTargets(t *testing.T) {
 			dep := &Dependency{ImportPath: "example.com/sample"}
 			sp := newTestSetupPhase()
 			var reasons []string
-			sp.decision = func(_ string, _ rule.InstRule, reason string) { reasons = append(reasons, reason) }
+			sp.decision = func(_ string, _ rule.InstRule, reason string, _ []string) { reasons = append(reasons, reason) }
 			set := rule.NewInstRuleSet("example.com/sample")
 
 			doc, err := rule.ParseFile([]byte("sample_rule:\n  target: example.com/sample\n  " + tt.rule + "\n"))

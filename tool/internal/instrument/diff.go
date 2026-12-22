@@ -210,7 +210,7 @@ func (ip *instrumentPhase) reportApplied(r rule.InstRule, res ruleResult, ignore
 	default:
 		reason = "no_joinpoint"
 	}
-	ip.reportDecision(r, reason)
+	ip.reportStructDecision(r, reason, res.matchedStructs)
 }
 
 // removeStaleDiff removes a stale diff file at dest if it exists.

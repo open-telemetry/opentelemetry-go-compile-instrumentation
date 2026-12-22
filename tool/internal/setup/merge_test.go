@@ -31,7 +31,7 @@ func TestMergeRuleSetsKeepsRuntimeGLSWithRuntimeRules(t *testing.T) {
 	userSet.SetPackageName(toolruntime.TargetRuntime)
 	userSet.AddStructRule(runtime2File, &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "user_field", Target: rule.NewTarget(toolruntime.TargetRuntime)},
-		Struct:       "g",
+		Struct:       rule.NewStructSelector("g"),
 		NewField:     []*rule.InstStructField{{Name: "user_field", Type: "any"}},
 	})
 	userSet.AddRawRule(procFile, &rule.InstRawRule{

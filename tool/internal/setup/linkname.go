@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dave/dst"
 	"golang.org/x/tools/go/packages"
 
 	"go.opentelemetry.io/otelc/tool/ex"
@@ -338,7 +339,9 @@ func (sp *setupPhase) collectRuleAddedSymbolsWithCache(
 		if rs == nil {
 			continue
 		}
-		collectStructAccessorSymbols(rs, added)
+		if err := collectStructAccessorSymbols(rs, added); err != nil {
+			return nil, err
+		}
 		for _, fr := range rs.FileRules {
 			if fr == nil {
 				continue
@@ -368,31 +371,71 @@ func (sp *setupPhase) collectRuleAddedSymbolsWithCache(
 	return added, nil
 }
 
-func collectStructAccessorSymbols(rs *rule.InstRuleSet, added *linknameRuleSymbols) {
-	for structFile, rules := range rs.StructRules {
-		for _, sr := range rules {
+func collectStructAccessorSymbols(rs *rule.InstRuleSet, added *linknameRuleSymbols) error {
+	for _, filePath := range slices.Sorted(maps.Keys(rs.StructRules)) {
+		var parsedFile *dst.File
+		for _, sr := range rs.StructRules[filePath] {
 			if sr == nil {
 				continue
 			}
-			for _, f := range sr.NewField {
-				if f == nil || !f.Accessors {
+			accessorFields := structAccessorFields(sr)
+			if len(accessorFields) == 0 {
+				continue
+			}
+			if !sr.Struct.IsPattern() {
+				addStructAccessorsForName(rs, added, sr.Struct.Name, filePath, sr.Imports, accessorFields)
+				continue
+			}
+			if parsedFile == nil {
+				root, err := ast.ParseFileFast(filePath)
+				if err != nil {
+					return ex.Wrapf(err, "parsing target source file %s for struct pattern accessors", filePath)
+				}
+				parsedFile = root
+			}
+			for _, decl := range ast.FindStructTypeSpecs(parsedFile, sr.Struct.Exported) {
+				if decl.Spec.TypeParams != nil && decl.Spec.TypeParams.NumFields() > 0 {
 					continue
 				}
-				base := linknameAddedDecl{
-					marked:        true,
-					kind:          linknameFunc,
-					isAccessor:    true,
-					structName:    sr.Struct,
-					fieldType:     f.Type,
-					structFile:    structFile,
-					structImports: sr.Imports,
-				}
-				added.addForRuleSet(rs, rule.StructFieldGetterName(sr.Struct, f.Name), base)
-				setter := base
-				setter.isSetter = true
-				added.addForRuleSet(rs, rule.StructFieldSetterName(sr.Struct, f.Name), setter)
+				addStructAccessorsForName(rs, added, decl.Spec.Name.Name, filePath, sr.Imports, accessorFields)
 			}
 		}
+	}
+	return nil
+}
+
+func structAccessorFields(sr *rule.InstStructRule) []*rule.InstStructField {
+	var fields []*rule.InstStructField
+	for _, f := range sr.NewField {
+		if f != nil && f.Accessors {
+			fields = append(fields, f)
+		}
+	}
+	return fields
+}
+
+func addStructAccessorsForName(
+	rs *rule.InstRuleSet,
+	added *linknameRuleSymbols,
+	structName string,
+	structFile string,
+	structImports map[string]string,
+	fields []*rule.InstStructField,
+) {
+	for _, f := range fields {
+		base := linknameAddedDecl{
+			marked:        true,
+			kind:          linknameFunc,
+			isAccessor:    true,
+			structName:    structName,
+			fieldType:     f.Type,
+			structFile:    structFile,
+			structImports: structImports,
+		}
+		added.addForRuleSet(rs, rule.StructFieldGetterName(structName, f.Name), base)
+		setter := base
+		setter.isSetter = true
+		added.addForRuleSet(rs, rule.StructFieldSetterName(structName, f.Name), setter)
 	}
 }
 

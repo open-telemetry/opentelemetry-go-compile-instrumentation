@@ -1720,3 +1720,46 @@ func Touch(p unsafe.Pointer) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"lit in Touch"}, funcBodyNames(t, bodies))
 }
+
+func TestFindStructTypeSpecs(t *testing.T) {
+	file := parseSource(t, `package p
+
+type ExportedOne struct{ X int }
+type unexportedOne struct{ y int }
+type Iface interface{ Close() error }
+type NamedInt int
+type Alias = struct{ Z int }
+type _ struct{}
+
+type (
+	ExportedTwo struct{}
+	unexportedTwo struct{}
+)
+
+func f() {
+	type LocalExported struct{}
+	_ = LocalExported{}
+}
+`)
+
+	namesOf := func(decls []StructDecl) []string {
+		out := make([]string, 0, len(decls))
+		for _, d := range decls {
+			out = append(out, d.Spec.Name.Name)
+		}
+		return out
+	}
+
+	assert.Equal(t,
+		[]string{"ExportedOne", "unexportedOne", "ExportedTwo", "unexportedTwo"},
+		namesOf(FindStructTypeSpecs(file, nil)),
+	)
+	assert.Equal(t,
+		[]string{"ExportedOne", "ExportedTwo"},
+		namesOf(FindStructTypeSpecs(file, new(true))),
+	)
+	assert.Equal(t,
+		[]string{"unexportedOne", "unexportedTwo"},
+		namesOf(FindStructTypeSpecs(file, new(false))),
+	)
+}
