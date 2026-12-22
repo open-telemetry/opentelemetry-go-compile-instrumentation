@@ -153,17 +153,17 @@ build-nocache: package ## Rebuild demo applications without cache (auto-packages
 
 load-test: ## Run k6 load tests
 	@echo "$(BLUE)Running load tests...$(NC)"
-	@docker-compose --profile load-testing up k6
+	@docker-compose --profile load-testing up k6-http k6-grpc
 	@echo "$(GREEN)✓ Load test complete$(NC)"
 
 load-test-http: ## Run k6 HTTP load test
 	@echo "$(BLUE)Running HTTP load test...$(NC)"
-	@docker-compose run --rm k6 run /scripts/http-load-test.js
+	@docker-compose --profile load-testing run --rm k6-http run /scripts/http-load-test.js
 	@echo "$(GREEN)✓ HTTP load test complete$(NC)"
 
 load-test-grpc: ## Run k6 gRPC load test
 	@echo "$(BLUE)Running gRPC load test...$(NC)"
-	@docker-compose run --rm k6 run /scripts/grpc-load-test.js
+	@docker-compose --profile load-testing run --rm k6-grpc run /scripts/grpc-load-test.js
 	@echo "$(GREEN)✓ gRPC load test complete$(NC)"
 
 clean: ## Remove all containers and clean up

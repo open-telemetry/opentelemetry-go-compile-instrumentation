@@ -1507,6 +1507,18 @@ func loadCustomRules(
 	ctx context.Context,
 	ruleConfig, otelcVersion string,
 ) ([]rule.InstRule, map[rule.InstRule]string, error) {
+	rules, moduleRoots, _, err := loadCustomRulesExcluding(ctx, ruleConfig, otelcVersion, nil)
+	return rules, moduleRoots, err
+}
+
+// loadCustomRulesExcluding loads custom rules from ruleConfig, skipping any
+// canonical file already present in excludeFiles, and returns the canonical
+// keys of all files loaded by this call.
+func loadCustomRulesExcluding(
+	ctx context.Context,
+	ruleConfig, otelcVersion string,
+	excludeFiles map[string]bool,
+) ([]rule.InstRule, map[rule.InstRule]string, map[string]bool, error) {
 	// Deduplicate by YAML-entry name. A single entry can expand into several
 	// rules (e.g. a do: sequence with multiple modifiers), all sharing that
 	// name, so each name maps to the full slice of rules it produced. When two
@@ -1520,24 +1532,29 @@ func loadCustomRules(
 	// result is the same as when the file is loaded again.
 	loadedFiles := make(map[string]map[string][]rule.InstRule)
 	fileModuleRoots := make(map[string]string)
+	seenFiles := make(map[string]bool)
 	for path := range strings.SplitSeq(ruleConfig, ",") {
 		files, err := customRuleFiles(strings.TrimSpace(path))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for _, file := range files {
 			key := ruleFileKey(file)
+			if excludeFiles[key] {
+				continue
+			}
+			seenFiles[key] = true
 			if _, known := fileModuleRoots[key]; !known {
 				fileModuleRoots[key], err = customRuleModuleRoot(file)
 				if err != nil {
-					return nil, nil, ex.Wrapf(err, "locating module root for custom rule %s", file)
+					return nil, nil, nil, ex.Wrapf(err, "locating module root for custom rule %s", file)
 				}
 			}
 			grouped, loaded := loadedFiles[key]
 			if !loaded {
 				grouped, err = loadCustomRuleFile(ctx, file, otelcVersion)
 				if err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 				loadedFiles[key] = grouped
 			}
@@ -1554,7 +1571,7 @@ func loadCustomRules(
 	for _, name := range slices.Sorted(maps.Keys(ruleSet)) {
 		result = append(result, ruleSet[name]...)
 	}
-	return result, ruleModuleRoots, nil
+	return result, ruleModuleRoots, seenFiles, nil
 }
 
 func customRuleModuleRoot(file string) (string, error) {
@@ -1592,6 +1609,17 @@ func loadRulesFromToolFiles(
 	toolFiles []string,
 	otelcVersion string,
 ) ([]rule.InstRule, map[rule.InstRule]string, error) {
+	rules, moduleRoots, _, err := loadRulesFromToolFilesWithSeen(ctx, toolFiles, otelcVersion)
+	return rules, moduleRoots, err
+}
+
+// loadRulesFromToolFilesWithSeen loads rules from toolFiles and also returns
+// the canonical keys of every rule file loaded so extra rules can skip them.
+func loadRulesFromToolFilesWithSeen(
+	ctx context.Context,
+	toolFiles []string,
+	otelcVersion string,
+) ([]rule.InstRule, map[rule.InstRule]string, map[string]bool, error) {
 	ruleSet := make([]rule.InstRule, 0)
 	ruleModuleRoots := make(map[rule.InstRule]string)
 	// Two imports can find the same rule file. For example, the walk of the
@@ -1626,10 +1654,10 @@ func loadRulesFromToolFiles(
 		return true, nil
 	})
 	if walkErr != nil {
-		return nil, nil, walkErr
+		return nil, nil, nil, walkErr
 	}
 
-	return ruleSet, ruleModuleRoots, nil
+	return ruleSet, ruleModuleRoots, seenRuleFiles, nil
 }
 
 // ruleFileKey returns a key that identifies the rule file at path. Different
@@ -1662,52 +1690,81 @@ func ruleFileKey(path string) string {
 	return filepath.Clean(path)
 }
 
-func (sp *setupPhase) loadRules(ctx context.Context, moduleDirs []string) ([]rule.InstRule, error) {
+func (sp *setupPhase) loadBaseRules(
+	ctx context.Context,
+	moduleDirs []string,
+) ([]rule.InstRule, map[string]bool, error) {
 	// Load rules from environment variable OTELC_RULES if specified. It has the
-	// highest priority.
+	// highest priority among exclusive rule sources.
 	rulePath := os.Getenv(util.EnvOtelcRules)
 	if rulePath != "" {
 		sp.Debug("rules source: environment variable", "name", util.EnvOtelcRules, "path", rulePath)
-		return sp.loadCustomRules(ctx, rulePath)
+		return sp.loadCustomRules(ctx, rulePath, nil)
 	}
 
 	// Load custom rule(s) from config file if specified
 	if sp.ruleConfig != "" {
 		sp.Debug("rules source: ruleConfig", "path", sp.ruleConfig)
-		return sp.loadCustomRules(ctx, sp.ruleConfig)
+		return sp.loadCustomRules(ctx, sp.ruleConfig, nil)
 	}
 
 	// Load rules from tool files if available
 	toolFiles, err := findToolFiles(moduleDirs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(toolFiles) > 0 {
 		sp.Debug("rules source: tool files", "toolFiles", toolFiles)
-		rules, moduleRoots, loadErr := loadRulesFromToolFiles(ctx, toolFiles, util.Version)
+		rules, moduleRoots, seenFiles, loadErr := loadRulesFromToolFilesWithSeen(ctx, toolFiles, util.Version)
 		if loadErr != nil {
-			return nil, loadErr
+			return nil, nil, loadErr
 		}
 		for instRule, moduleRoot := range moduleRoots {
 			sp.recordRuleModuleRoot(instRule, moduleRoot)
 		}
-		return rules, nil
+		return rules, seenFiles, nil
 	}
 
 	// No tool files generated? Currently this part is un-reachable because
 	// auto-pinning always generates tool files.
-	return nil, nil
+	return nil, nil, nil
 }
 
-func (sp *setupPhase) loadCustomRules(ctx context.Context, ruleConfig string) ([]rule.InstRule, error) {
-	rules, moduleRoots, err := loadCustomRules(ctx, ruleConfig, util.Version)
+func (sp *setupPhase) loadRules(ctx context.Context, moduleDirs []string) ([]rule.InstRule, error) {
+	rules, baseFiles, err := sp.loadBaseRules(ctx, moduleDirs)
 	if err != nil {
 		return nil, err
+	}
+
+	extraRulePath := sp.extraRuleConfig
+	if !sp.extraRuleConfigSet && extraRulePath == "" {
+		extraRulePath = os.Getenv(util.EnvOtelcExtraRules)
+	}
+	if extraRulePath != "" {
+		sp.Debug("rules source: extraRules", "path", extraRulePath)
+		extraRules, _, extraErr := sp.loadCustomRules(ctx, extraRulePath, baseFiles)
+		if extraErr != nil {
+			return nil, extraErr
+		}
+		rules = append(rules, extraRules...)
+	}
+
+	return rules, nil
+}
+
+func (sp *setupPhase) loadCustomRules(
+	ctx context.Context,
+	ruleConfig string,
+	excludeFiles map[string]bool,
+) ([]rule.InstRule, map[string]bool, error) {
+	rules, moduleRoots, seenFiles, err := loadCustomRulesExcluding(ctx, ruleConfig, util.Version, excludeFiles)
+	if err != nil {
+		return nil, nil, err
 	}
 	for instRule, moduleRoot := range moduleRoots {
 		sp.recordRuleModuleRoot(instRule, moduleRoot)
 	}
-	return rules, nil
+	return rules, seenFiles, nil
 }
 
 type ruleIndex struct {

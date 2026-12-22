@@ -53,6 +53,31 @@ func TestLintFile_EmptyDocument(t *testing.T) {
 	assert.Empty(t, rule.LintFile("empty.yaml", []byte("# only comment\n")))
 }
 
+func TestLintFile_ReportsDocumentErrorsOnTheirLine(t *testing.T) {
+	const validRule = "r:\n  target: main\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n"
+	tests := []struct {
+		name     string
+		data     string
+		wantLine int
+		wantMsg  string
+	}{
+		{"tab indentation", validRule + "bad:\n\ttarget: main\n", 9, "cannot start any token"},
+		{"wrong indentation", validRule + "bad:\n  target: main\n   where: {}\n", 10, "mapping values are not allowed"},
+		{"second document", validRule + "---\nother:\n  target: main\n", 8, "second YAML document"},
+		{"syntax error in second document", validRule + "---\nother:\n\ttarget: main\n", 10, "cannot start any token"},
+		{"error without a line", validRule + "bad: *missing\n", 1, "unknown anchor"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diags := rule.LintFile("f.yaml", []byte(tt.data))
+			require.Len(t, diags, 1)
+			assert.Equal(t, "f.yaml", diags[0].File)
+			assert.Equal(t, tt.wantLine, diags[0].Line)
+			assert.Contains(t, diags[0].Message, tt.wantMsg)
+		})
+	}
+}
+
 func TestLintFile_ReportsMultipleDiagnosticsWithLinesAndSuggestions(t *testing.T) {
 	tests := []struct {
 		name           string

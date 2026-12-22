@@ -58,6 +58,13 @@ func rootFlags() []cli.Flag {
 			Value:     "",
 		},
 		&cli.StringFlag{
+			Name:      "extra-rules",
+			Sources:   cli.EnvVars(util.EnvOtelcExtraRules),
+			Usage:     "Additional rule files or directories to layer on top of the active base rule source (comma-separated)",
+			TakesFile: true,
+			Value:     "",
+		},
+		&cli.StringFlag{
 			Name:      setup.FlagInstrumentationConfig,
 			Usage:     "The path to the application instrumentation configuration file",
 			TakesFile: true,

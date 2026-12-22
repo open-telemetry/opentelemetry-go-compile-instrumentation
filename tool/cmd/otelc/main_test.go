@@ -934,17 +934,23 @@ func TestExit(t *testing.T) {
 		exit(ex.Wrapf(&setup.ExitCodeError{Code: 3}, "running the program"))
 	case "other":
 		exit(ex.New("setup failed"))
+	case "usage":
+		goCmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: setup.GoBuild}
+		exit(goCmd.Run(context.Background(), []string{"go", "vet"}))
 	}
 	t.Setenv(envProfilePath, "")
 	t.Setenv(envEnabledProfiles, "")
 
 	for _, tt := range []struct {
-		mode   string
-		code   int
-		output string
+		mode     string
+		code     int
+		output   string
+		noOutput string
 	}{
 		{mode: "go run", code: 3},
 		{mode: "other", code: 1, output: "setup failed"},
+		// A bad command line is the user's mistake: report it without a stack trace.
+		{mode: "usage", code: 1, output: "unsupported command: vet", noOutput: "Stack:"},
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestExit$")
@@ -959,6 +965,40 @@ func TestExit(t *testing.T) {
 			} else {
 				assert.Contains(t, string(out), tt.output)
 			}
+			if tt.noOutput != "" {
+				assert.NotContains(t, string(out), tt.noOutput)
+			}
 		})
 	}
+}
+
+func TestExtraRulesEmptyFlagOverridesEnv(t *testing.T) {
+	appDir := t.TempDir()
+	goMod := filepath.Join(appDir, "go.mod")
+	require.NoError(t, os.WriteFile(goMod, []byte("module example.com/app\n\ngo 1.25.0\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(appDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644))
+	t.Chdir(appDir)
+
+	workDir := t.TempDir()
+	t.Setenv(util.EnvOtelcWorkDir, workDir)
+	t.Setenv(util.EnvOtelcRules, "")
+	t.Setenv(util.EnvOtelcExtraRules, filepath.Join(appDir, "missing.yml"))
+	t.Setenv("GOWORK", "off")
+
+	newApp := func() *cli.Command {
+		setupCmd := commandSetup
+		return &cli.Command{
+			Name:     "otelc",
+			Flags:    rootFlags(),
+			Commands: []*cli.Command{&setupCmd},
+		}
+	}
+
+	// Without --extra-rules=, OTELC_EXTRA_RULES=missing.yml is used and fails.
+	err := newApp().Run(t.Context(), []string{"otelc", "--" + flagWorkDir, workDir, "setup", "."})
+	require.ErrorContains(t, err, "missing.yml")
+
+	// With --extra-rules=, the explicit empty flag disables OTELC_EXTRA_RULES.
+	err = newApp().Run(t.Context(), []string{"otelc", "--" + flagWorkDir, workDir, "--extra-rules=", "setup", "."})
+	require.NoError(t, err)
 }
