@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
+	toolruntime "go.opentelemetry.io/otelc/tool/internal/runtime"
 )
 
 func TestParseLinknameComment(t *testing.T) {
@@ -1117,14 +1118,15 @@ func okFunc()
 			line:       1,
 			declIdent:  declIdent,
 		}}
-		err = validateBundleLinknames(bundle, &linknameLoadedPackages{
+		spTest := &setupPhase{logger: slog.New(slog.DiscardHandler)}
+		err = spTest.validateBundleLinknames(bundle, &linknameLoadedPackages{
 			byPath:   map[string]*packages.Package{},
 			hostPkgs: map[linknameHostKey]*packages.Package{},
-		}, types.NewContext())
+		}, types.NewContext(), nil)
 		require.Error(t, err)
 
 		// checkTargetMatch when target pkg is missing in byPath.
-		err = checkTargetMatch(
+		err = spTest.checkTargetMatch(
 			&linknameCheck{
 				ruleName:   "r",
 				localName:  "fn",
@@ -1134,6 +1136,7 @@ func okFunc()
 			},
 			nil,
 			map[string]*packages.Package{},
+			nil,
 		)
 		require.ErrorContains(t, err, "could not be loaded")
 
@@ -1278,5 +1281,584 @@ func callTarget(x int) string
 		)
 		require.NotNil(t, syntheticTestPkg.Types)
 		require.NotEmpty(t, syntheticTestPkg.Errors)
+	})
+}
+
+func TestValidateAddFileLinknames_RuleAddedSymbols(t *testing.T) {
+	t.Run("internal runtime GLS symbols", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		writeFile(t, filepath.Join(f.rulesDir, "gls_pull.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname hooksSuppressed runtime.HooksSuppressed
+func hooksSuppressed() bool
+
+//go:linkname suppressHooks runtime.SuppressHooks
+func suppressHooks()
+
+//go:linkname unsuppressHooks runtime.UnsuppressHooks
+func unsuppressHooks()
+`)
+		appRS := rule.NewInstRuleSet("example.com/linktest/app")
+		appRS.PackageName = "app"
+		appRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "gls_pull_rule", Target: rule.NewTarget("**")},
+			File:         "gls_pull.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		runtimeRS := toolruntime.BuildRuleSet("", "")
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{appRS, runtimeRS}, nil))
+
+		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{appRS}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `target symbol "HooksSuppressed" not found`)
+
+		writeFile(t, filepath.Join(f.rulesDir, "gls_unmarked_pull.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getTraceCtx runtime.GetTraceContextFromGLS
+func getTraceCtx() any
+`)
+		unmarkedRS := rule.NewInstRuleSet("example.com/linktest/app")
+		unmarkedRS.PackageName = "app"
+		unmarkedRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "gls_unmarked_pull_rule", Target: rule.NewTarget("**")},
+			File:         "gls_unmarked_pull.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{unmarkedRS, runtimeRS}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `target symbol "GetTraceContextFromGLS" not found`)
+	})
+
+	t.Run("struct field accessors", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		writeFile(t, filepath.Join(f.rulesDir, "accessor_pull.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getTrace example.com/linktest/hooks.otelcGet_Config_otelTrace
+func getTrace(*hooks.Config) string
+
+//go:linkname setTrace example.com/linktest/hooks.otelcSet_Config_otelTrace
+func setTrace(*hooks.Config, string)
+`)
+		appRS := rule.NewInstRuleSet("example.com/linktest/app")
+		appRS.PackageName = "app"
+		appRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "accessor_pull_rule", Target: rule.NewTarget("**")},
+			File:         "accessor_pull.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+
+		hooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksRS.PackageName = "hooks"
+		hooksRS.AddStructRule(filepath.Join(f.modDir, "hooks", "hooks.go"), &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "add_config_field",
+				Target: rule.NewTarget("example.com/linktest/hooks"),
+			},
+			Struct: "Config",
+			NewField: []*rule.InstStructField{
+				{Name: "otelTrace", Type: "string", Accessors: true},
+				{Name: "internalOnly", Type: "int", Accessors: false},
+			},
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{appRS, hooksRS}, nil))
+
+		writeFile(t, filepath.Join(f.rulesDir, "accessor_disabled_pull.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getInternal example.com/linktest/hooks.otelcGet_Config_internalOnly
+func getInternal(*hooks.Config) int
+`)
+		disabledRS := rule.NewInstRuleSet("example.com/linktest/app")
+		disabledRS.PackageName = "app"
+		disabledRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "disabled_accessor_pull", Target: rule.NewTarget("**")},
+			File:         "accessor_disabled_pull.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{disabledRS, hooksRS}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `target symbol "otelcGet_Config_internalOnly" not found`)
+	})
+
+	t.Run("cross-package add_file push symbols", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		writeFile(t, filepath.Join(f.rulesDir, "push_in_hooks.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname AddedPushFunc
+func AddedPushFunc(v int) int {
+	return v + 1
+}
+
+//go:linkname AddedPushVar
+var AddedPushVar int
+
+//go:linkname localTwoArgPush example.com/linktest/hooks%2ev2.TwoArgPushed
+func localTwoArgPush() {}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "excluded_push.go"), `//go:build ignore && never_enabled_linkname_tag
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname ExcludedPushFunc
+func ExcludedPushFunc() {}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "pull_in_app.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callAdded example.com/linktest/hooks.AddedPushFunc
+func callAdded(v int) int
+
+//go:linkname addedVar example.com/linktest/hooks.AddedPushVar
+var addedVar int
+
+//go:linkname callTwoArg example.com/linktest/hooks%2ev2.TwoArgPushed
+func callTwoArg()
+`)
+		pkgARS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		pkgARS.PackageName = "hooks"
+		pkgARS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "push_rule", Target: rule.NewTarget("example.com/linktest/hooks")},
+			File:         "push_in_hooks.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		pkgARS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "excluded_push_rule",
+				Target: rule.NewTarget("example.com/linktest/hooks"),
+			},
+			File:         "excluded_push.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+
+		pkgBRS := rule.NewInstRuleSet("example.com/linktest/app")
+		pkgBRS.PackageName = "app"
+		pkgBRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pull_rule", Target: rule.NewTarget("example.com/linktest/app")},
+			File:         "pull_in_app.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pkgARS, pkgBRS}, nil))
+
+		writeFile(t, filepath.Join(f.rulesDir, "pull_excluded.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callExcluded example.com/linktest/hooks.ExcludedPushFunc
+func callExcluded()
+`)
+		pullExcludedRS := rule.NewInstRuleSet("example.com/linktest/app")
+		pullExcludedRS.PackageName = "app"
+		pullExcludedRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "pull_excluded_rule",
+				Target: rule.NewTarget("example.com/linktest/app"),
+			},
+			File:         "pull_excluded.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pkgARS, pullExcludedRS}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `target symbol "ExcludedPushFunc" not found`)
+
+		writeFile(t, filepath.Join(f.rulesDir, "pull_renamed_local.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callRenamedLocal example.com/linktest/hooks.localTwoArgPush
+func callRenamedLocal()
+`)
+		pullRenamedRS := rule.NewInstRuleSet("example.com/linktest/app")
+		pullRenamedRS.PackageName = "app"
+		pullRenamedRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "pull_renamed_local_rule",
+				Target: rule.NewTarget("example.com/linktest/app"),
+			},
+			File:         "pull_renamed_local.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pkgARS, pullRenamedRS}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `target symbol "localTwoArgPush" not found`)
+	})
+
+	t.Run("genuinely missing symbol still fails alongside rule-added symbols", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		writeFile(t, filepath.Join(f.rulesDir, "push_other.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname RealAddedFunc
+func RealAddedFunc() {}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "missing_pull.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname missingFn example.com/linktest/hooks.StillMissing
+func missingFn()
+`)
+		hooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksRS.PackageName = "hooks"
+		hooksRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "push_other_rule",
+				Target: rule.NewTarget("example.com/linktest/hooks"),
+			},
+			File:         "push_other.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		appRS := rule.NewInstRuleSet("example.com/linktest/app")
+		appRS.PackageName = "app"
+		appRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "missing_pull_rule",
+				Target: rule.NewTarget("example.com/linktest/app"),
+			},
+			File:         "missing_pull.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `target symbol "StillMissing" not found`)
+
+		writeFile(t, filepath.Join(f.rulesDir, "self_pull_missing.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname SelfMissingFunc example.com/linktest/app.SelfMissingFunc
+func SelfMissingFunc()
+`)
+		selfFuncRS := rule.NewInstRuleSet("example.com/linktest/app")
+		selfFuncRS.PackageName = "app"
+		selfFuncRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "self_pull_func", Target: rule.NewTarget("example.com/linktest/app")},
+			File:         "self_pull_missing.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{selfFuncRS}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `target symbol "SelfMissingFunc" not found`)
+
+		writeFile(t, filepath.Join(f.rulesDir, "self_pull_var_missing.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname SelfMissingVar example.com/linktest/app.SelfMissingVar
+var SelfMissingVar int
+`)
+		selfVarRS := rule.NewInstRuleSet("example.com/linktest/app")
+		selfVarRS.PackageName = "app"
+		selfVarRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "self_pull_var", Target: rule.NewTarget("example.com/linktest/app")},
+			File:         "self_pull_var_missing.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{selfVarRS}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `target symbol "SelfMissingVar" not found`)
+	})
+
+	t.Run("main package rule-added symbol mapping", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		singleFile := filepath.Join(f.modDir, "solo_main.go")
+		writeFile(t, singleFile, `package main
+
+type soloStruct struct{}
+
+func main() {}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "main_added.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname AddedMainFunc
+func AddedMainFunc() int {
+	return 1
+}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "pull_main_added.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callAddedMain main.AddedMainFunc
+func callAddedMain() int
+
+//go:linkname getSoloField main.otelcGet_soloStruct_traceID
+func getSoloField(*soloStruct) string
+`)
+		mainRS := rule.NewInstRuleSet(pkgload.CommandLineArgumentsPackage)
+		mainRS.PackageName = mainPackagePath
+		mainRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "main_added_rule", Target: rule.NewTarget("main")},
+			File:         "main_added.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		mainRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pull_main_added_rule", Target: rule.NewTarget("main")},
+			File:         "pull_main_added.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		mainRS.AddStructRule(singleFile, &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{Name: "main_struct_accessor", Target: rule.NewTarget("main")},
+			Struct:       "soloStruct",
+			NewField:     []*rule.InstStructField{{Name: "traceID", Type: "string", Accessors: true}},
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		allPkgs := []*packages.Package{{
+			Name:    mainPackagePath,
+			PkgPath: pkgload.CommandLineArgumentsPackage,
+			GoFiles: []string{singleFile},
+		}}
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{mainRS}, allPkgs))
+	})
+
+	t.Run("dotless non-stdlib module accepts unmarked rule-added symbols", func(t *testing.T) {
+		modDir := t.TempDir()
+		rulesDir := filepath.Join(modDir, "rules")
+		writeFile(t, filepath.Join(modDir, "go.mod"), "module myapp\n\ngo 1.25.0\n")
+		writeFile(t, filepath.Join(modDir, "hooks", "hooks.go"), "package hooks\n\nfunc Existing() {}\n")
+		writeFile(t, filepath.Join(modDir, "app", "app.go"), "package app\n\nfunc Use() {}\n")
+		writeFile(t, filepath.Join(rulesDir, "add_unmarked.go"), `//go:build ignore
+
+package ignored
+
+func UnmarkedUserFunc() int {
+	return 7
+}
+`)
+		writeFile(t, filepath.Join(rulesDir, "pull_unmarked.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callUnmarked myapp/hooks.UnmarkedUserFunc
+func callUnmarked() int
+`)
+		hooksRS := rule.NewInstRuleSet("myapp/hooks")
+		hooksRS.PackageName = "hooks"
+		hooksRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "add_unmarked", Target: rule.NewTarget("myapp/hooks")},
+			File:         "add_unmarked.go",
+			Path:         "myapp/rules",
+			ResolvedPath: rulesDir,
+		})
+		appRS := rule.NewInstRuleSet("myapp/app")
+		appRS.PackageName = "app"
+		appRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pull_unmarked", Target: rule.NewTarget("myapp/app")},
+			File:         "pull_unmarked.go",
+			Path:         "myapp/rules",
+			ResolvedPath: rulesDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil))
+	})
+
+	t.Run("collectRuleAddedSymbols edge and error paths", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+
+		_, ok := parseOneArgLinknameComment("// go:linkname Prose")
+		assert.False(t, ok)
+		_, ok = parseOneArgLinknameComment("//go:linkname _")
+		assert.False(t, ok)
+		_, ok = parseOneArgLinknameComment("//go:linkname a b")
+		assert.False(t, ok)
+		sym, ok := parseOneArgLinknameComment("//go:linkname\tExportedSym")
+		require.True(t, ok)
+		assert.Equal(t, "ExportedSym", sym)
+
+		emptyMap := make(linknameRuleSymbols)
+		emptyMap.add("", "Sym", true)
+		emptyMap.add("pkg", "", true)
+		assert.Empty(t, emptyMap)
+		emptyMap.add("pkg", "Marked", true)
+		emptyMap.add("pkg", "Marked", false)
+		assert.True(t, emptyMap.allows("pkg", "Marked", true))
+
+		writeFile(t, filepath.Join(f.rulesDir, "mixed_decls.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+const ignoredConst = 1
+
+type ignoredType struct{}
+
+var (
+	_          = 0
+	PlainVar   int
+	PushedVar  = 42
+)
+
+//go:linkname PushedVar example.com/linktest/hooks%2ev2.RenamedVar
+
+func init() {
+	//go:linkname insideBodyIgnored
+}
+
+func (ignoredType) methodIgnored() {}
+
+func bodylessIgnored()
+`)
+		frMixed := &rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "mixed_rule", Target: rule.NewTarget("example.com/linktest/hooks")},
+			File:         "mixed_decls.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		}
+		hooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksRS.PackageName = "hooks"
+		hooksRS.AddFileRule(nil)
+		hooksRS.AddFileRule(frMixed)
+		hooksRS.AddFileRule(frMixed)
+		hooksRS.AddStructRule(filepath.Join(f.modDir, "hooks", "hooks.go"), nil)
+		hooksRS.AddStructRule(filepath.Join(f.modDir, "hooks", "hooks.go"), &rule.InstStructRule{
+			Struct:   "Config",
+			NewField: []*rule.InstStructField{nil},
+		})
+
+		added, err := sp.collectRuleAddedSymbols([]*rule.InstRuleSet{nil, hooksRS})
+		require.NoError(t, err)
+		assert.True(t, added.allows("example.com/linktest/hooks", "PlainVar", false))
+		assert.False(t, added.allows("example.com/linktest/hooks", "PlainVar", true))
+		assert.False(t, added.allows("example.com/linktest/hooks", "PushedVar", false))
+		assert.True(t, added.allows("example.com/linktest/hooks.v2", "RenamedVar", true))
+		assert.False(t, added.allows("example.com/linktest/hooks", "init", false))
+		assert.False(t, added.allows("example.com/linktest/hooks", "bodylessIgnored", false))
+
+		missingRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		missingRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "missing_file", Target: rule.NewTarget("**")},
+			File:         "missing.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{missingRS})
+		require.Error(t, err)
+
+		writeFile(t, filepath.Join(f.rulesDir, "bad_rule_constr.go"), "//go:build (broken\n\npackage ignored\n")
+		badConstrRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		badConstrRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "bad_constr", Target: rule.NewTarget("**")},
+			File:         "bad_rule_constr.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{badConstrRS})
+		require.ErrorContains(t, err, "matching build constraints")
+
+		writeFile(t, filepath.Join(f.rulesDir, "bad_rule_syntax.go"), "package ignored\nfunc broken(\n")
+		badSyntaxRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		badSyntaxRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "bad_syntax", Target: rule.NewTarget("**")},
+			File:         "bad_rule_syntax.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{badSyntaxRS})
+		require.ErrorContains(t, err, "parsing rule source file")
+
+		writeFile(t, filepath.Join(f.rulesDir, "bad_other_pkg_syntax.go"), "package ignored\nfunc broken(\n")
+		writeFile(t, filepath.Join(f.rulesDir, "valid_pull_only.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname callBasic example.com/linktest/hooks.HookFunc
+func callBasic()
+`)
+		validAppRS := rule.NewInstRuleSet("example.com/linktest/app")
+		validAppRS.PackageName = "app"
+		validAppRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "valid_pull", Target: rule.NewTarget("example.com/linktest/app")},
+			File:         "valid_pull_only.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		badOtherRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		badOtherRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "bad_other", Target: rule.NewTarget("example.com/linktest/hooks")},
+			File:         "bad_other_pkg_syntax.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{validAppRS, badOtherRS}, nil)
+		require.ErrorContains(t, err, "parsing rule source file")
 	})
 }

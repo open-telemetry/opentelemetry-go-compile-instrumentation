@@ -123,6 +123,36 @@ type parsedAddFile struct {
 	deferred bool
 }
 
+type linknameRuleSymbols map[string]map[string]bool
+
+func (s linknameRuleSymbols) add(pkgPath, sym string, marked bool) {
+	if pkgPath == "" || sym == "" {
+		return
+	}
+	if s[pkgPath] == nil {
+		s[pkgPath] = make(map[string]bool)
+	}
+	s[pkgPath][sym] = s[pkgPath][sym] || marked
+}
+
+func (s linknameRuleSymbols) addForRuleSet(rs *rule.InstRuleSet, sym string, marked bool) {
+	s.add(rs.ModulePath, sym, marked)
+	if rs.PackageName == mainPackagePath && rs.ModulePath != mainPackagePath {
+		s.add(mainPackagePath, sym, marked)
+	}
+}
+
+func (s linknameRuleSymbols) allows(pkgPath, sym string, requirePush bool) bool {
+	marked, ok := s[pkgPath][sym]
+	return ok && (!requirePush || marked)
+}
+
+type linknameFileDirectives struct {
+	twoArg       []linknameDirective
+	twoArgByName map[string][]linknameTarget
+	oneArg       map[string]struct{}
+}
+
 // validateAddFileLinknames checks active add_file rules for bodyless
 // //go:linkname declarations against their target symbols during setup.
 func (sp *setupPhase) validateAddFileLinknames(
@@ -138,6 +168,11 @@ func (sp *setupPhase) validateAddFileLinknames(
 		return nil
 	}
 
+	ruleAdded, err := sp.collectRuleAddedSymbols(matched)
+	if err != nil {
+		return err
+	}
+
 	typeCtx := types.NewContext()
 	loaded, err := sp.loadLinknamePackages(ctx, bundles, allPkgs, typeCtx)
 	if err != nil {
@@ -145,11 +180,143 @@ func (sp *setupPhase) validateAddFileLinknames(
 	}
 
 	for _, bundle := range bundles {
-		if err = validateBundleLinknames(bundle, loaded, typeCtx); err != nil {
+		if err = sp.validateBundleLinknames(bundle, loaded, typeCtx, ruleAdded); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (linknameRuleSymbols, error) {
+	bctx := sp.getBuildContext()
+	fset := token.NewFileSet()
+	seenFiles := make(map[string]struct{})
+	added := make(linknameRuleSymbols)
+
+	for _, rs := range matched {
+		if rs == nil {
+			continue
+		}
+		collectStructAccessorSymbols(rs, added)
+		for _, fr := range rs.FileRules {
+			if fr == nil {
+				continue
+			}
+			key := rs.ModulePath + "\x00" + fr.Path + "\x00" + fr.ResolvedPath + "\x00" + fr.File
+			if _, ok := seenFiles[key]; ok {
+				continue
+			}
+			seenFiles[key] = struct{}{}
+
+			if err := collectFileRuleSymbols(bctx, fset, rs, fr, added); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return added, nil
+}
+
+func collectStructAccessorSymbols(rs *rule.InstRuleSet, added linknameRuleSymbols) {
+	for _, rules := range rs.StructRules {
+		for _, sr := range rules {
+			if sr == nil {
+				continue
+			}
+			for _, f := range sr.NewField {
+				if f == nil || !f.Accessors {
+					continue
+				}
+				added.addForRuleSet(rs, rule.StructFieldGetterName(sr.Struct, f.Name), true)
+				added.addForRuleSet(rs, rule.StructFieldSetterName(sr.Struct, f.Name), true)
+			}
+		}
+	}
+}
+
+func collectFileRuleSymbols(
+	bctx *gobuild.Context,
+	fset *token.FileSet,
+	rs *rule.InstRuleSet,
+	fr *rule.InstFileRule,
+	added linknameRuleSymbols,
+) error {
+	srcPath, data, err := imports.ReadFileRuleSource(fr)
+	if err != nil {
+		return err
+	}
+	match, err := ast.MatchFileConstraints(bctx, fr.ResolvedPath, fr.File, data)
+	if err != nil {
+		return ex.Wrapf(err, "matching build constraints for %s", srcPath)
+	}
+	if !match {
+		return nil
+	}
+	stripped := ast.StripBuildIgnoreTag(string(data))
+	parsed, err := parser.ParseFile(fset, srcPath, stripped, parser.ParseComments)
+	if err != nil {
+		return ex.Wrapf(err, "parsing rule source file %s", srcPath)
+	}
+	recordAddedFileDecls(rs, parsed, added)
+	return nil
+}
+
+func recordAddedFileDecls(rs *rule.InstRuleSet, file *goast.File, added linknameRuleSymbols) {
+	dirs := parseFileLinknameDirectives(file)
+	for _, d := range file.Decls {
+		switch decl := d.(type) {
+		case *goast.FuncDecl:
+			if decl.Recv != nil || decl.Body == nil || decl.Name == nil ||
+				decl.Name.Name == "_" || decl.Name.Name == "init" {
+				continue
+			}
+			recordRuleAddedDecl(rs, decl.Name.Name, dirs, added)
+		case *goast.GenDecl:
+			if decl.Tok != token.VAR {
+				continue
+			}
+			recordAddedVarDecls(rs, decl, dirs, added)
+		}
+	}
+}
+
+func recordAddedVarDecls(
+	rs *rule.InstRuleSet,
+	decl *goast.GenDecl,
+	dirs linknameFileDirectives,
+	added linknameRuleSymbols,
+) {
+	for _, spec := range decl.Specs {
+		vs, ok := spec.(*goast.ValueSpec)
+		if !ok {
+			continue
+		}
+		for _, name := range vs.Names {
+			if name == nil || name.Name == "_" {
+				continue
+			}
+			isLinknamePullVar := len(vs.Values) == 0 && len(dirs.twoArgByName[name.Name]) > 0
+			if isLinknamePullVar {
+				continue
+			}
+			recordRuleAddedDecl(rs, name.Name, dirs, added)
+		}
+	}
+}
+
+func recordRuleAddedDecl(
+	rs *rule.InstRuleSet,
+	localName string,
+	dirs linknameFileDirectives,
+	added linknameRuleSymbols,
+) {
+	if targets := dirs.twoArgByName[localName]; len(targets) > 0 {
+		for _, target := range targets {
+			added.add(target.pkg, target.sym, true)
+		}
+		return
+	}
+	_, hasOneArg := dirs.oneArg[localName]
+	added.addForRuleSet(rs, localName, hasOneArg)
 }
 
 func (sp *setupPhase) collectLinknameBundles(matched []*rule.InstRuleSet) ([]*linknameHostBundle, error) {
@@ -254,7 +421,7 @@ func inspectCandidateAddFile(
 	if ruleName == "" {
 		ruleName = fr.File
 	}
-	for _, dir := range parseFileLinknameDirectives(parsed) {
+	for _, dir := range parseFileLinknameDirectives(parsed).twoArg {
 		decl, ok := decls[dir.localName]
 		if !ok {
 			continue
@@ -442,20 +609,44 @@ func sanitizeGenDecl(decl *goast.GenDecl) goast.Decl {
 	return &declCopy
 }
 
-func parseFileLinknameDirectives(file *goast.File) []linknameDirective {
+func parseFileLinknameDirectives(file *goast.File) linknameFileDirectives {
 	bodyRanges := collectFuncBodyRanges(file)
-	directives := make([]linknameDirective, 0)
+	dirs := linknameFileDirectives{
+		twoArgByName: make(map[string][]linknameTarget),
+		oneArg:       make(map[string]struct{}),
+	}
 	for _, cg := range file.Comments {
 		if cg == nil || insideFuncBody(cg.Pos(), bodyRanges) {
 			continue
 		}
 		for _, comment := range cg.List {
 			if dir, ok := parseLinknameComment(comment.Text); ok {
-				directives = append(directives, dir)
+				dirs.twoArg = append(dirs.twoArg, dir)
+				dirs.twoArgByName[dir.localName] = append(dirs.twoArgByName[dir.localName], dir.target)
+				continue
+			}
+			if localName, ok := parseOneArgLinknameComment(comment.Text); ok {
+				dirs.oneArg[localName] = struct{}{}
 			}
 		}
 	}
-	return directives
+	return dirs
+}
+
+func parseOneArgLinknameComment(text string) (string, bool) {
+	rest, ok := strings.CutPrefix(text, linknameDirectivePrefix)
+	if !ok || rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
+		return "", false
+	}
+	fields := strings.Fields(rest)
+	if len(fields) != 1 {
+		return "", false
+	}
+	localName := fields[0]
+	if !token.IsIdentifier(localName) || localName == "_" {
+		return "", false
+	}
+	return localName, true
 }
 
 type posRange struct {
@@ -1021,10 +1212,11 @@ func typeCheckTestHostPackage(
 	testPkg.Types = synth
 }
 
-func validateBundleLinknames(
+func (sp *setupPhase) validateBundleLinknames(
 	bundle *linknameHostBundle,
 	loaded *linknameLoadedPackages,
 	typeCtx *types.Context,
+	ruleAdded linknameRuleSymbols,
 ) error {
 	basePkg := loaded.hostPkgs[bundle.host]
 	pkgName := resolveBundlePkgName(bundle, basePkg)
@@ -1069,7 +1261,7 @@ func validateBundleLinknames(
 				ch.ruleName, ch.sourceFile, ch.line, ch.localName,
 			)
 		}
-		if err := checkTargetMatch(ch, bridgeObj, loaded.byPath); err != nil {
+		if err := sp.checkTargetMatch(ch, bridgeObj, loaded.byPath, ruleAdded); err != nil {
 			return err
 		}
 	}
@@ -1245,10 +1437,11 @@ func (f importerFunc) ImportFrom(path, _ string, _ types.ImportMode) (*types.Pac
 	return f(path)
 }
 
-func checkTargetMatch(
+func (sp *setupPhase) checkTargetMatch(
 	ch *linknameCheck,
 	bridgeObj types.Object,
 	byPath map[string]*packages.Package,
+	ruleAdded linknameRuleSymbols,
 ) error {
 	extPkg := byPath[ch.target.pkg]
 	if extPkg == nil || extPkg.Types == nil {
@@ -1267,6 +1460,16 @@ func checkTargetMatch(
 
 	targetObj := extPkg.Types.Scope().Lookup(ch.target.sym)
 	if targetObj == nil {
+		if ruleAdded.allows(ch.target.pkg, ch.target.sym, extPkg.Module == nil) {
+			sp.Debug(
+				"Skipping //go:linkname target check for rule-added symbol",
+				"rule", ch.ruleName,
+				"local", ch.localName,
+				"target_pkg", ch.target.pkg,
+				"target_sym", ch.target.sym,
+			)
+			return nil
+		}
 		return ex.Newf(
 			"rule %q (%s:%d): //go:linkname %s target symbol %q not found in package %q",
 			ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.sym, ch.target.pkg,
