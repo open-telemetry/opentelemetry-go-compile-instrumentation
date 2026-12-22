@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -220,7 +221,10 @@ func coverSourceDir(args []string, objDir string) (string, bool) {
 func resolveGeneratedFile(file, sourceDir string) (string, error) {
 	baseName := filepath.Base(file)
 	if name, ok := strings.CutSuffix(baseName, coverCgoSuffix); ok {
-		return resolveCgoFile(name+cgoSuffix, sourceDir)
+		if abs, err := resolveCgoFile(name+cgoSuffix, sourceDir); err == nil {
+			return abs, nil
+		}
+		return resolveCgoFile(file, sourceDir)
 	}
 	name, ok := strings.CutSuffix(baseName, coverSuffix)
 	if !ok {
@@ -236,7 +240,7 @@ func resolveGeneratedFile(file, sourceDir string) (string, error) {
 	return abs, nil
 }
 
-// resolveCgoFile maps a CGO-generated file, or cover's output of one, back to its original source.
+// resolveCgoFile maps a CGO-generated file back to its original source.
 func resolveCgoFile(cgoFile, sourceDir string) (string, error) {
 	if cgoFile == "" || sourceDir == "" {
 		return "", ex.Newf("cgoFile and sourceDir cannot be empty, cgoFile: %q, sourceDir: %q", cgoFile, sourceDir)
@@ -268,10 +272,16 @@ func findModVersion(path string) string {
 }
 
 // findGoSources extracts Go source files from compile command arguments,
-// resolving CGO and cover generated files using the provided objDir->sourceDir mapping. The build
+// resolving CGO files using the provided objDir->sourceDir mapping. The build
 // plan prints source paths relative to the directory of the last cd line, dir,
 // which is not ours when the build runs with -C.
 func findGoSources(ctx context.Context, args []string, dir string, cgoObjDirs map[string]string) (*Dependency, error) {
+	return findPackageSources(ctx, args, dir, cgoObjDirs, nil)
+}
+
+func findPackageSources(
+	ctx context.Context, args []string, dir string, cgoObjDirs map[string]string, coverObjDirs map[string]bool,
+) (*Dependency, error) {
 	logger := util.LoggerFromContext(ctx)
 
 	dep := &Dependency{
@@ -299,7 +309,11 @@ func findGoSources(ctx context.Context, args []string, dir string, cgoObjDirs ma
 				logger.DebugContext(ctx, "Skip generated file - unknown objdir", "file", arg, "objDir", objDir)
 				continue
 			}
-			originalAbsFile, err := resolveGeneratedFile(arg, sourceDir)
+			resolve := resolveCgoFile
+			if coverObjDirs[objDir] {
+				resolve = resolveGeneratedFile
+			}
+			originalAbsFile, err := resolve(arg, sourceDir)
 			if err != nil {
 				logger.DebugContext(ctx, "Skip generated file", "file", arg, "error", err)
 				continue
@@ -324,6 +338,14 @@ func findGoSources(ctx context.Context, args []string, dir string, cgoObjDirs ma
 	return dep, nil
 }
 
+func depKey(dep *Dependency) string {
+	parts := append([]string{dep.ImportPath}, dep.Sources...)
+	for _, source := range slices.Sorted(maps.Keys(dep.CgoFiles)) {
+		parts = append(parts, "\x01"+source, dep.CgoFiles[source])
+	}
+	return strings.Join(parts, "\x00")
+}
+
 // findDeps finds dependencies by listing the build plan.
 func findDeps(ctx context.Context, subcommand string, cmdArgs []string) ([]*Dependency, error) {
 	logger := util.LoggerFromContext(ctx)
@@ -339,9 +361,10 @@ func findDeps(ctx context.Context, subcommand string, cmdArgs []string) ([]*Depe
 	}
 
 	var (
-		deps       []*Dependency
-		cgoObjDirs = make(map[string]string)
-		currentDir string
+		deps         []*Dependency
+		cgoObjDirs   = make(map[string]string)
+		coverObjDirs = make(map[string]bool)
+		currentDir   string
 		// A package can be compiled more than once with the same sources,
 		// e.g. once with and once without a PGO profile when only some of the
 		// main packages have a default.pgo. Keep one of them.
@@ -359,14 +382,14 @@ func findDeps(ctx context.Context, subcommand string, cmdArgs []string) ([]*Depe
 		args := util.SplitCompileCmds(cmd)
 		switch {
 		case util.IsCompileCommandWithArgs(args):
-			dep, err1 := findGoSources(ctx, args, currentDir, cgoObjDirs)
+			dep, err1 := findPackageSources(ctx, args, currentDir, cgoObjDirs, coverObjDirs)
 			if err1 != nil {
 				return nil, err1
 			}
 			if dep.Version == "" && len(dep.Sources) > 0 {
 				dep.Version = vs.packageVersion(dep.ImportPath, dep.Sources[0])
 			}
-			key := dep.ImportPath + "\x00" + strings.Join(dep.Sources, "\x00")
+			key := depKey(dep)
 			if seen[key] {
 				continue
 			}
@@ -380,6 +403,7 @@ func findDeps(ctx context.Context, subcommand string, cmdArgs []string) ([]*Depe
 			logger.DebugContext(ctx, "Found CGO objdir mapping", "objDir", objDir, "sourceDir", currentDir)
 		case isCoverCommand(args) && currentDir != "":
 			objDir := util.NormalizePath(currentDir)
+			coverObjDirs[objDir] = true
 			if _, exists := cgoObjDirs[objDir]; exists {
 				continue
 			}

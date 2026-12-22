@@ -6,9 +6,11 @@ package setup
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1511,4 +1513,177 @@ cd $WORK/b170/
 	first := byPath["example.com/first"]
 	assert.Equal(t, native(firstSrc), first.Sources)
 	assert.Equal(t, map[string]string{filepath.FromSlash(firstSrc): "kept.cover.go"}, first.CgoFiles)
+}
+
+func TestResolveGeneratedFileFallsBackToCgoSourceNamedLikeCoverFile(t *testing.T) {
+	sourceDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(sourceDir, "foo.cover.go"), []byte("package lib"), 0o644))
+
+	got, err := resolveGeneratedFile("$WORK/b001/foo.cover.cgo1.go", sourceDir)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(sourceDir, "foo.cover.go"), got)
+}
+
+func TestDepKeySortsGeneratedFiles(t *testing.T) {
+	dep := &Dependency{
+		ImportPath: "example.com/lib",
+		Sources:    []string{"/src/c.go", "/src/a.go", "/src/b.go"},
+		CgoFiles: map[string]string{
+			"/src/c.go": "c.cover.go",
+			"/src/a.go": "a.cover.go",
+			"/src/b.go": "b.cover.cgo1.go",
+		},
+	}
+	want := "example.com/lib\x00/src/c.go\x00/src/a.go\x00/src/b.go" +
+		"\x00\x01/src/a.go\x00a.cover.go\x00\x01/src/b.go\x00b.cover.cgo1.go\x00\x01/src/c.go\x00c.cover.go"
+	for range 20 {
+		assert.Equal(t, want, depKey(dep))
+	}
+	assert.Equal(t, "example.com/lib\x00/src/a.go",
+		depKey(&Dependency{ImportPath: "example.com/lib", Sources: []string{"/src/a.go"}}))
+}
+
+func TestFindDepsKeepsCoveredCompileApart(t *testing.T) {
+	oldExec := execCommandContext
+	t.Cleanup(func() {
+		execCommandContext = oldExec
+	})
+
+	root := t.TempDir()
+	t.Setenv(util.EnvOtelcWorkDir, root)
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	write := func(rel string) string {
+		path := filepath.Join(root, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte("package p\n"), 0o644))
+		return filepath.ToSlash(path)
+	}
+	aSrc := write("src/a/a.go")
+	cgSrc := write("src/cg/cg.go")
+	srcDir := filepath.ToSlash(filepath.Join(root, "src"))
+
+	buildPlan := fmt.Sprintf(`
+cd %[1]s
+/go/pkg/tool/linux_amd64/compile -o $WORK/b002/_pkg_.a -p example.com/a -buildid a ./a/a.go
+cd $WORK/b001/
+/go/pkg/tool/linux_amd64/cover -pkgcfg ./pkgcfg.txt -mode set -var goCover_1_ -outfilelist ./coveroutfiles.txt %[1]s/a/a.go
+cd %[1]s
+/go/pkg/tool/linux_amd64/compile -o $WORK/b001/_pkg_.a -p example.com/a -buildid b $WORK/b001/covervars.go $WORK/b001/a.cover.go
+/go/pkg/tool/linux_amd64/compile -o $WORK/b003/_pkg_.a -p example.com/a -buildid c $WORK/b001/covervars.go $WORK/b001/a.cover.go
+/go/pkg/tool/linux_amd64/compile -o $WORK/b004/_pkg_.a -p example.com/a -buildid d ./a/a.go
+cd %[1]s/cg
+/go/pkg/tool/linux_amd64/cgo -objdir $WORK/b010/ -importpath example.com/cg -- -I $WORK/b010/ cg.go
+cd %[1]s
+/go/pkg/tool/linux_amd64/compile -o $WORK/b010/_pkg_.a -p example.com/cg -buildid e $WORK/b010/cg.cgo1.go
+/go/pkg/tool/linux_amd64/compile -o $WORK/b011/_pkg_.a -p example.com/cg -buildid f $WORK/b010/cg.cgo1.go
+`, srcDir)
+
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	execCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestHelperProcess$")
+		cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "GO_HELPER_BUILD_PLAN="+buildPlan)
+		return cmd
+	}
+
+	deps, err := findDeps(t.Context(), subcmdTest, []string{"-cover", "./a", "./b"})
+	require.NoError(t, err)
+	require.Len(t, deps, 3)
+
+	a := filepath.FromSlash(aSrc)
+	assert.Equal(t, "example.com/a", deps[0].ImportPath)
+	assert.Equal(t, []string{a}, deps[0].Sources)
+	assert.Empty(t, deps[0].CgoFiles)
+	assert.Equal(t, "example.com/a", deps[1].ImportPath)
+	assert.Equal(t, []string{a}, deps[1].Sources)
+	assert.Equal(t, map[string]string{a: "a.cover.go"}, deps[1].CgoFiles)
+	assert.Equal(t, "example.com/cg", deps[2].ImportPath)
+	assert.Equal(t, map[string]string{filepath.FromSlash(cgSrc): "cg.cgo1.go"}, deps[2].CgoFiles)
+}
+
+func TestFindDepsMapsCgoFilesNamedLikeCoverOutput(t *testing.T) {
+	const cover = "/go/pkg/tool/linux_amd64/cover -pkgcfg ./pkgcfg.txt -mode set -var goCover_1_ " +
+		"-outfilelist ./coveroutfiles.txt "
+	const cgo = "/go/pkg/tool/linux_amd64/cgo -objdir $WORK/b140/ -importpath example.com/lib -- -I $WORK/b140/ "
+	const compile = "/go/pkg/tool/linux_amd64/compile -o $WORK/b140/_pkg_.a -p example.com/lib -buildid a " +
+		"$WORK/b140/_cgo_gotypes.go "
+	tests := []struct {
+		name    string
+		sources []string
+		flags   []string
+		plan    string
+		want    map[string]string
+	}{
+		{
+			name:    "plain build",
+			sources: []string{"foo.go", "foo.cover.go"},
+			plan: `
+cd %[1]s/lib
+` + cgo + `./foo.cover.go ./foo.go
+cd %[1]s
+` + compile + `$WORK/b140/foo.cover.cgo1.go $WORK/b140/foo.cgo1.go $WORK/b140/_cgo_import.go
+`,
+			want: map[string]string{"foo.cover.go": "foo.cover.cgo1.go", "foo.go": "foo.cgo1.go"},
+		},
+		{
+			name:    "cover build",
+			sources: []string{"foo.go", "foo.cover.go"},
+			flags:   []string{"-cover"},
+			plan: `
+cd $WORK/b140/
+` + cover + `%[1]s/lib/foo.cover.go %[1]s/lib/foo.go
+cd %[1]s/lib
+` + cgo + `./$WORK/b140/foo.cover.cover.go ./$WORK/b140/foo.cover.go
+cd %[1]s
+` + compile + `$WORK/b140/foo.cover.cover.cgo1.go $WORK/b140/foo.cover.cgo1.go $WORK/b140/_cgo_import.go
+`,
+			want: map[string]string{"foo.cover.go": "foo.cover.cover.cgo1.go", "foo.go": "foo.cover.cgo1.go"},
+		},
+		{
+			name:    "plain build without foo.go",
+			sources: []string{"foo.cover.go"},
+			plan: `
+cd %[1]s/lib
+` + cgo + `./foo.cover.go
+cd %[1]s
+` + compile + `$WORK/b140/foo.cover.cgo1.go $WORK/b140/_cgo_import.go
+`,
+			want: map[string]string{"foo.cover.go": "foo.cover.cgo1.go"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oldExec := execCommandContext
+			t.Cleanup(func() {
+				execCommandContext = oldExec
+			})
+			root := t.TempDir()
+			t.Setenv(util.EnvOtelcWorkDir, root)
+			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+			libDir := filepath.Join(root, "src", "lib")
+			require.NoError(t, os.MkdirAll(libDir, 0o755))
+			for _, name := range tt.sources {
+				require.NoError(t, os.WriteFile(filepath.Join(libDir, name), []byte("package lib\n"), 0o644))
+			}
+			buildPlan := fmt.Sprintf(tt.plan, filepath.ToSlash(filepath.Join(root, "src")))
+
+			exe, err := os.Executable()
+			require.NoError(t, err)
+			execCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+				cmd := exec.CommandContext(ctx, exe, "-test.run=^TestHelperProcess$")
+				cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "GO_HELPER_BUILD_PLAN="+buildPlan)
+				return cmd
+			}
+
+			deps, err := findDeps(t.Context(), subcmdTest, append(tt.flags, "./lib"))
+			require.NoError(t, err)
+			require.Len(t, deps, 1)
+			want := make(map[string]string, len(tt.want))
+			for source, generated := range tt.want {
+				want[filepath.Join(libDir, source)] = generated
+			}
+			assert.Equal(t, want, deps[0].CgoFiles)
+			assert.ElementsMatch(t, slices.Collect(maps.Keys(want)), deps[0].Sources)
+		})
+	}
 }
