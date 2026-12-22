@@ -85,8 +85,8 @@ func initProfiling(ctx context.Context, cmd *cli.Command) (context.Context, erro
 	return ctx, nil
 }
 
-// stopProfiling stops the active profiling session. When --profile-summary is set,
-// it merges all per-process profile files into a single file per type.
+// stopProfiling stops the active profiling session. With --profile-summary, a
+// non-toolexec command merges the per-process files into one file per type.
 // Called from the root command's After hook; runs even when the build fails.
 func stopProfiling(ctx context.Context, cmd *cli.Command) error {
 	if activeSession == nil {
@@ -99,7 +99,9 @@ func stopProfiling(ctx context.Context, cmd *cli.Command) error {
 	stopErr := activeSession.stop()
 	activeSession = nil
 
-	if !cmd.Bool("profile-summary") {
+	// A toolexec process can inherit OTELC_PROFILE_SUMMARY while its parent
+	// and siblings are still writing their profiles. Leave the merge to the parent.
+	if !cmd.Bool("profile-summary") || cmd.Args().First() == nameToolexec {
 		return stopErr
 	}
 
