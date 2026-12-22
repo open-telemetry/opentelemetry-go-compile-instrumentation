@@ -1491,7 +1491,10 @@ func ruleFileKey(path string) string {
 	return filepath.Clean(path)
 }
 
-func (sp *setupPhase) loadBaseRules(ctx context.Context, moduleDirs []string) ([]rule.InstRule, map[string]bool, error) {
+func (sp *setupPhase) loadBaseRules(
+	ctx context.Context,
+	moduleDirs []string,
+) ([]rule.InstRule, map[string]bool, error) {
 	// Load rules from environment variable OTELC_RULES if specified. It has the
 	// highest priority among exclusive rule sources.
 	rulePath := os.Getenv(util.EnvOtelcRules)

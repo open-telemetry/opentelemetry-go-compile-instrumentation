@@ -868,7 +868,8 @@ func TestExit(t *testing.T) {
 
 func TestExtraRulesEmptyFlagOverridesEnv(t *testing.T) {
 	appDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte("module example.com/app\n\ngo 1.25.0\n"), 0o644))
+	goMod := filepath.Join(appDir, "go.mod")
+	require.NoError(t, os.WriteFile(goMod, []byte("module example.com/app\n\ngo 1.25.0\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(appDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644))
 	t.Chdir(appDir)
 
