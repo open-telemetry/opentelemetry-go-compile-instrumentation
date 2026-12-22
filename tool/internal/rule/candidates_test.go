@@ -215,3 +215,25 @@ func TestInstRuleSetMerge_VersionAndCandidates(t *testing.T) {
 	require.NotNil(t, emptyDst.Candidates)
 	require.Len(t, emptyDst.Candidates.FuncRules, 2)
 }
+
+func TestSetCandidates_CopiesFuncAndFileRules(t *testing.T) {
+	funcRule := &InstFuncRule{
+		InstBaseRule: InstBaseRule{Name: "fn", Target: NewTarget("example.com/svc")},
+		Path:         "example.com/hooks",
+		ResolvedPath: "/mod/hooks",
+	}
+	fileRule := &InstFileRule{
+		InstBaseRule: InstBaseRule{Name: "file", Target: NewTarget("example.com/svc")},
+		Path:         "example.com/hooks",
+		ResolvedPath: "/mod/hooks",
+	}
+
+	set := NewInstRuleSet("example.com/svc")
+	set.SetCandidates([]InstRule{funcRule, fileRule})
+
+	set.Candidates.FuncRules[0].ResolvedPath = ""
+	set.Candidates.FileRules[0].ResolvedPath = ""
+
+	assert.Equal(t, "/mod/hooks", funcRule.ResolvedPath)
+	assert.Equal(t, "/mod/hooks", fileRule.ResolvedPath)
+}

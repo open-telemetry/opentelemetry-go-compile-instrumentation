@@ -256,15 +256,16 @@ func (sp *setupPhase) runMatch(
 		return set, nil
 	}
 
-	filteredRules := sp.filterCandidateRules(dep, relevantRules)
+	versionMatched := sp.filterByVersion(dep, relevantRules)
 	// Package-level candidates: target+version only. File-keyed maps below
 	// remain the setup-time AST match that toolexec consumes today.
-	set.SetCandidates(filteredRules)
+	set.SetCandidates(versionMatched)
+	filteredRules := sp.filterByMethodReceiver(dep, versionMatched)
 	return sp.matchFilteredRules(ctx, dep, filteredRules, set)
 }
 
-func (sp *setupPhase) filterCandidateRules(dep *Dependency, rules []rule.InstRule) []rule.InstRule {
-	filteredRules := make([]rule.InstRule, 0, len(rules))
+func (sp *setupPhase) filterByVersion(dep *Dependency, rules []rule.InstRule) []rule.InstRule {
+	matched := make([]rule.InstRule, 0, len(rules))
 	for _, r := range rules {
 		if !matchVersion(dep, r) {
 			sp.reportDecision("", r, "version_mismatch")
@@ -276,6 +277,14 @@ func (sp *setupPhase) filterCandidateRules(dep *Dependency, rules []rule.InstRul
 			}
 			continue
 		}
+		matched = append(matched, r)
+	}
+	return matched
+}
+
+func (sp *setupPhase) filterByMethodReceiver(dep *Dependency, rules []rule.InstRule) []rule.InstRule {
+	filteredRules := make([]rule.InstRule, 0, len(rules))
+	for _, r := range rules {
 		if !sp.canCallMethod(dep, r) {
 			sp.reportDecision("", r, "receiver_not_in_deps")
 			continue

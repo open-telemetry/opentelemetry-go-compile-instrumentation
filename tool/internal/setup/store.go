@@ -168,14 +168,8 @@ func resolvePaths(
 		if len(pending) == 0 {
 			break
 		}
-		cfg := &packages.Config{
-			Mode:       packages.NeedName | packages.NeedFiles,
-			Context:    ctx,
-			Dir:        moduleDir,
-			BuildFlags: flags,
-		}
 
-		pkgs, loadErr := packages.Load(cfg, pending...)
+		pkgs, loadErr := loadPackagesInDir(ctx, moduleDir, flags, pending, readOnly)
 		if loadErr != nil {
 			lastErr = loadErr
 			continue
@@ -201,6 +195,33 @@ func resolvePaths(
 	}
 
 	return resolved, pending, lastErr
+}
+
+func loadPackagesInDir(
+	ctx context.Context,
+	moduleDir string,
+	flags []string,
+	paths []string,
+	splitOnError bool,
+) ([]*packages.Package, error) {
+	cfg := &packages.Config{
+		Mode:       packages.NeedName | packages.NeedFiles,
+		Context:    ctx,
+		Dir:        moduleDir,
+		BuildFlags: flags,
+	}
+	pkgs, err := packages.Load(cfg, paths...)
+	if err == nil || !splitOnError || len(paths) <= 1 || !pkgload.IsLoadFailure(err) {
+		return pkgs, err
+	}
+	const halves = 2
+	mid := len(paths) / halves
+	left, leftErr := loadPackagesInDir(ctx, moduleDir, flags, paths[:mid], true)
+	right, rightErr := loadPackagesInDir(ctx, moduleDir, flags, paths[mid:], true)
+	if leftErr != nil && rightErr != nil {
+		return nil, leftErr
+	}
+	return append(left, right...), nil
 }
 
 // findMatchingPackage returns the single package in pkgs matching importPath, nil if

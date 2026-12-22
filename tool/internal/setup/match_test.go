@@ -1814,8 +1814,11 @@ func Target(value string) error { return nil }
 		Sources:    []string{srcFile},
 		CgoFiles:   make(map[string]string),
 	}
+	wrongVersionRule := *matchingRule
+	wrongVersionRule.Name = "wrong-version"
+	wrongVersionRule.Version = "v2.0.0"
 	rulesByTarget := map[string][]rule.InstRule{
-		importPath: {matchingRule, nonMatchingRule},
+		importPath: {matchingRule, nonMatchingRule, &wrongVersionRule},
 	}
 
 	sp := newTestSetupPhase()
@@ -1833,6 +1836,43 @@ func Target(value string) error { return nil }
 	matchedFuncRules := set.AllFuncRules()
 	require.Len(t, matchedFuncRules, 1)
 	assert.Equal(t, "matching", matchedFuncRules[0].Name)
+}
+
+func TestRunMatch_CapturesMethodCallCandidateWhenReceiverNotInDeps(t *testing.T) {
+	srcFile := writeGoSource(t, "caller.go", "package caller\n\nfunc Use() {}\n")
+	const importPath = "example.com/caller"
+
+	callRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "method-call", Target: rule.NewTarget(importPath)},
+		MethodCall:   "example.com/missing.Client.Do",
+		ImportPath:   "example.com/missing",
+		FuncName:     "Do",
+		RecvType:     "Client",
+	}
+
+	dep := &Dependency{
+		ImportPath: importPath,
+		Version:    "v1.0.0",
+		Sources:    []string{srcFile},
+		CgoFiles:   make(map[string]string),
+	}
+	rulesByTarget := map[string][]rule.InstRule{
+		importPath: {callRule},
+	}
+
+	sp := newTestSetupPhase()
+	sp.imports = &importGraph{}
+	sp.imports.add([]*packages.Package{{
+		PkgPath: importPath,
+		GoFiles: []string{srcFile},
+	}})
+	set, err := sp.runMatch(context.Background(), dep, rulesByTarget, nil)
+	require.NoError(t, err)
+	require.NotNil(t, set)
+	require.NotNil(t, set.Candidates)
+	require.Len(t, set.Candidates.CallRules, 1)
+	assert.Equal(t, "method-call", set.Candidates.CallRules[0].Name)
+	assert.Empty(t, set.CallRules)
 }
 
 func TestParseRuleFromYamlDeterministicOrder(t *testing.T) {

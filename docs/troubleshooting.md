@@ -30,14 +30,16 @@ and the build continues without injecting any hooks. This is not a build error.
 
 ### Checking what matched
 
-The file `.otelc-build/matched.json` is written after every build and lists every package that
-matched a dependency's target and version. An empty array (`[]`), or entries whose file-keyed
-rule maps and `file_rules` array are all empty (carrying only `candidates`), confirms that no
-instrumentation rules applied. Each object has `module_path`, a resolved `version`, file-keyed
-rule maps (`func_rules`, `raw_rules`, `struct_rules`, `call_rules`, `directive_rules`,
-`decl_rules`, …), a flat `file_rules` array, and a `candidates` object of typed arrays
-(`func_rules`, `file_rules`, etc.) holding target+version filtered rules (not keyed by source
-path):
+The file `.otelc-build/matched.json` is written after every build and records setup-time
+matches for packages examined during the build. An empty array (`[]`), or entries whose
+file-keyed rule maps and `file_rules` array are all empty (carrying only `candidates`, so
+the package was not instrumented), confirms that no instrumentation rules applied. Each
+object has `module_path` (the compiler's package path), an optional resolved `version`,
+file-keyed rule maps (`func_rules`, `raw_rules`, `struct_rules`, `call_rules`,
+`directive_rules`, `decl_rules`, …), a flat `file_rules` array, and an optional `candidates`
+object of typed arrays (`func_rules`, `file_rules`, etc.) holding target+version filtered
+rules (not keyed by source path). Note that the query below can still list internal runtime
+rules even when no configured hooks were injected:
 
 ```bash
 cat .otelc-build/matched.json | jq '.[] | select((.file_rules // [] | length) > 0 or ([.raw_rules, .func_rules, .struct_rules, .call_rules, .directive_rules, .decl_rules, .lit_rules] | any((. // {}) | length > 0))) | .module_path'

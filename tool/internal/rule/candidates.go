@@ -39,7 +39,8 @@ func candidatesFromRules(rules []InstRule) *InstRuleCandidates {
 		case *InstRawRule:
 			c.RawRules = append(c.RawRules, rt)
 		case *InstFuncRule:
-			c.FuncRules = append(c.FuncRules, rt)
+			candidate := *rt
+			c.FuncRules = append(c.FuncRules, &candidate)
 		case *InstStructRule:
 			c.StructRules = append(c.StructRules, rt)
 		case *InstCallRule:
@@ -51,7 +52,8 @@ func candidatesFromRules(rules []InstRule) *InstRuleCandidates {
 		case *InstLitRule:
 			c.LitRules = append(c.LitRules, rt)
 		case *InstFileRule:
-			c.FileRules = append(c.FileRules, rt)
+			candidate := *rt
+			c.FileRules = append(c.FileRules, &candidate)
 		default:
 			util.ShouldNotReachHere()
 		}

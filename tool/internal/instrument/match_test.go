@@ -247,3 +247,40 @@ func TestLoadAndMatchMatchedJSONWithCandidates(t *testing.T) {
 	require.Contains(t, got.FuncRules, handlerPath)
 	assert.Equal(t, "hook-handler", got.AllFuncRules()[0].Name)
 }
+
+func TestMatch_CandidateOnlySetDoesNotShadowAppliedSet(t *testing.T) {
+	mainA, err := filepath.Abs(filepath.Join("cmd", "a", "main.go"))
+	require.NoError(t, err)
+	mainB, err := filepath.Abs(filepath.Join("cmd", "b", "main.go"))
+	require.NoError(t, err)
+
+	candidateOnly := rule.NewInstRuleSet("main")
+	candidateOnly.SetCandidates([]rule.InstRule{
+		&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "add-file", Target: rule.NewTarget("main")},
+			File:         "extra.go",
+			Path:         "example.com/hooks",
+		},
+	})
+
+	applied := rule.NewInstRuleSet("main")
+	applied.AddFileRule(&rule.InstFileRule{
+		InstBaseRule: rule.InstBaseRule{Name: "add-file", Target: rule.NewTarget("main")},
+		File:         "extra.go",
+		Path:         "example.com/hooks",
+		ResolvedPath: "/mod/hooks",
+	})
+	applied.SetCandidates([]rule.InstRule{applied.FileRules[0]})
+
+	ip := &instrumentPhase{logger: slog.Default()}
+
+	// Candidate-only set sorts first for multi-main builds, but must not shadow
+	// the later applied set or match on its own.
+	gotApplied := ip.match([]*rule.InstRuleSet{candidateOnly, applied}, []string{"compile", "-p", "main", mainA})
+	require.NotNil(t, gotApplied)
+	assert.False(t, gotApplied.IsEmpty())
+	require.Len(t, gotApplied.FileRules, 1)
+	assert.Equal(t, "/mod/hooks", gotApplied.FileRules[0].ResolvedPath)
+
+	assert.Nil(t, ip.match([]*rule.InstRuleSet{candidateOnly}, []string{"compile", "-p", "main", mainB}))
+}

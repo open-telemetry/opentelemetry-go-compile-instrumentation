@@ -1644,3 +1644,42 @@ func TestResolveRulePaths_CandidatePreservesModVendor(t *testing.T) {
 
 	assert.Equal(t, vendorHookDir, candidate.ResolvedPath)
 }
+
+func TestResolveRulePaths_CandidateBatchSplitResolvable(t *testing.T) {
+	root := t.TempDir()
+	mustWriteFile(t, filepath.Join(root, "b", "go.mod"), "module example.com/b\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "b", "bp", "bp.go"), "package bp\n")
+	mustWriteFile(
+		t,
+		filepath.Join(root, "a", "go.mod"),
+		"module example.com/a\n\ngo 1.24\n\nrequire example.com/b v0.0.0\n",
+	)
+	mustWriteFile(t, filepath.Join(root, "a", "a.go"), "package a\n")
+
+	modM := filepath.Join(root, "m")
+	mustWriteFile(
+		t,
+		filepath.Join(modM, "go.mod"),
+		"module example.com/m\n\ngo 1.24\n\nrequire example.com/a v0.0.0\n\n"+
+			"replace example.com/a => ../a\n\nreplace example.com/b => ../b\n",
+	)
+	mustWriteFile(t, filepath.Join(modM, "m.go"), "package m\n\nimport _ \"example.com/a\"\n")
+	goodDir := filepath.Join(modM, "good")
+	mustWriteFile(t, filepath.Join(goodDir, "good.go"), "package good\n")
+	good2Dir := filepath.Join(modM, "good2")
+	mustWriteFile(t, filepath.Join(good2Dir, "good2.go"), "package good2\n")
+
+	cGood := &rule.InstFuncRule{Path: "example.com/m/good"}
+	cBad := &rule.InstFuncRule{Path: "example.com/b/bp"}
+	cGood2 := &rule.InstFuncRule{Path: "example.com/m/good2"}
+	rs := &rule.InstRuleSet{
+		Candidates: &rule.InstRuleCandidates{
+			FuncRules: []*rule.InstFuncRule{cGood, cBad, cGood2},
+		},
+	}
+
+	require.NoError(t, resolveRulePaths(t.Context(), []*rule.InstRuleSet{rs}, []string{modM}))
+	assert.Equal(t, goodDir, cGood.ResolvedPath)
+	assert.Equal(t, good2Dir, cGood2.ResolvedPath)
+	assert.Empty(t, cBad.ResolvedPath)
+}
