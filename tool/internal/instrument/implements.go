@@ -18,8 +18,9 @@ import (
 
 // Names of the template helpers that need type information.
 const (
-	argumentThatImplements = "FuncArgumentThatImplements"
-	returnThatImplements   = "FuncReturnThatImplements"
+	argumentThatImplements   = "FuncArgumentThatImplements"
+	returnThatImplements     = "FuncReturnThatImplements"
+	lastReturnThatImplements = "FuncLastReturnThatImplements"
 )
 
 // funcTypes gives the go/types view of the functions in the file being
@@ -164,6 +165,18 @@ func (ft *funcTypes) firstImplementing(slots []typedSlot, name string, imports m
 	return -1, nil
 }
 
+// lastImplementing is like firstImplementing, but returns the index of the
+// last slot whose type is the interface name or implements it, or -1.
+func (ft *funcTypes) lastImplementing(slots []typedSlot, name string, imports map[string]string) (int, error) {
+	reversed := slices.Clone(slots)
+	slices.Reverse(reversed)
+	idx, err := ft.firstImplementing(reversed, name, imports)
+	if err != nil || idx < 0 {
+		return idx, err
+	}
+	return len(slots) - 1 - idx, nil
+}
+
 // isValidType reports whether t is known and has no type error.
 func isValidType(t types.Type) bool {
 	if t == nil {
@@ -262,5 +275,6 @@ func anyRule[T any](rules map[string][]T, pred func(T) bool) bool {
 // usesImplementsHelper reports whether a template names a ThatImplements
 // helper.
 func usesImplementsHelper(text string) bool {
-	return strings.Contains(text, argumentThatImplements) || strings.Contains(text, returnThatImplements)
+	return strings.Contains(text, argumentThatImplements) || strings.Contains(text, returnThatImplements) ||
+		strings.Contains(text, lastReturnThatImplements)
 }

@@ -735,13 +735,15 @@ This rule matches `func Query(c *RequestContext, q string) (*Rows, *QueryError)`
 
 #### Matching by interface
 
-The `param_implements`, `result_implements`, and `last_result_implements` selectors and the `FuncArgumentThatImplements` and `FuncReturnThatImplements` template helpers take the name of an interface type, written as `[pkg.]Name` where `pkg` is the import path of its package (for example `error`, `context.Context`, `net/http.Handler`). A parameter or result matches when its type is that interface or implements it:
+The `param_implements`, `result_implements`, and `last_result_implements` selectors and the `FuncArgumentThatImplements`, `FuncReturnThatImplements`, and `FuncLastReturnThatImplements` template helpers take the name of an interface type, written as `[pkg.]Name` where `pkg` is the import path of its package (for example `error`, `context.Context`, `net/http.Handler`). A parameter or result matches when its type is that interface or implements it:
 
 - The method set of the declared type decides, as in Go. A `T` value whose methods have pointer receivers does not implement the interface, and a `*T` does.
 - A struct that embeds the interface, such as `struct{ context.Context }`, implements it.
 - A parameter whose type is a type parameter matches when its constraint implements the interface, for example `T` in `func F[T context.Context](t T)`. A type parameter constrained by `any` does not match.
 - The receiver of a method is never a parameter.
 - A pointer type, or a name that resolves to a type that is not an interface (for example `int` or `net/http.Request`), is an error.
+
+`FuncReturnThatImplements` resolves to the first matching return value and `FuncLastReturnThatImplements` to the last one, or "" if none matches. For example, in `func F() (a *MyErr, n int, b error)`, `{{ .FuncReturnThatImplements "error" }}` is `a` and `{{ .FuncLastReturnThatImplements "error" }}` is `b`. `FuncLastReturnThatImplements` is available wherever `FuncReturnThatImplements` is.
 
 otelc type checks the target package once, before it changes any file, and only when one of its rules uses these selectors or helpers. A setup-phase match does not use type information, so a function rule with these selectors is first matched by name, receiver and the other sub-filters, and the instrument phase then skips the functions that do not satisfy them.
 
