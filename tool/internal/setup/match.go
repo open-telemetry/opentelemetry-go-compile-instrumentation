@@ -1809,9 +1809,6 @@ func (sp *setupPhase) matchDeps(
 	if instrument.DiffDebugEnabled() && sp.decisionMu == nil {
 		sp.decisionMu = &sync.Mutex{}
 	}
-	if sp.candidateRules == nil {
-		sp.candidateRules = newCandidateRules()
-	}
 
 	exactRules := idx.exactRules
 	globRules := idx.globRules

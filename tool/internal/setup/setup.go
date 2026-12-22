@@ -533,6 +533,8 @@ func (sp *setupPhase) matchAllDeps(
 	moduleDirs []string,
 	buildFlags []string,
 ) ([]*rule.InstRuleSet, error) {
+	sp.candidateRules = newCandidateRules()
+
 	// Prepare rules once for both the initial and injected dependencies.
 	idx, err := sp.loadRuleIndex(ctx, moduleDirs)
 	if err != nil {

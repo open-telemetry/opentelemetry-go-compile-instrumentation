@@ -3025,6 +3025,7 @@ func requiredRulesCheck(t *testing.T, ruleYAML string) error {
 
 	sp := newTestSetupPhase()
 	sp.ruleConfig = ruleFile
+	sp.candidateRules = newCandidateRules()
 	deps := []*Dependency{{
 		ImportPath: "example.com/mypkg",
 		Version:    "v1.0.0",
