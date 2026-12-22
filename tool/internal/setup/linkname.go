@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	goast "go/ast"
 	gobuild "go/build"
 	"go/parser"
@@ -300,9 +301,7 @@ type linknameFileDirectives struct {
 	oneArg       map[string]struct{}
 }
 
-// validateAddFileLinknames checks active add_file rules for bodyless
-// //go:linkname declarations against their target symbols during setup.
-func (sp *setupPhase) validateAddFileLinknames(
+func (sp *setupPhase) resolveAndValidateLinknames(
 	ctx context.Context,
 	matched []*rule.InstRuleSet,
 	allPkgs []*packages.Package,
@@ -311,17 +310,39 @@ func (sp *setupPhase) validateAddFileLinknames(
 	if err != nil {
 		return err
 	}
-	if len(bundles) == 0 {
+	varSets := collectExposeVarSets(matched)
+	if len(bundles) == 0 && len(varSets) == 0 {
 		return nil
 	}
 
-	ruleAdded, err := sp.collectRuleAddedSymbolsWithCache(matched, sharedFset, cachedFiles)
+	var ruleAdded *linknameRuleSymbols
+	if len(bundles) > 0 {
+		ruleAdded, err = sp.collectRuleAddedSymbolsWithCache(matched, sharedFset, cachedFiles)
+		if err != nil {
+			return err
+		}
+	}
+
+	var hookPkgPaths []string
+	if len(varSets) > 0 {
+		hookPkgPaths = collectHookPackagesForExposeVars(matched, allPkgs)
+	}
+
+	typeCtx := types.NewContext()
+	mainTargets := resolveMainPackageTargets(allPkgs)
+	loaded, err := sp.loadLinknamePackages(ctx, linknameLoadRequest{
+		bundles:      bundles,
+		varSets:      varSets,
+		hookPkgPaths: hookPkgPaths,
+		allPkgs:      allPkgs,
+		mainTargets:  mainTargets,
+		ruleAdded:    ruleAdded,
+	}, typeCtx)
 	if err != nil {
 		return err
 	}
 
-	typeCtx := types.NewContext()
-	loaded, err := sp.loadLinknamePackages(ctx, bundles, allPkgs, typeCtx, ruleAdded)
+	synthetic, err := resolveExposeVars(varSets, loaded, mainTargets, typeCtx)
 	if err != nil {
 		return err
 	}
@@ -331,11 +352,21 @@ func (sp *setupPhase) validateAddFileLinknames(
 	}
 
 	for _, bundle := range bundles {
-		if err = validateBundleLinknames(bundle, loaded, typeCtx, ruleAdded); err != nil {
+		if err = validateBundleLinknames(bundle, loaded, typeCtx, ruleAdded, synthetic); err != nil {
 			return err
 		}
 	}
-	return nil
+	return sp.validateHookPkgExposeVarLinknames(hookPkgPaths, loaded, synthetic)
+}
+
+// validateAddFileLinknames checks active add_file rules for bodyless
+// //go:linkname declarations against their target symbols during setup.
+func (sp *setupPhase) validateAddFileLinknames(
+	ctx context.Context,
+	matched []*rule.InstRuleSet,
+	allPkgs []*packages.Package,
+) error {
+	return sp.resolveAndValidateLinknames(ctx, matched, allPkgs)
 }
 
 func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (*linknameRuleSymbols, error) {
@@ -1396,21 +1427,33 @@ func hasNoescapeDirective(doc *goast.CommentGroup) bool {
 	return false
 }
 
+type linknameLoadRequest struct {
+	bundles      []*linknameHostBundle
+	varSets      []*rule.InstRuleSet
+	hookPkgPaths []string
+	allPkgs      []*packages.Package
+	mainTargets  mainPackageTargets
+	ruleAdded    *linknameRuleSymbols
+}
+
 func (sp *setupPhase) loadLinknamePackages(
 	ctx context.Context,
-	bundles []*linknameHostBundle,
-	allPkgs []*packages.Package,
+	req linknameLoadRequest,
 	typeCtx *types.Context,
-	ruleAdded *linknameRuleSymbols,
 ) (*linknameLoadedPackages, error) {
-	mainTargets := resolveMainPackageTargets(allPkgs)
-	patterns, testTargets, needCmdLine := collectLinknameLoadPlan(bundles, mainTargets, ruleAdded)
+	mainTargets := req.mainTargets
+	if len(mainTargets.pkgPaths) == 0 && len(mainTargets.cmdLineFiles) == 0 && len(req.allPkgs) > 0 {
+		mainTargets = resolveMainPackageTargets(req.allPkgs)
+	}
+	patterns, testTargets, needCmdLine := collectLinknameLoadPlan(
+		req.bundles, req.varSets, req.hookPkgPaths, mainTargets, req.ruleAdded,
+	)
 
 	var cmdPkg *packages.Package
 	if needCmdLine {
 		var found bool
 		var err error
-		cmdPkg, found, err = sp.loadCmdLineHostSyntax(ctx, mainTargets.cmdLineFiles, allPkgs)
+		cmdPkg, found, err = sp.loadCmdLineHostSyntax(ctx, mainTargets.cmdLineFiles, req.allPkgs)
 		if err != nil {
 			return nil, err
 		}
@@ -1445,7 +1488,7 @@ func (sp *setupPhase) loadLinknamePackages(
 		}
 	}
 
-	hostPkgs := resolveBundleHostPackages(bundles, byPath, mainTargets)
+	hostPkgs := resolveBundleHostPackages(req.bundles, req.varSets, byPath, mainTargets)
 	var testBasePkgs map[string]*packages.Package
 	if len(testTargets) > 0 {
 		resolveTestHostPackages(testTargets, testHostSyntax, byPath, hostPkgs, typeCtx)
@@ -1488,13 +1531,32 @@ func resolveMainPackageTargets(allPkgs []*packages.Package) mainPackageTargets {
 
 func collectLinknameLoadPlan(
 	bundles []*linknameHostBundle,
+	varSets []*rule.InstRuleSet,
+	hookPkgPaths []string,
 	mainTargets mainPackageTargets,
 	ruleAdded *linknameRuleSymbols,
 ) ([]string, []linknameHostKey, bool) {
 	patternSet := make(map[string]struct{})
+	seenTestTargets := make(map[linknameHostKey]struct{})
 	var testTargets []linknameHostKey
 	needCmdLine := false
 	needMain := false
+
+	addHost := func(host linknameHostKey) {
+		switch {
+		case host.importPath == pkgload.CommandLineArgumentsPackage:
+			needCmdLine = true
+		case host.importPath == mainPackagePath:
+			needMain = true
+		case host.isTest || strings.HasSuffix(host.importPath, "_test"):
+			if _, ok := seenTestTargets[host]; !ok {
+				seenTestTargets[host] = struct{}{}
+				testTargets = append(testTargets, host)
+			}
+		case host.importPath != "":
+			patternSet[host.importPath] = struct{}{}
+		}
+	}
 
 	for _, bundle := range bundles {
 		hostTestOwner := linknameTestOwner(bundle.host.importPath, bundle.host.isTest)
@@ -1509,16 +1571,13 @@ func collectLinknameLoadPlan(
 			}
 			collectRuleAddedTargetImports(ch, hostTestOwner, ruleAdded, patternSet)
 		}
-		switch {
-		case bundle.host.importPath == pkgload.CommandLineArgumentsPackage:
-			needCmdLine = true
-		case bundle.host.importPath == mainPackagePath:
-			needMain = true
-		case bundle.host.isTest || strings.HasSuffix(bundle.host.importPath, "_test"):
-			testTargets = append(testTargets, bundle.host)
-		case bundle.host.importPath != "":
-			patternSet[bundle.host.importPath] = struct{}{}
-		}
+		addHost(bundle.host)
+	}
+	for _, rs := range varSets {
+		addHost(linknameHostKey{importPath: rs.ModulePath, isTest: rs.IsTest})
+	}
+	for _, p := range hookPkgPaths {
+		patternSet[p] = struct{}{}
 	}
 
 	if needMain {
@@ -1574,6 +1633,7 @@ func collectRuleAddedTargetImports(
 
 func resolveBundleHostPackages(
 	bundles []*linknameHostBundle,
+	varSets []*rule.InstRuleSet,
 	byPath map[string]*packages.Package,
 	mainTargets mainPackageTargets,
 ) map[linknameHostKey]*packages.Package {
@@ -1587,14 +1647,20 @@ func resolveBundleHostPackages(
 		}
 	}
 
-	hostPkgs := make(map[linknameHostKey]*packages.Package, len(bundles))
+	hostPkgs := make(map[linknameHostKey]*packages.Package, len(bundles)+len(varSets))
+	recordHost := func(host linknameHostKey) {
+		if host.isTest || strings.HasSuffix(host.importPath, "_test") {
+			return
+		}
+		if pkg, ok := byPath[host.importPath]; ok {
+			hostPkgs[host] = pkg
+		}
+	}
 	for _, bundle := range bundles {
-		if bundle.host.isTest || strings.HasSuffix(bundle.host.importPath, "_test") {
-			continue
-		}
-		if pkg, ok := byPath[bundle.host.importPath]; ok {
-			hostPkgs[bundle.host] = pkg
-		}
+		recordHost(bundle.host)
+	}
+	for _, rs := range varSets {
+		recordHost(linknameHostKey{importPath: rs.ModulePath, isTest: rs.IsTest})
 	}
 	return hostPkgs
 }
@@ -1919,6 +1985,7 @@ func validateBundleLinknames(
 	loaded *linknameLoadedPackages,
 	typeCtx *types.Context,
 	ruleAdded *linknameRuleSymbols,
+	synthetic map[linknameTarget]*types.Func,
 ) error {
 	basePkg := loaded.hostPkgs[bundle.host]
 	pkgName := resolveBundlePkgName(bundle, basePkg)
@@ -1969,6 +2036,7 @@ func validateBundleLinknames(
 			byPath:        loaded.byPath,
 			typeCtx:       typeCtx,
 			ruleAdded:     ruleAdded,
+			synthetic:     synthetic,
 			hostTestOwner: linknameTestOwner(bundle.host.importPath, bundle.host.isTest),
 		}
 		if err := checkTargetMatch(ch, bridgeObj, targetEnv); err != nil {
@@ -2151,10 +2219,25 @@ type linknameTargetEnv struct {
 	byPath        map[string]*packages.Package
 	typeCtx       *types.Context
 	ruleAdded     *linknameRuleSymbols
+	synthetic     map[linknameTarget]*types.Func
 	hostTestOwner string
 }
 
 func checkTargetMatch(ch *linknameCheck, bridgeObj types.Object, env linknameTargetEnv) error {
+	if synObj, ok := env.synthetic[ch.target]; ok {
+		if err := checkObjectKindAndType(ch, bridgeObj, synObj, linknameTypesSizes(env.byPath[ch.target.pkg])); err != nil {
+			return err
+		}
+		if ch.hasNoescape {
+			return ex.Newf(
+				"rule %q (%s:%d): //go:noescape on //go:linkname %s targets generated Go function %s.%s "+
+					"which has a body (escape analysis is not checked across //go:linkname)",
+				ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
+			)
+		}
+		return nil
+	}
+
 	extPkg := env.byPath[ch.target.pkg]
 	if extPkg == nil || extPkg.Types == nil {
 		return ex.Newf(
@@ -2403,14 +2486,20 @@ func findStructSyntaxFile(extPkg *packages.Package, structFile string) *goast.Fi
 }
 
 func checkObjectKindAndType(ch *linknameCheck, bridgeObj, targetObj types.Object, sizes types.Sizes) error {
-	if err := checkTargetKind(ch, describeTargetKind(targetObj)); err != nil {
+	return checkLinknameObjectMatch(fmt.Sprintf("rule %q", ch.ruleName), ch, bridgeObj, targetObj, sizes)
+}
+
+func checkLinknameObjectMatch(
+	owner string, ch *linknameCheck, bridgeObj, targetObj types.Object, sizes types.Sizes,
+) error {
+	if err := checkTargetKindForOwner(owner, ch, describeTargetKind(targetObj)); err != nil {
 		return err
 	}
 
 	if !linknameTypesMatch(bridgeObj.Type(), targetObj.Type(), sizes) {
 		return ex.Newf(
-			"rule %q (%s:%d): //go:linkname %s signature mismatch with %s.%s: got %s, want %s",
-			ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
+			"%s (%s:%d): //go:linkname %s signature mismatch with %s.%s: got %s, want %s",
+			owner, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
 			types.TypeString(bridgeObj.Type(), nil),
 			types.TypeString(targetObj.Type(), nil),
 		)
@@ -2419,19 +2508,23 @@ func checkObjectKindAndType(ch *linknameCheck, bridgeObj, targetObj types.Object
 }
 
 func checkTargetKind(ch *linknameCheck, targetKind string) error {
+	return checkTargetKindForOwner(fmt.Sprintf("rule %q", ch.ruleName), ch, targetKind)
+}
+
+func checkTargetKindForOwner(owner string, ch *linknameCheck, targetKind string) error {
 	switch ch.kind {
 	case linknameFunc:
 		if targetKind != linknameFuncLabel {
 			return ex.Newf(
-				"rule %q (%s:%d): //go:linkname %s declares a func, but %s.%s is a %s",
-				ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
+				"%s (%s:%d): //go:linkname %s declares a func, but %s.%s is a %s",
+				owner, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
 			)
 		}
 	case linknameVar:
 		if targetKind != linknameVarLabel {
 			return ex.Newf(
-				"rule %q (%s:%d): //go:linkname %s declares a var, but %s.%s is a %s",
-				ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
+				"%s (%s:%d): //go:linkname %s declares a var, but %s.%s is a %s",
+				owner, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
 			)
 		}
 	}

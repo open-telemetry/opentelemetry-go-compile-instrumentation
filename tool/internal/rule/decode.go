@@ -100,6 +100,8 @@ func knownYAMLFieldsForType(typeName string) []string {
 		return append(base, whereFile, fieldPath, fieldLinks)
 	case strings.HasSuffix(typeName, ".InstDirectiveRule"):
 		return append(base, selDirective, fieldTemplate)
+	case strings.HasSuffix(typeName, ".InstVarRule"):
+		return []string{keyName, keyTarget, keyVersion, keyImports, keyWhere, fieldNames}
 	case strings.HasSuffix(typeName, ".FilterDef"):
 		return allWhereFileKeys()
 	case strings.HasSuffix(typeName, ".WhereDef"):
