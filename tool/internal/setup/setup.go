@@ -1279,15 +1279,19 @@ func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 	// Validate the invocation before taking the build lock: a bad command
 	// line must fail immediately, not wait behind a running build.
 	if !cmd.Args().Present() {
-		return util.UsageErrorf("no command provided. Only 'go build', 'go install', 'go run' and 'go test' are supported")
+		return util.UsageErrorf(
+			"no command provided. Only 'go build', 'go install', 'go run' and 'go test' are supported",
+		)
 	}
 
 	switch cmd.Args().First() {
 	case subcmdBuild, subcmdInstall, subcmdRun, subcmdTest:
 		// supported
 	default:
-		return util.UsageErrorf("unsupported command: %s. Only 'go build', 'go install', 'go run' and 'go test' are supported",
-			cmd.Args().First())
+		return util.UsageErrorf(
+			"unsupported command: %s. Only 'go build', 'go install', 'go run' and 'go test' are supported",
+			cmd.Args().First(),
+		)
 	}
 
 	// Serialize with other otelc invocations in this module before touching
