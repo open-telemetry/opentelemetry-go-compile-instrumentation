@@ -27,7 +27,7 @@ func StructRule() *rule.InstStructRule {
 			Name:   "add_gls_field",
 			Target: rule.NewTarget(TargetRuntime),
 		},
-		Struct: "g",
+		Struct: rule.NewStructSelector("g"),
 		NewField: []*rule.InstStructField{
 			{Name: "otel_trace_context", Type: "interface{}"},
 			{Name: "otel_baggage_container", Type: "interface{}"},

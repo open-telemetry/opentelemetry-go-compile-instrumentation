@@ -58,19 +58,19 @@ type FilterDef struct {
 // selector and qualifier fields are preserved here so the agreed syntax surface
 // can be normalized now without forcing the broader internal refactor yet.
 type WhereDef struct {
-	File          *FilterDef `json:"file,omitempty"           yaml:"file,omitempty"`
-	AllOf         []WhereDef `json:"all-of,omitempty"         yaml:"all-of,omitempty"`
-	OneOf         []WhereDef `json:"one-of,omitempty"         yaml:"one-of,omitempty"`
-	Not           *WhereDef  `json:"not,omitempty"            yaml:"not,omitempty"`
-	Func          string     `json:"func,omitempty"           yaml:"func,omitempty"`
-	Recv          string     `json:"recv,omitempty"           yaml:"recv,omitempty"`
-	Struct        string     `json:"struct,omitempty"         yaml:"struct,omitempty"`
-	StructLiteral string     `json:"struct_literal,omitempty" yaml:"struct_literal,omitempty"`
-	FunctionCall  string     `json:"function_call,omitempty"  yaml:"function_call,omitempty"`
-	MethodCall    string     `json:"method_call,omitempty"    yaml:"method_call,omitempty"`
-	Directive     string     `json:"directive,omitempty"      yaml:"directive,omitempty"`
-	Kind          string     `json:"kind,omitempty"           yaml:"kind,omitempty"`
-	Identifier    string     `json:"identifier,omitempty"     yaml:"identifier,omitempty"`
+	File          *FilterDef     `json:"file,omitempty"           yaml:"file,omitempty"`
+	AllOf         []WhereDef     `json:"all-of,omitempty"         yaml:"all-of,omitempty"`
+	OneOf         []WhereDef     `json:"one-of,omitempty"         yaml:"one-of,omitempty"`
+	Not           *WhereDef      `json:"not,omitempty"            yaml:"not,omitempty"`
+	Func          string         `json:"func,omitempty"           yaml:"func,omitempty"`
+	Recv          string         `json:"recv,omitempty"           yaml:"recv,omitempty"`
+	Struct        StructSelector `json:"struct,omitzero"          yaml:"struct,omitempty"`
+	StructLiteral string         `json:"struct_literal,omitempty" yaml:"struct_literal,omitempty"`
+	FunctionCall  string         `json:"function_call,omitempty"  yaml:"function_call,omitempty"`
+	MethodCall    string         `json:"method_call,omitempty"    yaml:"method_call,omitempty"`
+	Directive     string         `json:"directive,omitempty"      yaml:"directive,omitempty"`
+	Kind          string         `json:"kind,omitempty"           yaml:"kind,omitempty"`
+	Identifier    string         `json:"identifier,omitempty"     yaml:"identifier,omitempty"`
 }
 
 // InstBaseRule is the base rule for all instrumentation rules.

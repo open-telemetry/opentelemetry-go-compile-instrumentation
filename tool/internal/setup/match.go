@@ -1007,7 +1007,13 @@ func (sp *setupPhase) ruleItselfNeedsAST(r rule.InstRule, src []byte) astRequire
 		}
 		return ignoreAwareAST(src)
 	case *rule.InstStructRule:
-		if !bytes.Contains(src, []byte(rt.Struct)) {
+		if rt.Struct.IsPattern() {
+			if !bytes.Contains(src, []byte("struct")) {
+				return astNotNeeded
+			}
+			return astWithoutComments
+		}
+		if !bytes.Contains(src, []byte(rt.Struct.Name)) {
 			return astNotNeeded
 		}
 		return astWithoutComments
@@ -1393,13 +1399,8 @@ func (sp *setupPhase) matchOneRule(
 			sp.Debug("Match func rule", "rule", rt, "dep", dep)
 		}
 	case *rule.InstStructRule:
-		structType := ast.FindStructType(tree, rt.Struct)
-		reason = "struct_not_found"
-		if structType != nil {
-			reason = ""
-			set.AddStructRule(source, rt)
-			sp.Debug("Match struct rule", "rule", rt, "dep", dep)
-		}
+		sp.matchStructRule(tree, source, rt, set, dep)
+		return nil
 	case *rule.InstRawRule:
 		bodies, err := ast.FindFuncBodiesReporting(tree, rt, sp.resolvedNames, rejection)
 		if err != nil {
@@ -1465,6 +1466,34 @@ func (sp *setupPhase) matchDirectiveRule(
 		return ignoredReason
 	}
 	return "directive_not_found"
+}
+
+func (sp *setupPhase) matchStructRule(
+	tree *dst.File,
+	source string,
+	r *rule.InstStructRule,
+	set *rule.InstRuleSet,
+	dep *Dependency,
+) {
+	var matchedStructs []string
+	if r.Struct.IsPattern() {
+		for _, decl := range ast.FindStructTypeSpecs(tree, r.Struct.Exported) {
+			if decl.Spec.TypeParams != nil && decl.Spec.TypeParams.NumFields() > 0 {
+				sp.Debug("Skip generic struct for pattern rule", "rule", r, "struct", decl.Spec.Name.Name, "dep", dep)
+				continue
+			}
+			matchedStructs = append(matchedStructs, decl.Spec.Name.Name)
+		}
+	} else if ast.FindStructType(tree, r.Struct.Name) != nil {
+		matchedStructs = []string{r.Struct.Name}
+	}
+	reason := "struct_not_found"
+	if len(matchedStructs) > 0 {
+		reason = ""
+		set.AddStructRule(source, r)
+		sp.Debug("Match struct rule", "rule", r, "dep", dep, "structs", matchedStructs)
+	}
+	sp.reportStructDecision(source, r, reason, matchedStructs)
 }
 
 // canCallMethod reports whether dep can call the method of r, when r is a

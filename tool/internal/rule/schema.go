@@ -161,6 +161,9 @@ const (
 	fileHasStruct    = "has_struct"
 	fileHasPackage   = "has_package"
 	fileIsTest       = "is_test"
+
+	structKeyExported   = "exported"
+	structKeyImplements = "implements"
 )
 
 // selectors lists every key that may appear inside where (point selectors,
@@ -368,6 +371,10 @@ func lookupModifierSchema(m modifier) (modifierSchema, bool) {
 
 func signatureKeys() []string {
 	return []string{"args", "returns"}
+}
+
+func structSelectorKeys() []string {
+	return []string{structKeyExported, structKeyImplements}
 }
 
 func structFieldKeys() []string {

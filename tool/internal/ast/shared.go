@@ -508,6 +508,41 @@ func IsEllipsis(t dst.Expr) bool {
 	return ok
 }
 
+// StructDecl pairs a package-level struct TypeSpec with its StructType.
+type StructDecl struct {
+	Spec *dst.TypeSpec
+	Type *dst.StructType
+}
+
+// FindStructTypeSpecs returns every package-level defined struct type
+// declaration in root matching exported (nil matches all, *true matches
+// exported, *false matches unexported), in source order. Type aliases and
+// blank type declarations are skipped.
+func FindStructTypeSpecs(root *dst.File, exported *bool) []StructDecl {
+	var decls []StructDecl
+	for _, decl := range root.Decls {
+		genDecl, ok := decl.(*dst.GenDecl)
+		if !ok || genDecl.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range genDecl.Specs {
+			ts, tsOK := spec.(*dst.TypeSpec)
+			if !tsOK || ts.Assign || ts.Name == nil || ts.Name.Name == "" || ts.Name.Name == IdentIgnore {
+				continue
+			}
+			st, stOK := ts.Type.(*dst.StructType)
+			if !stOK {
+				continue
+			}
+			if exported != nil && token.IsExported(ts.Name.Name) != *exported {
+				continue
+			}
+			decls = append(decls, StructDecl{Spec: ts, Type: st})
+		}
+	}
+	return decls
+}
+
 // FindStructType returns the *dst.StructType declared under name, or nil if there
 // is no such top-level type or the named type is not a struct (e.g. an interface,
 // alias, or named non-struct type). Unlike findTypeDecl it resolves the specific

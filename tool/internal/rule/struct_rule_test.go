@@ -4,6 +4,7 @@
 package rule
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,7 +35,7 @@ new_field:
 			check: func(t *testing.T, r *InstStructRule) {
 				assert.Equal(t, "struct1", r.Name)
 				assert.Equal(t, "main", r.Target.String())
-				assert.Equal(t, "MyStruct", r.Struct)
+				assert.Equal(t, NewStructSelector("MyStruct"), r.Struct)
 				require.Len(t, r.NewField, 1)
 				assert.Equal(t, "NewField", r.NewField[0].Name)
 				assert.Equal(t, "string", r.NewField[0].Type)
@@ -287,5 +288,249 @@ func TestStructFieldAccessorSymbols(t *testing.T) {
 			got := util.LinknameSymbolPrefix(tt.importPath) + "." + StructFieldGetterName("Node", "otelState")
 			assert.Equal(t, tt.want, got)
 		})
+	}
+}
+
+func TestNewInstStructRule_PatternSelectors(t *testing.T) {
+	tests := []struct {
+		name        string
+		yaml        string
+		wantErr     bool
+		errContains string
+		check       func(*testing.T, *InstStructRule)
+	}{
+		{
+			name: "exported true only",
+			yaml: `
+target: example.com/lib
+struct:
+  exported: true
+new_field:
+  - name: otelState
+    type: any
+    accessors: true
+`,
+			check: func(t *testing.T, r *InstStructRule) {
+				assert.True(t, r.Struct.IsPattern())
+				assert.False(t, r.Struct.HasImplements())
+				assert.False(t, r.HasImplementsFilter())
+				require.NotNil(t, r.Struct.Exported)
+				assert.True(t, *r.Struct.Exported)
+				assert.Equal(t, "{exported=true}", r.Struct.String())
+			},
+		},
+		{
+			name: "exported false only",
+			yaml: `
+target: example.com/lib
+struct:
+  exported: false
+new_field:
+  - name: tag
+    type: int
+`,
+			check: func(t *testing.T, r *InstStructRule) {
+				assert.True(t, r.Struct.IsPattern())
+				require.NotNil(t, r.Struct.Exported)
+				assert.False(t, *r.Struct.Exported)
+				assert.Equal(t, "{exported=false}", r.Struct.String())
+			},
+		},
+		{
+			name: "implements only",
+			yaml: `
+target: example.com/lib
+struct:
+  implements: io.Closer
+new_field:
+  - name: otelState
+    type: any
+`,
+			check: func(t *testing.T, r *InstStructRule) {
+				assert.True(t, r.Struct.IsPattern())
+				assert.True(t, r.Struct.HasImplements())
+				assert.True(t, r.HasImplementsFilter())
+				assert.Nil(t, r.Struct.Exported)
+				assert.Equal(t, "io.Closer", r.Struct.Implements)
+				assert.Equal(t, "{implements=io.Closer}", r.Struct.String())
+			},
+		},
+		{
+			name: "exported and implements combined",
+			yaml: `
+target: example.com/lib
+struct:
+  exported: true
+  implements: io.Closer
+new_field:
+  - name: otelState
+    type: any
+    accessors: true
+`,
+			check: func(t *testing.T, r *InstStructRule) {
+				assert.True(t, r.Struct.IsPattern())
+				assert.True(t, r.HasImplementsFilter())
+				require.NotNil(t, r.Struct.Exported)
+				assert.True(t, *r.Struct.Exported)
+				assert.Equal(t, "io.Closer", r.Struct.Implements)
+				assert.Equal(t, "{exported=true, implements=io.Closer}", r.Struct.String())
+			},
+		},
+		{
+			name:        "empty filter map rejected",
+			yaml:        "target: example.com/lib\nstruct: {}\n",
+			wantErr:     true,
+			errContains: "struct filter must specify at least one of exported or implements",
+		},
+		{
+			name:        "unknown filter key with suggestion rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  export: true\n",
+			wantErr:     true,
+			errContains: `did you mean "exported"`,
+		},
+		{
+			name:        "unknown implements typo rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implement: io.Closer\n",
+			wantErr:     true,
+			errContains: `did you mean "implements"`,
+		},
+		{
+			name:        "unknown filter key without suggestion rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  zzzz: true\n",
+			wantErr:     true,
+			errContains: `unknown field "zzzz" in struct filter`,
+		},
+		{
+			name:        "non-boolean exported rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  exported: \"true\"\n",
+			wantErr:     true,
+			errContains: "struct.exported must be a boolean",
+		},
+		{
+			name:        "non-string implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: 123\n",
+			wantErr:     true,
+			errContains: "struct.implements must be a string",
+		},
+		{
+			name:        "empty implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  exported: true\n  implements: \"  \"\n",
+			wantErr:     true,
+			errContains: "struct.implements cannot be empty",
+		},
+		{
+			name:        "pointer implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \"*io.Closer\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type, got "*io.Closer"`,
+		},
+		{
+			name:        "sequence struct selector rejected",
+			yaml:        "target: example.com/lib\nstruct: [Conn, Pool]\n",
+			wantErr:     true,
+			errContains: "struct must be a string or a filter map",
+		},
+		{
+			name:        "boolean struct selector rejected",
+			yaml:        "target: example.com/lib\nstruct: true\n",
+			wantErr:     true,
+			errContains: "struct must be a string or a filter map",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, err := NewInstStructRule([]byte(tt.yaml), "pattern_rule")
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.errContains)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, r)
+			if tt.check != nil {
+				tt.check(t, r)
+			}
+		})
+	}
+}
+
+func TestStructSelector_StructuredParseAndJSONRoundTrip(t *testing.T) {
+	yamlContent := `version: "v1.2.0"
+
+exact_conn:
+  target: example.com/lib
+  where:
+    struct: Conn
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+
+pattern_closers:
+  target: example.com/lib
+  where:
+    struct:
+      exported: true
+      implements: io.Closer
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+            accessors: true
+
+unexported_structs:
+  target: example.com/lib
+  where:
+    struct:
+      exported: false
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: tag
+            type: int
+`
+	doc, err := ParseFile([]byte(yamlContent))
+	require.NoError(t, err)
+	rules, err := doc.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 3)
+
+	for _, r := range rules {
+		sr, ok := r.(*InstStructRule)
+		require.True(t, ok)
+		encoded, marshalErr := json.Marshal(sr)
+		require.NoError(t, marshalErr)
+		var decoded InstStructRule
+		require.NoError(t, json.Unmarshal(encoded, &decoded))
+		assert.Equal(t, sr.Struct, decoded.Struct)
+		if sr.Name == "exact_conn" {
+			assert.Contains(t, string(encoded), `"struct":"Conn"`)
+		}
+		if sr.Name == "unexported_structs" {
+			assert.Contains(t, string(encoded), `"struct":{"exported":false}`)
+		}
+	}
+
+	conflict := StructSelector{Name: "Conn", Exported: new(true)}
+	require.ErrorContains(t,
+		conflict.Validate(),
+		"cannot set both an exact name and filter fields",
+	)
+
+	for _, badJSON := range []string{
+		`{}`, `[]`, `123`, `{"exported":"yes"}`, `{"exported":null}`,
+		`{"implements":""}`, `{"implements":null}`, `{"export":true}`,
+	} {
+		var s StructSelector
+		require.Error(t, json.Unmarshal([]byte(badJSON), &s), "bad json: %s", badJSON)
+	}
+
+	for range 20 {
+		var s StructSelector
+		unmarshalErr := json.Unmarshal([]byte(`{"zeta":true,"alpha":true}`), &s)
+		require.ErrorContains(t, unmarshalErr, `unknown field "alpha"`)
 	}
 }

@@ -1374,7 +1374,7 @@ func setTrace(*hooks.Config, string)
 				Name:   "add_config_field",
 				Target: rule.NewTarget("example.com/linktest/hooks"),
 			},
-			Struct: "Config",
+			Struct: rule.NewStructSelector("Config"),
 			NewField: []*rule.InstStructField{
 				{Name: "otelTrace", Type: "string", Accessors: true},
 				{Name: "internalOnly", Type: "int", Accessors: false},
@@ -1407,6 +1407,117 @@ func getInternal(*hooks.Config) int
 		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{disabledRS, hooksRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target symbol "otelcGet_Config_internalOnly" not found`)
+	})
+
+	t.Run("struct pattern accessors register non-generic matched structs only", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		patternFile := filepath.Join(f.modDir, "hooks", "pattern_structs.go")
+		writeFile(t, patternFile, `package hooks
+
+type Conn struct {
+	Addr string
+}
+
+type hidden struct {
+	id int
+}
+
+type Box[T any] struct {
+	V T
+}
+`)
+		hooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksRS.PackageName = "hooks"
+		hooksRS.AddStructRule(patternFile, &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "tag_exported_structs",
+				Target: rule.NewTarget("example.com/linktest/hooks"),
+			},
+			Struct: rule.StructSelector{Exported: new(true)},
+			NewField: []*rule.InstStructField{
+				{Name: "otelState", Type: "any", Accessors: true},
+			},
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+
+		added, err := sp.collectRuleAddedSymbols([]*rule.InstRuleSet{hooksRS})
+		require.NoError(t, err)
+		assert.True(t, added.allows("example.com/linktest/hooks", "otelcGet_Conn_otelState", true))
+		assert.True(t, added.allows("example.com/linktest/hooks", "otelcSet_Conn_otelState", true))
+		assert.False(t, added.allows("example.com/linktest/hooks", "otelcGet_hidden_otelState", false))
+		assert.False(t, added.allows("example.com/linktest/hooks", "otelcGet_Box_otelState", false))
+
+		writeFile(t, filepath.Join(f.rulesDir, "pattern_conn_pull.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getConnState example.com/linktest/hooks.otelcGet_Conn_otelState
+func getConnState(*hooks.Conn) any
+
+//go:linkname setConnState example.com/linktest/hooks.otelcSet_Conn_otelState
+func setConnState(*hooks.Conn, any)
+`)
+		connRS := rule.NewInstRuleSet("example.com/linktest/app")
+		connRS.PackageName = "app"
+		connRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pattern_conn_pull", Target: rule.NewTarget("**")},
+			File:         "pattern_conn_pull.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{connRS, hooksRS}, nil))
+
+		for _, tc := range []struct {
+			fileName string
+			target   string
+			content  string
+		}{
+			{
+				fileName: "pattern_hidden_pull.go",
+				target:   "otelcGet_hidden_otelState",
+				content: `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getHidden example.com/linktest/hooks.otelcGet_hidden_otelState
+func getHidden(any) any
+`,
+			},
+			{
+				fileName: "pattern_box_pull.go",
+				target:   "otelcGet_Box_otelState",
+				content: `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getBox example.com/linktest/hooks.otelcGet_Box_otelState
+func getBox(any) any
+`,
+			},
+		} {
+			writeFile(t, filepath.Join(f.rulesDir, tc.fileName), tc.content)
+			rejectRS := rule.NewInstRuleSet("example.com/linktest/app")
+			rejectRS.PackageName = "app"
+			rejectRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "reject_" + tc.target, Target: rule.NewTarget("**")},
+				File:         tc.fileName,
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: f.rulesDir,
+			})
+			rejectErr := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{rejectRS, hooksRS}, nil)
+			require.Error(t, rejectErr)
+			assert.Contains(t, rejectErr.Error(), `target symbol "`+tc.target+`" not found`)
+		}
 	})
 
 	t.Run("cross-package add_file push symbols", func(t *testing.T) {
@@ -1670,7 +1781,7 @@ func getSoloField(*soloStruct) string
 		})
 		mainRS.AddStructRule(singleFile, &rule.InstStructRule{
 			InstBaseRule: rule.InstBaseRule{Name: "main_struct_accessor", Target: rule.NewTarget("main")},
-			Struct:       "soloStruct",
+			Struct:       rule.NewStructSelector("soloStruct"),
 			NewField:     []*rule.InstStructField{{Name: "traceID", Type: "string", Accessors: true}},
 		})
 
@@ -1788,7 +1899,7 @@ func bodylessIgnored()
 		hooksRS.AddFileRule(frMixed)
 		hooksRS.AddStructRule(filepath.Join(f.modDir, "hooks", "hooks.go"), nil)
 		hooksRS.AddStructRule(filepath.Join(f.modDir, "hooks", "hooks.go"), &rule.InstStructRule{
-			Struct:   "Config",
+			Struct:   rule.NewStructSelector("Config"),
 			NewField: []*rule.InstStructField{nil},
 		})
 
@@ -1810,6 +1921,17 @@ func bodylessIgnored()
 		})
 		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{missingRS})
 		require.Error(t, err)
+
+		missingPatternStructRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		missingPatternStructRS.AddStructRule(
+			filepath.Join(f.modDir, "hooks", "does_not_exist.go"),
+			&rule.InstStructRule{
+				Struct:   rule.StructSelector{Exported: new(true)},
+				NewField: []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+			},
+		)
+		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{missingPatternStructRS})
+		require.ErrorContains(t, err, "parsing target source file")
 
 		writeFile(t, filepath.Join(f.rulesDir, "bad_rule_constr.go"), "//go:build (broken\n\npackage ignored\n")
 		badConstrRS := rule.NewInstRuleSet("example.com/linktest/hooks")

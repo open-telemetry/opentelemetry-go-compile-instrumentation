@@ -2417,7 +2417,7 @@ func TestRuleAddedImportsCollectsStructLitDirectiveDeclRules(t *testing.T) {
 					InstBaseRule: rule.InstBaseRule{
 						Name: "struct-rule", Imports: map[string]string{"s": "example.com/s"},
 					},
-					Struct:   "Transport",
+					Struct:   rule.NewStructSelector("Transport"),
 					NewField: []*rule.InstStructField{{Name: "F", Type: "int"}},
 				}},
 			},

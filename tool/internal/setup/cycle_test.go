@@ -37,7 +37,7 @@ func selectAll(imports map[string]string) []string {
 // structRuleWithImports returns a struct rule whose new fields use each named
 // import in imports.
 func structRuleWithImports(name string, imports map[string]string) *rule.InstStructRule {
-	r := &rule.InstStructRule{InstBaseRule: baseRule(name, imports), Struct: "T"}
+	r := &rule.InstStructRule{InstBaseRule: baseRule(name, imports), Struct: rule.NewStructSelector("T")}
 	for i, typ := range selectAll(imports) {
 		r.NewField = append(r.NewField, &rule.InstStructField{Name: fmt.Sprintf("F%d", i), Type: typ})
 	}

@@ -891,3 +891,153 @@ func TestLint_OmitsRuleConstructorWrapper(t *testing.T) {
 		assert.NotContains(t, diags[0].Message, "invalid file rule")
 	})
 }
+
+func TestLintFile_StructPatternSelectors(t *testing.T) {
+	valid := `exact_struct:
+  target: example.com/lib
+  where:
+    struct: Conn
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+
+exported_structs:
+  target: example.com/lib
+  where:
+    struct:
+      exported: true
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+            accessors: true
+
+unexported_structs:
+  target: example.com/lib
+  where:
+    struct:
+      exported: false
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: tag
+            type: int
+
+implements_only:
+  target: example.com/lib
+  where:
+    struct:
+      implements: io.Closer
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+
+combined_pattern:
+  target: example.com/lib
+  where:
+    struct:
+      exported: true
+      implements: io.Closer
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+            accessors: true
+`
+	assert.Empty(t, rule.LintFile("otelc.yaml", []byte(valid)))
+
+	invalidCases := []struct {
+		name           string
+		whereBlock     string
+		wantSubstring  string
+		wantSuggestion string
+		wantLine       int
+	}{
+		{
+			name:          "empty filter object",
+			whereBlock:    "    struct: {}",
+			wantSubstring: "where.struct filter must specify at least one of exported or implements",
+			wantLine:      4,
+		},
+		{
+			name:          "empty string",
+			whereBlock:    `    struct: "  "`,
+			wantSubstring: "where.struct cannot be empty",
+			wantLine:      4,
+		},
+		{
+			name:          "sequence instead of string or map",
+			whereBlock:    "    struct: [Conn, Pool]",
+			wantSubstring: "where.struct must be a string or a filter map",
+			wantLine:      4,
+		},
+		{
+			name:          "non-string scalar",
+			whereBlock:    "    struct: 42",
+			wantSubstring: "where.struct must be a string or a filter map",
+			wantLine:      4,
+		},
+		{
+			name:           "unknown key exported typo",
+			whereBlock:     "    struct:\n      export: true",
+			wantSubstring:  `unknown field "export" in where.struct`,
+			wantSuggestion: "exported",
+			wantLine:       5,
+		},
+		{
+			name:           "unknown key implements typo",
+			whereBlock:     "    struct:\n      implement: io.Closer",
+			wantSubstring:  `unknown field "implement" in where.struct`,
+			wantSuggestion: "implements",
+			wantLine:       5,
+		},
+		{
+			name:          "non-boolean exported",
+			whereBlock:    "    struct:\n      exported: \"true\"",
+			wantSubstring: "where.struct.exported must be a boolean",
+			wantLine:      5,
+		},
+		{
+			name:          "non-string implements",
+			whereBlock:    "    struct:\n      implements: 123",
+			wantSubstring: "where.struct.implements must be a string",
+			wantLine:      5,
+		},
+		{
+			name:          "empty implements",
+			whereBlock:    "    struct:\n      implements: \"\"",
+			wantSubstring: "where.struct.implements cannot be empty",
+			wantLine:      5,
+		},
+		{
+			name:          "pointer implements",
+			whereBlock:    "    struct:\n      implements: \"*io.Closer\"",
+			wantSubstring: `where.struct.implements must name an interface type, got "*io.Closer"`,
+			wantLine:      5,
+		},
+		{
+			name:          "duplicate key in filter",
+			whereBlock:    "    struct:\n      exported: true\n      exported: false",
+			wantSubstring: `duplicate key "exported"`,
+			wantLine:      6,
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			content := "r:\n  target: example.com/lib\n  where:\n" + tc.whereBlock +
+				"\n  do:\n    - add_struct_fields:\n        new_field:\n          - name: otelState\n            type: any\n"
+			diags := rule.LintFile("otelc.yaml", []byte(content))
+			require.Len(t, diags, 1)
+			assert.Equal(t, tc.wantLine, diags[0].Line)
+			assert.Contains(t, diags[0].Message, tc.wantSubstring)
+			assert.Equal(t, tc.wantSuggestion, diags[0].Suggestion)
+		})
+	}
+}

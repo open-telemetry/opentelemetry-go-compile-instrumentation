@@ -767,16 +767,25 @@ The trampoline call that the tool adds to the target function gets the same line
 
 ### 2. Struct Field Injection Rule
 
-This rule adds one or more new fields to a specified struct type.
+This rule adds one or more new fields to one or more target struct types.
 
 **Use Cases:**
 
 - Adding a context field to a struct to enable tracing through its methods.
 - Extending existing data structures with new information without modifying the original source code.
+- Attaching per-instance state to every exported struct or every struct implementing an interface in a package without listing each type name individually.
 
 **Selectors (under `where`):**
 
-- `struct` (string, required): The name of the target struct.
+- `struct` (string or object, required): Selects which package-level struct type declarations to modify.
+  - **Exact name (string):** Matches the single struct with that name (for example `struct: MyStruct`).
+  - **Filter (object):** Matches every non-generic package-level defined struct declaration in the target package that satisfies all specified predicates (at least one key is required; generic structs such as `type Box[T any] struct{}`, type aliases, and blank `_` declarations are skipped):
+    - `exported` (bool, optional): `true` matches only exported struct declarations; `false` matches only unexported struct declarations; omitting it matches both.
+    - `implements` (string, optional): Interface type name written as `[pkg.]Name` (for example `error`, `io.Closer`, `net/http.Handler`). Reuses the same type-aware resolution model as [Matching by interface](#matching-by-interface): otelc type-checks the target package once at instrument time, and a struct `T` matches when either `T` or `*T` implements the interface (both value-receiver and pointer-receiver methods satisfy the check). A pointer type or a name that resolves to a non-interface type is an error. If the interface package is not visible to the target package (neither imported nor referenced by the exported API of its imports), the rule matches nothing (there is no type-name fallback as with function-signature selectors).
+
+When a pattern rule matches, `add_struct_fields` (including `accessors: true`) applies to every matched struct declaration in the package. Under `--debug` (`OTELC_DEBUG=1`), otelc logs the matched struct names and records them in the `structs` field of the setup and instrument `*.matches.jsonl` decision streams, so rule authors can see when the matched set changes between library versions. Note that `setup.matches.jsonl` records AST candidates matching the visibility filter before the instrument phase evaluates `implements` with `go/types`, while each file's `<file>.matches.jsonl` records the structs actually modified at instrument time.
+
+> **Caveats for pattern selectors:** Adding fields to every matching struct changes the layout of all matched types. This can break unkeyed struct literals (`T{1, 2}`), type comparability (`==` or map keys when the added field type is non-comparable, such as `any`), `encoding/binary` size or layout assumptions, and `runtime`/stdlib structs with compiler-known layouts. If any matched struct already declares a field with the same name, the build fails with an error.
 
 **Modifier (`do: - add_struct_fields:`):**
 
@@ -801,6 +810,25 @@ add_new_field:
 ```
 
 This rule adds a new field named `NewField` of type `string` to the `MyStruct` struct in the `main` package.
+
+**Example (selecting structs by pattern):**
+
+```yaml
+tag_exported_closers:
+  target: example.com/lib
+  where:
+    struct:
+      exported: true
+      implements: io.Closer
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+            accessors: true
+```
+
+This rule adds `otelState any` and the `otelcGet_<Struct>_otelState` / `otelcSet_<Struct>_otelState` accessors to every exported struct in `example.com/lib` whose value or pointer type implements `io.Closer`.
 
 **Import Handling:**
 
