@@ -259,6 +259,38 @@ func (sp *setupPhase) runMatch(
 	return sp.matchFilteredRules(ctx, dep, filteredRules, set)
 }
 
+// candidateRules is the set of rules that were a candidate for at least one
+// package: their target package is in the build, at a version inside the
+// rule's range. The test runner that go test generates does not count as a
+// target package. A candidate may still match nothing in the package source.
+type candidateRules struct {
+	mu    sync.Mutex
+	rules map[rule.InstRule]struct{}
+}
+
+func newCandidateRules() *candidateRules {
+	return &candidateRules{rules: make(map[rule.InstRule]struct{})}
+}
+
+func (cr *candidateRules) add(r rule.InstRule) {
+	if cr == nil {
+		return
+	}
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	cr.rules[r] = struct{}{}
+}
+
+func (cr *candidateRules) contains(r rule.InstRule) bool {
+	if cr == nil {
+		return false
+	}
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	_, ok := cr.rules[r]
+	return ok
+}
+
 func (sp *setupPhase) filterCandidateRules(dep *Dependency, rules []rule.InstRule) []rule.InstRule {
 	filteredRules := make([]rule.InstRule, 0, len(rules))
 	for _, r := range rules {
@@ -275,6 +307,11 @@ func (sp *setupPhase) filterCandidateRules(dep *Dependency, rules []rule.InstRul
 		if !sp.canCallMethod(dep, r) {
 			sp.reportDecision("", r, "receiver_not_in_deps")
 			continue
+		}
+		// The source of the test runner that go test generates, which compiles as
+		// main, does not exist yet, so no rule can match in it.
+		if !dep.IsTest || len(dep.Sources) > 0 {
+			sp.candidateRules.add(r)
 		}
 		filteredRules = append(filteredRules, r)
 	}
@@ -1771,6 +1808,9 @@ func (sp *setupPhase) matchDeps(
 	}
 	if instrument.DiffDebugEnabled() && sp.decisionMu == nil {
 		sp.decisionMu = &sync.Mutex{}
+	}
+	if sp.candidateRules == nil {
+		sp.candidateRules = newCandidateRules()
 	}
 
 	exactRules := idx.exactRules

@@ -1783,6 +1783,109 @@ func Target(value string) error { return nil }
 	assert.Equal(t, "matching", matchedFuncRules[0].Name)
 }
 
+func TestRunMatch_RecordsCandidateRules(t *testing.T) {
+	srcFile := writeGoSource(t, "mypkg.go", "package mypkg\n\nfunc Target() {}\n")
+
+	const importPath = "example.com/mypkg"
+	newRule := func(name, funcName, version string) *rule.InstFuncRule {
+		return &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    name,
+				Target:  rule.NewTarget(importPath),
+				Version: version,
+			},
+			Func:   funcName,
+			Before: "BeforeTarget",
+		}
+	}
+	matchingRule := newRule("matching", "Target", "")
+	inRangeRule := newRule("in-range", "Target", "v1.0.0,v2.0.0")
+	missingFuncRule := newRule("missing-func", "Missing", "")
+	outOfRangeRule := newRule("out-of-range", "Target", "v2.0.0")
+	otherPkgRule := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "other-pkg", Target: rule.NewTarget("example.com/other")},
+		Func:         "Target",
+		Before:       "BeforeTarget",
+	}
+
+	dep := &Dependency{
+		ImportPath: importPath,
+		Version:    "v1.2.0",
+		Sources:    []string{srcFile},
+		CgoFiles:   make(map[string]string),
+	}
+	rulesByTarget := map[string][]rule.InstRule{
+		importPath:          {matchingRule, inRangeRule, missingFuncRule, outOfRangeRule},
+		"example.com/other": {otherPkgRule},
+	}
+
+	sp := newTestSetupPhase()
+	sp.candidateRules = newCandidateRules()
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
+	require.NoError(t, err)
+
+	assert.True(t, sp.candidateRules.contains(matchingRule))
+	assert.True(t, sp.candidateRules.contains(inRangeRule))
+	assert.True(t, sp.candidateRules.contains(missingFuncRule),
+		"a rule whose package is in the build is a candidate even if it matches nothing")
+	assert.False(t, sp.candidateRules.contains(outOfRangeRule),
+		"a rule whose version range excludes the dependency is not a candidate")
+	assert.False(t, sp.candidateRules.contains(otherPkgRule),
+		"a rule that targets another package is not a candidate")
+
+	matchedNames := make([]string, 0, 2)
+	for _, r := range set.AllFuncRules() {
+		matchedNames = append(matchedNames, r.Name)
+	}
+	assert.ElementsMatch(t, []string{"matching", "in-range"}, matchedNames)
+}
+
+func TestFilterCandidateRules_TestRunnerIsNotACandidate(t *testing.T) {
+	srcFile := writeGoSource(t, "main.go", "package main\n\nfunc main() {}\n")
+	tests := []struct {
+		name string
+		dep  *Dependency
+		want bool
+	}{
+		{
+			name: "generated test runner",
+			dep:  &Dependency{ImportPath: "main", IsTest: true},
+			want: false,
+		},
+		{
+			name: "main package",
+			dep:  &Dependency{ImportPath: "main", Sources: []string{srcFile}},
+			want: true,
+		},
+		{
+			name: "test compile with sources",
+			dep:  &Dependency{ImportPath: "main", IsTest: true, Sources: []string{srcFile}},
+			want: true,
+		},
+		{
+			name: "normal compile whose sources were not resolved",
+			dep:  &Dependency{ImportPath: "main"},
+			want: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &rule.InstRawRule{
+				InstBaseRule: rule.InstBaseRule{Name: "r", Target: rule.NewTarget("main"), Required: true},
+				Func:         "main",
+				Raw:          "_ = 0",
+			}
+			sp := newTestSetupPhase()
+			sp.candidateRules = newCandidateRules()
+
+			filtered := sp.filterCandidateRules(tt.dep, []rule.InstRule{r})
+
+			assert.Equal(t, tt.want, sp.candidateRules.contains(r))
+			assert.Len(t, filtered, 1, "the rule must still be matched against the package")
+		})
+	}
+}
+
 func TestParseRuleFromYamlDeterministicOrder(t *testing.T) {
 	yamlContent := []byte(`
 zebra:

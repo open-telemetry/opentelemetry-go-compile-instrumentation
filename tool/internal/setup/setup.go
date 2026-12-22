@@ -70,6 +70,9 @@ type setupPhase struct {
 	// loadedRules holds all active rules loaded during loadRuleIndex,
 	// independent of which packages the current build target matched.
 	loadedRules []rule.InstRule
+	// candidateRules holds the rules that were a candidate for at least one
+	// package.
+	candidateRules *candidateRules
 	// graph caches the package graph loads setup shares between phases.
 	graph packageGraph
 	// vendor holds the single-module vendoring state and parsed vendor/modules.txt
@@ -562,6 +565,10 @@ func (sp *setupPhase) matchAllDeps(
 
 	matched = append(matched, matchRuntimeGLS(deps)...)
 
+	if err = sp.checkRequiredRules(matched); err != nil {
+		return nil, err
+	}
+
 	// Compact Info summary for the per-(file, rule) Debug matching records:
 	// one line to gauge the setup shape without the full per-item log.
 	sp.Info("Matched rules to dependencies",
@@ -813,6 +820,37 @@ func ensureStateManager(ctx context.Context) context.Context {
 		return contextWithStateManager(ctx, stateManager)
 	}
 	return ctx
+}
+
+// checkRequiredRules fails setup when a required rule matched nothing although
+// its target package is in the build at a version inside the rule's range.
+func (sp *setupPhase) checkRequiredRules(matched []*rule.InstRuleSet) error {
+	seen := matchedRules(matched)
+
+	// A set, so an entry with several rules that missed is reported once.
+	missing := make(map[string]struct{})
+	for _, loadedRule := range sp.loadedRules {
+		if !loadedRule.IsRequired() || seen[loadedRule] || !sp.candidateRules.contains(loadedRule) {
+			continue
+		}
+		desc := fmt.Sprintf("%s (target %s)", loadedRule.GetName(), loadedRule.GetTarget())
+		missing[desc] = struct{}{}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return ex.Newf("required rules matched nothing in their target package: %s",
+		strings.Join(slices.Sorted(maps.Keys(missing)), ", "))
+}
+
+func matchedRules(matched []*rule.InstRuleSet) map[rule.InstRule]bool {
+	seen := make(map[rule.InstRule]bool)
+	for _, ruleSet := range matched {
+		for r := range ruleSet.AllRules() {
+			seen[r] = true
+		}
+	}
+	return seen
 }
 
 // warnIfNoInstrumentationMatched reports the combined result. An individual

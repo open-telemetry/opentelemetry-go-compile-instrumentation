@@ -53,6 +53,7 @@ version: "v1.2.0"
 rule_name:
   target: <package pattern or list>   # required
   version: <version range>            # optional
+  required: <bool>                    # optional; fail setup if the rule matches nothing
   where:                              # optional; non-package selectors
     <selector keys>
     file:
@@ -83,19 +84,25 @@ treated as requiring `v1.0.0` and produce a warning.
 
 ### Top-level fields
 
-| Key       | Required | Meaning                                                            |
-| --------- | -------- | ------------------------------------------------------------------ |
-| `target`  | yes      | Package pattern, or a list of them, matched against the `-p` flag. |
-| `version` | no       | Version range `start_inclusive,end_exclusive`. Omit to match all.  |
-| `where`   | no       | Non-package selectors and file-level predicates.                   |
-| `do`      | yes      | Ordered modifier list. Modifier name declares the rule type.       |
-| `imports` | no       | `alias: path` map merged into instrumented files.                  |
-| `name`    | no       | Explicit rule name; defaults to the YAML map key.                  |
+| Key        | Required | Meaning                                                                         |
+| ---------- | -------- | ------------------------------------------------------------------------------- |
+| `target`   | yes      | Package pattern, or a list of them, matched against the `-p` flag.              |
+| `version`  | no       | Version range `start_inclusive,end_exclusive`. Omit to match all.               |
+| `required` | no       | `true` fails setup when the target package is in the build but nothing matches. |
+| `where`    | no       | Non-package selectors and file-level predicates.                                |
+| `do`       | yes      | Ordered modifier list. Modifier name declares the rule type.                    |
+| `imports`  | no       | `alias: path` map merged into instrumented files.                               |
+| `name`     | no       | Explicit rule name; defaults to the YAML map key.                               |
 
 Field notes:
 
 - `target` (pattern or list, required): The import path of the Go package to be instrumented. For example, `golang.org/x/time/rate` or `main` for the main package. May also be a glob to match a package family — see [Glob targets](#glob-targets). It can also be a list of patterns, including entries that exclude packages. See [Target lists](#target-lists).
 - `version` (string, optional): Specifies a version range for the target package using the format `start_inclusive,end_exclusive`. For example, `v0.11.0,v0.12.0` matches versions ≥ `v0.11.0` and < `v0.12.0`. Omit to match all versions.
+- `required` (bool, optional): When `true`, setup fails if the rule's target package is in the build, at a version inside `version`, but the rule matches nothing in it. Defaults to `false`.
+  Only the modifiers that look up a declaration of the target package accept `required`: `inject_hooks`, `inject_code`, `add_struct_fields` and `assign_value`.
+  `required: true` cannot be combined with the `where.file.is_test` predicate. `is_test` limits a rule to either test builds or normal builds, so a correct rule would fail setup under `otelc go build` or `otelc go test`.
+
+
 - `where` (map, optional): Non-package selectors. Flat selector keys inside `where` are an implicit `all-of`. File-level predicates live under `where.file`. See [ADR-0003](adr/0003-structured-rule-schema.md#where-semantics) for the full list of selector keys and the qualifier composition (`all-of`, `one-of`, `not`).
 - `do` (sequence, required): Ordered list of modifier entries. Each entry is a single-key map whose key names the modifier (`inject_hooks`, `inject_code`, `add_struct_fields`, `add_file`, `wrap_call`, `expand_directive`, `assign_value`). A single-modifier rule may also use map form (`do: <modifier>: …`), but the canonical form is the sequence form.
 - `imports` (map[string]string, optional): A map of imports to inject into the instrumented file. The key is the import alias and the value is the import path. For standard imports without an alias, use the package name as both key and value. For blank imports, use `_` as the key. Function hook rules do not require this field — their imports are detected automatically from the hook source file.
@@ -194,6 +201,7 @@ This rule loads as two Function Hook Rules: one for `Open` and one for
   be set next to `one-of`. Add them to the list instead.
 - Other keys set next to `one-of`, such as `recv` and `file`, apply to every
   alternative.
+- With `required: true`, every alternative must match.
 
 ### `where.file` semantics
 
@@ -215,7 +223,8 @@ This rule loads as two Function Hook Rules: one for `Open` and one for
   takes effect when building through `otelc go test`; a plain `otelc go build`
   never produces test builds. Production code in a package whose tests are all
   external (`package xxx_test`, no in-package `_test.go`) shares a single
-  compile with normal builds, so `is_test` cannot gate that code.
+  compile with normal builds, so `is_test` cannot gate that code. It cannot be
+  used in a rule that sets `required: true`.
 - Exactly one leaf predicate must be active per `where.file` node;
   compositions are expressed via `all-of` / `one-of` / `not`.
 - `has_directive` matches source files that contain the specified Go compiler directive

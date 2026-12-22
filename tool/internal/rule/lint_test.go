@@ -260,6 +260,82 @@ rule_l:
 			wantLines:      []int{5, 16},
 			wantSuggests:   []string{"", ""},
 		},
+		{
+			name: "required rejected with is_test",
+			content: `rule_r:
+  target: main
+  required: true
+  where:
+    func: Foo
+    file:
+      is_test: true
+  do:
+    - inject_code:
+        raw: _ = 0
+`,
+			wantCount:      1,
+			wantSubstrings: []string{"required cannot be combined with where.file.is_test"},
+			wantLines:      []int{6},
+			wantSuggests:   []string{""},
+		},
+		{
+			name: "required rejected with modifiers whose rule type does not support it",
+			content: `rule_m:
+  target: main
+  required: true
+  where:
+    function_call: net/http.Get
+  do:
+    - wrap_call:
+        replace: traced({{ . }})
+rule_n:
+  target: main
+  required: true
+  where:
+    struct_literal: example.com/p.S
+  do:
+    - set_fields:
+        field:
+          - name: X
+            value: "1"
+`,
+			wantCount: 2,
+			wantSubstrings: []string{
+				`modifier "wrap_call" does not accept required`,
+				`modifier "set_fields" does not accept required`,
+			},
+			wantLines:    []int{3, 11},
+			wantSuggests: []string{"", ""},
+		},
+		{
+			name: "required must be a boolean",
+			content: `rule_o:
+  target: main
+  required: "true"
+  where:
+    func: Foo
+  do:
+    - inject_hooks:
+        before: B
+        path: example.com/h
+rule_p:
+  target: main
+  required: yes
+  where:
+    func: Foo
+  do:
+    - inject_hooks:
+        before: B
+        path: example.com/h
+`,
+			wantCount: 2,
+			wantSubstrings: []string{
+				"required must be a boolean",
+				"required must be a boolean",
+			},
+			wantLines:    []int{3, 12},
+			wantSuggests: []string{"", ""},
+		},
 	}
 
 	for _, tt := range tests {
