@@ -180,8 +180,10 @@ files. Packages outside that reachable set are never loaded.
 ## Rule Source Precedence
 
 The full precedence model is documented in [Rule Sources and Precedence](configuration.md#rule-sources-and-precedence).
-In short: `OTELC_RULES` > `--rules` > tool files > embedded defaults. Each source entirely
-replaces those below it; there is no merging.
+In short: `OTELC_RULES` > `--rules` > tool files > embedded defaults. Each base source
+replaces those below it; to layer additional rule files on top without replacing the active
+base source, use `--extra-rules` or `OTELC_EXTRA_RULES` (see
+[Loading Rules](rules.md#loading-rules)).
 
 ## Vendored Projects
 
