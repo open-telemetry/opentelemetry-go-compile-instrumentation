@@ -545,7 +545,7 @@ func generatePinnedProjects(ctx context.Context, moduleDirs []string, opts PinOp
 		deps = depsFromPackages(opts.Packages)
 	} else {
 		var findDepsErr error
-		deps, findDepsErr = findDeps(ctx, subcommand, opts.Args)
+		deps, findDepsErr = findDeps(ctx, subcommand, opts.Args, true)
 		if findDepsErr != nil {
 			return nil, findDepsErr
 		}
