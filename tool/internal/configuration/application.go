@@ -16,8 +16,8 @@ import (
 	"strconv"
 	"strings"
 
-	otelconfx "go.opentelemetry.io/contrib/otelconf/x"
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/internal/configuration/otelschema"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -60,7 +60,7 @@ type ApplicationConfigurationWarning struct {
 // ValidatedApplicationConfiguration contains values validated for selected
 // instrumentation. It is the setup-to-embedding handoff for #1491.
 type ValidatedApplicationConfiguration struct {
-	Parsed         *otelconfx.OpenTelemetryConfiguration
+	Parsed         *otelschema.OpenTelemetryConfiguration
 	Values         map[string]any
 	ResolvedValues map[string]any
 	Snapshot       []byte
@@ -85,7 +85,7 @@ func ParseApplicationConfiguration(data []byte, source string) (ApplicationConfi
 	}
 	if err = validateApplicationRootFields(
 		root,
-		reflect.TypeFor[otelconfx.OpenTelemetryConfiguration](),
+		reflect.TypeFor[otelschema.OpenTelemetryConfiguration](),
 		source,
 	); err != nil {
 		return ApplicationConfiguration{}, err
@@ -105,7 +105,7 @@ func ParseApplicationConfiguration(data []byte, source string) (ApplicationConfi
 	if err != nil {
 		return ApplicationConfiguration{}, ex.Wrapf(err, "normalize SDK configuration in %s", source)
 	}
-	sdkConfig, err := otelconfx.ParseYAML(sdkBytes)
+	sdkConfig, err := otelschema.ParseYAML(sdkBytes)
 	if err != nil {
 		return ApplicationConfiguration{}, ex.Wrapf(err, "parse SDK configuration in %s", source)
 	}
@@ -128,7 +128,7 @@ func ParseApplicationConfiguration(data []byte, source string) (ApplicationConfi
 
 func overlayEnvironmentValues(
 	sourceNode *yaml.Node,
-	parsed *otelconfx.OpenTelemetryConfiguration,
+	parsed *otelschema.OpenTelemetryConfiguration,
 	source string,
 ) error {
 	encoded, err := yaml.Marshal(parsed)
@@ -592,11 +592,11 @@ func parseAndValidateSelectedApplicationConfiguration(
 	application ApplicationConfiguration,
 	selectedDevelopment map[string]any,
 	selected map[string]Entry,
-) (*otelconfx.OpenTelemetryConfiguration, map[string]any, error) {
+) (*otelschema.OpenTelemetryConfiguration, map[string]any, error) {
 	sourceDocument := selectedApplicationSourceDocument(application.Document, selectedDevelopment, selected)
 	if err := validateYAMLFields(
 		sourceDocument,
-		reflect.TypeFor[otelconfx.OpenTelemetryConfiguration](),
+		reflect.TypeFor[otelschema.OpenTelemetryConfiguration](),
 		application.Source,
 		"",
 	); err != nil {
@@ -619,7 +619,7 @@ func parseAndValidateSelectedApplicationConfiguration(
 	if err != nil {
 		return nil, nil, err
 	}
-	parsed, err := otelconfx.ParseYAML(data)
+	parsed, err := otelschema.ParseYAML(data)
 	if err != nil {
 		return nil, nil, ex.Wrapf(err, "parse application configuration %s", application.Source)
 	}

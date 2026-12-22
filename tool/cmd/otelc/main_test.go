@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1001,4 +1002,49 @@ func TestExtraRulesEmptyFlagOverridesEnv(t *testing.T) {
 	// With --extra-rules=, the explicit empty flag disables OTELC_EXTRA_RULES.
 	err = newApp().Run(t.Context(), []string{"otelc", "--" + flagWorkDir, workDir, "--extra-rules=", "setup", "."})
 	require.NoError(t, err)
+}
+
+func BenchmarkOtelcStartup(b *testing.B) {
+	ctx := b.Context()
+	bin := filepath.Join(b.TempDir(), "otelc")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+
+	if out, err := exec.CommandContext(ctx, "go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		b.Fatalf("go build otelc failed: %v\n%s", err, out)
+	}
+
+	info, err := os.Stat(bin)
+	if err != nil {
+		b.Fatalf("stat otelc binary failed: %v", err)
+	}
+
+	depsOut, err := exec.CommandContext(ctx, "go", "list", "-deps", ".").Output()
+	if err != nil {
+		b.Fatalf("go list -deps failed: %v", err)
+	}
+	depCount := 0
+	for line := range bytes.Lines(depsOut) {
+		if len(bytes.TrimSpace(line)) > 0 {
+			depCount++
+		}
+	}
+
+	const warmupRuns = 3
+	for range warmupRuns {
+		if err = exec.CommandContext(ctx, bin, "version").Run(); err != nil {
+			b.Fatalf("warmup otelc version failed: %v", err)
+		}
+	}
+
+	b.ResetTimer()
+	for b.Loop() {
+		if err = exec.CommandContext(ctx, bin, "version").Run(); err != nil {
+			b.Fatalf("otelc version failed: %v", err)
+		}
+	}
+
+	b.ReportMetric(float64(info.Size()), "binary-bytes")
+	b.ReportMetric(float64(depCount), "dep-pkgs")
 }
