@@ -124,28 +124,55 @@ type parsedAddFile struct {
 	deferred bool
 }
 
-type linknameRuleSymbols map[string]map[string]bool
+type linknameRuleSymbolKey struct {
+	pkgPath   string
+	testOwner string
+}
 
-func (s linknameRuleSymbols) add(pkgPath, sym string, marked bool) {
+type linknameRuleSymbols map[linknameRuleSymbolKey]map[string]bool
+
+func linknameTestOwner(importPath string, isTest bool) string {
+	if isTest || strings.HasSuffix(importPath, "_test") {
+		return strings.TrimSuffix(importPath, "_test")
+	}
+	return ""
+}
+
+func (s linknameRuleSymbols) add(pkgPath, testOwner, sym string, marked bool) {
 	if pkgPath == "" || sym == "" {
 		return
 	}
-	if s[pkgPath] == nil {
-		s[pkgPath] = make(map[string]bool)
+	key := linknameRuleSymbolKey{pkgPath: pkgPath, testOwner: testOwner}
+	if s[key] == nil {
+		s[key] = make(map[string]bool)
 	}
-	s[pkgPath][sym] = s[pkgPath][sym] || marked
+	s[key][sym] = s[key][sym] || marked
 }
 
 func (s linknameRuleSymbols) addForRuleSet(rs *rule.InstRuleSet, sym string, marked bool) {
-	s.add(rs.ModulePath, sym, marked)
-	if rs.PackageName == mainPackagePath && rs.ModulePath != mainPackagePath {
-		s.add(mainPackagePath, sym, marked)
+	owner := linknameTestOwner(rs.ModulePath, rs.IsTest)
+	s.add(rs.ModulePath, owner, sym, marked)
+	if !rs.IsTest && rs.PackageName == mainPackagePath && rs.ModulePath != mainPackagePath {
+		s.add(mainPackagePath, "", sym, marked)
 	}
 }
 
-func (s linknameRuleSymbols) allows(pkgPath, sym string, requirePush bool) bool {
-	marked, ok := s[pkgPath][sym]
-	return ok && (!requirePush || marked)
+func (s linknameRuleSymbols) allows(pkgPath, hostTestOwner, sym string, requirePush bool) bool {
+	if marked, ok := s[linknameRuleSymbolKey{pkgPath: pkgPath}][sym]; ok && (!requirePush || marked) {
+		return true
+	}
+	if hostTestOwner == "" {
+		return false
+	}
+	if marked, ok := s[linknameRuleSymbolKey{pkgPath: pkgPath, testOwner: hostTestOwner}][sym]; ok &&
+		(!requirePush || marked) {
+		return true
+	}
+	if pkgPath == mainPackagePath {
+		marked, ok := s[linknameRuleSymbolKey{pkgPath: mainPackagePath, testOwner: mainPackagePath}][sym]
+		return ok && (!requirePush || marked)
+	}
+	return false
 }
 
 type linknameFileDirectives struct {
@@ -189,9 +216,16 @@ func (sp *setupPhase) validateAddFileLinknames(
 }
 
 func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (linknameRuleSymbols, error) {
+	type seenRuleFileKey struct {
+		importPath   string
+		isTest       bool
+		path         string
+		resolvedPath string
+		file         string
+	}
 	bctx := sp.getBuildContext()
 	fset := token.NewFileSet()
-	seenFiles := make(map[string]struct{})
+	seenFiles := make(map[seenRuleFileKey]struct{})
 	added := make(linknameRuleSymbols)
 
 	for _, rs := range matched {
@@ -205,7 +239,13 @@ func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (link
 			if fr == nil {
 				continue
 			}
-			key := rs.ModulePath + "\x00" + fr.Path + "\x00" + fr.ResolvedPath + "\x00" + fr.File
+			key := seenRuleFileKey{
+				importPath:   rs.ModulePath,
+				isTest:       rs.IsTest,
+				path:         fr.Path,
+				resolvedPath: fr.ResolvedPath,
+				file:         fr.File,
+			}
 			if _, ok := seenFiles[key]; ok {
 				continue
 			}
@@ -351,8 +391,9 @@ func recordRuleAddedDecl(
 	added linknameRuleSymbols,
 ) {
 	if targets := dirs.twoArgByName[localName]; len(targets) > 0 {
+		owner := linknameTestOwner(rs.ModulePath, rs.IsTest)
 		for _, target := range targets {
-			added.add(target.pkg, target.sym, true)
+			added.add(target.pkg, owner, target.sym, true)
 		}
 		return
 	}
@@ -1302,7 +1343,8 @@ func (sp *setupPhase) validateBundleLinknames(
 				ch.ruleName, ch.sourceFile, ch.line, ch.localName,
 			)
 		}
-		if err := sp.checkTargetMatch(ch, bridgeObj, loaded.byPath, ruleAdded); err != nil {
+		hostTestOwner := linknameTestOwner(bundle.host.importPath, bundle.host.isTest)
+		if err := sp.checkTargetMatch(ch, bridgeObj, loaded.byPath, ruleAdded, hostTestOwner); err != nil {
 			return err
 		}
 	}
@@ -1483,6 +1525,7 @@ func (sp *setupPhase) checkTargetMatch(
 	bridgeObj types.Object,
 	byPath map[string]*packages.Package,
 	ruleAdded linknameRuleSymbols,
+	hostTestOwner string,
 ) error {
 	extPkg := byPath[ch.target.pkg]
 	if extPkg == nil || extPkg.Types == nil {
@@ -1501,7 +1544,7 @@ func (sp *setupPhase) checkTargetMatch(
 
 	targetObj := extPkg.Types.Scope().Lookup(ch.target.sym)
 	if targetObj == nil {
-		if ruleAdded.allows(ch.target.pkg, ch.target.sym, extPkg.Module == nil) {
+		if ruleAdded.allows(ch.target.pkg, hostTestOwner, ch.target.sym, extPkg.Module == nil) {
 			sp.Debug(
 				"Skipping //go:linkname target check for rule-added symbol",
 				"rule", ch.ruleName,
