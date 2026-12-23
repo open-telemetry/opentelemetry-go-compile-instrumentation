@@ -279,6 +279,24 @@ rule_l:
 			wantSuggests:   []string{""},
 		},
 		{
+			name: "required rejected with implements selectors",
+			content: `rule_i:
+  target: main
+  required: true
+  where:
+    func: Foo
+    last_result_implements: error
+  do:
+    - inject_hooks:
+        before: Before
+        path: example.com/hooks
+`,
+			wantCount:      1,
+			wantSubstrings: []string{"required cannot be combined with *_implements selectors"},
+			wantLines:      []int{1},
+			wantSuggests:   []string{""},
+		},
+		{
 			name: "required rejected with modifiers whose rule type does not support it",
 			content: `rule_m:
   target: main

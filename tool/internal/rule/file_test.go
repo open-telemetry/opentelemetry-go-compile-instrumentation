@@ -560,6 +560,39 @@ func TestFileRules_RequiredWithIsTest(t *testing.T) {
 	}
 }
 
+func TestFileRules_RequiredWithImplements(t *testing.T) {
+	const wantErr = "required cannot be combined with *_implements selectors"
+	tests := []struct {
+		name     string
+		required string
+		selector string
+		wantErr  string
+	}{
+		{name: "param_implements", required: "true", selector: "param_implements", wantErr: wantErr},
+		{name: "result_implements", required: "true", selector: "result_implements", wantErr: wantErr},
+		{name: "last_result_implements", required: "true", selector: "last_result_implements", wantErr: wantErr},
+		{name: "not required", required: "false", selector: "last_result_implements"},
+		{name: "other signature filter", required: "true", selector: "last_result"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := ParseFile([]byte("rule:\n  target: main\n  required: " + test.required +
+				"\n  where:\n    func: F\n    " + test.selector + ": error" +
+				"\n  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n"))
+			require.NoError(t, err)
+
+			rules, err := file.Rules()
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				require.ErrorContains(t, err, "line 2")
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, rules, 1)
+		})
+	}
+}
+
 func TestFileRulesIncludesLineAndRejectsUnknownPayloadKeys(t *testing.T) {
 	file, err := ParseFile([]byte(`good_rule:
   target: main
