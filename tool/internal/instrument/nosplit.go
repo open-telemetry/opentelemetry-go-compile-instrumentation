@@ -442,28 +442,28 @@ func collectEnclosingScopeBinding(target nosplitTarget) scopeBinding {
 			return false
 		}
 		node := cursor.Node()
-		if node == target.stmt {
-			for i, frame := range stack {
-				if _, ok := frame.node.(*dst.FuncLit); ok {
-					inFuncLit = true
-				}
-				mergeNamesInto(bound, frame.names)
-				if i > 0 {
-					mergeNamesInto(inner, frame.names)
-				}
-			}
-			if target.afterStmt {
-				if stmt, ok := node.(dst.Stmt); ok {
-					declNames := stmtDeclNames([]dst.Stmt{stmt})
-					mergeNamesInto(bound, declNames)
-					mergeNamesInto(inner, declNames)
-				}
-			}
-			found = true
-			return false
+		if node != target.stmt {
+			pushScopeFrame(&stack, node)
+			return true
 		}
-		pushScopeFrame(&stack, node)
-		return true
+		for i, frame := range stack {
+			if _, ok := frame.node.(*dst.FuncLit); ok {
+				inFuncLit = true
+			}
+			mergeNamesInto(bound, frame.names)
+			if i > 0 {
+				mergeNamesInto(inner, frame.names)
+			}
+		}
+		if target.afterStmt {
+			if stmt, ok := node.(dst.Stmt); ok {
+				declNames := stmtDeclNames([]dst.Stmt{stmt})
+				mergeNamesInto(bound, declNames)
+				mergeNamesInto(inner, declNames)
+			}
+		}
+		found = true
+		return false
 	}, func(cursor *dstutil.Cursor) bool {
 		if !found {
 			advanceScopeAfterNode(&stack, cursor)
