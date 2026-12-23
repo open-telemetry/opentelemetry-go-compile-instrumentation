@@ -53,9 +53,14 @@ func TestRequiredMainRule(t *testing.T) {
 	runOtelcCommand(t, dir, found, otelcPath, "go", "build", "-o", os.DevNull, ".")
 	runOtelcCommand(t, dir, found, otelcPath, "go", "test", "./...")
 
+	// The test runner is the only main package in this build, and no package
+	// declares the function, so this passes only if the runner is excluded.
+	missing := append(os.Environ(), "OTELC_RULES=missing.yml")
+	runOtelcCommand(t, dir, missing, otelcPath, "go", "test", "./lib")
+
 	cmd := exec.CommandContext(t.Context(), otelcPath, "go", "build", "-o", os.DevNull, ".")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "OTELC_RULES=missing.yml")
+	cmd.Env = missing
 	output, err := cmd.CombinedOutput()
 	require.Error(t, err, "a required rule that matches nothing must fail the build")
 	require.Contains(t, string(output),
