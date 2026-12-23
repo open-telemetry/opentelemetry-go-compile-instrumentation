@@ -1519,18 +1519,27 @@ func TestResolveRulePaths_RelativeOverlayAndModfileWithChangeDir(t *testing.T) {
 	}
 
 	t.Chdir(root)
-	err := resolveRulePaths(
-		t.Context(),
-		[]*rule.InstRuleSet{rs},
-		[]string{appDir},
+	buildFlags := []string{
 		"-C",
 		filepath.Join("app", "cmd"),
 		"-overlay",
 		"overlay.json",
 		"-modfile=alt.mod",
+	}
+	err := resolveRulePaths(
+		t.Context(),
+		[]*rule.InstRuleSet{rs},
+		[]string{appDir},
+		buildFlags...,
 	)
 	require.NoError(t, err)
 	assert.Equal(t, hooksDir, rs.AllFuncRules()[0].ResolvedPath)
+
+	sp := newTestSetupPhase()
+	sp.buildFlags = buildFlags
+	dirs, dirErr := sp.resolveDirsInModule(t.Context(), appDir, []string{"example.com/app/hooks"})
+	require.NoError(t, dirErr)
+	assert.Equal(t, map[string]string{"example.com/app/hooks": hooksDir}, dirs)
 }
 
 func TestResolveRulePaths_MissingWorkingDir(t *testing.T) {

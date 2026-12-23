@@ -113,6 +113,97 @@ func TestLoadPackagesWithChangeDirectoryFlag(t *testing.T) {
 		require.NotNil(t, pkgs[0].Module)
 		assert.Equal(t, "example.com/app", pkgs[0].Module.Path)
 	}
+
+	absFlags := [][]string{{"-C", appDir}, {"-C=" + appDir}, {"--C", appDir}, {"--C=" + appDir}}
+	for _, buildFlags := range absFlags {
+		pkgs, err := LoadPackages(t.Context(), packages.NeedName|packages.NeedModule, buildFlags, false, ".")
+		require.NoError(t, err)
+		require.Len(t, pkgs, 1)
+		require.NotNil(t, pkgs[0].Module)
+		assert.Equal(t, "example.com/app", pkgs[0].Module.Path)
+	}
+}
+
+func TestLoadDirFromBuildFlags(t *testing.T) {
+	base := t.TempDir()
+	t.Chdir(base)
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	appDir := filepath.Join(wd, "app")
+
+	tests := []struct {
+		name      string
+		flags     []string
+		wantDir   string
+		wantFlags []string
+		wantErr   string
+	}{
+		{
+			name:      "separate -C relative",
+			flags:     []string{"-C", "app", "-tags=foo"},
+			wantDir:   appDir,
+			wantFlags: []string{"-tags=foo"},
+		},
+		{
+			name:      "joined -C= relative",
+			flags:     []string{"-C=app", "-race"},
+			wantDir:   appDir,
+			wantFlags: []string{"-race"},
+		},
+		{
+			name:      "separate --C absolute",
+			flags:     []string{"--C", appDir, "-trimpath"},
+			wantDir:   appDir,
+			wantFlags: []string{"-trimpath"},
+		},
+		{
+			name:      "joined --C= absolute",
+			flags:     []string{"--C=" + appDir, "-mod=readonly"},
+			wantDir:   appDir,
+			wantFlags: []string{"-mod=readonly"},
+		},
+		{
+			name:      "value of another flag resembling -C is preserved",
+			flags:     []string{"-tags", "-C", "-ldflags", "-C=other"},
+			wantDir:   "",
+			wantFlags: []string{"-tags", "-C", "-ldflags", "-C=other"},
+		},
+		{
+			name:      "double-dash flag value resembling -C is preserved",
+			flags:     []string{"--tags", "-C", "-C", "app"},
+			wantDir:   appDir,
+			wantFlags: []string{"--tags", "-C"},
+		},
+		{
+			name:      "terminator stops flag parsing",
+			flags:     []string{"-race", "--", "-C", "app"},
+			wantDir:   "",
+			wantFlags: []string{"-race", "--", "-C", "app"},
+		},
+		{
+			name:    "missing value for -C",
+			flags:   []string{"-C"},
+			wantErr: "missing value for -C",
+		},
+		{
+			name:    "missing value for --C",
+			flags:   []string{"--C"},
+			wantErr: "missing value for --C",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotDir, gotFlags, parseErr := loadDirFromBuildFlags(tt.flags)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, parseErr, tt.wantErr)
+				return
+			}
+			require.NoError(t, parseErr)
+			assert.Equal(t, tt.wantDir, gotDir)
+			assert.Equal(t, tt.wantFlags, gotFlags)
+		})
+	}
 }
 
 func TestGOROOT(t *testing.T) {

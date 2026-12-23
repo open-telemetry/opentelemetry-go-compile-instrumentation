@@ -136,19 +136,30 @@ func loadDirFromBuildFlags(buildFlags []string) (string, []string, error) {
 	for i := 0; i < len(buildFlags); i++ {
 		flag := buildFlags[i]
 
-		switch {
-		case flag == "-C" || flag == "--C":
+		if flag == "--" {
+			filtered = append(filtered, buildFlags[i:]...)
+			break
+		}
+		if v, ok := strings.CutPrefix(flag, "-C="); ok {
+			dir = v
+			continue
+		}
+		if v, ok := strings.CutPrefix(flag, "--C="); ok {
+			dir = v
+			continue
+		}
+		if flag == "-C" || flag == "--C" {
 			if i+1 >= len(buildFlags) {
 				return "", nil, ex.Newf("missing value for %s", flag)
 			}
 			dir = buildFlags[i+1]
 			i++
-		case strings.HasPrefix(flag, "-C="):
-			dir = strings.TrimPrefix(flag, "-C=")
-		case strings.HasPrefix(flag, "--C="):
-			dir = strings.TrimPrefix(flag, "--C=")
-		default:
-			filtered = append(filtered, flag)
+			continue
+		}
+		filtered = append(filtered, flag)
+		if IsBuildFlagWithValue(flag) && i+1 < len(buildFlags) {
+			i++
+			filtered = append(filtered, buildFlags[i])
 		}
 	}
 	if dir == "" {
@@ -159,6 +170,28 @@ func loadDirFromBuildFlags(buildFlags []string) (string, []string, error) {
 		return "", nil, ex.Wrapf(err, "resolving -C directory %s", dir)
 	}
 	return absDir, filtered, nil
+}
+
+// IsBuildFlagWithValue reports whether name is a Go build flag token (single- or
+// double-dash form without a joined "=value") that consumes a separate value argument.
+func IsBuildFlagWithValue(name string) bool {
+	if strings.Contains(name, "=") {
+		return false
+	}
+	if strings.HasPrefix(name, "--") {
+		name = name[1:]
+	}
+	switch name {
+	case "-C", "-o", "-p", "-covermode", "-coverpkg",
+		"-asmflags", "-buildmode", "-compiler",
+		"-debug-actiongraph", "-debug-runtime-trace", "-debug-trace",
+		"-gccgoflags", "-gcflags", "-installsuffix", "-ldflags",
+		"-mod", "-modfile", "-overlay", "-pgo", "-pkgdir",
+		"-tags", "-toolexec":
+		return true
+	default:
+		return false
+	}
 }
 
 // ResolvePackageName returns the declared package name for an import path.

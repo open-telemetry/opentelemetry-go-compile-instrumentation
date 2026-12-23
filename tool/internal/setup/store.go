@@ -698,13 +698,9 @@ func (sp *setupPhase) resolveDirsInModule(
 		return nil, err
 	}
 	// moduleDir already selects the directory. go list does not accept -C here.
-	var buildFlags []string
-	classified := classifyArgs(subcmdBuild, sp.buildFlags)
-	for i, arg := range classified {
-		if arg.FlagName == "-C" || (arg.Kind == ArgBuildFlagValue && i > 0 && classified[i-1].FlagName == "-C") {
-			continue
-		}
-		buildFlags = append(buildFlags, arg.Raw)
+	buildFlags, flagErr := forwardRulePathFlags(sp.buildFlags)
+	if flagErr != nil {
+		return nil, flagErr
 	}
 	pkgs, err := packages.Load(&packages.Config{
 		Mode:       packages.NeedName | packages.NeedFiles,
