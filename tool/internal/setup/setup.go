@@ -33,12 +33,14 @@ import (
 )
 
 type setupPhase struct {
-	decisionMu    *sync.Mutex
-	decision      func(source string, r rule.InstRule, reason string)
-	logger        *slog.Logger
-	ruleConfig    string
-	buildPackages []*packages.Package
-	buildFlags    []string
+	decisionMu         *sync.Mutex
+	decision           func(source string, r rule.InstRule, reason string)
+	logger             *slog.Logger
+	ruleConfig         string
+	extraRuleConfig    string
+	extraRuleConfigSet bool
+	buildPackages      []*packages.Package
+	buildFlags         []string
 	// pgo is the build's effective -pgo value; see pgoValue.
 	pgo             string
 	rootModulePaths []string
@@ -248,7 +250,7 @@ func getBuildPackages(
 		return nil, nil, err
 	}
 	if len(allPkgs) == 0 {
-		if _, planErr := findDeps(ctx, subcommand, args); planErr != nil {
+		if _, planErr := findDeps(ctx, subcommand, args, false); planErr != nil {
 			return nil, nil, planErr
 		}
 		return nil, nil, ex.New("no valid packages found in build targets")
@@ -626,7 +628,7 @@ func (sp *setupPhase) buildDeps(
 			return pinResult.AllDeps, nil
 		}
 	}
-	return findDeps(ctx, subcommand, args)
+	return findDeps(ctx, subcommand, args, len(sp.buildPackages) > 0)
 }
 
 func setupLocked(ctx context.Context, cmd *cli.Command) error {
@@ -665,12 +667,14 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	sp := &setupPhase{
-		logger:     logger,
-		ruleConfig: cmd.String("rules"),
-		buildFlags: extractBuildFlags(subcommand, args),
-		pgo:        pgoValue(subcommand, args),
-		testMode:   subcommand == subcmdTest,
-		vendor:     vs,
+		logger:             logger,
+		ruleConfig:         cmd.String("rules"),
+		extraRuleConfig:    cmd.String("extra-rules"),
+		extraRuleConfigSet: cmd.IsSet("extra-rules"),
+		buildFlags:         extractBuildFlags(subcommand, args),
+		pgo:                pgoValue(subcommand, args),
+		testMode:           subcommand == subcmdTest,
+		vendor:             vs,
 	}
 	if err = sp.loadConfiguredApplication(cmd.String(FlagInstrumentationConfig)); err != nil {
 		return err
@@ -1279,15 +1283,19 @@ func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 	// Validate the invocation before taking the build lock: a bad command
 	// line must fail immediately, not wait behind a running build.
 	if !cmd.Args().Present() {
-		return ex.Newf("no command provided. Only 'go build', 'go install', 'go run' and 'go test' are supported")
+		return util.UsageErrorf(
+			"no command provided. Only 'go build', 'go install', 'go run' and 'go test' are supported",
+		)
 	}
 
 	switch cmd.Args().First() {
 	case subcmdBuild, subcmdInstall, subcmdRun, subcmdTest:
 		// supported
 	default:
-		return ex.Newf("unsupported command: %s. Only 'go build', 'go install', 'go run' and 'go test' are supported",
-			cmd.Args().First())
+		return util.UsageErrorf(
+			"unsupported command: %s. Only 'go build', 'go install', 'go run' and 'go test' are supported",
+			cmd.Args().First(),
+		)
 	}
 
 	// Serialize with other otelc invocations in this module before touching

@@ -1058,3 +1058,43 @@ func TestApplyDirectiveRule_BodylessFunctionIsAnError(t *testing.T) {
 	assert.False(t, modified)
 	assert.Contains(t, err.Error(), `rule "span_directive" cannot instrument function Asm`)
 }
+
+func TestWriteGlobalsSkipsStackHelpersWhenDeclaredInRuntimeCoverFile(t *testing.T) {
+	runtimeSrc := "//line /src/lib/otelc.runtime.go:1:1\npackage mypkg\n\nimport _ \"unsafe\"\n\n" +
+		"//go:linkname OtelGetStackImpl " + util.StackHelperGetSymbol + "\n" +
+		"var OtelGetStackImpl func() []byte\n\n" +
+		"//go:linkname OtelPrintStackImpl " + util.StackHelperPrintSymbol + "\n" +
+		"var OtelPrintStackImpl func([]byte)\n"
+	tests := []struct {
+		name         string
+		file         string
+		wantHelpers  bool
+		wantDeclared bool
+	}{
+		{name: "cover output of runtime file", file: otelcRuntimeCoverFile, wantDeclared: true},
+		{name: "other cover output", file: "lib.cover.go", wantHelpers: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			workDir := t.TempDir()
+			runtimePath := filepath.Join(workDir, tt.file)
+			require.NoError(t, os.WriteFile(runtimePath, []byte(runtimeSrc), 0o600))
+
+			ip := newTestPhase()
+			ip.workDir = workDir
+			ip.target = &dst.File{}
+			ip.compileArgs = []string{"compile", runtimePath}
+			require.NoError(t, ip.materializeTemplate())
+			assert.Equal(t, tt.wantDeclared, ip.runtimeFileDeclaresStackHelpers())
+
+			require.NoError(t, ip.writeGlobals("mypkg"))
+
+			data, err := os.ReadFile(filepath.Join(workDir, otelcGlobalsFile))
+			require.NoError(t, err)
+			content := string(data)
+			assert.Equal(t, tt.wantHelpers, strings.Contains(content, "OtelGetStackImpl"))
+			assert.Equal(t, tt.wantHelpers, strings.Contains(content, "OtelPrintStackImpl"))
+			assert.Contains(t, content, "type OtelHookContext interface")
+		})
+	}
+}

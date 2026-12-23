@@ -370,3 +370,112 @@ func findStructTypeInFile(t *testing.T, root *dst.File, name string) *dst.Struct
 	require.Fail(t, "struct type not found", "name: %s", name)
 	return nil
 }
+
+func TestApplyStructRule_AccessorsAddLinknamedGetterAndSetter(t *testing.T) {
+	root := parseFile(t, `package lib
+
+type Conn struct {
+	Addr string
+}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "conn_slot"},
+		Struct:       "Conn",
+		NewField: []*rule.InstStructField{
+			{Name: "otelState", Type: "any", Accessors: true},
+			{Name: "plain", Type: "int"},
+		},
+	}
+
+	require.NoError(t, newTestPhase().applyStructRule(context.Background(), r, root))
+
+	src := renderFile(t, root)
+	assert.Contains(t, src, `import _ "unsafe"`, "//go:linkname needs the file to import unsafe")
+	assert.Contains(t, src, "//go:linkname otelcGet_Conn_otelState\n"+
+		"func otelcGet_Conn_otelState(otelcRecv *Conn) any { return otelcRecv.otelState }")
+	assert.Contains(t, src, "//go:linkname otelcSet_Conn_otelState\n"+
+		"func otelcSet_Conn_otelState(otelcRecv *Conn, otelcVal any) { otelcRecv.otelState = otelcVal }")
+	assert.NotContains(t, src, "otelcGet_Conn_plain", "a field without accessors gets none")
+	requireTypeChecks(t, src)
+}
+
+// A field type from a package the file already imports needs no new import,
+// so the accessors can use it as well as a predeclared type.
+func TestApplyStructRule_AccessorsWithAlreadyImportedType(t *testing.T) {
+	root := parseFile(t, `package lib
+
+import "sync"
+
+type Conn struct {
+	mu sync.Mutex
+}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "conn_slot"},
+		Struct:       "Conn",
+		NewField:     []*rule.InstStructField{{Name: "otelOnce", Type: "*sync.Once", Accessors: true}},
+	}
+
+	require.NoError(t, newTestPhase().applyStructRule(context.Background(), r, root))
+
+	src := renderFile(t, root)
+	assert.Contains(t, src, "func otelcGet_Conn_otelOnce(otelcRecv *Conn) *sync.Once { return otelcRecv.otelOnce }")
+	assert.Contains(t, src,
+		"func otelcSet_Conn_otelOnce(otelcRecv *Conn, otelcVal *sync.Once) { otelcRecv.otelOnce = otelcVal }")
+	assert.Equal(t, 2, countImportSpecs(root), "only unsafe is added next to sync")
+	requireTypeChecks(t, src)
+}
+
+func TestApplyStructRule_NoAccessorsLeavesImportsAlone(t *testing.T) {
+	root := parseFile(t, `package lib
+
+type Conn struct{}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "conn_field"},
+		Struct:       "Conn",
+		NewField:     []*rule.InstStructField{{Name: "state", Type: "any"}},
+	}
+
+	require.NoError(t, newTestPhase().applyStructRule(context.Background(), r, root))
+
+	assert.NotContains(t, renderFile(t, root), "unsafe")
+}
+
+func TestApplyStructRule_AccessorsOnGenericStructIsAnError(t *testing.T) {
+	root := parseFile(t, `package lib
+
+type Box[T any] struct {
+	v T
+}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "box_slot"},
+		Struct:       "Box",
+		NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+	}
+
+	err := newTestPhase().applyStructRule(context.Background(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `struct "Box" is generic`)
+}
+
+func TestApplyStructRule_AccessorNameAlreadyDeclaredIsAnError(t *testing.T) {
+	root := parseFile(t, `package lib
+
+type Conn struct{}
+
+func otelcGet_Conn_otelState() {}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "conn_slot"},
+		Struct:       "Conn",
+		NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+	}
+
+	err := newTestPhase().applyStructRule(context.Background(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelcGet_Conn_otelState is already declared")
+}

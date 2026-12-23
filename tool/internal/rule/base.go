@@ -106,7 +106,7 @@ func (ibr *InstBaseRule) Base() *InstBaseRule { return ibr }
 type InstRuleSet struct {
 	PackageName    string                          `json:"package_name"`
 	ModulePath     string                          `json:"module_path"`
-	CgoFileMap     map[string]string               `json:"cgo_file_map,omitempty"` // go -> cgo
+	CgoFileMap     map[string]string               `json:"cgo_file_map,omitempty"` // go -> cgo or cover
 	RawRules       map[string][]*InstRawRule       `json:"raw_rules"`
 	FuncRules      map[string][]*InstFuncRule      `json:"func_rules"`
 	StructRules    map[string][]*InstStructRule    `json:"struct_rules"`

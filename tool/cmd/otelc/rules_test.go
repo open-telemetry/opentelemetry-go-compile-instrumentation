@@ -18,6 +18,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"go.opentelemetry.io/otelc/tool/internal/rule"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 type failingWriter struct{}
@@ -134,6 +135,8 @@ good_rule:
 
 		_, err = runRulesCLI(t, "lint", "--format", "xml", emptyDir)
 		require.ErrorContains(t, err, "unsupported --format")
+		var usageErr *util.UsageError
+		require.ErrorAs(t, err, &usageErr, "a bad flag is reported without a stack trace")
 	})
 
 	t.Run("skips ignored directories and deduplicates repeated file arguments", func(t *testing.T) {

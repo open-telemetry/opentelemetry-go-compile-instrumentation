@@ -204,3 +204,55 @@ func main() {
 		})
 	}
 }
+
+func TestAddFileLinksAcrossTestCycle(t *testing.T) {
+	t.Parallel()
+	otelc, err := testutil.OtelcPath()
+	require.NoError(t, err)
+	dir := t.TempDir()
+	writeTestFile(t, dir, "go.mod", "module example.com/app\n\ngo 1.26.0\n")
+	writeTestFile(t, dir, "service/service.go", `package service
+var Check func() bool
+func Answer() int { return 42 }
+`)
+	writeTestFile(t, dir, "service/service_test.go", `package service
+import "testing"
+func TestReady(t *testing.T) {
+	if Check == nil || !Check() {
+		t.Fatal("missing bridge or uninitialized hook")
+	}
+	t.Log("hook ready")
+}
+`)
+	writeTestFile(t, dir, "hooks/hooks.go", `package hooks
+import "example.com/app/service"
+var ready bool
+func init() { ready = service.Answer() == 42 }
+func Ready() bool { return ready }
+`)
+	writeTestFile(t, dir, "rules/doc.go", `package rules
+func init() { println("source package initialized") }
+`)
+	writeTestFile(t, dir, "rules/bridge.go", `//go:build ignore
+
+package rules
+import _ "unsafe"
+
+//go:linkname hookReady example.com/app/hooks.Ready
+func hookReady() bool
+
+func init() { Check = hookReady }
+`)
+	writeTestFile(t, dir, "rules.yml", `instrument_service:
+  target: example.com/app/service
+  do:
+    - add_file:
+        file: bridge.go
+        path: example.com/app/rules
+        links: [example.com/app/hooks]
+`)
+	env := append(os.Environ(), "GOWORK=off", "OTELC_RULES=rules.yml")
+	out := runOtelcCommand(t, dir, env, otelc, "go", "test", "-count=1", "-v", "./...")
+	require.Contains(t, out, "hook ready")
+	require.NotContains(t, out, "source package initialized")
+}

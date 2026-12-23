@@ -103,6 +103,14 @@ type callTemplateData struct {
 	// matched as a method call, and nil otherwise.
 	callRecv dst.Expr
 
+	// callMethodName is the method name when the wrapped call was matched as a
+	// method call, and "" otherwise.
+	callMethodName string
+
+	// callFuncName is the function name when the wrapped call is not matched
+	// as a method call and calls a named function, and "" otherwise.
+	callFuncName string
+
 	// clone copies a part of the wrapped call into the template output.
 	clone func(dst.Expr) dst.Expr
 
@@ -409,6 +417,38 @@ func (d *callTemplateData) checkCallReceiver() error {
 	return nil
 }
 
+// CallMethodName returns the method name of the wrapped method call, e.g.
+// "Info" for log.Info(msg). Only available when the call was matched by
+// method_call. Template usage: {{.CallMethodName}}
+func (d *callTemplateData) CallMethodName() (string, error) {
+	if !d.isCall {
+		return "", notACallErr()
+	}
+	if d.callMethodName == "" {
+		return "", ex.Newf("CallMethodName is only available for a call matched by method_call in a call rule; " +
+			"the wrapped expression has no method name")
+	}
+	return d.callMethodName, nil
+}
+
+// CallFuncName returns the function name of the wrapped call, e.g. "Get" for
+// http.Get(url) or dot-imported Get(url). Not available for calls matched by
+// method_call or calls whose callee is not a named function (such as a function
+// literal). Template usage: {{.CallFuncName}}
+func (d *callTemplateData) CallFuncName() (string, error) {
+	if !d.isCall {
+		return "", notACallErr()
+	}
+	if d.callFuncName == "" {
+		if d.callMethodName != "" {
+			return "", ex.Newf("CallFuncName is only available for a call matched by function_call in a call rule; " +
+				"use CallMethodName for method_call")
+		}
+		return "", ex.Newf("CallFuncName is only available for a call to a named function")
+	}
+	return d.callFuncName, nil
+}
+
 // newCallTemplateData builds the template data for one call site: the
 // declaring function, the innermost function (a literal when the call sits in
 // one) and the parts of the call itself.
@@ -432,8 +472,19 @@ func (t *callTemplate) newCallTemplateData(
 		data.isCall = true
 		data.callArgs = call.Args
 		data.callEllipsis = call.Ellipsis
-		if sel, isSel := call.Fun.(*dst.SelectorExpr); isSel && site.methodCall {
-			data.callRecv = sel.X
+		callee := toolast.UnwrapExpr(toolast.WithoutTypeArguments(toolast.UnwrapExpr(call.Fun)))
+		switch fn := callee.(type) {
+		case *dst.SelectorExpr:
+			if site.methodCall {
+				data.callRecv = fn.X
+				data.callMethodName = fn.Sel.Name
+			} else {
+				data.callFuncName = fn.Sel.Name
+			}
+		case *dst.Ident:
+			if !site.methodCall {
+				data.callFuncName = fn.Name
+			}
 		}
 	}
 	return data

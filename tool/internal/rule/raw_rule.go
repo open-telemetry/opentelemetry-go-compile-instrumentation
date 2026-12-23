@@ -37,6 +37,17 @@ import (
 //	result: error
 //	last_result: error
 //	param: context.Context
+//
+// Without func, the rule matches every function, method, and function literal
+// whose signature satisfies the sub-filters, so at least one of them is
+// required. kind narrows the match to declarations (FuncKindDecl) or to
+// function literals (FuncKindLiteral):
+//
+//	rule:
+//		target: "main"
+//		kind: func_literal
+//		last_result: error
+//		raw: "println(\"Hello, World!\")"
 type InstRawRule struct {
 	InstBaseRule `yaml:",inline"`
 
@@ -50,8 +61,17 @@ type InstRawRule struct {
 	Result            string         `json:"result,omitempty"             yaml:"result"`
 	LastResult        string         `json:"last_result,omitempty"        yaml:"last_result"`
 	Param             string         `json:"param,omitempty"              yaml:"param"`
+	Kind              string         `json:"kind,omitempty"               yaml:"kind"`
 	Lang              string         `json:"lang,omitempty"               yaml:"lang,omitempty"`
 }
+
+// Values of the kind selector of a function rule.
+const (
+	// FuncKindDecl selects function and method declarations.
+	FuncKindDecl = "func"
+	// FuncKindLiteral selects function literals.
+	FuncKindLiteral = "func_literal"
+)
 
 // NewInstRawRule loads and validates an InstRawRule from YAML data.
 func NewInstRawRule(data []byte, name string) (*InstRawRule, error) {
@@ -69,10 +89,7 @@ func NewInstRawRule(data []byte, name string) (*InstRawRule, error) {
 }
 
 func (r *InstRawRule) validate() error {
-	if strings.TrimSpace(r.Func) == "" {
-		return ex.Newf("func cannot be empty")
-	}
-	if err := validateFuncName(r.Func, r.Recv); err != nil {
+	if err := r.validateSelectors(); err != nil {
 		return err
 	}
 	if strings.TrimSpace(r.Raw) == "" {
@@ -100,6 +117,54 @@ func (r *InstRawRule) validate() error {
 	return nil
 }
 
+// validateSelectors checks that func, recv, kind, and pattern select the
+// functions in a way the rule can apply to.
+func (r *InstRawRule) validateSelectors() error {
+	switch r.Kind {
+	case "", FuncKindDecl, FuncKindLiteral:
+	default:
+		return ex.Newf("invalid kind %q, must be %q or %q", r.Kind, FuncKindDecl, FuncKindLiteral)
+	}
+	if r.Func != "" {
+		if err := validateFuncName(r.Func, r.Recv); err != nil {
+			return err
+		}
+		if r.Kind == FuncKindLiteral {
+			return ex.Newf("kind %q cannot be combined with func, because a function literal has no name",
+				FuncKindLiteral)
+		}
+		return nil
+	}
+	if r.Recv != "" {
+		return ex.Newf("recv cannot be set without func")
+	}
+	if !r.hasSignatureFilter() {
+		return ex.Newf("func cannot be empty unless a signature filter " +
+			"(signature, signature_contains, result, last_result, or param) is set")
+	}
+	if r.Pattern != "" {
+		return ex.Newf("pattern cannot be set without func")
+	}
+	return nil
+}
+
+// hasSignatureFilter reports whether r sets any of the signature sub-filters.
+func (r *InstRawRule) hasSignatureFilter() bool {
+	return r.Signature != nil || r.SignatureContains != nil || r.Result != "" || r.LastResult != "" ||
+		r.Param != ""
+}
+
+// MatchesDecls reports whether r can match a function or method declaration.
+func (r *InstRawRule) MatchesDecls() bool {
+	return r.Kind != FuncKindLiteral
+}
+
+// MatchesLiterals reports whether r can match a function literal. Only a rule
+// without func can.
+func (r *InstRawRule) MatchesLiterals() bool {
+	return r.Func == "" && r.Kind != FuncKindDecl
+}
+
 // normalizeLang normalizes a Go language version string (such as "go1.18" or "1.18")
 // to canonical "go1.X" form.
 func normalizeLang(v string) (string, error) {
@@ -125,6 +190,11 @@ func (r *InstRawRule) Identity() string {
 	parts := []string{enc(r.Target.String()), enc(r.Version), enc(r.Func), enc(r.Recv), enc(r.Raw)}
 	if r.Lang != "" {
 		parts = append(parts, enc(r.Lang))
+	}
+	// Appended only when set, so the identity of a rule without it stays the
+	// same.
+	if r.Kind != "" {
+		parts = append(parts, enc(r.Kind))
 	}
 	return util.CRC32(strings.Join(parts, ""))
 }

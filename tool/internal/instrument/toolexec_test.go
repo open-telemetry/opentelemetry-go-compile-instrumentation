@@ -3657,3 +3657,304 @@ func TestValidateResolutionChainChecksEveryAddedImport(t *testing.T) {
 		assert.NotContains(t, err.Error(), "example.com/current adds example.com/ok")
 	}
 }
+
+type coverCommand struct {
+	args     []string
+	srcDir   string
+	objDir   string
+	listPath string
+	outputs  []string
+}
+
+func newCoverCommand(t *testing.T, tool string, files ...string) coverCommand {
+	t.Helper()
+	srcDir := t.TempDir()
+	objDir := t.TempDir()
+	cmd := coverCommand{
+		srcDir:   srcDir,
+		objDir:   objDir,
+		listPath: filepath.Join(objDir, "coveroutfiles.txt"),
+		outputs:  []string{filepath.Join(objDir, "covervars.go")},
+	}
+	pkgcfg := filepath.Join(objDir, "pkgcfg.txt")
+	cfg := `{"OutConfig":"` + filepath.ToSlash(filepath.Join(objDir, "coveragecfg")) +
+		`","PkgPath":"example.com/lib","PkgName":"lib","Granularity":"perblock","ModulePath":"example.com"}`
+	require.NoError(t, os.WriteFile(pkgcfg, []byte(cfg+"\n"), 0o600))
+	cmd.args = []string{
+		tool, "-pkgcfg", pkgcfg, "-mode", "set", "-var", "goCover_0123456789ab_",
+		"-outfilelist", cmd.listPath,
+	}
+	for _, name := range files {
+		src := filepath.Join(srcDir, name)
+		require.NoError(t, os.WriteFile(src, []byte("package lib\n\nfunc init() { _ = len(\""+name+"\") }\n"), 0o600))
+		cmd.args = append(cmd.args, src)
+		cmd.outputs = append(cmd.outputs, filepath.Join(objDir, strings.TrimSuffix(name, ".go")+".cover.go"))
+	}
+	require.NoError(t, os.WriteFile(cmd.listPath, []byte(strings.Join(cmd.outputs, "\n")+"\n"), 0o600))
+	return cmd
+}
+
+func TestInterceptToolCommandCoverSkipsRuntimeFile(t *testing.T) {
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.DiscardHandler))
+	cmd := newCoverCommand(t, goToolPath(t, "cover"), "lib.go", util.OtelcRuntimeFile)
+	originalList, err := os.ReadFile(cmd.listPath)
+	require.NoError(t, err)
+	runtimeSrc := filepath.Join(cmd.srcDir, util.OtelcRuntimeFile)
+	runtimeOut := filepath.Join(cmd.objDir, "otelc.runtime.cover.go")
+
+	got, err := interceptToolCommand(ctx, slices.Clone(cmd.args))
+	require.NoError(t, err)
+
+	newList := util.FindFlagValue(got, "-outfilelist")
+	assert.NotEqual(t, cmd.listPath, newList)
+	want := slices.Clone(cmd.args[:len(cmd.args)-1])
+	want[slices.Index(want, "-outfilelist")+1] = newList
+	assert.Equal(t, want, got)
+
+	listData, err := os.ReadFile(newList)
+	require.NoError(t, err)
+	assert.Equal(t, cmd.outputs[0]+"\n"+cmd.outputs[1]+"\n", string(listData))
+	listAfter, err := os.ReadFile(cmd.listPath)
+	require.NoError(t, err)
+	assert.Equal(t, originalList, listAfter)
+
+	src, err := os.ReadFile(runtimeSrc)
+	require.NoError(t, err)
+	passThrough, err := os.ReadFile(runtimeOut)
+	require.NoError(t, err)
+	assert.Equal(t, "//line "+runtimeSrc+":1:1\n"+string(src), string(passThrough))
+
+	out, err := exec.CommandContext(t.Context(), got[0], got[1:]...).CombinedOutput()
+	require.NoError(t, err, string(out))
+	for _, path := range cmd.outputs[:2] {
+		assert.FileExists(t, path)
+	}
+	libOut, err := os.ReadFile(cmd.outputs[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(libOut), "goCover_0123456789ab_")
+	passThroughAfter, err := os.ReadFile(runtimeOut)
+	require.NoError(t, err)
+	assert.Equal(t, passThrough, passThroughAfter)
+	assert.NotContains(t, string(passThroughAfter), "goCover_")
+}
+
+func TestInterceptToolCommandCoverLeavesOtherCommandsUnchanged(t *testing.T) {
+	tool := filepath.Join("pkg", "tool", "cover")
+	tests := []struct {
+		name    string
+		files   []string
+		modify  func(t *testing.T, cmd *coverCommand)
+		wantLog string
+	}{
+		{name: "no runtime file", files: []string{"lib.go", "util.go"}},
+		{
+			name:  "version query",
+			files: []string{"lib.go"},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				cmd.args = []string{cmd.args[0], "-V=full"}
+			},
+		},
+		{
+			name:  "testmain mode",
+			files: []string{"_testmain.go"},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				cmd.args[slices.Index(cmd.args, "-mode")+1] = "testmain"
+			},
+		},
+		{
+			name:    "runtime file is the only input",
+			files:   []string{util.OtelcRuntimeFile},
+			wantLog: "otelc runtime file is the only cover input",
+		},
+		{
+			name:  "unknown flag",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				cmd.args = slices.Insert(cmd.args, 1, "-unknown", "x")
+			},
+			wantLog: "unexpected cover flag",
+		},
+		{
+			name:  "output flag instead of list",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				i := slices.Index(cmd.args, "-outfilelist")
+				cmd.args[i] = "-o"
+			},
+			wantLog: "unexpected cover flag",
+		},
+		{
+			name:  "missing output list flag",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				i := slices.Index(cmd.args, "-outfilelist")
+				cmd.args = slices.Delete(cmd.args, i, i+2)
+			},
+			wantLog: "cover command has no -outfilelist flag",
+		},
+		{
+			name:  "flag without value",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				cmd.args = []string{cmd.args[0], "-pkgcfg", filepath.Join(cmd.srcDir, util.OtelcRuntimeFile), "-mode"}
+			},
+			wantLog: "has no value",
+		},
+		{
+			name:  "output list length mismatch",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				require.NoError(t, os.WriteFile(cmd.listPath, []byte(strings.Join(cmd.outputs[:2], "\n")+"\n"), 0o600))
+			},
+			wantLog: "cover output list has 2 entries for 2 inputs",
+		},
+		{
+			name:  "unexpected output name",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				outputs := slices.Clone(cmd.outputs)
+				outputs[2] = filepath.Join(cmd.objDir, "other.cover.go")
+				require.NoError(t, os.WriteFile(cmd.listPath, []byte(strings.Join(outputs, "\n")+"\n"), 0o600))
+			},
+			wantLog: "unexpected cover output",
+		},
+		{
+			name:  "unreadable output list",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				require.NoError(t, os.Remove(cmd.listPath))
+			},
+			wantLog: "reading cover output list",
+		},
+		{
+			name:  "unreadable runtime file",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				require.NoError(t, os.Remove(filepath.Join(cmd.srcDir, util.OtelcRuntimeFile)))
+			},
+			wantLog: "otelc.runtime.go: open ",
+		},
+		{
+			name:  "unwritable output",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				outputs := slices.Clone(cmd.outputs)
+				outputs[2] = filepath.Join(cmd.objDir, "missing", "otelc.runtime.cover.go")
+				require.NoError(t, os.WriteFile(cmd.listPath, []byte(strings.Join(outputs, "\n")+"\n"), 0o600))
+			},
+			wantLog: "otelc.runtime.cover.go: open ",
+		},
+		{
+			name:  "unwritable output list",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				require.NoError(t, os.Mkdir(filepath.Join(cmd.objDir, "otelc.coveroutfiles.txt"), 0o700))
+			},
+			wantLog: "writing cover output list",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			ctx := util.ContextWithLogger(t.Context(), logger)
+			cmd := newCoverCommand(t, tool, tt.files...)
+			if tt.modify != nil {
+				tt.modify(t, &cmd)
+			}
+			args := slices.Clone(cmd.args)
+
+			got, err := interceptToolCommand(ctx, args)
+
+			require.NoError(t, err)
+			assert.Equal(t, cmd.args, got)
+			assert.NoFileExists(t, filepath.Join(cmd.objDir, "otelc.coveroutfiles.txt"))
+			if tt.wantLog == "" {
+				assert.NotContains(t, logs.String(), "running cover unchanged")
+				return
+			}
+			assert.Contains(t, logs.String(), "running cover unchanged")
+			assert.Contains(t, logs.String(), tt.wantLog)
+		})
+	}
+}
+
+func TestGeneratedVetSourcePath(t *testing.T) {
+	tests := []struct {
+		path      string
+		generated bool
+		vetPath   string
+	}{
+		{path: "/w/b001/source.cgo1.go", generated: true, vetPath: "/w/b001/source.otelc.vet.go"},
+		{path: "/w/b001/source.cover.go", generated: true, vetPath: "/w/b001/source.cover.otelc.vet.go"},
+		{path: "/w/b001/source.cover.cgo1.go", generated: true, vetPath: "/w/b001/source.cover.otelc.vet.go"},
+		{path: "/w/b001/source.go"},
+		{path: "/w/b001/otelc.runtime.go"},
+	}
+	for _, tt := range tests {
+		t.Run(filepath.Base(tt.path), func(t *testing.T) {
+			assert.Equal(t, tt.generated, isGeneratedSource(tt.path))
+			if tt.generated {
+				assert.Equal(t, tt.vetPath, generatedVetSourcePath(tt.path))
+			}
+		})
+	}
+}
+
+func TestInterceptVetUsesPreservedCoverSource(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "vet.cfg")
+	coverPath := filepath.Join(tempDir, "source.cover.go")
+	runtimePath := filepath.Join(tempDir, otelcRuntimeCoverFile)
+	vetPath := filepath.Join(tempDir, "source.cover.otelc.vet.go")
+	require.NoError(t, os.WriteFile(vetPath, []byte("package example"), 0o600))
+	inputConfig := map[string]any{
+		"GoFiles":    []string{"covervars.go", coverPath, runtimePath},
+		"ImportPath": "example.com/cover",
+	}
+	data, err := json.Marshal(inputConfig)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, data, 0o600))
+
+	args := []string{vetToolName, "-tests", configPath}
+	got, err := interceptVet(t.Context(), args)
+	require.NoError(t, err)
+	assert.Equal(t, args, got)
+
+	data, err = os.ReadFile(configPath)
+	require.NoError(t, err)
+	var config map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &config))
+
+	var goFiles []string
+	require.NoError(t, json.Unmarshal(config["GoFiles"], &goFiles))
+	assert.Equal(t, []string{"covervars.go", vetPath, runtimePath}, goFiles)
+	assert.JSONEq(t, `"example.com/cover"`, string(config["ImportPath"]))
+}
+
+func TestInterceptVetIgnoresCoverSourceWithoutPreservedCopy(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "vet.cfg")
+	original := []byte(`{"GoFiles":["covervars.go","source.cover.go"]}`)
+	require.NoError(t, os.WriteFile(configPath, original, 0o600))
+
+	_, err := interceptVet(t.Context(), []string{vetToolName, configPath})
+	require.NoError(t, err)
+
+	data, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, original, data)
+}
+
+func TestInterceptVetReportsUnreadablePreservedSource(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "vet.cfg")
+	badPath := filepath.Join(tempDir, "bad\x00name.cover.go")
+	data, err := json.Marshal(map[string]any{"GoFiles": []string{badPath}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, data, 0o600))
+
+	_, err = interceptVet(t.Context(), []string{vetToolName, configPath})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "checking preserved generated source")
+}

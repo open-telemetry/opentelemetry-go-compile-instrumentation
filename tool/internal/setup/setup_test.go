@@ -42,6 +42,10 @@ func TestGoBuild_RejectsUnsupportedSubcommand(t *testing.T) {
 			err := cmd.Run(t.Context(), tt.args)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "'go run'")
+			// A bad command line is the user's mistake, so otelc reports it
+			// without a stack trace.
+			var usageErr *util.UsageError
+			require.ErrorAs(t, err, &usageErr)
 		})
 	}
 }

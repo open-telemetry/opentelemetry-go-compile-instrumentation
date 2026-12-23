@@ -118,6 +118,7 @@ const (
 	fieldBefore       = "before"
 	fieldAfter        = "after"
 	fieldPath         = "path"
+	fieldLinks        = "links"
 	fieldLang         = "lang"
 	fieldNewField     = "new_field"
 	fieldField        = "field"
@@ -127,6 +128,7 @@ const (
 	fieldPointer      = "pointer"
 	fieldValue        = "value"
 	fieldType         = "type"
+	fieldAccessors    = "accessors"
 	fieldVariadicType = "variadic_type"
 	fieldAppendArgs   = "append_args"
 )
@@ -297,10 +299,13 @@ func lookupModifierSchema(m modifier) (modifierSchema, bool) {
 		}, true
 	case modifierInjectCode:
 		return modifierSchema{
-			payloadKeys:   []string{rawField, fieldLang, orderField},
-			requiredWhere: []string{selFunc},
+			payloadKeys: []string{rawField, fieldLang, orderField},
+			// Without func, a signature filter selects the functions.
+			requiredWhere: []string{
+				selFunc, selSignature, selSignatureContains, selResult, selLastResult, selParam,
+			},
 			allowedWhere: []string{
-				selFunc, selRecv, selSignature, selSignatureContains,
+				selFunc, selRecv, selKind, selSignature, selSignatureContains,
 				selResult, selLastResult, selParam, selPattern, selPlacement,
 			},
 		}, true
@@ -312,7 +317,7 @@ func lookupModifierSchema(m modifier) (modifierSchema, bool) {
 		}, true
 	case modifierAddFile:
 		return modifierSchema{
-			payloadKeys: []string{whereFile, fieldPath},
+			payloadKeys: []string{whereFile, fieldPath, fieldLinks},
 		}, true
 	case modifierWrapCall:
 		return modifierSchema{
@@ -354,7 +359,7 @@ func signatureKeys() []string {
 }
 
 func structFieldKeys() []string {
-	return []string{keyName, fieldType}
+	return []string{keyName, fieldType, fieldAccessors}
 }
 
 func litFieldKeys() []string {

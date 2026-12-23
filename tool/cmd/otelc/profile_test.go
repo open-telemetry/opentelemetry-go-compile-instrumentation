@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 func TestParseTypes(t *testing.T) {
@@ -97,6 +99,9 @@ func TestParseTypes(t *testing.T) {
 						err.Error(),
 						tt.wantErr,
 					)
+				}
+				if _, ok := errors.AsType[*util.UsageError](err); !ok {
+					t.Fatalf("parseProfileTypes(%q) error = %v, want a *util.UsageError", tt.input, err)
 				}
 				return
 			}

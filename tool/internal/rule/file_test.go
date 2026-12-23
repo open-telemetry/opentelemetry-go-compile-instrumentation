@@ -199,6 +199,21 @@ func TestFileRules(t *testing.T) {
 			wantErr: "no recognised selector",
 		},
 		{
+			name:     "inject_code without func selects by signature",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    kind: func_literal\n    last_result: error\n  do:\n    - inject_code:\n        raw: _ = 0\n",
+			wantType: &InstRawRule{},
+		},
+		{
+			name:    "inject_hooks with kind func_literal",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n    kind: func_literal\n  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n",
+			wantErr: "field kind not found",
+		},
+		{
+			name:    "inject_hooks with kind var",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n    kind: var\n  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n",
+			wantErr: "field kind not found",
+		},
+		{
 			name:    "inject_code without func",
 			content: "rule:\n  target: example.com/pkg\n  do:\n    - inject_code:\n        raw: _ = 0\n",
 			wantErr: "func cannot be empty",
@@ -567,6 +582,80 @@ func TestFileRulesErrorNamesFileAndRule(t *testing.T) {
 	require.ErrorContains(t, err, `rule "rule" in rules/otelc.yaml`)
 }
 
+func TestFileRulesWhereOneOfMethodCallAndStructLiteral(t *testing.T) {
+	t.Run("expands method_call one-of alternatives", func(t *testing.T) {
+		file, err := ParseFile([]byte(`wrap_zap_logs:
+  target: main
+  where:
+    one-of:
+      - method_call: go.uber.org/zap.*Logger.Debug
+      - method_call: go.uber.org/zap.*Logger.Info
+  do:
+    - wrap_call:
+        replace: "{{ .CallReceiver }}.With(fields...).{{ .CallMethodName }}({{ .CallArguments }})"
+`))
+		require.NoError(t, err)
+
+		rules, err := file.Rules()
+		require.NoError(t, err)
+		require.Len(t, rules, 2)
+
+		first, ok := rules[0].(*InstCallRule)
+		require.True(t, ok)
+		assert.Equal(t, "wrap_zap_logs", first.GetName())
+		assert.Equal(t, "go.uber.org/zap", first.ImportPath)
+		assert.Equal(t, "*Logger", first.RecvType)
+		assert.Equal(t, "Debug", first.FuncName)
+
+		second, ok := rules[1].(*InstCallRule)
+		require.True(t, ok)
+		assert.Equal(t, "wrap_zap_logs", second.GetName())
+		assert.Equal(t, "Info", second.FuncName)
+	})
+
+	t.Run("expands struct_literal one-of alternatives", func(t *testing.T) {
+		file, err := ParseFile([]byte(`mark_http_literals:
+  target: main
+  where:
+    one-of:
+      - struct_literal: net/http.Client
+      - struct_literal: net/http.Transport
+  do:
+    - wrap_literal:
+        pointer: "wrap({{ . }})"
+`))
+		require.NoError(t, err)
+
+		rules, err := file.Rules()
+		require.NoError(t, err)
+		require.Len(t, rules, 2)
+
+		first, ok := rules[0].(*InstLitRule)
+		require.True(t, ok)
+		assert.Equal(t, "mark_http_literals", first.GetName())
+		assert.Equal(t, "net/http", first.ImportPath)
+		assert.Equal(t, "Client", first.TypeName)
+
+		second, ok := rules[1].(*InstLitRule)
+		require.True(t, ok)
+		assert.Equal(t, "mark_http_literals", second.GetName())
+		assert.Equal(t, "Transport", second.TypeName)
+	})
+
+	t.Run("rejects mismatched placeholder and null selector in one-of", func(t *testing.T) {
+		for _, content := range []string{
+			"bad_fn:\n  target: main\n  where:\n    one-of:\n      - function_call: net/http.Get\n  do:\n    - wrap_call:\n        replace: \"w.{{ .CallMethodName }}({{ .CallArguments }})\"\n",
+			"bad_method:\n  target: main\n  where:\n    one-of:\n      - method_call: go.uber.org/zap.*Logger.Info\n  do:\n    - wrap_call:\n        replace: \"{{ .CallReceiver }}.{{ .CallFuncName }}({{ .CallArguments }})\"\n",
+			"null_entry:\n  target: main\n  where:\n    one-of:\n      - method_call:\n  do:\n    - wrap_call:\n        replace: \"wrap({{ . }})\"\n",
+		} {
+			file, err := ParseFile([]byte(content))
+			require.NoError(t, err)
+			_, err = file.Rules()
+			require.Error(t, err)
+		}
+	})
+}
+
 func TestCheckVersion(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -610,4 +699,29 @@ func entryNames(entries []Entry) []string {
 		names[i] = entry.Name
 	}
 	return names
+}
+
+func TestFileRules_AddStructFieldsKeepsAccessors(t *testing.T) {
+	content := []byte(`slot:
+  target: example.com/lib
+  where:
+    struct: Conn
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+            accessors: true
+`)
+	assert.Empty(t, Lint(content), "accessors must be a known new_field key for the linter")
+
+	file, err := ParseFile(content)
+	require.NoError(t, err)
+	rules, err := file.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	r, ok := rules[0].(*InstStructRule)
+	require.True(t, ok, "got %T", rules[0])
+	require.Len(t, r.NewField, 1)
+	assert.True(t, r.NewField[0].Accessors)
 }

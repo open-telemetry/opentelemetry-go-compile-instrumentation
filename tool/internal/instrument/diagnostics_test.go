@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dave/dst"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -297,4 +298,41 @@ func TestInstrumentMatchDiagnosticsWriteFailure(t *testing.T) {
 
 	ip.reportDecision(&rule.InstFuncRule{InstBaseRule: rule.InstBaseRule{Name: "candidate"}}, "ignored")
 	require.Contains(t, logs.String(), "failed to write rule diagnostics")
+}
+
+// TestInstrumentMatchDiagnosticsOnlyInjectedBodies checks that an inject_code
+// rule without func reports no_joinpoint when the only matching function body
+// was injected by another rule.
+func TestInstrumentMatchDiagnosticsOnlyInjectedBodies(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	t.Setenv(util.EnvOtelcDebug, "true")
+	ip := newTestPhase()
+	ip.parser = ast.NewAstParser()
+	root, err := ip.parser.ParseSource("package p; func F() {}")
+	require.NoError(t, err)
+	injected, err := ast.NewAstParser().ParseSnippet("_ = func() error { return nil }")
+	require.NoError(t, err)
+	fn := root.Decls[0].(*dst.FuncDecl)
+	fn.Body.List = append(fn.Body.List, injected...)
+
+	ip.compileArgs = []string{"-p", "example.com/p"}
+	ip.diagnosticSource = "source.go"
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "candidate"},
+		Kind:         rule.FuncKindLiteral,
+		LastResult:   "error",
+		Raw:          `println("injected")`,
+	}
+	_, _, applyErr := ip.applyRulesCapturingDiffs(t.Context(), []rule.InstRule{r}, root)
+	require.NoError(t, applyErr)
+
+	data, err := os.ReadFile(filepath.Join(ip.debugArtifactDir(), "source.go.matches.jsonl"))
+	require.NoError(t, err)
+	var row struct {
+		Reason  string `json:"reason"`
+		Matched bool   `json:"matched"`
+	}
+	require.NoError(t, json.Unmarshal(data, &row), "want exactly one decision, got:\n%s", data)
+	require.Equal(t, "no_joinpoint", row.Reason)
+	require.False(t, row.Matched)
 }

@@ -1109,3 +1109,36 @@ func TestGenVarDeclCanonicalStackHelpers(t *testing.T) {
 	assert.NotContains(t, content, "example.com/hooks/a.OtelGetStackImpl")
 	assert.NotContains(t, content, "example.com/hooks/b.OtelGetStackImpl")
 }
+
+func TestAddDepsFileLinks(t *testing.T) {
+	dir := t.TempDir()
+	sets := func(paths ...string) []*rule.InstRuleSet {
+		return []*rule.InstRuleSet{newTestRuleSet("example.com/app", nil, []*rule.InstFileRule{
+			{Path: "example.com/source", File: "bridge.go", Links: paths},
+		})}
+	}
+	matched := sets("example.com/safe", "example.com/cyclic", "example.com/app")
+	err := newTestSetupPhase().addDeps(t.Context(), matched, runtimePackage{
+		dir:             dir,
+		importPath:      "example.com/app",
+		name:            "app",
+		testMode:        true,
+		importedByHooks: map[string]bool{"example.com/cyclic": true},
+		testRuleSets:    sets("example.com/safe", "example.com/testonly"),
+	})
+	require.NoError(t, err)
+	normal, err := os.ReadFile(filepath.Join(dir, otelcRuntimeFile))
+	require.NoError(t, err)
+	external, err := os.ReadFile(filepath.Join(dir, otelcRuntimeTestFile))
+	require.NoError(t, err)
+	assert.Contains(t, string(normal), "example.com/safe")
+	assert.NotContains(t, string(normal), "example.com/cyclic")
+	assert.NotContains(t, string(normal), "example.com/testonly")
+	assert.NotContains(t, string(external), "example.com/safe")
+	assert.Contains(t, string(external), "example.com/cyclic")
+	assert.Contains(t, string(external), "example.com/testonly")
+	for _, data := range [][]byte{normal, external} {
+		assert.NotContains(t, string(data), "example.com/source")
+		assert.NotContains(t, string(data), "example.com/app")
+	}
+}

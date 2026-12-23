@@ -4290,3 +4290,108 @@ func ignored() {
 		})
 	}
 }
+
+func TestApplyCallRule_WhereOneOfMethodCallWithCallMethodName(t *testing.T) {
+	const source = `package sample
+
+type Field struct{}
+type Logger struct{}
+
+func (l *Logger) With(fields ...Field) *Logger     { return l }
+func (l *Logger) Debug(msg string, fields ...Field) {}
+func (l *Logger) Info(msg string, fields ...Field)  {}
+func (l *Logger) Warn(msg string, fields ...Field)  {}
+func (l *Logger) Sync() error                       { return nil }
+
+func traceFields() []Field { return nil }
+func getLogger() *Logger   { return &Logger{} }
+func field(s string) Field { return Field{} }
+
+type base struct{ *Logger }
+
+func handle(log *Logger, b base, fields []Field) {
+	log.Debug("d", field("a"))
+	getLogger().Info("i", fields...)
+	b.Warn("w")
+	defer log.Info("deferred")
+	go log.Warn("async", fields...)
+	_ = log.Sync()
+}
+`
+	doc, err := rule.ParseFile([]byte(`wrap_logger_methods:
+  target: main
+  where:
+    one-of:
+      - method_call: ` + testMethodCallPkgPath + `.*Logger.Debug
+      - method_call: ` + testMethodCallPkgPath + `.*Logger.Info
+      - method_call: ` + testMethodCallPkgPath + `.*Logger.Warn
+  do:
+    - wrap_call:
+        replace: "{{ .CallReceiver }}.With(traceFields()...).{{ .CallMethodName }}({{ .CallArguments }})"
+`))
+	require.NoError(t, err)
+	rules, err := doc.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 3)
+
+	ip, root := setupMethodCallPhase(t, source)
+	for _, r := range rules {
+		callRule, ok := r.(*rule.InstCallRule)
+		require.True(t, ok)
+		_, applyErr := ip.applyCallRule(context.Background(), callRule, root)
+		require.NoError(t, applyErr)
+	}
+
+	out := renderFile(t, root)
+	for _, want := range []string{
+		`log.With(traceFields()...).Debug("d", field("a"))`,
+		`getLogger().With(traceFields()...).Info("i", fields...)`,
+		`b.With(traceFields()...).Warn("w")`,
+		`defer log.With(traceFields()...).Info("deferred")`,
+		`go log.With(traceFields()...).Warn("async", fields...)`,
+		`_ = log.Sync()`,
+	} {
+		assert.Contains(t, out, want)
+	}
+	requireTypeChecks(t, strings.Replace(out, "package sample", "package main", 1))
+}
+
+func TestApplyCallRule_WhereOneOfFunctionCallWithCallFuncName(t *testing.T) {
+	root := parseFile(t, `package main
+
+import "net/http"
+
+func main() {
+	_, _ = http.Get("https://example.com/a")
+	_, _ = http.Head("https://example.com/b")
+	_, _ = http.Post("https://example.com/c", "text/plain", nil)
+}
+`)
+	doc, err := rule.ParseFile([]byte(`wrap_http_reads:
+  target: main
+  where:
+    one-of:
+      - function_call: net/http.Get
+      - function_call: net/http.Head
+  do:
+    - wrap_call:
+        replace: "wrapped{{ .CallFuncName }}({{ .CallArguments }})"
+`))
+	require.NoError(t, err)
+	rules, err := doc.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+
+	ip := newTestPhase()
+	for _, r := range rules {
+		callRule, ok := r.(*rule.InstCallRule)
+		require.True(t, ok)
+		_, applyErr := ip.applyCallRule(context.Background(), callRule, root)
+		require.NoError(t, applyErr)
+	}
+
+	out := renderFile(t, root)
+	assert.Contains(t, out, `wrappedGet("https://example.com/a")`)
+	assert.Contains(t, out, `wrappedHead("https://example.com/b")`)
+	assert.Contains(t, out, `http.Post("https://example.com/c", "text/plain", nil)`)
+}

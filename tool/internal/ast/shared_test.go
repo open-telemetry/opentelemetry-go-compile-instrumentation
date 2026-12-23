@@ -1488,3 +1488,218 @@ var (
 	assert.True(t, addressed[literals[1]])
 	assert.False(t, addressed[literals[2]])
 }
+
+const funcBodiesSource = `package p
+
+import "errors"
+
+type T struct{}
+
+func Open() error { return nil }
+
+func (T) Count() (int, error) { return 0, nil }
+
+func Size() (error, int) { return nil, 0 }
+
+func linked() error
+
+func Run() {
+	f := func() error {
+		g := func() (n int, err error) { return 0, errors.New("x") }
+		_, err := g()
+		return err
+	}
+	_ = f()
+	_ = func() int { return 0 }
+}
+
+var handler = func() error { return nil }
+`
+
+// funcBodyNames names each body as the test expects it: a declaration by its
+// name, a literal by "lit" and the name of its enclosing declaration.
+func funcBodyNames(t *testing.T, bodies []FuncBody) []string {
+	t.Helper()
+	names := make([]string, 0, len(bodies))
+	for _, body := range bodies {
+		if body.Lit == nil {
+			require.Nil(t, body.Enclosing)
+			names = append(names, body.Decl.Name.Name)
+			continue
+		}
+		require.Nil(t, body.Decl)
+		switch enclosing := body.Enclosing.(type) {
+		case *dst.FuncDecl:
+			names = append(names, "lit in "+enclosing.Name.Name)
+		case *dst.GenDecl:
+			names = append(names, "lit in "+enclosing.Specs[0].(*dst.ValueSpec).Names[0].Name)
+		default:
+			t.Fatalf("unexpected enclosing declaration %T", body.Enclosing)
+		}
+	}
+	return names
+}
+
+func TestFindFuncBodiesReporting(t *testing.T) {
+	file := parseSource(t, funcBodiesSource)
+	tests := []struct {
+		name   string
+		rule   *rule.InstRawRule
+		want   []string
+		reason string
+	}{
+		{
+			name: "every function, method, and literal by signature",
+			rule: &rule.InstRawRule{LastResult: "error"},
+			want: []string{"Open", "Count", "lit in Run", "lit in Run", "lit in handler"},
+		},
+		{
+			name: "declarations only",
+			rule: &rule.InstRawRule{Kind: rule.FuncKindDecl, LastResult: "error"},
+			want: []string{"Open", "Count"},
+		},
+		{
+			name: "literals only",
+			rule: &rule.InstRawRule{
+				Kind:              rule.FuncKindLiteral,
+				SignatureContains: &rule.FuncSignature{Returns: []string{"error"}},
+			},
+			want: []string{"lit in Run", "lit in Run", "lit in handler"},
+		},
+		{
+			name: "signature_contains also matches error before the last result",
+			rule: &rule.InstRawRule{
+				Kind:              rule.FuncKindDecl,
+				SignatureContains: &rule.FuncSignature{Returns: []string{"error"}},
+			},
+			want: []string{"Open", "Count", "Size"},
+		},
+		{
+			name: "a named rule finds declarations only",
+			rule: &rule.InstRawRule{Func: "Open", LastResult: "error"},
+			want: []string{"Open"},
+		},
+		{
+			name:   "no signature matches",
+			rule:   &rule.InstRawRule{LastResult: "string"},
+			want:   []string{},
+			reason: "signature_mismatch",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reason := "stale"
+			bodies, err := FindFuncBodiesReporting(file, tt.rule, nil, &reason)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, funcBodyNames(t, bodies))
+			assert.Equal(t, tt.reason, reason)
+		})
+	}
+}
+
+func TestFindFuncBodiesReportingLiteralOrder(t *testing.T) {
+	file := parseSource(t, funcBodiesSource)
+	bodies, err := FindFuncBodiesReporting(
+		file,
+		&rule.InstRawRule{Kind: rule.FuncKindLiteral, LastResult: "error"},
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+	require.Len(t, bodies, 3)
+	// The outer literal comes before the literal it holds.
+	outer, inner := bodies[0].Lit, bodies[1].Lit
+	assert.Contains(t, outer.Body.List, firstStmtHolding(t, outer, inner))
+	assert.Len(t, inner.Type.Results.List, 2)
+}
+
+// firstStmtHolding returns the statement of outer's body that holds inner.
+func firstStmtHolding(t *testing.T, outer, inner *dst.FuncLit) dst.Stmt {
+	t.Helper()
+	for _, stmt := range outer.Body.List {
+		found := false
+		dst.Inspect(stmt, func(n dst.Node) bool {
+			found = found || n == inner
+			return !found
+		})
+		if found {
+			return stmt
+		}
+	}
+	t.Fatal("inner literal is not in the body of outer")
+	return nil
+}
+
+func TestFindFuncBodiesReportingNoCandidate(t *testing.T) {
+	file := parseSource(t, `package p
+
+func linked() error
+
+var x = 1
+`)
+	reason := "stale"
+	bodies, err := FindFuncBodiesReporting(file, &rule.InstRawRule{LastResult: "error"}, nil, &reason)
+	require.NoError(t, err)
+	assert.Empty(t, bodies, "a declaration without a body is never a target")
+	assert.Equal(t, "function_not_found", reason)
+}
+
+func TestFindFuncBodiesReportingInvalidType(t *testing.T) {
+	file := parseSource(t, funcBodiesSource)
+	_, err := FindFuncBodiesReporting(file, &rule.InstRawRule{LastResult: "map["}, nil, nil)
+	require.Error(t, err)
+}
+
+// TestFindFuncBodiesReportingSkipsCgoWrappers checks that the function
+// literals cgo writes around a C call are not targets: the user did not write
+// them.
+func TestFindFuncBodiesReportingSkipsCgoWrappers(t *testing.T) {
+	file := parseSource(t, `package p
+
+func WithErr(p unsafe.Pointer) (int, error) {
+	r, err := func() (_Ctype_int, error){ _cgo0 := p; _cgoCheckPointer(_cgo0, nil); return _C2func_setErr(_cgo0); }()
+	return int(r), err
+}
+
+func NoErr(p unsafe.Pointer) int {
+	return int(func() _Ctype_int{ _cgo0 := p; _cgoCheckPointer(_cgo0, nil); return _Cfunc_setErr(_cgo0); }())
+}
+
+func User() error {
+	f := func() error { return nil }
+	return f()
+}
+`)
+	bodies, err := FindFuncBodiesReporting(
+		file,
+		&rule.InstRawRule{SignatureContains: &rule.FuncSignature{Returns: []string{"error"}}},
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"WithErr", "User", "lit in User"}, funcBodyNames(t, bodies))
+}
+
+// TestFindFuncBodiesReportingSkipsVoidCgoWrappers checks the wrappers cgo
+// writes around a C call with no result, in a plain, go and defer statement,
+// and that a C call in a user literal still matches.
+func TestFindFuncBodiesReportingSkipsVoidCgoWrappers(t *testing.T) {
+	file := parseSource(t, `package p
+
+func Touch(p unsafe.Pointer) {
+	func() { _cgo0 := p; _cgoCheckPointer(_cgo0, nil); _Cfunc_touch(_cgo0); }()
+	go func() { _cgo0 := p; _cgoCheckPointer(_cgo0, nil); _Cfunc_touch(_cgo0); }()
+	defer func() func() { _cgo0 := p; return func() { _cgoCheckPointer(_cgo0, nil); _Cfunc_touch(_cgo0); }}()()
+	f := func() { (_Cfunc_touch)(nil) }
+	f()
+}
+`)
+	bodies, err := FindFuncBodiesReporting(
+		file,
+		&rule.InstRawRule{Signature: &rule.FuncSignature{Args: []string{}, Returns: []string{}}},
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lit in Touch"}, funcBodyNames(t, bodies))
+}

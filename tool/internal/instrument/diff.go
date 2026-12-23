@@ -243,9 +243,9 @@ func (ip *instrumentPhase) writeDiffForDebug(oldFile, newFile string, changes []
 	dest := filepath.Join(ip.debugArtifactDir(), filepath.Base(oldFile)+".diff")
 
 	originalFile := oldFile
-	if oldFile == newFile && strings.HasSuffix(oldFile, ".cgo1.go") {
-		// CGO rewrites its source in place; vet keeps the original.
-		originalFile = cgoVetSourcePath(oldFile)
+	if oldFile == newFile && isGeneratedSource(oldFile) {
+		// Generated source is rewritten in place; vet keeps the original.
+		originalFile = generatedVetSourcePath(oldFile)
 	}
 	oldContent, err := os.ReadFile(originalFile)
 	if err != nil {
