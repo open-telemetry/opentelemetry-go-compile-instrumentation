@@ -1137,6 +1137,7 @@ func okFunc()
 			nil,
 			map[string]*packages.Package{},
 			nil,
+			"",
 		)
 		require.ErrorContains(t, err, "could not be loaded")
 
@@ -1742,12 +1743,20 @@ func callUnmarked() int
 		assert.Equal(t, "ExportedSym", sym)
 
 		emptyMap := make(linknameRuleSymbols)
-		emptyMap.add("", "Sym", true)
-		emptyMap.add("pkg", "", true)
+		emptyMap.add("", "", "Sym", true)
+		emptyMap.add("pkg", "", "", true)
 		assert.Empty(t, emptyMap)
-		emptyMap.add("pkg", "Marked", true)
-		emptyMap.add("pkg", "Marked", false)
-		assert.True(t, emptyMap.allows("pkg", "Marked", true))
+		emptyMap.add("pkg", "", "Marked", true)
+		emptyMap.add("pkg", "", "Marked", false)
+		assert.True(t, emptyMap.allows("pkg", "", "Marked", true))
+		assert.True(t, emptyMap.allows("pkg", "other", "Marked", true))
+		emptyMap.add("pkg", "pkg", "TestOnly", true)
+		assert.False(t, emptyMap.allows("pkg", "", "TestOnly", false))
+		assert.False(t, emptyMap.allows("pkg", "other", "TestOnly", false))
+		assert.True(t, emptyMap.allows("pkg", "pkg", "TestOnly", true))
+		emptyMap.add("main", "main", "TestMainSym", false)
+		assert.False(t, emptyMap.allows("main", "", "TestMainSym", false))
+		assert.True(t, emptyMap.allows("main", "pkg", "TestMainSym", false))
 
 		writeFile(t, filepath.Join(f.rulesDir, "mixed_decls.go"), `//go:build ignore
 
@@ -1794,12 +1803,12 @@ func bodylessIgnored()
 
 		added, err := sp.collectRuleAddedSymbols([]*rule.InstRuleSet{nil, hooksRS})
 		require.NoError(t, err)
-		assert.True(t, added.allows("example.com/linktest/hooks", "PlainVar", false))
-		assert.False(t, added.allows("example.com/linktest/hooks", "PlainVar", true))
-		assert.False(t, added.allows("example.com/linktest/hooks", "PushedVar", false))
-		assert.True(t, added.allows("example.com/linktest/hooks.v2", "RenamedVar", true))
-		assert.False(t, added.allows("example.com/linktest/hooks", "init", false))
-		assert.False(t, added.allows("example.com/linktest/hooks", "bodylessIgnored", false))
+		assert.True(t, added.allows("example.com/linktest/hooks", "", "PlainVar", false))
+		assert.False(t, added.allows("example.com/linktest/hooks", "", "PlainVar", true))
+		assert.False(t, added.allows("example.com/linktest/hooks", "", "PushedVar", false))
+		assert.True(t, added.allows("example.com/linktest/hooks.v2", "", "RenamedVar", true))
+		assert.False(t, added.allows("example.com/linktest/hooks", "", "init", false))
+		assert.False(t, added.allows("example.com/linktest/hooks", "", "bodylessIgnored", false))
 
 		missingRS := rule.NewInstRuleSet("example.com/linktest/hooks")
 		missingRS.AddFileRule(&rule.InstFileRule{
@@ -1860,5 +1869,148 @@ func callBasic()
 		})
 		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{validAppRS, badOtherRS}, nil)
 		require.ErrorContains(t, err, "parsing rule source file")
+	})
+
+	t.Run("scopes rule-added symbols by test binary owner", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+
+		writeFile(t, filepath.Join(f.rulesDir, "test_only_def.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+func TestOnlyRuleHelper() {}
+
+//go:linkname testOnlyPush example.com/linktest/hooks.TestOnlyPushed
+func testOnlyPush() {}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "pull_test_only.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname pullTestOnly example.com/linktest/hooks.TestOnlyRuleHelper
+func pullTestOnly()
+`)
+
+		testOnlyDefFR := &rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "test_only_def",
+				Target: rule.NewTarget("example.com/linktest/hooks"),
+			},
+			File:         "test_only_def.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		}
+		pullAppFR := &rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "pull_test_only_app",
+				Target: rule.NewTarget("example.com/linktest/app"),
+			},
+			File:         "pull_test_only.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		}
+		pullHooksFR := &rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "pull_test_only_hooks",
+				Target: rule.NewTarget("example.com/linktest/hooks"),
+			},
+			File:         "pull_test_only.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		}
+
+		hooksTestRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksTestRS.PackageName = "hooks"
+		hooksTestRS.IsTest = true
+		hooksTestRS.AddFileRule(testOnlyDefFR)
+		hooksTestRS.AddStructRule(filepath.Join(f.modDir, "hooks", "hooks.go"), &rule.InstStructRule{
+			Struct: "Config",
+			NewField: []*rule.InstStructField{
+				{Name: "testTag", Type: "string", Accessors: true},
+			},
+		})
+
+		hooksNonTestRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksNonTestRS.PackageName = "hooks"
+		hooksNonTestRS.AddFileRule(testOnlyDefFR)
+
+		appNonTestRS := rule.NewInstRuleSet("example.com/linktest/app")
+		appNonTestRS.PackageName = "app"
+		appNonTestRS.AddFileRule(pullAppFR)
+
+		appTestRS := rule.NewInstRuleSet("example.com/linktest/app")
+		appTestRS.PackageName = "app"
+		appTestRS.IsTest = true
+		appTestRS.AddFileRule(pullAppFR)
+
+		hooksExtTestPullRS := rule.NewInstRuleSet("example.com/linktest/hooks_test")
+		hooksExtTestPullRS.PackageName = "hooks_test"
+		hooksExtTestPullRS.IsTest = true
+		hooksExtTestPullRS.AddFileRule(pullHooksFR)
+
+		t.Run("rejects non-test pull of test-only symbol", func(t *testing.T) {
+			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appNonTestRS}, nil)
+			require.ErrorContains(t, err, `target symbol "TestOnlyRuleHelper" not found`)
+		})
+
+		t.Run("rejects different-package test pull of test-only symbol", func(t *testing.T) {
+			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appTestRS}, nil)
+			require.ErrorContains(t, err, `target symbol "TestOnlyRuleHelper" not found`)
+		})
+
+		t.Run("allows same-package external test pull of test-only symbol", func(t *testing.T) {
+			err := sp.validateAddFileLinknames(
+				t.Context(),
+				[]*rule.InstRuleSet{hooksTestRS, hooksExtTestPullRS},
+				nil,
+			)
+			require.NoError(t, err)
+		})
+
+		t.Run("records non-test entry even when test rule set is visited first", func(t *testing.T) {
+			err := sp.validateAddFileLinknames(
+				t.Context(),
+				[]*rule.InstRuleSet{hooksTestRS, hooksNonTestRS, appNonTestRS},
+				nil,
+			)
+			require.NoError(t, err)
+		})
+
+		t.Run("allows test pull of non-test symbol", func(t *testing.T) {
+			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksNonTestRS, appTestRS}, nil)
+			require.NoError(t, err)
+		})
+
+		t.Run("scopes test-only accessors, two-arg pushes, and main package tests", func(t *testing.T) {
+			mainTestRS := rule.NewInstRuleSet("example.com/linktest/cmd/app")
+			mainTestRS.PackageName = "main"
+			mainTestRS.IsTest = true
+			mainTestRS.AddFileRule(testOnlyDefFR)
+
+			added, err := sp.collectRuleAddedSymbols([]*rule.InstRuleSet{hooksTestRS, mainTestRS})
+			require.NoError(t, err)
+
+			const hooksPkg = "example.com/linktest/hooks"
+			const appPkg = "example.com/linktest/app"
+			getter := rule.StructFieldGetterName("Config", "testTag")
+
+			assert.False(t, added.allows(hooksPkg, "", getter, true))
+			assert.False(t, added.allows(hooksPkg, appPkg, getter, true))
+			assert.True(t, added.allows(hooksPkg, hooksPkg, getter, true))
+
+			assert.False(t, added.allows(hooksPkg, "", "TestOnlyPushed", true))
+			assert.False(t, added.allows(hooksPkg, appPkg, "TestOnlyPushed", true))
+			assert.True(t, added.allows(hooksPkg, hooksPkg, "TestOnlyPushed", true))
+
+			const mainPkg = "example.com/linktest/cmd/app"
+			assert.False(t, added.allows("main", "", "TestOnlyRuleHelper", false))
+			assert.False(t, added.allows("main", mainPkg, "TestOnlyRuleHelper", false))
+			assert.True(t, added.allows(mainPkg, mainPkg, "TestOnlyRuleHelper", false))
+		})
 	})
 }
