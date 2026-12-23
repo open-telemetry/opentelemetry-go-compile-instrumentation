@@ -968,7 +968,7 @@ go 1.25
 		"example.com/remove",
 	)
 
-	err := updateToolFile(t.Context(), toolFile,
+	updated, err := updateToolFile(t.Context(), toolFile,
 		map[string]bool{
 			"example.com/remove": true,
 		},
@@ -978,6 +978,7 @@ go 1.25
 		},
 	)
 	require.NoError(t, err)
+	require.True(t, updated)
 
 	data, err := os.ReadFile(toolFile)
 	require.NoError(t, err)
@@ -1022,7 +1023,9 @@ go 1.25
 	}
 
 	// First run canonicalizes the tool file and adds the otelc require.
-	require.NoError(t, updateToolFile(t.Context(), toolFile, nil, opts))
+	updated, err := updateToolFile(t.Context(), toolFile, nil, opts)
+	require.NoError(t, err)
+	require.True(t, updated)
 
 	toolFileAfterFirst, err := os.ReadFile(toolFile)
 	require.NoError(t, err)
@@ -1034,7 +1037,9 @@ go 1.25
 	debugLogger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx := util.ContextWithLogger(t.Context(), debugLogger)
 
-	require.NoError(t, updateToolFile(ctx, toolFile, nil, opts))
+	updated, err = updateToolFile(ctx, toolFile, nil, opts)
+	require.NoError(t, err)
+	require.False(t, updated)
 	require.Contains(t, logs.String(), skipTidyMessage)
 
 	toolFileAfterSecond, err := os.ReadFile(toolFile)
@@ -1068,7 +1073,9 @@ go 1.25
 		Generate: &trueValue,
 	}
 
-	require.NoError(t, updateToolFile(t.Context(), toolFile, nil, opts))
+	updated, err := updateToolFile(t.Context(), toolFile, nil, opts)
+	require.NoError(t, err)
+	require.True(t, updated)
 
 	// A hand-deleted go.sum must force a tidy even when nothing else changed.
 	goSumPath := filepath.Join(dir, "go.sum")
@@ -1078,7 +1085,9 @@ go 1.25
 	debugLogger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx := util.ContextWithLogger(t.Context(), debugLogger)
 
-	require.NoError(t, updateToolFile(ctx, toolFile, nil, opts))
+	updated, err = updateToolFile(ctx, toolFile, nil, opts)
+	require.NoError(t, err)
+	require.True(t, updated)
 	require.NotContains(t, logs.String(), skipTidyMessage)
 	require.FileExists(t, goSumPath, "go mod tidy should have restored go.sum")
 }
@@ -1106,7 +1115,9 @@ go 1.25
 	}
 
 	// First run reaches the steady state.
-	require.NoError(t, updateToolFile(t.Context(), toolFile, nil, opts))
+	updated, err := updateToolFile(t.Context(), toolFile, nil, opts)
+	require.NoError(t, err)
+	require.True(t, updated)
 
 	goModPath := filepath.Join(dir, "go.mod")
 	goModAfterFirst, err := os.ReadFile(goModPath)
@@ -1121,7 +1132,9 @@ go 1.25
 	debugLogger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx := util.ContextWithLogger(t.Context(), debugLogger)
 
-	require.NoError(t, updateToolFile(ctx, toolFile, nil, opts))
+	updated, err = updateToolFile(ctx, toolFile, nil, opts)
+	require.NoError(t, err)
+	require.False(t, updated)
 	require.Contains(t, logs.String(), skipTidyMessage)
 
 	goModAfterSecond, err := os.ReadFile(goModPath)
@@ -1152,14 +1165,18 @@ go 1.25
 	}
 
 	// First run reaches the steady state.
-	require.NoError(t, updateToolFile(t.Context(), toolFile, nil, opts))
+	updated, err := updateToolFile(t.Context(), toolFile, nil, opts)
+	require.NoError(t, err)
+	require.True(t, updated)
 
 	var logs bytes.Buffer
 	debugLogger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx := util.ContextWithLogger(t.Context(), debugLogger)
 
 	// A prune must flip toolFileChanged and force the tidy.
-	require.NoError(t, updateToolFile(ctx, toolFile, map[string]bool{"fmt": true}, opts))
+	updated, err = updateToolFile(ctx, toolFile, map[string]bool{"fmt": true}, opts)
+	require.NoError(t, err)
+	require.True(t, updated)
 	require.NotContains(t, logs.String(), skipTidyMessage)
 
 	toolFileAfter, err := os.ReadFile(toolFile)
@@ -1194,7 +1211,7 @@ tool go.opentelemetry.io/otelc/tool/cmd/otelc
 }
 
 func TestUpdateToolFile_ReadError(t *testing.T) {
-	err := updateToolFile(t.Context(),
+	_, err := updateToolFile(t.Context(),
 		filepath.Join(t.TempDir(), "does-not-exist.go"),
 		nil,
 		PinOptions{},
@@ -1207,7 +1224,7 @@ func TestUpdateToolFile_ParseError(t *testing.T) {
 	toolFile := filepath.Join(t.TempDir(), toolFileCanonical)
 	require.NoError(t, os.WriteFile(toolFile, []byte("this is not go"), 0o644))
 
-	err := updateToolFile(t.Context(), toolFile, nil, PinOptions{})
+	_, err := updateToolFile(t.Context(), toolFile, nil, PinOptions{})
 
 	require.ErrorContains(t, err, "failed to parse file")
 }
@@ -1232,7 +1249,7 @@ func TestUpdateToolFile_WriteError(t *testing.T) {
 	})
 
 	// Pruning "fmt" changes the tool file, so updateToolFile has to write it.
-	err = updateToolFile(t.Context(), toolFile, map[string]bool{"fmt": true}, PinOptions{Prune: true})
+	_, err = updateToolFile(t.Context(), toolFile, map[string]bool{"fmt": true}, PinOptions{Prune: true})
 	require.ErrorContains(t, err, "failed to create temporary file")
 
 	after, err := os.ReadFile(toolFile)
@@ -1253,7 +1270,7 @@ func TestUpdateToolFile_EnsureRequireError(t *testing.T) {
 		0o644,
 	))
 
-	err := updateToolFile(t.Context(),
+	_, err := updateToolFile(t.Context(),
 		filepath.Join(dir, toolFileCanonical),
 		nil,
 		PinOptions{},
@@ -1428,6 +1445,7 @@ func main() {
 	// syncDeps should have run, so PinResult should be empty.
 	require.NotNil(t, result)
 	require.Nil(t, result.AllDeps)
+	require.True(t, result.DepsUpdated)
 
 	toolFile := filepath.Join(dir, toolFileCanonical)
 
@@ -2076,7 +2094,7 @@ func TestUpdateToolFile_RemoveImportsError(t *testing.T) {
 	content := "package main\n\nimport _ `pkg\nnewline`\n"
 	require.NoError(t, os.WriteFile(toolFile, []byte(content), 0o644))
 
-	err := updateToolFile(t.Context(), toolFile, map[string]bool{"foo": true}, PinOptions{})
+	_, err := updateToolFile(t.Context(), toolFile, map[string]bool{"foo": true}, PinOptions{})
 	require.Error(t, err)
 }
 
@@ -2143,14 +2161,18 @@ replace (
 	require.NoError(t, os.WriteFile(modulesTxt, []byte(""), 0o644))
 
 	// Without Vendor: true (autoPin), vendor/modules.txt stays untouched.
-	require.NoError(t, updateToolFile(t.Context(), toolFile, nil, PinOptions{Vendor: false}))
+	updated, err := updateToolFile(t.Context(), toolFile, nil, PinOptions{Vendor: false})
+	require.NoError(t, err)
+	require.False(t, updated)
 	before, err := os.ReadFile(modulesTxt)
 	require.NoError(t, err)
 	assert.Empty(t, string(before))
 
 	// With Vendor: true (otelc pin), warning is emitted and go mod vendor runs.
 	readStderr := captureStderr(t)
-	require.NoError(t, updateToolFile(t.Context(), toolFile, nil, PinOptions{Vendor: true}))
+	updated, err = updateToolFile(t.Context(), toolFile, nil, PinOptions{Vendor: true})
+	require.NoError(t, err)
+	require.True(t, updated)
 	assert.Contains(t, readStderr(), "manual edits in vendor/ will be overwritten")
 
 	after, err := os.ReadFile(modulesTxt)
@@ -2167,7 +2189,9 @@ replace (
 	))
 	require.NoError(t, os.WriteFile(modulesTxt, []byte(""), 0o644))
 	pruned := map[string]bool{"example.com/prune": true}
-	require.NoError(t, updateToolFile(t.Context(), toolFile, pruned, PinOptions{Vendor: true}))
+	updated, err = updateToolFile(t.Context(), toolFile, pruned, PinOptions{Vendor: true})
+	require.NoError(t, err)
+	require.True(t, updated)
 	afterTidy, err := os.ReadFile(modulesTxt)
 	require.NoError(t, err)
 	assert.Contains(t, string(afterTidy), "example.com/dep")
@@ -2294,7 +2318,8 @@ func TestUpdateToolFile_TidyError(t *testing.T) {
 		0o644,
 	))
 
-	require.Error(t, updateToolFile(t.Context(), toolFile, nil, PinOptions{Vendor: true}))
+	_, err := updateToolFile(t.Context(), toolFile, nil, PinOptions{Vendor: true})
+	require.Error(t, err)
 }
 
 func TestPin_RefreshesStaleVendorAfterGoModBump(t *testing.T) {

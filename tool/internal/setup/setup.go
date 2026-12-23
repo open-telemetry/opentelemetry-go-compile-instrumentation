@@ -76,7 +76,8 @@ type setupPhase struct {
 	// package.
 	candidateRules *candidateRules
 	// graph caches the package graph loads setup shares between phases.
-	graph packageGraph
+	graph      packageGraph
+	reloadPkgs func(context.Context) ([]*packages.Package, error)
 	// vendor holds the single-module vendoring state and parsed vendor/modules.txt
 	// metadata for this build.
 	vendor vendorState
@@ -624,20 +625,26 @@ func (sp *setupPhase) buildDeps(
 	subcommand string,
 	args []string,
 	pkgs []*packages.Package,
-) ([]*Dependency, error) {
+) ([]*Dependency, bool, error) {
 	// When instrumentation imports are already pinned and vendored, skip autoPin
 	// so otelc does not edit go.mod, run go mod tidy (which fails offline), or
 	// break vendor/modules.txt consistency. Rules are still loaded read-only.
+	depsUpdated := false
 	if !sp.vendor.vendored && sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
 		pinResult, err := autoPin(ctx, moduleDirs, subcommand, args, pkgs)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if pinResult.DepsUpdated {
+			sp.reloadPkgs = buildPackagesReloader(subcommand, args)
 		}
 		if pinResult.AllDeps != nil {
-			return pinResult.AllDeps, nil
+			return pinResult.AllDeps, pinResult.DepsUpdated, nil
 		}
+		depsUpdated = pinResult.DepsUpdated
 	}
-	return findDeps(ctx, subcommand, args, len(sp.buildPackages) > 0)
+	deps, err := findDeps(ctx, subcommand, args, len(sp.buildPackages) > 0)
+	return deps, depsUpdated, err
 }
 
 func setupLocked(ctx context.Context, cmd *cli.Command) error {
@@ -695,8 +702,6 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	// Only the real packages are built. The test packages still feed the name
-	// table, because they carry imports that only _test.go files use.
 	sp.buildPackages = buildPkgs
 	sp.resolvedNames = pkgload.CollectPackageNames(allPkgs)
 	sp.pkgImports = collectPackageImports(allPkgs)
@@ -713,7 +718,7 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	// Ensure a state manager is available in the context
 	ctx = ensureStateManager(ctx)
 
-	deps, err := sp.buildDeps(ctx, moduleDirs, subcommand, args, allPkgs)
+	deps, _, err := sp.buildDeps(ctx, moduleDirs, subcommand, args, allPkgs)
 	if err != nil {
 		return err
 	}
@@ -743,6 +748,13 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	sp.warnIfNoInstrumentationMatched(matched)
 
 	return sp.storeBuildArtifacts(ctx, buildPkgs, matched, deps, moduleDirs)
+}
+
+func buildPackagesReloader(subcommand string, args []string) func(context.Context) ([]*packages.Package, error) {
+	return func(ctx context.Context) ([]*packages.Package, error) {
+		_, allPkgs, err := getBuildPackages(ctx, subcommand, args)
+		return allPkgs, err
+	}
 }
 
 func (sp *setupPhase) storeBuildArtifacts(
