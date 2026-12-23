@@ -248,25 +248,33 @@ func FileHasDirective(file *dst.File, directive string) bool {
 		if found || n == nil {
 			return false
 		}
-		decs := n.Decorations()
-		if decs == nil {
-			return true
-		}
-		for _, dec := range decs.Start {
-			if _, matched := matchDirective(dec, directive); matched {
-				found = true
-				return false
-			}
-		}
-		for _, dec := range decs.End {
-			if _, matched := matchDirective(dec, directive); matched {
-				found = true
-				return false
-			}
-		}
-		return true
+		found = NodeHasDirective(n, directive)
+		return !found
 	})
 	return found
+}
+
+// NodeHasDirective reports whether the comments before or after n hold the
+// directive.
+func NodeHasDirective(n dst.Node, directive string) bool {
+	if n == nil {
+		return false
+	}
+	decs := n.Decorations()
+	if decs == nil {
+		return false
+	}
+	for _, dec := range decs.Start {
+		if _, matched := matchDirective(dec, directive); matched {
+			return true
+		}
+	}
+	for _, dec := range decs.End {
+		if _, matched := matchDirective(dec, directive); matched {
+			return true
+		}
+	}
+	return false
 }
 
 // FuncLeadHasDirective reports whether the function declaration's leading

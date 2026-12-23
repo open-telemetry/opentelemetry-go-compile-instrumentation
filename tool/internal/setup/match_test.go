@@ -5686,3 +5686,82 @@ func TestMarkIgnoredCallFiles_DirectiveWithCarriageReturn(t *testing.T) {
 		})
 	}
 }
+
+// TestMatchOneRule_IgnoredTargets checks that an inject_code or
+// expand_directive rule is not listed for a file where every target has
+// //otelc:ignore above it, or is inside such a function. The import cycle
+// check then leaves out the imports of the rule.
+func TestMatchOneRule_IgnoredTargets(t *testing.T) {
+	tests := []struct {
+		name   string
+		rule   string
+		source string
+		want   bool
+	}{
+		{
+			name:   "inject_code into an ignored function",
+			rule:   "where: {func: Run}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() {}\n",
+		},
+		{
+			name:   "inject_code into two inits, one ignored",
+			rule:   "where: {func: init}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc init() {}\n\nfunc init() {}\n",
+			want:   true,
+		},
+		{
+			name:   "inject_code without func, every match in an ignored function",
+			rule:   "where: {last_result: error}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() error {\n\tf := func() error { return nil }\n\treturn f()\n}\n",
+		},
+		{
+			name:   "inject_code without func, a literal outside the ignored function",
+			rule:   "where: {last_result: error}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() error { return nil }\n\nvar f = func() error { return nil }\n",
+			want:   true,
+		},
+		{
+			name:   "directive on an ignored function",
+			rule:   "where: {directive: 'sample:trace'}\n  do:\n    - expand_directive: {template: 'println()'}",
+			source: "//otelc:ignore\n//sample:trace\nfunc Run() {}\n",
+		},
+		{
+			name:   "directive on a literal in an ignored function",
+			rule:   "where: {directive: 'sample:trace'}\n  do:\n    - expand_directive: {template: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() {\n\t//sample:trace\n\tf := func() {}\n\tf()\n}\n",
+		},
+		{
+			name:   "directive on an ignored function and on another one",
+			rule:   "where: {directive: 'sample:trace'}\n  do:\n    - expand_directive: {template: 'println()'}",
+			source: "//otelc:ignore\n//sample:trace\nfunc Run() {}\n\n//sample:trace\nfunc Kept() {}\n",
+			want:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := filepath.Join(t.TempDir(), "sample.go")
+			dep := &Dependency{ImportPath: "example.com/sample"}
+			sp := newTestSetupPhase()
+			set := rule.NewInstRuleSet("example.com/sample")
+
+			doc, err := rule.ParseFile([]byte("sample_rule:\n  target: example.com/sample\n  " + tt.rule + "\n"))
+			require.NoError(t, err)
+			rules, err := doc.Rules()
+			require.NoError(t, err)
+			require.Len(t, rules, 1)
+
+			src := "package sample\n\n" + tt.source
+			assert.Equal(t, astWithComments, sp.ruleItselfNeedsAST(rules[0], []byte(src)),
+				"the rule must see //otelc:ignore")
+			tree, err := ast.NewAstParser().ParseSource(src)
+			require.NoError(t, err)
+			require.NoError(t, sp.matchOneRule(tree, source, rules[0], set, dep))
+			listed := len(set.RawRules[source]) + len(set.DirectiveRules[source])
+			if tt.want {
+				assert.Equal(t, 1, listed)
+			} else {
+				assert.Zero(t, listed)
+			}
+		})
+	}
+}

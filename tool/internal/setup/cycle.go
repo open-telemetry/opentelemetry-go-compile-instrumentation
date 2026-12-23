@@ -403,7 +403,7 @@ func containsNode(tree *dst.File, match func(dst.Node) bool) bool {
 // //otelc:ignore above it.
 func isIgnoredFunc(node dst.Node) bool {
 	funcDecl, ok := node.(*dst.FuncDecl)
-	return ok && ast.FuncLeadHasDirective(funcDecl, util.DirectiveIgnore)
+	return ok && funcDecl != nil && ast.FuncLeadHasDirective(funcDecl, util.DirectiveIgnore)
 }
 
 // addImportGraph adds the imports of pkgs and of their dependencies to graph,

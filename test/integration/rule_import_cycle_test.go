@@ -34,6 +34,33 @@ func wrapNewRule(replace string) string {
 `
 }
 
+// runRule injects code that calls helper into the functions of a that where
+// selects.
+func runRule(where string) string {
+	return `inject_run:
+  target: example.com/app/a
+  where:
+` + where + `
+  do:
+    - inject_code:
+        raw: "_ = helper.Wrap(0)"
+  imports:
+    helper: example.com/app/helper
+`
+}
+
+// traceRule expands //app:trace with code that calls helper.
+const traceRule = `trace_directive:
+  target: example.com/app/a
+  where:
+    directive: app:trace
+  do:
+    - expand_directive:
+        template: "_ = helper.Wrap(0)"
+  imports:
+    helper: example.com/app/helper
+`
+
 // wrapDoRule wraps the calls of (*lib.Client).Do with helper.Wrap.
 const wrapDoRule = `wrap_do:
   target: "**"
@@ -62,6 +89,8 @@ func TestRuleImportCycle(t *testing.T) {
 		name string
 		// aSource is the initializer of a.X.
 		aSource string
+		// aFuncs is more source of package a.
+		aFuncs  string
 		rule    string
 		wantErr string
 		// wantOut is the output of the application when the build succeeds.
@@ -122,6 +151,45 @@ func TestRuleImportCycle(t *testing.T) {
 			rule:    wrapDoRule,
 			wantOut: "2 3",
 		},
+		{
+			name:    "inject_code into a function of a",
+			aSource: "lib.Other()",
+			aFuncs:  "func Run() {}\n",
+			rule:    runRule("    func: Run"),
+			wantErr: `rule "inject_run" adds import "example.com/app/helper" to "example.com/app/a", ` +
+				`but example.com/app/helper imports example.com/app/a`,
+		},
+		{
+			// The instrumentation leaves an ignored function alone, so the
+			// rule adds no import to a.
+			name:    "inject_code into an ignored function of a",
+			aSource: "lib.Other()",
+			aFuncs:  "//otelc:ignore\nfunc Run() {}\n",
+			rule:    runRule("    func: Run"),
+			wantOut: "2 3",
+		},
+		{
+			name:    "inject_code without func into a literal in an ignored function of a",
+			aSource: "lib.Other()",
+			aFuncs:  "//otelc:ignore\nfunc Run() { f := func() error { return nil }; _ = f() }\n",
+			rule:    runRule("    last_result: error"),
+			wantOut: "2 3",
+		},
+		{
+			name:    "directive on a function of a",
+			aSource: "lib.Other()",
+			aFuncs:  "//app:trace\nfunc Run() {}\n",
+			rule:    traceRule,
+			wantErr: `rule "trace_directive" adds import "example.com/app/helper" to "example.com/app/a", ` +
+				`but example.com/app/helper imports example.com/app/a`,
+		},
+		{
+			name:    "directive on an ignored function of a",
+			aSource: "lib.Other()",
+			aFuncs:  "//otelc:ignore\n//app:trace\nfunc Run() {}\n",
+			rule:    traceRule,
+			wantOut: "2 3",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -133,7 +201,7 @@ func TestRuleImportCycle(t *testing.T) {
 					"type Client struct{}\n\nfunc (*Client) Do() int { return 1 }\n\n"+
 					"type Server struct{}\n\nfunc (*Server) Do() int { return 2 }\n")
 			writeTestFile(t, appDir, "a/a.go",
-				"package a\n\nimport \"example.com/app/lib\"\n\nvar X = "+tt.aSource+"\n")
+				"package a\n\nimport \"example.com/app/lib\"\n\nvar X = "+tt.aSource+"\n\n"+tt.aFuncs)
 			writeTestFile(t, appDir, "helper/helper.go",
 				"package helper\n\nimport \"example.com/app/a\"\n\nfunc Wrap(v int) int { return v + a.X }\n")
 			writeTestFile(t, appDir, "main.go", `package main
