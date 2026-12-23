@@ -127,6 +127,7 @@ type scopedNosplitCall struct {
 type scopeBinding struct {
 	boundNames map[string]bool
 	innerNames map[string]bool
+	inFuncLit  bool
 }
 
 type scopeStackFrame struct {
@@ -148,6 +149,9 @@ func checkRawNosplitSafety(
 	}
 
 	enclosing := collectEnclosingScopeBinding(target)
+	if enclosing.inFuncLit {
+		return nil
+	}
 	calls := collectScopedStmtCalls(stmts, enclosing)
 	if len(calls) == 0 {
 		return nil
@@ -432,6 +436,7 @@ func collectEnclosingScopeBinding(target nosplitTarget) scopeBinding {
 
 	var stack []scopeStackFrame
 	found := false
+	inFuncLit := false
 	dstutil.Apply(target.decl, func(cursor *dstutil.Cursor) bool {
 		if found {
 			return false
@@ -439,6 +444,9 @@ func collectEnclosingScopeBinding(target nosplitTarget) scopeBinding {
 		node := cursor.Node()
 		if node == target.stmt {
 			for i, frame := range stack {
+				if _, ok := frame.node.(*dst.FuncLit); ok {
+					inFuncLit = true
+				}
 				mergeNamesInto(bound, frame.names)
 				if i > 0 {
 					mergeNamesInto(inner, frame.names)
@@ -463,7 +471,7 @@ func collectEnclosingScopeBinding(target nosplitTarget) scopeBinding {
 		return true
 	})
 
-	return scopeBinding{boundNames: bound, innerNames: inner}
+	return scopeBinding{boundNames: bound, innerNames: inner, inFuncLit: inFuncLit}
 }
 
 func collectParamTypes(decl *dst.FuncDecl) map[string]string {

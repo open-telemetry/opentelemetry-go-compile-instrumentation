@@ -1707,6 +1707,28 @@ makeWorker().step()`,
 		}
 		require.NoError(t, newTestPhase().applyRawRule(t.Context(), r, root))
 	})
+
+	t.Run("skips nosplit check for pattern targets inside a func literal", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+func splitHelper() {}
+func systemstack(fn func()) { fn() }
+
+//go:nosplit
+func fastPath() {
+	systemstack(func() {
+		println("inside-closure")
+	})
+}
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "closure_target"},
+			Func:         "fastPath",
+			Pattern:      `^println\("inside-closure"\)$`,
+			Raw:          `splitHelper()`,
+		}
+		require.NoError(t, newTestPhase().applyRawRule(t.Context(), r, root))
+	})
 }
 
 func TestApplyRawRule_DotImportConflictSurfacesAsAnError(t *testing.T) {
