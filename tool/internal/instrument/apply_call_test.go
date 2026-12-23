@@ -2554,6 +2554,74 @@ func run() {
 	assert.Contains(t, out, `traced(l.Info("hi"))`)
 }
 
+func TestApplyCallRule_MethodCall_ParenthesizedCallee(t *testing.T) {
+	const source = `package sample
+
+type Logger struct{}
+
+func (Logger) Info(...string) int { return 1 }
+
+func run(l Logger) {
+	_ = (l.Info)("hi")
+	_ = ((l.Info))("bye")
+	//otelc:ignore
+	_ = (l.Info)("ignored")
+}
+`
+	t.Run("wrap_call", func(t *testing.T) {
+		ip, root := setupMethodCallPhase(t, source)
+		r := methodCallRule("Logger", "Info", "traced({{ . }})")
+
+		modified, err := ip.applyCallRule(t.Context(), r, root)
+		require.NoError(t, err)
+		require.True(t, modified)
+
+		out := renderFile(t, root)
+		assert.Contains(t, out, `traced((l.Info)("hi"))`)
+		assert.Contains(t, out, `traced((l.Info)("bye"))`)
+		assert.Contains(t, out, `_ = (l.Info)("ignored")`)
+	})
+
+	t.Run("append_args", func(t *testing.T) {
+		ip, root := setupMethodCallPhase(t, source)
+		r := methodCallRule("Logger", "Info", "")
+		r.AppendArgs = []string{`"added"`}
+
+		modified, err := ip.applyCallRule(t.Context(), r, root)
+		require.NoError(t, err)
+		require.True(t, modified)
+
+		out := renderFile(t, root)
+		assert.Contains(t, out, `(l.Info)("hi", "added")`)
+		assert.Contains(t, out, `(l.Info)("bye", "added")`)
+		assert.Contains(t, out, `_ = (l.Info)("ignored")`)
+	})
+}
+
+func TestApplyCallRule_MethodCall_ParenthesizedCalleeKeepsReceiverImports(t *testing.T) {
+	ip, root := setupMethodCallPhase(t, `package sample
+
+type Logger []string
+
+func (l Logger) With(...string) Logger { return l }
+
+func run(l Logger) {
+	_ = (l.With().With)("outer")
+}
+`)
+	r := methodCallRule("Logger", "With",
+		`{{ if eq .CallArgumentCount 0 }}slices.Clone({{ . }}){{ else }}`+
+			`{{ .CallReceiver }}.With({{ .CallArguments }}){{ end }}`)
+	r.Imports = map[string]string{"slices": "slices"}
+
+	modified, err := ip.applyCallRule(t.Context(), r, root)
+	require.NoError(t, err)
+	require.True(t, modified)
+
+	assert.Contains(t, renderFile(t, root), `slices.Clone(l.With()).With("outer")`)
+	assert.True(t, fileImportsAlias(root, "slices", "slices"))
+}
+
 func TestApplyCallRule_MethodCall_PointerReceiver(t *testing.T) {
 	ip, root := setupMethodCallPhase(t, `package sample
 
@@ -2764,6 +2832,7 @@ func (l Logger) Info(msg string) {}
 func run() {
 	var l Logger
 	Logger.Info(l, "hi")
+	(Logger.Info)(l, "hi")
 }
 `)
 	r := methodCallRule("Logger", "Info", "traced({{ . }})")
