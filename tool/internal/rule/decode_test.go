@@ -108,6 +108,42 @@ func TestStrictDecodingRejectsUnknownFields(t *testing.T) {
 			wantErr: `did you mean "template"`,
 		},
 		{
+			name: "func rule required typo with suggestion",
+			loader: func(b []byte) error {
+				_, err := NewInstFuncRule(b, "r")
+				return err
+			},
+			yaml:    "target: main\nfunc: Foo\nbefore: B\npath: example.com/h\nrequird: true\n",
+			wantErr: `did you mean "required"`,
+		},
+		{
+			name: "raw rule required typo with suggestion",
+			loader: func(b []byte) error {
+				_, err := NewInstRawRule(b, "r")
+				return err
+			},
+			yaml:    "target: main\nfunc: Foo\nraw: _ = 0\nrequird: true\n",
+			wantErr: `did you mean "required"`,
+		},
+		{
+			name: "decl rule required typo with suggestion",
+			loader: func(b []byte) error {
+				_, err := NewInstDeclRule(b, "r")
+				return err
+			},
+			yaml:    "target: main\nkind: var\nidentifier: X\nreplace: nil\nrequird: true\n",
+			wantErr: `did you mean "required"`,
+		},
+		{
+			name: "struct rule required typo with suggestion",
+			loader: func(b []byte) error {
+				_, err := NewInstStructRule(b, "r")
+				return err
+			},
+			yaml:    "target: main\nstruct: S\nrequird: true\n",
+			wantErr: `did you mean "required"`,
+		},
+		{
 			name: "unknown field with no close suggestion keeps bare unknown field error",
 			loader: func(b []byte) error {
 				_, err := NewInstStructRule(b, "r")

@@ -462,7 +462,7 @@ func (sp *setupPhase) checkRuleImportCycles(
 		addImportGraph(graph, pkgs)
 	}
 
-	return sp.findRuleImportCycle(ctx, graph, added)
+	return sp.findRuleImportCycle(ctx, graph, added, buildPkgs)
 }
 
 // findRuleImportCycle returns an error that describes the first cycle that the
@@ -471,8 +471,9 @@ func (sp *setupPhase) findRuleImportCycle(
 	ctx context.Context,
 	graph map[string][]string,
 	added map[string][]*addedImport,
+	allPkgs []*packages.Package,
 ) error {
-	methods := newMethodCheck(sp, graph, added)
+	methods := newMethodCheck(sp, graph, added, allPkgs)
 	s := &cycleSearch{
 		graph: graph,
 		added: added,

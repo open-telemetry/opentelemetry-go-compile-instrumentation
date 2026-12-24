@@ -931,3 +931,56 @@ func TestMatchesTypeName_Parenthesized(t *testing.T) {
 		})
 	}
 }
+
+func TestMatchesTypeName_EmptyInterfacePointer(t *testing.T) {
+	tests := []struct {
+		name   string
+		filter string
+		source string
+		want   bool
+	}{
+		{
+			name:   "pointer any filter does not match non-pointer empty interface",
+			filter: "*any",
+			source: "interface{}",
+			want:   false,
+		},
+		{
+			name:   "pointer any filter matches pointer to empty interface",
+			filter: "*any",
+			source: "*interface{}",
+			want:   true,
+		},
+		{
+			name:   "pointer any filter does not match non-pointer any",
+			filter: "*any",
+			source: "any",
+			want:   false,
+		},
+		{
+			name:   "pointer empty interface filter does not match non-pointer empty interface",
+			filter: "*interface{}",
+			source: "interface{}",
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			matched, err := MatchesTypeName(typeOf(t, tt.source), tt.filter, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, matched)
+		})
+	}
+
+	t.Run("nil interface Methods does not panic", func(t *testing.T) {
+		node := &dst.InterfaceType{}
+		matched, err := MatchesTypeName(node, "any", nil)
+		require.NoError(t, err)
+		assert.True(t, matched)
+
+		matched, err = MatchesTypeName(node, "*any", nil)
+		require.NoError(t, err)
+		assert.False(t, matched)
+	})
+}

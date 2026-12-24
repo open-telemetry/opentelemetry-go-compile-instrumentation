@@ -30,6 +30,7 @@ type InstRule interface {
 	GetVersion() string  // The version range of target module if available, e.g "v1.0.0,v2.0.0"
 	GetWhere() *WhereDef // Optional non-package selectors that remain after normalization
 	GetOrder() int       // The order in which the rule is applied to a file, lowest first
+	IsRequired() bool    // Whether the rule's target must be found and instrumented
 }
 
 // FilterDef describes file predicates nested under where.file.
@@ -84,6 +85,8 @@ type InstBaseRule struct {
 	// the order they are matched in. Only the inject_code and
 	// expand_directive modifiers accept it.
 	Order int `json:"order,omitempty" yaml:"order,omitempty"`
+	// Required marks a rule whose target must be found and instrumented.
+	Required bool `json:"required,omitempty" yaml:"required,omitempty"`
 }
 
 func (ibr *InstBaseRule) String() string      { return ibr.Name }
@@ -92,6 +95,7 @@ func (ibr *InstBaseRule) GetTarget() *Target  { return &ibr.Target }
 func (ibr *InstBaseRule) GetVersion() string  { return ibr.Version }
 func (ibr *InstBaseRule) GetWhere() *WhereDef { return ibr.Where }
 func (ibr *InstBaseRule) GetOrder() int       { return ibr.Order }
+func (ibr *InstBaseRule) IsRequired() bool    { return ibr.Required }
 
 // Base returns the embedded base rule. Every rule kind promotes this method,
 // so code that holds any rule kind can reach the fields all kinds share, such

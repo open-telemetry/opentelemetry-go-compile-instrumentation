@@ -208,6 +208,19 @@ last_result_implements: error
 			yaml:    `func: MyFunc\ntarget: example.com/pkg\nbefore: MyBefore`,
 			wantErr: true,
 		},
+		{
+			name:    "required with an implements selector",
+			yaml:    "func: MyFunc\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg\nrequired: true\nparam_implements: error",
+			wantErr: true,
+		},
+		{
+			name: "required false with an implements selector",
+			yaml: "func: MyFunc\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg\nrequired: false\nparam_implements: error",
+			check: func(t *testing.T, r *InstFuncRule) {
+				assert.False(t, r.IsRequired())
+				assert.True(t, r.HasImplementsFilters())
+			},
+		},
 	}
 
 	for _, tt := range tests {
