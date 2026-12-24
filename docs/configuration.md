@@ -125,6 +125,41 @@ Names are lowercase and matched case-insensitively, e.g. `nethttp,grpc`. When ne
 set, all instrumentations compiled into the binary run (the default). When both are set, the
 enabled allowlist is applied first, then the disabled list removes entries from it.
 
+An unrecognized name is silently ignored. Because `OTEL_GO_ENABLED_INSTRUMENTATIONS` is an
+allowlist, a typo in it turns off every other instrumentation with no warning, so take care to use
+the exact names below.
+
+| Name | Instruments |
+| --- | --- |
+| `amqp` | RabbitMQ client (`github.com/rabbitmq/amqp091-go`) |
+| `anthropic` | Anthropic Go SDK (`github.com/anthropics/anthropic-sdk-go`) |
+| `aws_sdk_v2` | AWS SDK for Go v2 (`github.com/aws/aws-sdk-go-v2`) |
+| `database` | `database/sql` (standard library) |
+| `echo` | Echo web framework (`github.com/labstack/echo/v4`) |
+| `elastic` | Elasticsearch client (`github.com/olivere/elastic/v7`) |
+| `fiber` | Fiber web framework (`github.com/gofiber/fiber/v2`) |
+| `gin` | Gin web framework (`github.com/gin-gonic/gin`) |
+| `gocql` | Cassandra gocql driver (`github.com/apache/cassandra-gocql-driver/v2`) |
+| `grpc` | gRPC client and server (`google.golang.org/grpc`) |
+| `k8s_client_go` | Kubernetes client-go (`k8s.io/client-go`) |
+| `kafka` | Kafka producer and consumer (`github.com/segmentio/kafka-go`) |
+| `linodego` | Linode API client (`github.com/linode/linodego/v2`) |
+| `logs/log` | `log` (standard library) |
+| `logs/logrus` | Logrus logger (`github.com/sirupsen/logrus`) |
+| `logs/slog` | `log/slog` (standard library) |
+| `logs/zap` | Zap logger (`go.uber.org/zap`) |
+| `mongodb` | MongoDB driver v1 (`go.mongodb.org/mongo-driver`) |
+| `mongodb_v2` | MongoDB driver v2 (`go.mongodb.org/mongo-driver/v2`) |
+| `nethttp` | `net/http` client and server (standard library) |
+| `openai` | OpenAI Go SDK (`github.com/openai/openai-go`) |
+| `opensearch` | OpenSearch client (`github.com/opensearch-project/opensearch-go/v5`) |
+| `redis` | go-redis client (`github.com/redis/go-redis/v9`) |
+| `runtimemetrics` | Go runtime metrics collected by the injected SDK (no third-party library) |
+| `stripe` | Stripe Go SDK (`github.com/stripe/stripe-go`) |
+
+The `net/http` client and server share the `nethttp` name, as do the Kafka producer and consumer
+under `kafka`; neither pair can be toggled independently.
+
 ```bash
 # Run only net/http and gRPC instrumentation
 OTEL_GO_ENABLED_INSTRUMENTATIONS=nethttp,grpc ./myapp
