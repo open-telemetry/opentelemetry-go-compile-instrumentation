@@ -125,6 +125,8 @@ type InstRuleSet struct {
 	// IsTest reports whether the set was matched against a test build of the
 	// package. A go test run can compile the same import path both ways.
 	IsTest bool `json:"is_test,omitempty"`
+
+	MainImportPath string `json:"main_import_path,omitempty"`
 }
 
 func NewInstRuleSet(importPath string) *InstRuleSet {
@@ -262,6 +264,9 @@ func (irs *InstRuleSet) Merge(other *InstRuleSet) {
 		"rule sets of different compiles cannot be merged")
 	if irs.PackageName == "" {
 		irs.PackageName = other.PackageName
+	}
+	if irs.MainImportPath == "" {
+		irs.MainImportPath = other.MainImportPath
 	}
 	if irs.CgoFileMap == nil && len(other.CgoFileMap) > 0 {
 		irs.CgoFileMap = make(map[string]string, len(other.CgoFileMap))
