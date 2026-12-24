@@ -75,7 +75,7 @@ func annotateUnknownField(msg string) string {
 }
 
 func knownYAMLFieldsForType(typeName string) []string {
-	base := []string{keyName, keyTarget, keyVersion, keyImports, keyWhere, orderField}
+	base := []string{keyName, keyTarget, keyVersion, keyImports, keyWhere, orderField, keyRequired}
 	switch {
 	case strings.HasSuffix(typeName, ".InstFuncRule"):
 		return append(base,

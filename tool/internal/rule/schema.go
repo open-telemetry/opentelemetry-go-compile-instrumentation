@@ -107,14 +107,26 @@ func acceptsOrder(m string) bool {
 	return m == string(modifierInjectCode) || m == string(modifierExpandDirective)
 }
 
+// requiredModifiers lists, in a stable order, the modifiers whose rule type
+// (func, raw, struct and decl rules) accepts the top-level required key.
+func requiredModifiers() []modifier {
+	return []modifier{modifierInjectHooks, modifierInjectCode, modifierAddStructFields, modifierAssignValue}
+}
+
+// acceptsRequired reports whether the modifier m accepts the top-level required key.
+func acceptsRequired(m string) bool {
+	return slices.Contains(requiredModifiers(), modifier(m))
+}
+
 // Structured top-level keys and modifier payload keys.
 const (
-	keyTarget  = selTarget
-	keyVersion = selVersion
-	keyWhere   = "where"
-	keyDo      = "do"
-	keyImports = "imports"
-	keyName    = "name"
+	keyTarget   = selTarget
+	keyVersion  = selVersion
+	keyWhere    = "where"
+	keyDo       = "do"
+	keyImports  = "imports"
+	keyName     = "name"
+	keyRequired = "required"
 
 	fieldBefore       = "before"
 	fieldAfter        = "after"
@@ -238,7 +250,7 @@ func allModifiers() []modifier {
 
 // allTopLevelKeys returns every valid top-level key of a structured rule.
 func allTopLevelKeys() []string {
-	return []string{keyTarget, keyVersion, keyWhere, keyDo, keyImports, keyName}
+	return []string{keyTarget, keyVersion, keyWhere, keyDo, keyImports, keyName, keyRequired}
 }
 
 // allWhereFileKeys returns every valid key inside a where.file predicate node.

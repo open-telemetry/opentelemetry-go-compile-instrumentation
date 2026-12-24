@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -168,9 +169,26 @@ func (e Entry) rules() ([]InstRule, error) {
 		if validateErr := util.ValidateVersionRange(r.GetVersion()); validateErr != nil {
 			return nil, wrapEntryLine(validateErr, e.Node.Line)
 		}
+		if where := r.GetWhere(); r.IsRequired() && where != nil && usesIsTest(where.File) {
+			return nil, wrapEntryLine(
+				ex.Newf("required cannot be combined with where.file.is_test"), e.Node.Line)
+		}
 		rules = append(rules, r)
 	}
 	return rules, nil
+}
+
+// usesIsTest reports whether def sets is_test, on the node itself or inside a
+// combinator. A required rule cannot use it: is_test excludes the rule from
+// either every normal compile or every test compile, so a correct rule would
+// fail setup under go build or go test.
+func usesIsTest(def *FilterDef) bool {
+	if def == nil {
+		return false
+	}
+	nested := func(child FilterDef) bool { return usesIsTest(&child) }
+	return def.IsTest != nil || usesIsTest(def.Not) ||
+		slices.ContainsFunc(def.AllOf, nested) || slices.ContainsFunc(def.OneOf, nested)
 }
 
 func wrapEntryLine(err error, line int) error {

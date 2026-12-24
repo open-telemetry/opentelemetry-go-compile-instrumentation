@@ -373,10 +373,30 @@ func (l *fileLinter) lintStructuredRule(
 	}
 
 	mods := l.lintDoNode(ruleName, doEntry.val)
+	if reqEntry, ok := byKey[keyRequired]; ok {
+		l.lintRequired(ruleName, reqEntry, mods)
+	}
 	if wInfo != nil {
 		l.lintWhereModifierCompat(ruleName, wInfo, mods)
 	} else {
 		l.lintModsWithoutWhere(ruleName, mods)
+	}
+}
+
+func (l *fileLinter) lintRequired(ruleName string, entry yamlEntry, mods []parsedModifier) {
+	compatible := true
+	for _, mod := range mods {
+		if !acceptsRequired(mod.name) {
+			l.addNode(entry.key, ruleName, fmt.Sprintf("modifier %q does not accept required", mod.name), "")
+			compatible = false
+		}
+	}
+	if !compatible {
+		return
+	}
+	resolved := resolveAlias(entry.val)
+	if resolved.Kind != yaml.ScalarNode || resolved.Tag != yamlTagBool {
+		l.addNode(resolved, ruleName, "required must be a boolean", "")
 	}
 }
 
