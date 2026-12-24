@@ -299,6 +299,16 @@ func findGoSources(ctx context.Context, args []string, dir string, cgoObjDirs ma
 	return findPackageSources(ctx, args, dir, cgoObjDirs, nil)
 }
 
+func expandPlanPath(dir, path string) string {
+	if dir == "" || filepath.IsAbs(path) {
+		return path
+	}
+	if suffix, ok := strings.CutPrefix(path, "."); ok {
+		return filepath.Clean(dir + suffix)
+	}
+	return filepath.Join(dir, path)
+}
+
 func findPackageSources(
 	ctx context.Context, args []string, dir string, cgoObjDirs map[string]string, coverObjDirs map[string]bool,
 ) (*Dependency, error) {
@@ -317,9 +327,9 @@ func findPackageSources(
 		if !util.IsGoFile(arg) {
 			continue
 		}
-		path := arg
-		if dir != "" && !filepath.IsAbs(path) {
-			path = filepath.Join(dir, path)
+		path := expandPlanPath(dir, arg)
+		if dir != "" && !filepath.IsAbs(arg) && !util.PathExists(path) {
+			path = filepath.Join(dir, arg)
 		}
 		if !util.PathExists(path) {
 			// Try to resolve as CGO or cover generated file
