@@ -303,6 +303,9 @@ func (r *InstStructRule) HasImplementsFilter() bool {
 }
 
 func (r *InstStructRule) validate() error {
+	if r.IsRequired() && r.HasImplementsFilter() {
+		return ex.Newf("required cannot be combined with struct.implements selector")
+	}
 	if err := r.Struct.Validate(); err != nil {
 		return err
 	}

@@ -436,6 +436,44 @@ new_field:
 			wantErr:     true,
 			errContains: "struct must be a string or a filter map",
 		},
+		{
+			name: "required with implements rejected",
+			yaml: `
+target: example.com/lib
+required: true
+struct:
+  implements: io.Closer
+new_field:
+  - name: otelState
+    type: any
+`,
+			wantErr:     true,
+			errContains: "required cannot be combined with struct.implements selector",
+		},
+		{
+			name: "required false with implements allowed",
+			yaml: `
+target: example.com/lib
+required: false
+struct:
+  implements: io.Closer
+new_field:
+  - name: otelState
+    type: any
+`,
+		},
+		{
+			name: "required with exported only allowed",
+			yaml: `
+target: example.com/lib
+required: true
+struct:
+  exported: true
+new_field:
+  - name: otelState
+    type: any
+`,
+		},
 	}
 
 	for _, tt := range tests {

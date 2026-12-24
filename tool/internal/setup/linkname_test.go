@@ -1442,12 +1442,12 @@ type Box[T any] struct {
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
 
-		added, err := sp.collectRuleAddedSymbols([]*rule.InstRuleSet{hooksRS})
+		added, err := sp.collectRuleAddedSymbols([]*rule.InstRuleSet{hooksRS}, nil)
 		require.NoError(t, err)
-		assert.True(t, added.allows("example.com/linktest/hooks", "otelcGet_Conn_otelState", true))
-		assert.True(t, added.allows("example.com/linktest/hooks", "otelcSet_Conn_otelState", true))
-		assert.False(t, added.allows("example.com/linktest/hooks", "otelcGet_hidden_otelState", false))
-		assert.False(t, added.allows("example.com/linktest/hooks", "otelcGet_Box_otelState", false))
+		assert.True(t, added.allows("example.com/linktest/hooks", "", "otelcGet_Conn_otelState", true))
+		assert.True(t, added.allows("example.com/linktest/hooks", "", "otelcSet_Conn_otelState", true))
+		assert.False(t, added.allows("example.com/linktest/hooks", "", "otelcGet_hidden_otelState", false))
+		assert.False(t, added.allows("example.com/linktest/hooks", "", "otelcGet_Box_otelState", false))
 
 		writeFile(t, filepath.Join(f.rulesDir, "pattern_conn_pull.go"), `//go:build ignore
 
@@ -1519,6 +1519,211 @@ func getBox(any) any
 			require.Error(t, rejectErr)
 			assert.Contains(t, rejectErr.Error(), `target symbol "`+tc.target+`" not found`)
 		}
+	})
+
+	t.Run("pattern struct accessor symbols filtered by implements", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		implFile := filepath.Join(f.modDir, "hooks", "implements_structs.go")
+		writeFile(t, implFile, `package hooks
+
+import "io"
+
+var _ io.Closer = (*PtrCloser)(nil)
+
+type ValCloser struct{}
+
+func (ValCloser) Close() error { return nil }
+
+type PtrCloser struct{}
+
+func (*PtrCloser) Close() error { return nil }
+
+type Plain struct{}
+
+type hiddenCloser struct{}
+
+func (hiddenCloser) Close() error { return nil }
+`)
+		hooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksRS.PackageName = "hooks"
+		hooksRS.AddStructRule(implFile, &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "tag_exported_closers",
+				Target: rule.NewTarget("example.com/linktest/hooks"),
+			},
+			Struct: rule.StructSelector{Exported: new(true), Implements: "io.Closer"},
+			NewField: []*rule.InstStructField{
+				{Name: "otelState", Type: "any", Accessors: true},
+			},
+		})
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+
+		t.Run("allows value-receiver and pointer-receiver structs implementing io.Closer", func(t *testing.T) {
+			writeFile(t, filepath.Join(f.rulesDir, "impl_closers_pull.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getValCloser example.com/linktest/hooks.otelcGet_ValCloser_otelState
+func getValCloser(*hooks.ValCloser) any
+
+//go:linkname setValCloser example.com/linktest/hooks.otelcSet_ValCloser_otelState
+func setValCloser(*hooks.ValCloser, any)
+
+//go:linkname getPtrCloser example.com/linktest/hooks.otelcGet_PtrCloser_otelState
+func getPtrCloser(*hooks.PtrCloser) any
+
+//go:linkname setPtrCloser example.com/linktest/hooks.otelcSet_PtrCloser_otelState
+func setPtrCloser(*hooks.PtrCloser, any)
+`)
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "impl_closers_pull", Target: rule.NewTarget("**")},
+				File:         "impl_closers_pull.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: f.rulesDir,
+			})
+			require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil))
+		})
+
+		t.Run("rejects exported struct not implementing io.Closer", func(t *testing.T) {
+			writeFile(t, filepath.Join(f.rulesDir, "impl_plain_pull.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getPlain example.com/linktest/hooks.otelcGet_Plain_otelState
+func getPlain(*hooks.Plain) any
+`)
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "impl_plain_pull", Target: rule.NewTarget("**")},
+				File:         "impl_plain_pull.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: f.rulesDir,
+			})
+			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil)
+			require.ErrorContains(t, err, `target symbol "otelcGet_Plain_otelState" not found`)
+		})
+
+		t.Run("rejects unexported struct even when implementing io.Closer", func(t *testing.T) {
+			writeFile(t, filepath.Join(f.rulesDir, "impl_hidden_pull.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getHiddenCloser example.com/linktest/hooks.otelcGet_hiddenCloser_otelState
+func getHiddenCloser(any) any
+`)
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "impl_hidden_pull", Target: rule.NewTarget("**")},
+				File:         "impl_hidden_pull.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: f.rulesDir,
+			})
+			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil)
+			require.ErrorContains(t, err, `target symbol "otelcGet_hiddenCloser_otelState" not found`)
+		})
+	})
+
+	t.Run("test-only pattern struct accessor rule scoped to own test binary", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		implFile := filepath.Join(f.modDir, "hooks", "implements_test_scoped.go")
+		writeFile(t, implFile, `package hooks
+
+import "io"
+
+var _ io.Closer = (*TestCloser)(nil)
+
+type TestCloser struct{}
+
+func (*TestCloser) Close() error { return nil }
+`)
+		writeFile(t, filepath.Join(f.modDir, "hooks", "hooks_ext_test.go"), `package hooks_test
+
+import "testing"
+
+func TestHooksExt(t *testing.T) {}
+`)
+		writeFile(t, filepath.Join(f.modDir, "app", "app_test.go"), `package app
+
+import "testing"
+
+func TestApp(t *testing.T) {}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "pull_test_closer.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getTestCloser example.com/linktest/hooks.otelcGet_TestCloser_otelState
+func getTestCloser(*hooks.TestCloser) any
+`)
+		hooksTestRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksTestRS.PackageName = "hooks"
+		hooksTestRS.IsTest = true
+		hooksTestRS.AddStructRule(implFile, &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "test_only_exported_closers",
+				Target: rule.NewTarget("example.com/linktest/hooks"),
+			},
+			Struct: rule.StructSelector{Exported: new(true), Implements: "io.Closer"},
+			NewField: []*rule.InstStructField{
+				{Name: "otelState", Type: "any", Accessors: true},
+			},
+		})
+		pullFR := &rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pull_test_closer", Target: rule.NewTarget("**")},
+			File:         "pull_test_closer.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		}
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+
+		t.Run("rejects non-test consumer", func(t *testing.T) {
+			appNonTestRS := rule.NewInstRuleSet("example.com/linktest/app")
+			appNonTestRS.PackageName = "app"
+			appNonTestRS.AddFileRule(pullFR)
+			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appNonTestRS}, nil)
+			require.ErrorContains(t, err, `target symbol "otelcGet_TestCloser_otelState" not found`)
+		})
+
+		t.Run("rejects different-package test consumer", func(t *testing.T) {
+			appTestRS := rule.NewInstRuleSet("example.com/linktest/app")
+			appTestRS.PackageName = "app"
+			appTestRS.IsTest = true
+			appTestRS.AddFileRule(pullFR)
+			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appTestRS}, nil)
+			require.ErrorContains(t, err, `target symbol "otelcGet_TestCloser_otelState" not found`)
+		})
+
+		t.Run("allows same-package external test consumer", func(t *testing.T) {
+			hooksExtTestRS := rule.NewInstRuleSet("example.com/linktest/hooks_test")
+			hooksExtTestRS.PackageName = "hooks_test"
+			hooksExtTestRS.IsTest = true
+			hooksExtTestRS.AddFileRule(pullFR)
+			require.NoError(
+				t,
+				sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, hooksExtTestRS}, nil),
+			)
+		})
 	})
 
 	t.Run("cross-package add_file push symbols", func(t *testing.T) {
@@ -1912,7 +2117,7 @@ func bodylessIgnored()
 			NewField: []*rule.InstStructField{nil},
 		})
 
-		added, err := sp.collectRuleAddedSymbols([]*rule.InstRuleSet{nil, hooksRS})
+		added, err := sp.collectRuleAddedSymbols([]*rule.InstRuleSet{nil, hooksRS}, nil)
 		require.NoError(t, err)
 		assert.True(t, added.allows("example.com/linktest/hooks", "", "PlainVar", false))
 		assert.False(t, added.allows("example.com/linktest/hooks", "", "PlainVar", true))
@@ -1928,7 +2133,7 @@ func bodylessIgnored()
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{missingRS})
+		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{missingRS}, nil)
 		require.Error(t, err)
 
 		missingPatternStructRS := rule.NewInstRuleSet("example.com/linktest/hooks")
@@ -1939,7 +2144,7 @@ func bodylessIgnored()
 				NewField: []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
 			},
 		)
-		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{missingPatternStructRS})
+		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{missingPatternStructRS}, nil)
 		require.ErrorContains(t, err, "parsing target source file")
 
 		writeFile(t, filepath.Join(f.rulesDir, "bad_rule_constr.go"), "//go:build (broken\n\npackage ignored\n")
@@ -1950,7 +2155,7 @@ func bodylessIgnored()
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{badConstrRS})
+		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{badConstrRS}, nil)
 		require.ErrorContains(t, err, "matching build constraints")
 
 		writeFile(t, filepath.Join(f.rulesDir, "bad_rule_syntax.go"), "package ignored\nfunc broken(\n")
@@ -1961,7 +2166,7 @@ func bodylessIgnored()
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{badSyntaxRS})
+		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{badSyntaxRS}, nil)
 		require.ErrorContains(t, err, "parsing rule source file")
 
 		writeFile(t, filepath.Join(f.rulesDir, "bad_other_pkg_syntax.go"), "package ignored\nfunc broken(\n")
@@ -2051,7 +2256,7 @@ func pullTestOnly()
 		hooksTestRS.IsTest = true
 		hooksTestRS.AddFileRule(testOnlyDefFR)
 		hooksTestRS.AddStructRule(filepath.Join(f.modDir, "hooks", "hooks.go"), &rule.InstStructRule{
-			Struct: "Config",
+			Struct: rule.StructSelector{Name: "Config"},
 			NewField: []*rule.InstStructField{
 				{Name: "testTag", Type: "string", Accessors: true},
 			},
@@ -2114,7 +2319,7 @@ func pullTestOnly()
 			mainTestRS.IsTest = true
 			mainTestRS.AddFileRule(testOnlyDefFR)
 
-			added, err := sp.collectRuleAddedSymbols([]*rule.InstRuleSet{hooksTestRS, mainTestRS})
+			added, err := sp.collectRuleAddedSymbols([]*rule.InstRuleSet{hooksTestRS, mainTestRS}, nil)
 			require.NoError(t, err)
 
 			const hooksPkg = "example.com/linktest/hooks"
