@@ -57,8 +57,10 @@ A `gotip` spike (`go1.28-devel_e4ef5a29`, darwin/arm64) checked what works witho
   `importcfg.link` for package builds (`go build -toolexec=... .`), while file-list builds
   (`go build app.go`) and non-main tests (`go test ./subpkg`) drop it and fail with missing
   relocation targets.
-- Source files compile in lexical order, so `main.go` sorts before `otelc.anchor.go` and imports
-  of `main.go` run `init()` before anchor hook `init()`.
+- Package initialization follows dependency order and then lexical import-path order across
+  imports of `main` (not source-file order). Linkname calls from an instrumented package bypass
+  normal import edges, so an instrumented package's `init()` can run before a hook package
+  imported by `otelc.anchor.go` finishes its own `init()`.
 - In current `opentelemetry-go-compile-contrib`, all four instrumentation `init()` functions sit
   in `//go:build ignore` injected files and only `pkg/runtime/setup.go` runs (`slog.New` and
   `ready.Store(true)`). Plain `go build` still links anchor-imported hook packages, increasing
@@ -85,14 +87,21 @@ A `gotip` spike (`go1.28-devel_e4ef5a29`, darwin/arm64) checked what works witho
    blank imports of active hook and runtime packages so the `go` command compiles and links their
    archives into `importcfg.link` without `-overlay=` or manual `otelc setup`. Hook packages
    referenced by `otelc.anchor.go` must keep `init()` inert (no SDK startup, goroutines, or signal
-   handlers on plain `go build`) and guard runtime execution with a readiness check such as
-   `runtime.Ready()` rather than relying on file sort order. File-list drop-in builds and non-main
+   handlers on plain `go build`). Each hook package must guard calls until its own initialization
+   completes, using a hook-local readiness flag or publishing registration only after
+   initialization (a shared check such as `runtime.Ready()` is not sufficient because the runtime
+   package initializes before hook packages that import it). File-list drop-in builds and non-main
    `go test ./subpkg` still use `otelc go` or pass `-overlay=` / `otelc.runtime.go` on build
    commands only (never in `GOFLAGS`, where `go mod tidy` and deleted `.otelc-build` directories
    break ordinary `go` commands).
 5. Toolexec stops resolving packages via nested `go list -export`. When setup has not run before a
-   drop-in build, toolexec performs lazy rule matching on cache miss using the shared match cache
-   and build server. At compile and link time, toolexec verifies that required imports and hook
+   drop-in build, toolexec computes a stable tool identity before the go command's `-V=full`
+   probe returns. The identity covers rule inputs, hook source hashes, and all other inputs
+   that affect generated code, without depending on previously matched packages.
+   Toolexec then performs lazy rule matching on cache miss using the shared match cache
+   and build server. Lazy matching emits suppression checks for every instrumented hook, so
+   `//otelc:ignore` works even when a dependency compiles before its caller. At compile and link
+   time, toolexec verifies that required imports and hook
    archives are present in `importcfg` and `importcfg.link`, failing with an actionable error
    pointing at `otelc pin`, `otelc go`, or `-overlay=` when one is missing.
 
@@ -104,10 +113,12 @@ A `gotip` spike (`go1.28-devel_e4ef5a29`, darwin/arm64) checked what works witho
    ([#2026](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/issues/2026))
    and move `//otelc:ignore` to linkname. Automate setup inside `otelc go` and keep toolexec
    resolution as a fallback on Go < 1.28.
-3. Generate untagged `otelc.anchor.go` in `otelc pin`, add lazy rule matching and the
-   `importcfg.link` guard in `toolexec` ([#2100](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/issues/2100)),
-   and measure uninstrumented binary size and build cost before deciding whether an opt-in build
-   tag is needed.
+3. Generate untagged `otelc.anchor.go` in `otelc pin`, add pre-`-V=full` tool identity, lazy rule
+   matching with unconditional suppression checks, and the `importcfg.link` guard in `toolexec`
+   ([#2100](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/issues/2100)).
+   Cover drop-in cache invalidation (changing a rule between builds without clearing the Go build
+   cache) and cross-package `//otelc:ignore` suppression on both cold and warm caches, and measure
+   uninstrumented binary size and build cost before deciding whether an opt-in build tag is needed.
 4. `fix(tool)!:` remove legacy toolexec `go list -export` resolution. Standard drop-in package
    builds run via `otelc.anchor.go` without `-overlay=`; file-list and non-main test builds use
    `otelc go` or `-overlay=`.
@@ -122,7 +133,7 @@ A `gotip` spike (`go1.28-devel_e4ef5a29`, darwin/arm64) checked what works witho
   pinned. File-list builds and non-main `go test ./subpkg` still need `otelc go` or `-overlay=`.
 - Untagged `otelc.anchor.go` links hook and runtime packages into plain `go build` binaries
   (increasing uninstrumented binary size) and requires every anchor-imported hook package to keep
-  `init()` inert and guard hooks with a readiness check like `runtime.Ready()`.
+  `init()` inert and guard hooks until its own package initialization completes.
 - Custom rules that add new imports to rewritten packages must use `//go:linkname` bridges
   verified by `#2026`. Setup reports violations clearly.
 - `go test`: the generated testmain takes no new imports, so rules targeting `main` must not
