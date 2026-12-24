@@ -909,13 +909,13 @@ func TestServerConfigMemoAndHelpers(t *testing.T) {
 		srv, err := Start(t.Context(), Config{ToolID: "custom-uds", SocketPath: customSock})
 		require.NoError(t, err)
 		assert.Equal(t, "unix:"+customSock, srv.Addr())
-		require.NoError(t, srv.Close(context.Background()))
+		require.NoError(t, srv.Close(t.Context()))
 
 		missingSock := filepath.Join(t.TempDir(), "no-such-dir", "s.sock")
 		fbSrv, err := Start(t.Context(), Config{ToolID: "tcp-fallback", SocketPath: missingSock})
 		require.NoError(t, err)
 		assert.True(t, strings.HasPrefix(fbSrv.Addr(), "tcp:"))
-		require.NoError(t, fbSrv.Close(context.Background()))
+		require.NoError(t, fbSrv.Close(t.Context()))
 
 		longDir := filepath.Join(t.TempDir(), strings.Repeat("a", 95))
 		require.NoError(t, os.MkdirAll(longDir, 0o755))

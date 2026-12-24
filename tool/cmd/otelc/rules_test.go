@@ -5,7 +5,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -41,7 +40,7 @@ func runRulesCLI(t *testing.T, args ...string) (string, error) {
 		Writer:   &out,
 		Commands: []*cli.Command{&cmd},
 	}
-	err := app.Run(context.Background(), append([]string{"otelc", "rules"}, args...))
+	err := app.Run(t.Context(), append([]string{"otelc", "rules"}, args...))
 	return out.String(), err
 }
 
@@ -199,7 +198,7 @@ good_rule:
 				Writer:   failingWriter{},
 				Commands: []*cli.Command{&cmd},
 			}
-			err := app.Run(context.Background(), []string{"otelc", "rules", "lint", "--format", format, rulePath})
+			err := app.Run(t.Context(), []string{"otelc", "rules", "lint", "--format", format, rulePath})
 			require.ErrorContains(t, err, "write boom")
 		}
 

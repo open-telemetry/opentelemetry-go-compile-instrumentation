@@ -62,7 +62,7 @@ func runTestLoggerCommand(t *testing.T, workDir, subcommand string, args ...stri
 	}
 
 	cmdArgs := append([]string{"otelc", "--" + flagWorkDir, workDir, subcommand}, args...)
-	if err := app.Run(context.Background(), cmdArgs); err != nil {
+	if err := app.Run(t.Context(), cmdArgs); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -145,7 +145,7 @@ func TestLazyLogFileOpenErrorReachesCaller(t *testing.T) {
 	handler := slog.NewTextHandler(lazy, &slog.HandlerOptions{Level: slog.LevelInfo})
 
 	record := slog.NewRecord(time.Now(), slog.LevelInfo, "record", 0)
-	if err := handler.Handle(context.Background(), record); err == nil {
+	if err := handler.Handle(t.Context(), record); err == nil {
 		t.Fatal("expected the open error to surface from Handle")
 	}
 }
@@ -244,7 +244,7 @@ func TestLazyLogFileAndInitLoggerOpenErrors(t *testing.T) {
 			{Name: "go", SkipFlagParsing: true, Action: func(context.Context, *cli.Command) error { return nil }},
 		},
 	}
-	if err := app.Run(context.Background(), []string{"otelc", "--" + flagWorkDir, workDir, "go", "build"}); err == nil {
+	if err := app.Run(t.Context(), []string{"otelc", "--" + flagWorkDir, workDir, "go", "build"}); err == nil {
 		t.Fatal("expected initLogger error when debug.log is a directory")
 	}
 }

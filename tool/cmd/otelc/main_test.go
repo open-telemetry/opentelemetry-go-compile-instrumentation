@@ -60,7 +60,7 @@ func TestInitLogger(t *testing.T) {
 			args = append(args, "--debug")
 		}
 		args = append(args, "setup")
-		if err := app.Run(context.Background(), args); err != nil {
+		if err := app.Run(t.Context(), args); err != nil {
 			t.Fatal(err)
 		}
 
@@ -85,7 +85,7 @@ func TestInitLogger(t *testing.T) {
 		}
 
 		logger := util.LoggerFromContext(ctx)
-		if logger.Enabled(context.Background(), slog.LevelDebug) {
+		if logger.Enabled(t.Context(), slog.LevelDebug) {
 			t.Error("expected debug logging to be disabled")
 		}
 	})
@@ -101,7 +101,7 @@ func TestInitLogger(t *testing.T) {
 		}
 
 		logger := util.LoggerFromContext(ctx)
-		if !logger.Enabled(context.Background(), slog.LevelDebug) {
+		if !logger.Enabled(t.Context(), slog.LevelDebug) {
 			t.Error("expected debug logging to be enabled")
 		}
 	})
@@ -131,7 +131,7 @@ func TestInitLogger(t *testing.T) {
 		}
 
 		logger := util.LoggerFromContext(ctx)
-		if !logger.Enabled(context.Background(), slog.LevelDebug) {
+		if !logger.Enabled(t.Context(), slog.LevelDebug) {
 			t.Error("expected debug logging to be enabled via env var")
 		}
 	})
@@ -173,7 +173,7 @@ func TestInitLoggerToolexecWorkDir(t *testing.T) {
 		}
 		args := append([]string{"otelc"}, extraArgs...)
 		args = append(args, "toolexec")
-		return app.Run(context.Background(), args)
+		return app.Run(t.Context(), args)
 	}
 
 	t.Run("discovers setup work dir when flag is unset", func(t *testing.T) {
@@ -580,7 +580,7 @@ func TestDeadlineCauseIfExceeded(t *testing.T) {
 	})
 
 	t.Run("nil for a context canceled for an unrelated reason", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
 		if got := deadlineCauseIfExceeded(ctx); got != nil {
@@ -589,7 +589,7 @@ func TestDeadlineCauseIfExceeded(t *testing.T) {
 	})
 
 	t.Run("nil while the deadline has not actually passed yet", func(t *testing.T) {
-		ctx, err := withDeadline(context.Background(), time.Now().Add(time.Hour), "should not surface")
+		ctx, err := withDeadline(t.Context(), time.Now().Add(time.Hour), "should not surface")
 		if err != nil {
 			t.Fatalf("withDeadline() error = %v", err)
 		}
@@ -602,7 +602,7 @@ func TestDeadlineCauseIfExceeded(t *testing.T) {
 
 	t.Run("surfaces the custom cause once the deadline passes", func(t *testing.T) {
 		const message = "the --timeout build timeout (1ms) elapsed"
-		ctx, err := withDeadline(context.Background(), time.Now().Add(time.Millisecond), message)
+		ctx, err := withDeadline(t.Context(), time.Now().Add(time.Millisecond), message)
 		if err != nil {
 			t.Fatalf("withDeadline() error = %v", err)
 		}
@@ -626,7 +626,7 @@ func TestCancelDeadline(t *testing.T) {
 	})
 
 	t.Run("releases the deadline initDeadline derived", func(t *testing.T) {
-		ctx, err := withDeadline(context.Background(), time.Now().Add(time.Hour), "test")
+		ctx, err := withDeadline(t.Context(), time.Now().Add(time.Hour), "test")
 		if err != nil {
 			t.Fatalf("withDeadline() error = %v", err)
 		}
@@ -879,7 +879,7 @@ func TestCleanupSubcommand(t *testing.T) {
 		},
 	}
 	args := []string{"otelc", "--" + flagWorkDir, workDir, "cleanup"}
-	if err := app.Run(context.Background(), args); err != nil {
+	if err := app.Run(t.Context(), args); err != nil {
 		t.Fatal(err)
 	}
 
@@ -926,7 +926,7 @@ func TestRootCommandFlagNamesUnique(t *testing.T) {
 func TestRootHelpTimeoutPlaceholder(t *testing.T) {
 	var buf bytes.Buffer
 	app := &cli.Command{Name: "otelc", Writer: &buf, Flags: rootFlags()}
-	require.NoError(t, app.Run(context.Background(), []string{"otelc", "--help"}))
+	require.NoError(t, app.Run(t.Context(), []string{"otelc", "--help"}))
 	assert.Contains(t, buf.String(), "--timeout duration")
 }
 
@@ -940,7 +940,7 @@ func TestExit(t *testing.T) {
 		exit(ex.New("setup failed"))
 	case "usage":
 		goCmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: setup.GoBuild}
-		exit(goCmd.Run(context.Background(), []string{"go", "vet"}))
+		exit(goCmd.Run(t.Context(), []string{"go", "vet"}))
 	}
 	t.Setenv(envProfilePath, "")
 	t.Setenv(envEnabledProfiles, "")

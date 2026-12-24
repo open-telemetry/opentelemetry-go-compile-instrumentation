@@ -1954,7 +1954,7 @@ func TestPrepareVendoredBuild(t *testing.T) {
 	t.Setenv(util.EnvOtelcWorkDir, dir)
 
 	opts := PinOptions{Args: []string{"."}}
-	_, _, err := resolvePinModuleDirs(context.Background(), &opts)
+	_, _, err := resolvePinModuleDirs(t.Context(), &opts)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"."}, opts.Args)
 }
