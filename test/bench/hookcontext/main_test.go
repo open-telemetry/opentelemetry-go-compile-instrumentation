@@ -22,3 +22,21 @@ func TestTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestShapes(t *testing.T) {
+	wantByArity := map[string]int{
+		"N0R0": 1, "N0R2": 2,
+		"N3R0": 7, "N3R2": 8,
+		"N6R0": 22, "N6R2": 23,
+	}
+	for _, shape := range shapes {
+		want, ok := wantByArity[shape.name[2:]]
+		if !ok {
+			t.Fatalf("%s: unknown arity suffix", shape.name)
+		}
+		sink = 0
+		if got := shape.call(); got != want {
+			t.Errorf("%s: got %d, want %d", shape.name, got, want)
+		}
+	}
+}
