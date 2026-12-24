@@ -444,7 +444,7 @@ func survivingCallSubtrees(call *dst.CallExpr, compiled compiledCallExpr) []dst.
 	}
 	var kept []dst.Node
 	if compiled.keptReceiver {
-		if sel, ok := call.Fun.(*dst.SelectorExpr); ok {
+		if sel, ok := ast.UnwrapExpr(call.Fun).(*dst.SelectorExpr); ok {
 			kept = append(kept, sel.X)
 		}
 	}
@@ -740,7 +740,7 @@ func (ip *instrumentPhase) matchesRule(
 // matchesMethodCallRule ensures that files that never mention the method
 // name skip type-checking entirely.
 func (ip *instrumentPhase) matchesMethodCallRule(ctx context.Context, call *dst.CallExpr, r *rule.InstCallRule) bool {
-	sel, ok := call.Fun.(*dst.SelectorExpr)
+	sel, ok := ast.UnwrapExpr(call.Fun).(*dst.SelectorExpr)
 	if !ok || sel.Sel.Name != r.FuncName {
 		return false
 	}

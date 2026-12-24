@@ -1833,7 +1833,7 @@ path: example.com/mypkg
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, rulesByTarget, nil)
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 
@@ -1876,7 +1876,7 @@ func Target(value string) error { return nil }
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, rulesByTarget, nil)
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 
@@ -2266,7 +2266,7 @@ func TestRunMatch_EmptyRules(t *testing.T) {
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, map[string][]rule.InstRule{}, nil)
+	set, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 	assert.True(t, set.IsEmpty())
@@ -2276,7 +2276,7 @@ func TestRunMatch_RecordsTestBuild(t *testing.T) {
 	sp := newTestSetupPhase()
 	for _, isTest := range []bool{false, true} {
 		dep := &Dependency{ImportPath: "example.com/lib", CgoFiles: map[string]string{}, IsTest: isTest}
-		set, err := sp.runMatch(context.Background(), dep, map[string][]rule.InstRule{}, nil)
+		set, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{}, nil)
 		require.NoError(t, err)
 		assert.Equal(t, isTest, set.IsTest)
 	}
@@ -2309,7 +2309,7 @@ path: example.com/mypkg
 	}
 
 	sp := newTestSetupPhase()
-	_, err = sp.runMatch(context.Background(), dep, rulesByTarget, nil)
+	_, err = sp.runMatch(t.Context(), dep, rulesByTarget, nil)
 	assert.Error(t, err, "should fail when source file cannot be parsed")
 }
 
@@ -2335,7 +2335,7 @@ path: example.com/mypkg
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, rulesByTarget, nil)
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 
@@ -2370,7 +2370,7 @@ func TestRunMatch_GlobTargetMatches(t *testing.T) {
 
 	sp := newTestSetupPhase()
 	set, err := sp.runMatch(
-		context.Background(),
+		t.Context(),
 		dep,
 		map[string][]rule.InstRule{},
 		[]targetRule{{target: &globRule.Target, rule: globRule}},
@@ -2393,7 +2393,7 @@ func TestRunMatch_GlobTargetNoMatch(t *testing.T) {
 
 	sp := newTestSetupPhase()
 	set, err := sp.runMatch(
-		context.Background(),
+		t.Context(),
 		dep,
 		map[string][]rule.InstRule{},
 		[]targetRule{{target: &globRule.Target, rule: globRule}},
@@ -2415,7 +2415,7 @@ func TestRunMatch_SingleSegmentGlobDoesNotCrossBoundary(t *testing.T) {
 
 	sp := newTestSetupPhase()
 	set, err := sp.runMatch(
-		context.Background(),
+		t.Context(),
 		dep,
 		map[string][]rule.InstRule{},
 		[]targetRule{{target: &globRule.Target, rule: globRule}},
@@ -2442,7 +2442,7 @@ func TestRunMatch_ExactAndGlobCoexist(t *testing.T) {
 		"example.com/svc/users": {exactRule},
 	}
 	set, err := sp.runMatch(
-		context.Background(),
+		t.Context(),
 		dep,
 		exactRules,
 		[]targetRule{{target: &globRule.Target, rule: globRule}},
@@ -2573,9 +2573,9 @@ func TestMatchDeps_GlobTargetSplit(t *testing.T) {
 		{ImportPath: "example.com/other", Sources: []string{unrelatedSrc}, CgoFiles: map[string]string{}},
 	}
 
-	idx, err := sp.loadRuleIndex(context.Background(), nil)
+	idx, err := sp.loadRuleIndex(t.Context(), nil)
 	require.NoError(t, err)
-	matched, err := sp.matchDeps(context.Background(), deps, idx)
+	matched, err := sp.matchDeps(t.Context(), deps, idx)
 	require.NoError(t, err)
 
 	matchedPaths := make(map[string]bool)
@@ -2619,9 +2619,9 @@ func TestMatchDeps_RootTargetExpandsToRootModuleGlob(t *testing.T) {
 		{ImportPath: "example.com/appliance", Sources: []string{prefixSrc}, CgoFiles: map[string]string{}},
 	}
 
-	idx, err := sp.loadRuleIndex(context.Background(), nil)
+	idx, err := sp.loadRuleIndex(t.Context(), nil)
 	require.NoError(t, err)
-	matched, err := sp.matchDeps(context.Background(), deps, idx)
+	matched, err := sp.matchDeps(t.Context(), deps, idx)
 	require.NoError(t, err)
 
 	matchedPaths := make(map[string]bool)
@@ -2673,9 +2673,9 @@ func TestMatchDeps_TargetList(t *testing.T) {
 		{ImportPath: "example.com/other", Sources: []string{externalSrc}, CgoFiles: map[string]string{}},
 	}
 
-	idx, err := sp.loadRuleIndex(context.Background(), nil)
+	idx, err := sp.loadRuleIndex(t.Context(), nil)
 	require.NoError(t, err)
-	matched, err := sp.matchDeps(context.Background(), deps, idx)
+	matched, err := sp.matchDeps(t.Context(), deps, idx)
 	require.NoError(t, err)
 
 	rulesByPath := make(map[string]int)
@@ -2821,7 +2821,7 @@ func TestRunMatch_WarnsOnUnresolvedVersion(t *testing.T) {
 		},
 	}
 
-	set, err := sp.runMatch(context.Background(), dep, rulesByTarget, nil)
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 	assert.True(t, set.IsEmpty())
@@ -3116,7 +3116,7 @@ func TestRunMatch_CgoFiles(t *testing.T) {
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, nil, nil)
+	set, err := sp.runMatch(t.Context(), dep, nil, nil)
 	require.NoError(t, err)
 	require.True(t, set.IsEmpty())
 }
@@ -3141,7 +3141,7 @@ func TestRunMatch_VersionFilteredOut(t *testing.T) {
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, map[string][]rule.InstRule{"example.com/v": {funcRule}}, nil)
+	set, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{"example.com/v": {funcRule}}, nil)
 	require.NoError(t, err)
 	require.True(t, set.IsEmpty())
 }
@@ -3183,7 +3183,7 @@ func TestPreciseMatching_NoSources(t *testing.T) {
 
 	sp := newTestSetupPhase()
 	set := rule.NewInstRuleSet(dep.ImportPath)
-	res, err := sp.preciseMatching(context.Background(), dep, []rule.InstRule{funcRule}, set)
+	res, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{funcRule}, set)
 	require.NoError(t, err)
 	require.True(t, res.IsEmpty())
 }
@@ -3201,7 +3201,7 @@ func TestPreciseMatching_CtxCancelled(t *testing.T) {
 		Path:         "example.com/hooks",
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	sp := newTestSetupPhase()
@@ -3224,7 +3224,7 @@ func TestPreciseMatching_MatchOneRuleError(t *testing.T) {
 
 	sp := newTestSetupPhase()
 	set := rule.NewInstRuleSet(dep.ImportPath)
-	_, err := sp.preciseMatching(context.Background(), dep, []rule.InstRule{badRule}, set)
+	_, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{badRule}, set)
 	require.Error(t, err)
 }
 
@@ -3258,7 +3258,7 @@ func TestPreciseMatching_WarnsOnUnknownDirective(t *testing.T) {
 	var buf bytes.Buffer
 	sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 	set := rule.NewInstRuleSet(dep.ImportPath)
-	_, err := sp.preciseMatching(context.Background(), dep, []rule.InstRule{funcRule}, set)
+	_, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{funcRule}, set)
 	require.NoError(t, err)
 
 	out := buf.String()
@@ -3282,7 +3282,7 @@ func TestPreciseMatching_NoWarnForKnownDirective(t *testing.T) {
 	var buf bytes.Buffer
 	sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 	set := rule.NewInstRuleSet(dep.ImportPath)
-	_, err := sp.preciseMatching(context.Background(), dep, []rule.InstRule{funcRule}, set)
+	_, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{funcRule}, set)
 	require.NoError(t, err)
 
 	assert.Empty(t, buf.String())
@@ -3370,7 +3370,7 @@ func TestRunMatch_IgnoredCallFileWithNoMatchingRule(t *testing.T) {
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, map[string][]rule.InstRule{}, nil)
+	set, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 	assert.False(t, set.IsEmpty())
@@ -3385,7 +3385,7 @@ func TestRunMatch_PropagatesMarkIgnoredCallFilesError(t *testing.T) {
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, map[string][]rule.InstRule{}, nil)
+	set, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{}, nil)
 
 	require.Error(t, err)
 	assert.Nil(t, set)
@@ -3517,7 +3517,7 @@ func TestMatchDeps_NoRules(t *testing.T) {
 	t.Setenv(util.EnvOtelcRules, "")
 
 	sp := newTestSetupPhase()
-	matched, err := sp.matchDeps(context.Background(), []*Dependency{{ImportPath: "example.com/x"}}, nil)
+	matched, err := sp.matchDeps(t.Context(), []*Dependency{{ImportPath: "example.com/x"}}, nil)
 	require.NoError(t, err)
 	require.Nil(t, matched)
 }
@@ -3553,7 +3553,7 @@ func TestLoadRules_FindToolFilesError(t *testing.T) {
 	require.NoError(t, err)
 
 	sp := newTestSetupPhase()
-	_, err = sp.loadRules(context.Background(), []string{dir})
+	_, err = sp.loadRules(t.Context(), []string{dir})
 	require.Error(t, err)
 }
 

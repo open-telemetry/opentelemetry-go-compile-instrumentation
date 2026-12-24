@@ -4,7 +4,6 @@
 package instrument
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -107,7 +106,7 @@ func goToolPath(t *testing.T, name string) string {
 func stdlibArchives(t *testing.T, pkgs ...string) map[string]string {
 	t.Helper()
 	args := append([]string{"list", "-export", "-f", "{{.ImportPath}}={{.Export}}"}, pkgs...)
-	out, err := exec.CommandContext(context.Background(), "go", args...).Output()
+	out, err := exec.CommandContext(t.Context(), "go", args...).Output()
 	require.NoError(t, err)
 	archives := make(map[string]string)
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
@@ -131,7 +130,7 @@ func compileTestPackage(t *testing.T, dir, pkgPath, source string, archives map[
 	cfgPath := filepath.Join(dir, filepath.Base(pkgPath)+".importcfg")
 	require.NoError(t, os.WriteFile(cfgPath, []byte(cfg.String()), 0o600))
 	archive := filepath.Join(dir, filepath.Base(pkgPath)+".a")
-	cmd := exec.CommandContext(context.Background(), goToolPath(t, "compile"),
+	cmd := exec.CommandContext(t.Context(), goToolPath(t, "compile"),
 		"-p", pkgPath, "-importcfg", cfgPath, "-o", archive, src)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "compiling %s: %s", pkgPath, out)
@@ -448,7 +447,7 @@ func F(ctx context.Context) error { return nil }
 			ip := newTestPhase()
 			ip.workDir = t.TempDir()
 			ip.compileArgs = []string{"compile", "-p", "example.com/p", src}
-			require.NoError(t, ip.instrument(context.Background(), rset))
+			require.NoError(t, ip.instrument(t.Context(), rset))
 			assert.Equal(t, tc.wantCheck, ip.methodCallInfoLoaded)
 		})
 	}

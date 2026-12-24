@@ -4,7 +4,6 @@
 package instrument
 
 import (
-	"context"
 	"fmt"
 	goast "go/ast"
 	"go/importer"
@@ -47,7 +46,7 @@ func Target(value string) error { return nil }
 	require.NoError(t, err)
 	require.False(t, found)
 
-	_, err = newTestPhase().applyFuncRule(context.Background(), funcRule, root, funcDecl, found)
+	_, err = newTestPhase().applyFuncRule(t.Context(), funcRule, root, funcDecl, found)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "can not find function Target")
 }
@@ -77,7 +76,7 @@ func Target(value string) error { return nil }
 	require.NoError(t, err)
 	ip.appliedFuncIdentities = map[string][]*dst.FuncDecl{r.Identity(): {funcDecl}}
 
-	_, err = ip.applyFuncRule(context.Background(), r, root, funcDecl, found)
+	_, err = ip.applyFuncRule(t.Context(), r, root, funcDecl, found)
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, countImportSpecs(root),
@@ -105,7 +104,7 @@ func Target(value string) error { return nil }
 	require.NoError(t, err)
 	ip.appliedFuncIdentities = map[string][]*dst.FuncDecl{r.Identity(): {funcDecl}}
 
-	_, err = ip.applyFuncRule(context.Background(), r, root, funcDecl, found)
+	_, err = ip.applyFuncRule(t.Context(), r, root, funcDecl, found)
 
 	require.NoError(t, err)
 	assert.True(t, fileImportsPath(root, "net/http/pprof"),
@@ -133,7 +132,7 @@ func Target(value string) error { return nil }
 	funcDecl, found, err := ast.FindFuncDecl(root, r, ip.importNames)
 	require.NoError(t, err)
 
-	_, err = ip.applyFuncRule(context.Background(), r, root, funcDecl, found)
+	_, err = ip.applyFuncRule(t.Context(), r, root, funcDecl, found)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dot-import conflict")
@@ -164,7 +163,7 @@ func Target(value string) error {
 	require.NoError(t, err)
 	ip.appliedFuncIdentities = map[string][]*dst.FuncDecl{r.Identity(): {funcDecl}}
 
-	_, err = ip.applyFuncRule(context.Background(), r, root, funcDecl, found)
+	_, err = ip.applyFuncRule(t.Context(), r, root, funcDecl, found)
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, countImportSpecs(root))
@@ -554,7 +553,7 @@ func TestInstrumentParseFileError(t *testing.T) {
 		},
 	}
 
-	err := ip.instrument(context.Background(), rset)
+	err := ip.instrument(t.Context(), rset)
 	require.Error(t, err)
 }
 
@@ -579,7 +578,7 @@ func TestInstrument_WriteInstrumentedError(t *testing.T) {
 		},
 	}
 
-	err := ip.instrument(context.Background(), rset)
+	err := ip.instrument(t.Context(), rset)
 	require.Error(t, err)
 }
 
@@ -724,7 +723,7 @@ func HookedFunc(p1 string) {}
 		ip.target = root
 		ip.parser = ast.NewAstParser()
 
-		_, err := ip.applyFuncRule(context.Background(), funcRule, root, funcDecl, true)
+		_, err := ip.applyFuncRule(t.Context(), funcRule, root, funcDecl, true)
 		require.NoError(t, err)
 
 		src := renderFile(t, root)
@@ -744,7 +743,7 @@ func HookedFunc(p1 string) {}
 		ip.parser = ast.NewAstParser()
 		ip.buildUsesIgnoreDirective = true
 
-		_, err := ip.applyFuncRule(context.Background(), funcRule, root, funcDecl, true)
+		_, err := ip.applyFuncRule(t.Context(), funcRule, root, funcDecl, true)
 		require.NoError(t, err)
 
 		src := renderFile(t, root)
@@ -769,7 +768,7 @@ func HookedFunc(p1 string) {}
 		ip.buildUsesIgnoreDirective = true
 
 		funcDecl := findFuncDeclInFile(t, root, "HookedFunc")
-		_, err := ip.applyFuncRule(context.Background(), funcRule, root, funcDecl, true)
+		_, err := ip.applyFuncRule(t.Context(), funcRule, root, funcDecl, true)
 		require.NoError(t, err)
 
 		src := renderFile(t, root)
@@ -791,7 +790,7 @@ func TestInstrumentFile_FindFuncDeclErrorIsWrapped(t *testing.T) {
 	}
 
 	ip := newTestPhase()
-	_, err := ip.instrumentFile(context.Background(), path, []rule.InstRule{funcRule})
+	_, err := ip.instrumentFile(t.Context(), path, []rule.InstRule{funcRule})
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "finding function Target")
@@ -803,7 +802,7 @@ func TestInstrumentFile_ApplyIgnoredCallSitesErrorIsWrapped(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(src), 0o600))
 
 	ip := newTestPhase()
-	_, err := ip.instrumentFile(context.Background(), path, nil)
+	_, err := ip.instrumentFile(t.Context(), path, nil)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "applying //otelc:ignore call sites")
@@ -994,7 +993,7 @@ func TestApplyFuncRule_BodylessFunctionIsAnError(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 
-	modified, err := newTestPhase().applyFuncRule(context.Background(), r, root, funcDecl, found)
+	modified, err := newTestPhase().applyFuncRule(t.Context(), r, root, funcDecl, found)
 
 	require.Error(t, err)
 	assert.False(t, modified)
@@ -1020,7 +1019,7 @@ func Asm(x int) int
 	require.NoError(t, err)
 	require.True(t, found)
 
-	modified, err := newTestPhase().applyFuncRule(context.Background(), r, root, funcDecl, found)
+	modified, err := newTestPhase().applyFuncRule(t.Context(), r, root, funcDecl, found)
 
 	require.NoError(t, err)
 	assert.False(t, modified)
@@ -1036,7 +1035,7 @@ func TestApplyRawRule_BodylessFunctionIsAnError(t *testing.T) {
 		Raw:          `println("enter")`,
 	}
 
-	_, err = newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err = newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `rule "raw_asm" cannot instrument function Asm`)
@@ -1052,7 +1051,7 @@ func TestApplyDirectiveRule_BodylessFunctionIsAnError(t *testing.T) {
 		Template:     `println("span start: {{.FuncName}}")`,
 	}
 
-	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.False(t, modified)

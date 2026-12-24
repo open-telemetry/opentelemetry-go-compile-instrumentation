@@ -5,7 +5,6 @@ package instrument
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	goast "go/ast"
 	"go/parser"
@@ -147,7 +146,7 @@ func TestApplyCallRule_Success(t *testing.T) {
 	file := makeCallFile(httpGetCall())
 	r := httpGetRule("traced({{ . }})")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.True(t, modified, "the rule should have changed the file")
@@ -177,7 +176,7 @@ func f() {
 `)
 	r := httpGetRule("traced({{ . }})")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.True(t, modified, "a dot-imported call must still match the rule")
@@ -206,7 +205,7 @@ func f() {
 `)
 	r := httpGetRule("traced({{ . }})")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.False(t, modified, "a call to a locally declared Get must not match net/http.Get")
@@ -217,7 +216,7 @@ func TestApplyCallRule_NonCallExprResult(t *testing.T) {
 	file := makeCallFile(httpGetCall())
 	r := httpGetRule("{{ . }}.Response")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.True(t, modified, "the rule should have changed the file")
@@ -231,7 +230,7 @@ func TestApplyCallRule_InvalidTemplate(t *testing.T) {
 	file := makeCallFile(httpGetCall())
 	r := httpGetRule("wrapper({{")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
@@ -244,7 +243,7 @@ func TestApplyCallRule_AppendArgs(t *testing.T) {
 	r.AppendArgs = []string{"traced.Context()"}
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.True(t, modified, "the rule should have changed the file")
@@ -261,7 +260,7 @@ func TestApplyCallRule_InvalidAppendArgs(t *testing.T) {
 	r := httpGetRule("")
 	r.AppendArgs = []string{"func("}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `append_args entry "func("`)
@@ -281,7 +280,7 @@ func TestApplyCallRule_AppendArgsWithoutMatch(t *testing.T) {
 	r.AppendArgs = []string{"traced.Context()"}
 	r.Imports = map[string]string{"traced": "example.com/traced"}
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
@@ -301,7 +300,7 @@ func Run() {
 `)
 	r := httpGetRule("traced({{ . }})")
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -332,7 +331,7 @@ func Run() {
 	r.AppendArgs = []string{"traced.Context()"}
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -353,7 +352,7 @@ func TestApplyCallRule_AppendArgsFailureIsUnmodified(t *testing.T) {
 	r.AppendArgs = []string{"traced.Context()"}
 	r.Imports = map[string]string{"traced": "example.com/traced"}
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "variadic_type")
@@ -382,7 +381,7 @@ func Run() {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -418,7 +417,7 @@ func Run() {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -447,7 +446,7 @@ func Run(traced sink) {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -481,7 +480,7 @@ func Run(ok bool) {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -515,7 +514,7 @@ func Run() {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -553,7 +552,7 @@ func Run(ok bool) {
 	r.AppendArgs = []string{"traced.Context()"}
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -612,7 +611,7 @@ func Handler(name string) {
 `)
 	r := httpGetRule("traced({{ .FuncArgument 0 }}, {{ . }})")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	require.True(t, modified, "the rule should have changed the file")
@@ -644,7 +643,7 @@ func Handler(r *althttp.Request) (resp *althttp.Request, err error) {
 				"{{ . }})",
 		)
 
-		modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
@@ -684,7 +683,7 @@ func Handler(t *template.Template) (page *htmltemplate.Template, err error) {
 			Replace:      replace,
 		}
 
-		modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
@@ -729,7 +728,7 @@ func Run(ctx context.Context) {
 `)
 		r := httpGetRule(replace)
 
-		modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
 
@@ -760,7 +759,7 @@ func Run(name string) {
 `)
 		r := httpGetRule(replace)
 
-		modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
 
@@ -788,7 +787,7 @@ func Run(ctx context.Context) {
 	http.Get("url")
 }
 `)
-		modified, err := newTestPhase().applyCallRule(context.Background(), newRule(), root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), newRule(), root)
 
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
@@ -804,7 +803,7 @@ func Run(name string) {
 	http.Get("url")
 }
 `)
-		modified, err := newTestPhase().applyCallRule(context.Background(), newRule(), root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), newRule(), root)
 
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
@@ -831,7 +830,7 @@ func WithoutContext(name string) {
 	http.Get("url")
 }
 `)
-		modified, err := newTestPhase().applyCallRule(context.Background(), newRule(), root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), newRule(), root)
 
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
@@ -895,7 +894,7 @@ var resp, _ = http.Get("url")
 `)
 	r := httpGetRule("traced({{ .FuncName }}, {{ . }})")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
@@ -974,7 +973,7 @@ func TestApplyCallRule_FuncLiteral(t *testing.T) {
 	apply := func(t *testing.T, source, replace string) (string, error) {
 		t.Helper()
 		root := parseFile(t, source)
-		_, err := newTestPhase().applyCallRule(context.Background(), newRule(replace), root)
+		_, err := newTestPhase().applyCallRule(t.Context(), newRule(replace), root)
 		return renderFile(t, root), err
 	}
 
@@ -1549,7 +1548,7 @@ func TestAppendCallArgs_WithReplace(t *testing.T) {
 		Replace:      "wrapper({{ . }})",
 	}
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 	require.NoError(t, err)
 	require.True(t, modified, "the rule should have changed the file")
 
@@ -1667,7 +1666,7 @@ func TestApplyCallRule_NoMatchIsNoOp(t *testing.T) {
 		Replace:      "Wrapper({{ . }})",
 	}
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err, "applyCallRule must no-op when no calls match")
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
@@ -1705,7 +1704,7 @@ func TestApplyCallRule_WrapFailureReturnsError(t *testing.T) {
 	file := makeCallFile(httpGetCall())
 	r := httpGetRule("not a valid expression {{ . }}")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
@@ -2022,7 +2021,7 @@ func Run() {
 		FuncName:     "Sizeof",
 		Replace:      "Wrapper({{ . }})",
 	}
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	_, err = ip.applyIgnoredCallSites(root)
@@ -2309,7 +2308,7 @@ func run() {
 		Replace:      "traced({{ . }})",
 	}
 
-	_, err = ip.applyCallRule(context.Background(), r, root)
+	_, err = ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2547,11 +2546,79 @@ func run() {
 `)
 	r := methodCallRule("Logger", "Info", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
 	assert.Contains(t, out, `traced(l.Info("hi"))`)
+}
+
+func TestApplyCallRule_MethodCall_ParenthesizedCallee(t *testing.T) {
+	const source = `package sample
+
+type Logger struct{}
+
+func (Logger) Info(...string) int { return 1 }
+
+func run(l Logger) {
+	_ = (l.Info)("hi")
+	_ = ((l.Info))("bye")
+	//otelc:ignore
+	_ = (l.Info)("ignored")
+}
+`
+	t.Run("wrap_call", func(t *testing.T) {
+		ip, root := setupMethodCallPhase(t, source)
+		r := methodCallRule("Logger", "Info", "traced({{ . }})")
+
+		modified, err := ip.applyCallRule(t.Context(), r, root)
+		require.NoError(t, err)
+		require.True(t, modified)
+
+		out := renderFile(t, root)
+		assert.Contains(t, out, `traced((l.Info)("hi"))`)
+		assert.Contains(t, out, `traced((l.Info)("bye"))`)
+		assert.Contains(t, out, `_ = (l.Info)("ignored")`)
+	})
+
+	t.Run("append_args", func(t *testing.T) {
+		ip, root := setupMethodCallPhase(t, source)
+		r := methodCallRule("Logger", "Info", "")
+		r.AppendArgs = []string{`"added"`}
+
+		modified, err := ip.applyCallRule(t.Context(), r, root)
+		require.NoError(t, err)
+		require.True(t, modified)
+
+		out := renderFile(t, root)
+		assert.Contains(t, out, `(l.Info)("hi", "added")`)
+		assert.Contains(t, out, `(l.Info)("bye", "added")`)
+		assert.Contains(t, out, `_ = (l.Info)("ignored")`)
+	})
+}
+
+func TestApplyCallRule_MethodCall_ParenthesizedCalleeKeepsReceiverImports(t *testing.T) {
+	ip, root := setupMethodCallPhase(t, `package sample
+
+type Logger []string
+
+func (l Logger) With(...string) Logger { return l }
+
+func run(l Logger) {
+	_ = (l.With().With)("outer")
+}
+`)
+	r := methodCallRule("Logger", "With",
+		`{{ if eq .CallArgumentCount 0 }}slices.Clone({{ . }}){{ else }}`+
+			`{{ .CallReceiver }}.With({{ .CallArguments }}){{ end }}`)
+	r.Imports = map[string]string{"slices": "slices"}
+
+	modified, err := ip.applyCallRule(t.Context(), r, root)
+	require.NoError(t, err)
+	require.True(t, modified)
+
+	assert.Contains(t, renderFile(t, root), `slices.Clone(l.With()).With("outer")`)
+	assert.True(t, fileImportsAlias(root, "slices", "slices"))
 }
 
 func TestApplyCallRule_MethodCall_PointerReceiver(t *testing.T) {
@@ -2568,7 +2635,7 @@ func run() {
 `)
 	r := methodCallRule("*DB", "QueryContext", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2590,7 +2657,7 @@ func run() {
 `)
 	r := methodCallRule("*DB", "QueryContext", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2616,7 +2683,7 @@ func run() {
 `)
 	r := methodCallRule("Logger", "Info", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2641,7 +2708,7 @@ func run() {
 `)
 	r := methodCallRule("*Client", "Do", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2666,7 +2733,7 @@ func run() {
 	ip.logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r := methodCallRule("Logger", "Info", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2691,7 +2758,7 @@ func run() {
 `)
 	r := methodCallRule("Logger", "Info", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	assert.False(t, ip.methodCallInfoLoaded,
@@ -2715,12 +2782,12 @@ func run() {
 	infoRule := methodCallRule("Logger", "Info", "tracedInfo({{ . }})")
 	warnRule := methodCallRule("Logger", "Warn", "tracedWarn({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), infoRule, root)
+	_, err := ip.applyCallRule(t.Context(), infoRule, root)
 	require.NoError(t, err)
 	info := ip.methodCallInfo
 	require.NotNil(t, info, "first method_call rule must have built package info")
 
-	_, err = ip.applyCallRule(context.Background(), warnRule, root)
+	_, err = ip.applyCallRule(t.Context(), warnRule, root)
 	require.NoError(t, err)
 	assert.Same(t, info, ip.methodCallInfo,
 		"a second method_call rule on the same package must reuse, not rebuild, the cached package info")
@@ -2745,9 +2812,9 @@ func run() {
 	firstRule := methodCallRule("Logger", "Info", "first({{ . }})")
 	secondRule := methodCallRule("Logger", "Info", "second({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), firstRule, root)
+	_, err := ip.applyCallRule(t.Context(), firstRule, root)
 	require.NoError(t, err)
-	_, err = ip.applyCallRule(context.Background(), secondRule, root)
+	_, err = ip.applyCallRule(t.Context(), secondRule, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2764,11 +2831,12 @@ func (l Logger) Info(msg string) {}
 func run() {
 	var l Logger
 	Logger.Info(l, "hi")
+	(Logger.Info)(l, "hi")
 }
 `)
 	r := methodCallRule("Logger", "Info", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -3168,7 +3236,7 @@ func Run() {
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -3199,7 +3267,7 @@ func Run() {
 		Replace:      "traced({{ . }})",
 	}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -3226,7 +3294,7 @@ func Run() {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "example.com/does/not/exist"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -3265,7 +3333,7 @@ func Run() {
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -3330,9 +3398,9 @@ func TestApplyCallRule_MethodCall_CallReceiverRebuildsCall(t *testing.T) {
 	info := methodCallRule("*Logger", "Info", callReceiverRebuild)
 	sync := methodCallRule("*Logger", "Sync", "flush({{ .CallReceiver }})")
 
-	_, err := ip.applyCallRule(context.Background(), info, root)
+	_, err := ip.applyCallRule(t.Context(), info, root)
 	require.NoError(t, err)
-	_, err = ip.applyCallRule(context.Background(), sync, root)
+	_, err = ip.applyCallRule(t.Context(), sync, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -3367,7 +3435,7 @@ func Handler() {
 `)
 	r := httpGetRule("traced({{ .CallReceiver }}).Get({{ .CallArguments }})")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.False(t, modified)
@@ -3424,7 +3492,7 @@ func run() {
 `)
 			r := methodCallRule("*Logger", "Info", tt.replace)
 
-			modified, err := ip.applyCallRule(context.Background(), r, root)
+			modified, err := ip.applyCallRule(t.Context(), r, root)
 
 			require.Error(t, err)
 			assert.False(t, modified)
@@ -3448,7 +3516,7 @@ func run(log *Logger) {
 `)
 	r := methodCallRule("*Logger", "Info", "(func() { record({{ .CallReceiver }}); {{ . }} })()")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -3474,7 +3542,7 @@ func run(log *Logger) {
 	r := methodCallRule("*Logger", "Info",
 		"(func() error { return {{ .CallReceiver }}.Info({{ .CallArguments }}) })()")
 
-	modified, err := ip.applyCallRule(context.Background(), r, root)
+	modified, err := ip.applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -3497,7 +3565,7 @@ func run(log *Logger) {
 			ip, root := setupMethodCallPhase(t, fmt.Sprintf(source, keyword))
 			r := methodCallRule("*Logger", "Info", "{{ . }} != nil")
 
-			modified, err := ip.applyCallRule(context.Background(), r, root)
+			modified, err := ip.applyCallRule(t.Context(), r, root)
 
 			require.Error(t, err)
 			assert.False(t, modified)
@@ -3536,7 +3604,7 @@ func run(l *Logger) {
 			ip, root := setupMethodCallPhase(t, source)
 
 			for _, r := range rules {
-				_, err := ip.applyCallRule(context.Background(), r, root)
+				_, err := ip.applyCallRule(t.Context(), r, root)
 				require.NoError(t, err)
 			}
 
@@ -3564,7 +3632,7 @@ func run(log *Logger) {
 			ip, root := setupMethodCallPhase(t, fmt.Sprintf(source, keyword))
 			r := methodCallRule("*Logger", "Info", replace)
 
-			modified, err := ip.applyCallRule(context.Background(), r, root)
+			modified, err := ip.applyCallRule(t.Context(), r, root)
 
 			require.Error(t, err)
 			assert.False(t, modified)
@@ -3577,7 +3645,7 @@ func run(log *Logger) {
 		ip, root := setupMethodCallPhase(t, fmt.Sprintf(source, ""))
 		r := methodCallRule("*Logger", "Info", replace)
 
-		_, err := ip.applyCallRule(context.Background(), r, root)
+		_, err := ip.applyCallRule(t.Context(), r, root)
 		require.NoError(t, err)
 
 		assert.Contains(t, renderFile(t, root), `log.Info("x")`)
@@ -4075,7 +4143,7 @@ func main() {
 
 	// A template that keeps only the call's own argument, discarding the
 	// matched call (and its "Clone" identifier) entirely.
-	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -4103,7 +4171,7 @@ func main() {
 	// b.Clone() is a method selector on the local builder type, not a use
 	// of the dot-imported strings.Clone, so it must not keep the import
 	// dotted.
-	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -4126,7 +4194,7 @@ func main() {
 	// Clone is used as a bare value (not a call) in the package-level var,
 	// which the rule never touches, so the dot import is still needed even
 	// after the matched call is replaced away.
-	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -4150,7 +4218,7 @@ func main() {
 	// function from the same dot-imported package, ToUpper, is still
 	// called unqualified elsewhere in the file. Blanking the import here
 	// would break that other call.
-	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -4178,7 +4246,7 @@ func main() {
 	// so it must be excluded by name (as a key of importAliases) rather
 	// than merely by case, or it is mistaken for a surviving reference to
 	// the dot-imported package.
-	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -4199,7 +4267,7 @@ func main() {
 
 	// A template that wraps the original call, so "Clone" still appears in
 	// the output and the dot import is still genuinely needed.
-	modified, err := newTestPhase().applyCallRule(context.Background(), dotImportCloneRule(`traced.Wrap({{ . }})`), root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`traced.Wrap({{ . }})`), root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -4233,7 +4301,7 @@ func kept() {
 func TestApplyCallRule_ReplaceSkipsCallsInIgnoredFunction(t *testing.T) {
 	root := parseFile(t, callsInIgnoredFuncSource)
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), httpGetRule("traced({{ . }})"), root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), httpGetRule("traced({{ . }})"), root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -4250,7 +4318,7 @@ func TestApplyCallRule_AppendArgsSkipsCallsInIgnoredFunction(t *testing.T) {
 	r := httpGetRule("")
 	r.AppendArgs = []string{"extra"}
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -4280,7 +4348,7 @@ func ignored() {
 			root := parseFile(t, source)
 
 			ip := newTestPhase()
-			modified, err := ip.applyCallRule(context.Background(), r, root)
+			modified, err := ip.applyCallRule(t.Context(), r, root)
 
 			require.NoError(t, err)
 			assert.False(t, modified)
@@ -4338,7 +4406,7 @@ func handle(log *Logger, b base, fields []Field) {
 	for _, r := range rules {
 		callRule, ok := r.(*rule.InstCallRule)
 		require.True(t, ok)
-		_, applyErr := ip.applyCallRule(context.Background(), callRule, root)
+		_, applyErr := ip.applyCallRule(t.Context(), callRule, root)
 		require.NoError(t, applyErr)
 	}
 
@@ -4386,7 +4454,7 @@ func main() {
 	for _, r := range rules {
 		callRule, ok := r.(*rule.InstCallRule)
 		require.True(t, ok)
-		_, applyErr := ip.applyCallRule(context.Background(), callRule, root)
+		_, applyErr := ip.applyCallRule(t.Context(), callRule, root)
 		require.NoError(t, applyErr)
 	}
 

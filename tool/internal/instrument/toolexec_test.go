@@ -3377,7 +3377,7 @@ func TestLinkResolutionReadsResultOfLinkItWaitedFor(t *testing.T) {
 	done := make(chan *imports.ImportConfig)
 	go func() {
 		cfg := freshLinkConfig()
-		_, linkErr := resolveRuleAddedImportsWith(context.Background(), nil, cfg, resolver.resolve)
+		_, linkErr := resolveRuleAddedImportsWith(t.Context(), nil, cfg, resolver.resolve)
 		assert.NoError(t, linkErr)
 		done <- cfg
 	}()

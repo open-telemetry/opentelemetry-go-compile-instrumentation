@@ -628,6 +628,14 @@ func TestCheckRuleImportCycles_MethodCall(t *testing.T) {
 			wantTypeCheck: true,
 		},
 		{
+			name:           "parenthesized call of the method",
+			aSource:        "import \"example.com/app/lib\"\n\nvar X = ((&lib.Client{}).Do)()\n",
+			helperImportsA: true,
+			wantErr: `rule "wrap_do" adds import "example.com/app/helper" to "example.com/app/a", ` +
+				`but example.com/app/helper imports example.com/app/a`,
+			wantTypeCheck: true,
+		},
+		{
 			name: "call of the method on a value of a function result",
 			aSource: "import \"example.com/app/lib\"\n\n" +
 				"func get() *lib.Client { return &lib.Client{} }\n\nvar X = get().Do()\n",

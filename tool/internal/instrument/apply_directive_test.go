@@ -5,7 +5,6 @@ package instrument
 
 import (
 	"bytes"
-	"context"
 	"go/token"
 	"log/slog"
 	"strings"
@@ -51,7 +50,7 @@ func TestApplyDirectiveRule_NoMatchingFuncs(t *testing.T) {
 		Template:  `fmt.Println("span start: {{.FuncName}}")`,
 	}
 
-	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.False(t, modified, "a rule that instruments nothing must not request the globals file")
@@ -68,7 +67,7 @@ func TestApplyDirectiveRule_MatchingFunc(t *testing.T) {
 		Template:     `println("span start: {{.FuncName}}")`,
 	}
 
-	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -286,7 +285,7 @@ func TestApplyDirectiveRule(t *testing.T) {
 		}
 
 		ip := &instrumentPhase{logger: slog.Default()}
-		modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+		modified, err := ip.applyDirectiveRule(t.Context(), r, root)
 		require.NoError(t, err)
 		assert.True(t, modified)
 		assert.Len(t, funcDecl.Body.List, 2)
@@ -315,7 +314,7 @@ func TestApplyDirectiveRule(t *testing.T) {
 		root := &dst.File{Decls: []dst.Decl{funcDecl}}
 
 		ip := &instrumentPhase{logger: slog.Default()}
-		modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+		modified, err := ip.applyDirectiveRule(t.Context(), r, root)
 		require.Error(t, err)
 		assert.False(t, modified)
 	})
@@ -339,7 +338,7 @@ func TestApplyDirectiveRule(t *testing.T) {
 		root := &dst.File{Decls: []dst.Decl{funcDecl}}
 
 		ip := &instrumentPhase{logger: slog.Default()}
-		modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+		modified, err := ip.applyDirectiveRule(t.Context(), r, root)
 		require.Error(t, err)
 		assert.False(t, modified)
 		assert.Contains(t, err.Error(), "can't evaluate field UnknownTag")
@@ -364,7 +363,7 @@ func TestApplyDirectiveRule(t *testing.T) {
 		root := &dst.File{Decls: []dst.Decl{funcDecl}}
 
 		ip := &instrumentPhase{logger: slog.Default()}
-		modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+		modified, err := ip.applyDirectiveRule(t.Context(), r, root)
 		require.Error(t, err)
 		assert.False(t, modified)
 		assert.Contains(t, err.Error(), "parsing rendered template")
@@ -391,7 +390,7 @@ func TestApplyDirectiveRule(t *testing.T) {
 		root := &dst.File{Decls: []dst.Decl{funcDecl}}
 
 		ip := &instrumentPhase{logger: slog.Default()}
-		modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+		modified, err := ip.applyDirectiveRule(t.Context(), r, root)
 		require.Error(t, err)
 		assert.False(t, modified)
 		assert.Contains(t, err.Error(), "parsing directive args")
@@ -435,7 +434,7 @@ func TestApplyDirectiveRule(t *testing.T) {
 		}
 
 		ip := &instrumentPhase{logger: slog.Default()}
-		modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+		modified, err := ip.applyDirectiveRule(t.Context(), r, root)
 		require.NoError(t, err)
 		assert.True(t, modified)
 	})
@@ -486,7 +485,7 @@ func TestApplyDirectiveRule(t *testing.T) {
 		}
 
 		ip := &instrumentPhase{logger: slog.Default()}
-		modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+		modified, err := ip.applyDirectiveRule(t.Context(), r, root)
 
 		require.NoError(t, err)
 		assert.True(t, modified)
@@ -544,7 +543,7 @@ func TestApplyDirectiveRule(t *testing.T) {
 		}
 
 		ip := &instrumentPhase{logger: slog.Default()}
-		modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+		modified, err := ip.applyDirectiveRule(t.Context(), r, root)
 
 		require.Error(t, err)
 		assert.False(t, modified)
@@ -573,7 +572,7 @@ func TestApplyDirectiveRule(t *testing.T) {
 		root := &dst.File{Decls: []dst.Decl{funcDecl}}
 
 		ip := &instrumentPhase{logger: slog.Default()}
-		modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+		modified, err := ip.applyDirectiveRule(t.Context(), r, root)
 		require.Error(t, err)
 		assert.False(t, modified)
 		// The template is parsed before imports are added, so a rule with a
@@ -612,7 +611,7 @@ func foo() {
 	ip := &instrumentPhase{logger: slog.Default()}
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+	modified, err := ip.applyDirectiveRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -652,7 +651,7 @@ func foo(traced sink) {
 		Template:  "traced.Println()",
 	}
 
-	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -744,7 +743,7 @@ var outer = func() {
 				Template:  "traced.Println()",
 			}
 
-			modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+			modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -796,7 +795,7 @@ func TestApplyDirectiveRule_FuncLiterals(t *testing.T) {
 		Template:     `println("{{ .FuncName }}", "{{ .FuncReturnOfType "error" }}")`,
 	}
 
-	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -864,7 +863,7 @@ func main() {
 		Template:     `println("{{ .FuncName }}")`,
 	}
 
-	modified, err := ip.applyDirectiveRule(context.Background(), r, root)
+	modified, err := ip.applyDirectiveRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -910,7 +909,7 @@ func foo() {}
 			Template:  `_ = 1`,
 		}
 
-		modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+		modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 		require.NoError(t, err)
 		assert.True(t, modified)
@@ -937,7 +936,7 @@ func foo(traced sink) {}
 			Template:  `{{ .FuncArgument 0 }}.Method()`,
 		}
 
-		modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+		modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 		require.NoError(t, err)
 		assert.True(t, modified)
@@ -964,7 +963,7 @@ func foo(traced sink) {}
 			Template:  "{{ .FuncArgument 0 }}.Method()\ntraced.Println()",
 		}
 
-		modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+		modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 		require.Error(t, err)
 		assert.False(t, modified)
@@ -997,7 +996,7 @@ func kept() {
 		Template:     `println("span")`,
 	}
 
-	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -1022,7 +1021,7 @@ func ignored() {
 		Template:     `fmt.Println("span")`,
 	}
 
-	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.False(t, modified)
@@ -1044,7 +1043,7 @@ func Asm(x int) int
 		Template:     `println("span")`,
 	}
 
-	modified, err := newTestPhase().applyDirectiveRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
 
 	require.NoError(t, err, "an ignored function is skipped before its body is checked")
 	assert.False(t, modified)

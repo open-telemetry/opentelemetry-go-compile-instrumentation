@@ -1097,7 +1097,7 @@ func TestFindGoSources(t *testing.T) {
 	require.NoError(t, os.WriteFile(srcB, []byte("package p\n"), 0o644))
 
 	args := []string{"-p", "example.com/p", srcA, srcB}
-	dep, err := findGoSources(context.Background(), args, "", map[string]string{})
+	dep, err := findGoSources(t.Context(), args, "", map[string]string{})
 	require.NoError(t, err)
 	require.NotNil(t, dep)
 
@@ -1132,7 +1132,7 @@ func TestFindGoSourcesDetectsTestBuild(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dep, err := findGoSources(context.Background(), tt.args, "", map[string]string{})
+			dep, err := findGoSources(t.Context(), tt.args, "", map[string]string{})
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantIsTest, dep.IsTest)
 			assert.Len(t, dep.Sources, tt.wantSources)
@@ -1774,4 +1774,125 @@ func TestFindDeps_MainPackageMatchingDirAndLibrary(t *testing.T) {
 		}
 	}
 	require.NotNil(t, foundLib)
+}
+
+func TestFindDepsResolvesShortenedSources(t *testing.T) {
+	const compile = "/go/pkg/tool/linux_amd64/compile -o $WORK/b002/_pkg_.a -p example.com/svc/lib -buildid a "
+	tests := []struct {
+		name      string
+		files     []string
+		plan      string
+		want      []string
+		wantCgoOf map[string]string
+	}{
+		{
+			name:  "sibling directories",
+			files: []string{"apiutil/lib.go", "api-lib/lib.go", "api.v2/lib.go", "api/sub/lib.go"},
+			plan: `
+cd %[1]s/api
+` + compile + `.util/lib.go .-lib/lib.go ..v2/lib.go ./sub/lib.go
+`,
+			want: []string{"apiutil/lib.go", "api-lib/lib.go", "api.v2/lib.go", "api/sub/lib.go"},
+		},
+		{
+			name:  "hidden directory with the shortened name",
+			files: []string{"apiutil/lib.go", "api/.util/lib.go"},
+			plan: `
+cd %[1]s/api
+` + compile + `.util/lib.go
+`,
+			want: []string{"apiutil/lib.go"},
+		},
+		{
+			name:  "cgo package keeps its plain files",
+			files: []string{"apicgo/c.go", "apicgo/plain.go"},
+			plan: `
+cd %[1]s/apicgo
+/go/pkg/tool/linux_amd64/cgo -objdir $WORK/b002/ -importpath example.com/svc/lib -- -I $WORK/b002/ ./c.go
+cd %[1]s/api
+` + compile + `.cgo/plain.go $WORK/b002/_cgo_gotypes.go $WORK/b002/c.cgo1.go $WORK/b002/_cgo_import.go
+`,
+			want:      []string{"apicgo/plain.go", "apicgo/c.go"},
+			wantCgoOf: map[string]string{"apicgo/c.go": "c.cgo1.go"},
+		},
+		{
+			name:  "rebuilt file is missing",
+			files: []string{"api/.util/lib.go"},
+			plan: `
+cd %[1]s/api
+` + compile + `.util/lib.go .util/missing.go
+`,
+			want: []string{"api/.util/lib.go"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oldExec := execCommandContext
+			t.Cleanup(func() {
+				execCommandContext = oldExec
+			})
+			root := t.TempDir()
+			t.Setenv(util.EnvOtelcWorkDir, root)
+			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+			svcDir := filepath.Join(root, "svc")
+			for _, name := range tt.files {
+				path := filepath.Join(svcDir, name)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+				require.NoError(t, os.WriteFile(path, []byte("package lib\n"), 0o644))
+			}
+			buildPlan := fmt.Sprintf(tt.plan, filepath.ToSlash(svcDir))
+
+			exe, err := os.Executable()
+			require.NoError(t, err)
+			execCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+				cmd := exec.CommandContext(ctx, exe, "-test.run=^TestHelperProcess$")
+				cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "GO_HELPER_BUILD_PLAN="+buildPlan)
+				return cmd
+			}
+
+			deps, err := findDeps(t.Context(), subcmdBuild, []string{"."}, true)
+			require.NoError(t, err)
+			require.Len(t, deps, 1)
+			want := make([]string, 0, len(tt.want))
+			for _, name := range tt.want {
+				want = append(want, filepath.Join(svcDir, name))
+			}
+			assert.Equal(t, want, deps[0].Sources)
+			wantCgo := make(map[string]string, len(tt.wantCgoOf))
+			for name, generated := range tt.wantCgoOf {
+				wantCgo[filepath.Join(svcDir, name)] = generated
+			}
+			assert.Equal(t, wantCgo, deps[0].CgoFiles)
+		})
+	}
+}
+
+func TestExpandPlanPath(t *testing.T) {
+	abs := filepath.ToSlash(filepath.Join(t.TempDir(), "x.go"))
+	tests := []struct {
+		name string
+		dir  string
+		path string
+		want string
+	}{
+		{"file in the directory", "/svc/api", "./x.go", "/svc/api/x.go"},
+		{"file in a subdirectory", "/svc/api", "./sub/x.go", "/svc/api/sub/x.go"},
+		{"file in a hidden directory", "/svc/api", "./.util/x.go", "/svc/api/.util/x.go"},
+		{"name continues with a letter", "/svc/api", ".util/x.go", "/svc/apiutil/x.go"},
+		{"name continues with a dash", "/svc/app", ".-lib/x.go", "/svc/app-lib/x.go"},
+		{"name continues with a dot", "/svc/api", "..v2/x.go", "/svc/api.v2/x.go"},
+		{"name ends with a dot", "/svc/api", "../x.go", "/svc/api./x.go"},
+		{"windows file in the directory", "C:/svc/api", "./x.go", "C:/svc/api/x.go"},
+		{"windows sibling directory", "C:/svc/api", ".util/x.go", "C:/svc/apiutil/x.go"},
+		{"windows drive root", "C:/", "./util/x.go", "C:/util/x.go"},
+		{"generated file", "/svc/api", "$WORK/b001/x.cgo1.go", "/svc/api/$WORK/b001/x.cgo1.go"},
+		{"no leading dot", "/svc/api", "sub/x.go", "/svc/api/sub/x.go"},
+		{"absolute path", "/svc/api", abs, abs},
+		{"no directory", "", ".util/x.go", ".util/x.go"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, filepath.ToSlash(expandPlanPath(tt.dir, tt.path)))
+		})
+	}
 }
