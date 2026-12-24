@@ -165,14 +165,16 @@ func ParseInterfaceName(name string) (string, string, error) {
 }
 
 // ImportAliasMap builds a map from the local identifier used to reference an
-// imported package within file (its explicit alias, or its default package
-// name when unaliased) to that package's real import path.
+// imported package within file (its explicit alias, its resolved package name,
+// or its guessed default package name when unaliased) to that package's real
+// import path.
 //
-// An aliased import always resolves to its own path, because the alias is
-// the local identifier. But two unaliased imports that share a package name
-// (e.g. "text/template" and "html/template", both "template") collide: only
-// one of them survives in the map, and a type match through that identifier
-// may then resolve to the wrong path.
+// When two imports of different paths map to the same local identifier,
+// authoritative names (explicit aliases or non-empty resolvedNames entries)
+// take precedence over guessed default names. If two imports at the same
+// confidence level map different paths to the same identifier, that identifier
+// is ambiguous and omitted from the returned map. Duplicate imports of the
+// same path are preserved.
 //
 // resolvedNames maps an import path to a package name. Pass nil, or
 // leave a path out, to use a guess instead. A live package lookup here
@@ -185,7 +187,8 @@ func ImportAliasMap(file *dst.File, resolvedNames map[string]string) map[string]
 }
 
 // ResolvedImportAliasMap builds the same map as ImportAliasMap, but omits any
-// unaliased import whose package name isn't in resolvedNames.
+// unaliased import whose package name is not in resolvedNames. Colliding
+// aliases for different import paths are omitted as in ImportAliasMap.
 // Best to be used when generating new code.
 // Returns nil when file is nil.
 func ResolvedImportAliasMap(file *dst.File, resolvedNames map[string]string) map[string]string {
@@ -193,9 +196,10 @@ func ResolvedImportAliasMap(file *dst.File, resolvedNames map[string]string) map
 }
 
 // GoASTImportAliasMap is the go/ast counterpart of ImportAliasMap. It returns
-// the local-identifier -> import-path map, the set of all imported paths in
-// file (including blank and dot imports), and the set of paths file
-// dot-imports, avoiding DST decoration when only import inspection is needed.
+// the local-identifier -> import-path map (with the same collision handling as
+// ImportAliasMap), the set of all imported paths in file (including blank, dot,
+// and colliding imports), and the set of paths file dot-imports, avoiding DST
+// decoration when only import inspection is needed.
 //
 //nolint:revive // confusing-results conflicts with nonamedreturns
 func GoASTImportAliasMap(
@@ -205,7 +209,7 @@ func GoASTImportAliasMap(
 	if file == nil {
 		return nil, nil, nil
 	}
-	aliases := make(map[string]string, len(file.Imports))
+	builder := newAliasMapBuilder(len(file.Imports))
 	imported := make(map[string]bool, len(file.Imports))
 	dotImported := make(map[string]bool, len(file.Imports))
 	for _, imp := range file.Imports {
@@ -224,11 +228,9 @@ func GoASTImportAliasMap(
 		if explicitName == "." {
 			dotImported[entry.path] = true
 		}
-		if entry.alias != "" {
-			aliases[entry.alias] = entry.path
-		}
+		builder.add(entry)
 	}
-	return aliases, imported, dotImported
+	return builder.aliases, imported, dotImported
 }
 
 // FileImports reports whether file imports the package at path, with any
@@ -299,8 +301,70 @@ func importSpecs(file *dst.File) []*dst.ImportSpec {
 }
 
 type importEntry struct {
-	path  string
-	alias string
+	path     string
+	alias    string
+	resolved bool // True for an explicit alias or a non-empty resolved package name.
+}
+
+type aliasState uint8
+
+const (
+	aliasUnseen aliasState = iota
+	aliasGuessed
+	aliasGuessedConflict
+	aliasResolved
+	aliasResolvedConflict
+)
+
+type aliasMapBuilder struct {
+	aliases map[string]string
+	state   map[string]aliasState
+}
+
+func newAliasMapBuilder(capacity int) aliasMapBuilder {
+	return aliasMapBuilder{
+		aliases: make(map[string]string, capacity),
+		state:   make(map[string]aliasState, capacity),
+	}
+}
+
+func (b *aliasMapBuilder) add(entry importEntry) {
+	if entry.alias == "" {
+		return
+	}
+	if entry.resolved {
+		b.addResolved(entry)
+		return
+	}
+	b.addGuessed(entry)
+}
+
+func (b *aliasMapBuilder) addResolved(entry importEntry) {
+	switch b.state[entry.alias] {
+	case aliasUnseen, aliasGuessed, aliasGuessedConflict:
+		b.aliases[entry.alias] = entry.path
+		b.state[entry.alias] = aliasResolved
+	case aliasResolved:
+		if b.aliases[entry.alias] != entry.path {
+			delete(b.aliases, entry.alias)
+			b.state[entry.alias] = aliasResolvedConflict
+		}
+	case aliasResolvedConflict:
+	}
+}
+
+func (b *aliasMapBuilder) addGuessed(entry importEntry) {
+	switch b.state[entry.alias] {
+	case aliasUnseen:
+		b.aliases[entry.alias] = entry.path
+		b.state[entry.alias] = aliasGuessed
+	case aliasGuessed:
+		if b.aliases[entry.alias] != entry.path {
+			delete(b.aliases, entry.alias)
+			b.state[entry.alias] = aliasGuessedConflict
+		}
+	case aliasGuessedConflict, aliasResolved, aliasResolvedConflict:
+	}
 }
 
 func parseImportEntry(
@@ -313,9 +377,10 @@ func parseImportEntry(
 		return importEntry{}, false
 	}
 	alias := defaultImportAlias(path)
-	name, resolved := resolvedNames[path]
-	if resolved && name != "" {
+	resolved := false
+	if name := resolvedNames[path]; name != "" {
 		alias = name
+		resolved = true
 	}
 	if explicitName != "" {
 		alias = explicitName
@@ -329,7 +394,7 @@ func parseImportEntry(
 	if alias == "" || alias == "_" || alias == "." {
 		return importEntry{path: path}, true
 	}
-	return importEntry{path: path, alias: alias}, true
+	return importEntry{path: path, alias: alias, resolved: resolved}, true
 }
 
 func importAliasMap(file *dst.File, resolvedNames map[string]string, allowGuess bool) map[string]string {
@@ -338,7 +403,7 @@ func importAliasMap(file *dst.File, resolvedNames map[string]string, allowGuess 
 	}
 	specs := importSpecs(file)
 
-	aliases := make(map[string]string, len(specs))
+	builder := newAliasMapBuilder(len(specs))
 	for _, imp := range specs {
 		if imp.Path == nil {
 			continue
@@ -348,12 +413,12 @@ func importAliasMap(file *dst.File, resolvedNames map[string]string, allowGuess 
 			explicitName = imp.Name.Name
 		}
 		entry, ok := parseImportEntry(imp.Path.Value, explicitName, resolvedNames, allowGuess)
-		if !ok || entry.alias == "" {
+		if !ok {
 			continue
 		}
-		aliases[entry.alias] = entry.path
+		builder.add(entry)
 	}
-	return aliases
+	return builder.aliases
 }
 
 // defaultImportAlias (also aliased as ImportPathTail) returns the local identifier
