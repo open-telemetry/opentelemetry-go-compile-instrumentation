@@ -1097,7 +1097,7 @@ func TestFindGoSources(t *testing.T) {
 	require.NoError(t, os.WriteFile(srcB, []byte("package p\n"), 0o644))
 
 	args := []string{"-p", "example.com/p", srcA, srcB}
-	dep, err := findGoSources(context.Background(), args, "", map[string]string{})
+	dep, err := findGoSources(t.Context(), args, "", map[string]string{})
 	require.NoError(t, err)
 	require.NotNil(t, dep)
 
@@ -1132,7 +1132,7 @@ func TestFindGoSourcesDetectsTestBuild(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dep, err := findGoSources(context.Background(), tt.args, "", map[string]string{})
+			dep, err := findGoSources(t.Context(), tt.args, "", map[string]string{})
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantIsTest, dep.IsTest)
 			assert.Len(t, dep.Sources, tt.wantSources)

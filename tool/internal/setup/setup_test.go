@@ -1666,7 +1666,7 @@ func TestGenerateRuntimePerPackageSkipsPackagesWithoutFiles(t *testing.T) {
 
 	// A package without Go files or a directory must be skipped without error.
 	pkgs := []*packages.Package{{PkgPath: "example.com/empty"}}
-	err := sp.generateRuntimePerPackage(context.Background(), pkgs, []*rule.InstRuleSet{})
+	err := sp.generateRuntimePerPackage(t.Context(), pkgs, []*rule.InstRuleSet{})
 	require.NoError(t, err)
 }
 
@@ -1946,7 +1946,7 @@ func TestGenerateRuntimePerPackage_AddDepsError(t *testing.T) {
 			Path:         "example.com/hook",
 		},
 	}
-	err := sp.generateRuntimePerPackage(context.Background(), pkgs, []*rule.InstRuleSet{rset})
+	err := sp.generateRuntimePerPackage(t.Context(), pkgs, []*rule.InstRuleSet{rset})
 	require.Error(t, err)
 }
 
@@ -2733,7 +2733,7 @@ func TestHookImportsError(t *testing.T) {
 	}
 	sp := newTestSetupPhase()
 	sp.buildFlags = []string{"-C"}
-	_, err := sp.hookImports(context.Background(), matched)
+	_, err := sp.hookImports(t.Context(), matched)
 	if err == nil {
 		t.Fatal("expected error for malformed build flags, got nil")
 	}
@@ -2746,7 +2746,7 @@ func TestHookImportsErrorOnBrokenHookPackage(t *testing.T) {
 		},
 	}
 	sp := newTestSetupPhase()
-	_, err := sp.hookImports(context.Background(), matched)
+	_, err := sp.hookImports(t.Context(), matched)
 	if err == nil {
 		t.Fatal("expected error for a hook package that fails to load, got nil")
 	}

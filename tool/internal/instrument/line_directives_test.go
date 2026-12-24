@@ -7,7 +7,6 @@ package instrument
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	goast "go/ast"
@@ -1100,7 +1099,7 @@ func main() {
 // goTool runs the go command in dir and returns its output.
 func goTool(t *testing.T, dir string, args ...string) (string, error) {
 	t.Helper()
-	cmd := exec.CommandContext(context.Background(), "go", args...)
+	cmd := exec.CommandContext(t.Context(), "go", args...)
 	cmd.Dir = dir
 	// GOWORK=off: the test module must not join a go.work of the developer.
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GO111MODULE=on", "GOWORK=off")
@@ -3838,25 +3837,25 @@ func TestMarkLineDirectives_CompilerCommentOnOwnLineAfterGeneratedCode(t *testin
 `
 	for _, tc := range []struct {
 		name string
-		edit func(root *dst.File)
+		edit func(t *testing.T, root *dst.File)
 	}{
-		{"raw rule", func(root *dst.File) {
+		{"raw rule", func(t *testing.T, root *dst.File) {
 			raw := &rule.InstRawRule{Func: "main", Raw: "_ = 1\n// end of hook"}
-			require.NoError(t, insertRaw(context.Background(), raw, findFunc(t, root, "main"), root, rawAliasContext{}))
+			require.NoError(t, insertRaw(t.Context(), raw, findFunc(t, root, "main"), root, rawAliasContext{}))
 		}},
-		{"line comment", func(root *dst.File) {
+		{"line comment", func(t *testing.T, root *dst.File) {
 			prepend(t, findFunc(t, root, "main").Body, "_ = 1\n// tail")
 		}},
-		{"block comment", func(root *dst.File) {
+		{"block comment", func(t *testing.T, root *dst.File) {
 			prepend(t, findFunc(t, root, "main").Body, "_ = 1\n/* tail */")
 		}},
-		{"raw rule with a multi-line comment", func(root *dst.File) {
+		{"raw rule with a multi-line comment", func(t *testing.T, root *dst.File) {
 			raw := &rule.InstRawRule{Func: "main", Raw: "_ = 1 /* head\nanother line */"}
-			require.NoError(t, insertRaw(context.Background(), raw, findFunc(t, root, "main"), root, rawAliasContext{}))
+			require.NoError(t, insertRaw(t.Context(), raw, findFunc(t, root, "main"), root, rawAliasContext{}))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertSamePositions(t, src, tc.edit, "A")
+			assertSamePositions(t, src, func(root *dst.File) { tc.edit(t, root) }, "A")
 		})
 	}
 }

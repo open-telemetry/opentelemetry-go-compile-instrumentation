@@ -120,7 +120,7 @@ func runTest(t *testing.T, testName string) {
 		helpers = append(helpers, *stub)
 	}
 
-	args := compileArgs(tempDir, helpers, importPath, packageFiles...)
+	args := compileArgs(ctx, tempDir, helpers, importPath, packageFiles...)
 	err := Toolexec(ctx, args, false)
 
 	if testName == invalidReceiver {
@@ -352,12 +352,14 @@ func writeMatchedJSON(ruleSet *rule.InstRuleSet, testName string) {
 	_ = os.WriteFile(matchedFile, matchedJSON, 0o644)
 }
 
-func compileArgs(tempDir string, helpers []helperPkg, importPath string, sourceFiles ...string) []string {
+func compileArgs(
+	ctx context.Context, tempDir string, helpers []helperPkg, importPath string, sourceFiles ...string,
+) []string {
 	output, _ := exec.Command("go", "env", "GOTOOLDIR").Output()
 
 	// Create importcfg file for the test
 	importCfgPath := filepath.Join(tempDir, "importcfg")
-	createImportCfg(importCfgPath, helpers)
+	createImportCfg(ctx, importCfgPath, helpers)
 
 	args := make([]string, 0, 11+len(sourceFiles))
 	args = append(
@@ -375,10 +377,9 @@ func compileArgs(tempDir string, helpers []helperPkg, importPath string, sourceF
 
 // createImportCfg creates an importcfg file with standard library packages
 // and any additional helper packages built for the testcase.
-func createImportCfg(path string, helpers []helperPkg) {
+func createImportCfg(ctx context.Context, path string, helpers []helperPkg) {
 	// Get standard library package locations
 	// We'll use go list to populate common packages
-	ctx := context.Background()
 
 	// Start with an empty config
 	cfg := struct {
@@ -834,7 +835,7 @@ func G() int { return 1 }
 	ip := newTestPhase()
 	ip.workDir = t.TempDir()
 	ip.compileArgs = []string{"compile", "-p", "example.com/p", matched, unmatched}
-	require.NoError(t, ip.instrument(context.Background(), rset))
+	require.NoError(t, ip.instrument(t.Context(), rset))
 
 	assert.Equal(t, filepath.Join(ip.workDir, "matched.go"), ip.compileArgs[3],
 		"the file with a matching call must be replaced by its instrumented copy")
@@ -885,7 +886,7 @@ func G(b *Buffer) { _, _ = b.Write(nil) }
 	ip := newTestPhase()
 	ip.workDir = t.TempDir()
 	ip.compileArgs = []string{"compile", "-p", "example.com/p", setup, call}
-	require.NoError(t, ip.instrument(context.Background(), rset))
+	require.NoError(t, ip.instrument(t.Context(), rset))
 
 	assert.True(t, ip.methodCallInfoLoaded)
 	assert.Equal(t, filepath.Join(ip.workDir, "a_setup.go"), ip.compileArgs[3],

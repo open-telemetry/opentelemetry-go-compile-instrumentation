@@ -5,7 +5,6 @@ package instrument
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"go/token"
 	"log/slog"
@@ -204,7 +203,7 @@ func TestApplyRulesCapturingDiffsAttributesEachRuleInOrder(t *testing.T) {
 	}
 
 	result, changes, err := newTestPhase().applyRulesCapturingDiffs(
-		context.Background(), []rule.InstRule{ruleX, ruleY}, wrapVarDeclFile())
+		t.Context(), []rule.InstRule{ruleX, ruleY}, wrapVarDeclFile())
 
 	require.NoError(t, err)
 	assert.Equal(t, ruleResult{modified: true}, result)
@@ -230,7 +229,7 @@ func TestApplyRulesCapturingDiffsSkipsCaptureWhenDebugOff(t *testing.T) {
 	root := wrapVarDeclFile()
 
 	_, changes, err := newTestPhase().applyRulesCapturingDiffs(
-		context.Background(), []rule.InstRule{ruleX}, root)
+		t.Context(), []rule.InstRule{ruleX}, root)
 
 	require.NoError(t, err)
 	assert.Nil(t, changes, "no snapshots should be captured with debug off")
@@ -298,7 +297,7 @@ func TestApplyRulesCapturingDiffsRuleError(t *testing.T) {
 	}
 
 	_, _, err := newTestPhase().applyRulesCapturingDiffs(
-		context.Background(), []rule.InstRule{failingRule}, wrapVarDeclFile())
+		t.Context(), []rule.InstRule{failingRule}, wrapVarDeclFile())
 	require.Error(t, err)
 }
 
@@ -369,7 +368,7 @@ func TestApplyRulesCapturingDiffsInitialRenderError(t *testing.T) {
 	}
 	root := wrapVarDeclFile()
 	result, changes, err := newTestPhase().applyRulesCapturingDiffsWithRenderer(
-		context.Background(), []rule.InstRule{ruleX}, root, render)
+		t.Context(), []rule.InstRule{ruleX}, root, render)
 	require.NoError(t, err)
 	assert.Equal(t, ruleResult{modified: true}, result)
 	assert.Nil(t, changes)
@@ -405,7 +404,7 @@ func TestApplyRulesCapturingDiffsPostRuleRenderError(t *testing.T) {
 
 	root := wrapVarDeclFile()
 	result, changes, err := newTestPhase().applyRulesCapturingDiffsWithRenderer(
-		context.Background(), []rule.InstRule{ruleX, ruleY}, root, render)
+		t.Context(), []rule.InstRule{ruleX, ruleY}, root, render)
 	require.NoError(t, err)
 	assert.Equal(t, ruleResult{modified: true}, result)
 	require.Len(t, changes, 1)
@@ -431,7 +430,7 @@ func TestApplyRulesCapturingDiffsRenderErrorSkippedWhenDebugOff(t *testing.T) {
 	}
 
 	result, changes, err := newTestPhase().applyRulesCapturingDiffsWithRenderer(
-		context.Background(), []rule.InstRule{ruleX}, wrapVarDeclFile(), render)
+		t.Context(), []rule.InstRule{ruleX}, wrapVarDeclFile(), render)
 	require.NoError(t, err)
 	assert.Equal(t, ruleResult{modified: true}, result)
 	assert.Nil(t, changes)
@@ -650,7 +649,7 @@ func TestApplyRulesCapturingDiffsTracksGlobalsContributors(t *testing.T) {
 
 	ip := newTestPhase()
 	result, _, err := ip.applyRulesCapturingDiffs(
-		context.Background(), []rule.InstRule{ruleX, ruleY}, wrapFuncFile())
+		t.Context(), []rule.InstRule{ruleX, ruleY}, wrapFuncFile())
 	require.NoError(t, err)
 	assert.Equal(t, ruleResult{needsGlobals: true, modified: true}, result)
 	assert.Equal(t, []string{"raw_rule_x"}, ip.globalsContributors)
@@ -659,7 +658,7 @@ func TestApplyRulesCapturingDiffsTracksGlobalsContributors(t *testing.T) {
 	t.Setenv(util.EnvOtelcDebug, "")
 	ip2 := newTestPhase()
 	result2, _, err := ip2.applyRulesCapturingDiffs(
-		context.Background(), []rule.InstRule{ruleX}, wrapFuncFile())
+		t.Context(), []rule.InstRule{ruleX}, wrapFuncFile())
 	require.NoError(t, err)
 	assert.Equal(t, ruleResult{needsGlobals: true, modified: true}, result2)
 	assert.Nil(t, ip2.globalsContributors)

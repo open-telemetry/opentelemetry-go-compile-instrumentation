@@ -77,7 +77,7 @@ func TestSlotHelperProcess(t *testing.T) {
 	if out == "" {
 		t.Skip("helper process only")
 	}
-	err := WithLoadSlot(context.Background(), func(context.Context) error {
+	err := WithLoadSlot(t.Context(), func(context.Context) error {
 		start := time.Now().UnixNano()
 		time.Sleep(300 * time.Millisecond)
 		end := time.Now().UnixNano()
@@ -130,7 +130,7 @@ func TestLockPathReportsWaitOnce(t *testing.T) {
 	waits := 0
 	acquired := make(chan func())
 	go func() {
-		next, lockErr := lockPath(context.Background(), path, func() { waits++ })
+		next, lockErr := lockPath(t.Context(), path, func() { waits++ })
 		assert.NoError(t, lockErr)
 		acquired <- next
 	}()
@@ -153,7 +153,7 @@ func TestLockWaitBacksOff(t *testing.T) {
 	b := newPollBackoff()
 	done := make(chan error)
 	go func() {
-		next, lockErr := lockPathWith(context.Background(), path, nil, b)
+		next, lockErr := lockPathWith(t.Context(), path, nil, b)
 		if lockErr == nil {
 			next()
 		}
@@ -178,7 +178,7 @@ func TestSlotWaitBacksOff(t *testing.T) {
 	b := newPollBackoff()
 	done := make(chan error)
 	go func() {
-		next, _, slotErr := acquireSlot(context.Background(), dir, 1, b)
+		next, _, slotErr := acquireSlot(t.Context(), dir, 1, b)
 		if slotErr == nil {
 			next()
 		}
