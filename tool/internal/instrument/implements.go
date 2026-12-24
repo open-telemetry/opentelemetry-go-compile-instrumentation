@@ -235,10 +235,29 @@ func (ip *instrumentPhase) skipFuncRuleForImplements(
 	return true, nil
 }
 
+func (ft *funcTypes) filterStructsImplementing(
+	decls []ast.StructDecl,
+	ifaceName string,
+) ([]ast.StructDecl, error) {
+	iface, err := ft.lookupInterface(ifaceName)
+	if err != nil {
+		return nil, err
+	}
+	if iface == nil || ft == nil || ft.info == nil || ft.info.pkg == nil {
+		if ft != nil && ft.logger != nil {
+			ft.logger.Debug("Interface not found in type info, skipping struct implements match",
+				"implements", ifaceName)
+		}
+		return nil, nil
+	}
+	return ast.FilterStructsImplementing(ft.info.pkg.Scope(), decls, iface), nil
+}
+
 // rsetUsesImplements reports whether a rule in rset uses a *_implements
 // selector or a ThatImplements template helper.
 func rsetUsesImplements(rset *rule.InstRuleSet) bool {
 	return anyRule(rset.FuncRules, (*rule.InstFuncRule).HasImplementsFilters) ||
+		anyRule(rset.StructRules, (*rule.InstStructRule).HasImplementsFilter) ||
 		anyRule(rset.RawRules, func(r *rule.InstRawRule) bool { return usesImplementsHelper(r.Raw) }) ||
 		anyRule(
 			rset.DirectiveRules,

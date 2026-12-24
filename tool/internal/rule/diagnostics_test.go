@@ -14,12 +14,13 @@ import (
 )
 
 type matchRow struct {
-	Package string  `json:"package"`
-	Rule    string  `json:"rule"`
-	Phase   string  `json:"phase"`
-	Source  string  `json:"source"`
-	Matched bool    `json:"matched"`
-	Reason  *string `json:"reason"`
+	Package string   `json:"package"`
+	Rule    string   `json:"rule"`
+	Phase   string   `json:"phase"`
+	Source  string   `json:"source"`
+	Matched bool     `json:"matched"`
+	Reason  *string  `json:"reason"`
+	Structs []string `json:"structs"`
 }
 
 func readMatchRows(t *testing.T, file string) []matchRow {
@@ -66,7 +67,17 @@ func TestWriteMatchDecision(t *testing.T) {
 	require.Equal(t, "instrument", rows[0].Phase)
 	require.Equal(t, filepath.Join("work", "b.go"), rows[0].Source)
 	require.Equal(t, "ignored", *rows[0].Reason)
+	require.Empty(t, rows[0].Structs)
 	require.Len(t, readMatchRows(t, filepath.Join(dir, "setup.matches.jsonl")), 2)
+
+	sr := &InstStructRule{InstBaseRule: InstBaseRule{Name: "tag_closers"}}
+	require.NoError(t, WriteMatchDecision(dir, MatchDecision{
+		Phase: "setup", Package: "example.com/p", Source: "/src/c.go", Rule: sr,
+		Structs: []string{"Conn", "Pool"},
+	}))
+	setupRows := readMatchRows(t, filepath.Join(dir, "setup.matches.jsonl"))
+	require.Len(t, setupRows, 3)
+	require.Equal(t, []string{"Conn", "Pool"}, setupRows[2].Structs)
 }
 
 func TestWriteMatchDecisionErrors(t *testing.T) {

@@ -1111,7 +1111,7 @@ func TestInstrumentFileFastSkip(t *testing.T) {
 		}{
 			{
 				name:    "struct rule",
-				r:       &rule.InstStructRule{InstBaseRule: rule.InstBaseRule{Name: "s"}, Struct: "Missing"},
+				r:       &rule.InstStructRule{InstBaseRule: rule.InstBaseRule{Name: "s"}, Struct: rule.NewStructSelector("Missing")},
 				wantErr: `can not find struct "Missing"`,
 			},
 			{

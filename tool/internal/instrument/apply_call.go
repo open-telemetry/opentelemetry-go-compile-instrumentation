@@ -803,6 +803,7 @@ func (ip *instrumentPhase) ensureMethodCallInfo(ctx context.Context) *methodCall
 	if err != nil {
 		ip.Warn("type-checking failed; method_call rules will not match in this package, "+
 			"*_implements selectors and ThatImplements helpers will match the type name only, "+
+			"struct.implements rules will match no structs, "+
 			"and append_args cannot add arguments after an only argument that returns several values",
 			"package", pkgPath, "error", err)
 		return nil

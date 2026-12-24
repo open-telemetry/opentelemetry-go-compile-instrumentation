@@ -95,7 +95,8 @@ type ruleResult struct {
 	// noJoinpoint reports that the rule found nothing to instrument in the
 	// file. A directive rule still sets modified then, so the file is
 	// rewritten as before.
-	noJoinpoint bool
+	noJoinpoint    bool
+	matchedStructs []string
 }
 
 // applyOneRule applies a single rule to the target file.
@@ -110,7 +111,14 @@ func (ip *instrumentPhase) applyOneRule(ctx context.Context, r rule.InstRule, ro
 		modified, err := ip.applyFuncRule(ctx, rt, root, funcDecl, found)
 		return ruleResult{needsGlobals: modified, modified: modified}, err
 	case *rule.InstStructRule:
-		return ruleResult{needsGlobals: false, modified: true}, ip.applyStructRule(ctx, rt, root)
+		structs, err := ip.applyStructRule(ctx, rt, root)
+		modified := len(structs) > 0
+		return ruleResult{
+			needsGlobals:   false,
+			modified:       modified,
+			noJoinpoint:    err == nil && !modified,
+			matchedStructs: structs,
+		}, err
 	case *rule.InstDeclRule:
 		return ruleResult{needsGlobals: false, modified: true}, ip.applyDeclRule(ctx, rt, root)
 	case *rule.InstRawRule:

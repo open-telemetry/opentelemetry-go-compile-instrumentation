@@ -4,13 +4,19 @@
 package instrument
 
 import (
+	"bytes"
 	"go/token"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/dave/dst"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 )
 
@@ -31,11 +37,11 @@ func TestApplyStructRule_NonStructType_ReturnsError(t *testing.T) {
 	)
 	r := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "add_field"},
-		Struct:       "Foo",
+		Struct:       rule.NewStructSelector("Foo"),
 		NewField:     []*rule.InstStructField{{Name: "Traced", Type: "bool"}},
 	}
 
-	err := newTestPhase().applyStructRule(t.Context(), r, file)
+	_, err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `can not find struct "Foo"`)
@@ -54,11 +60,11 @@ func TestApplyStructRule_CollidesWithExistingField_ReturnsError(t *testing.T) {
 	file := typeDeclFile(&dst.TypeSpec{Name: &dst.Ident{Name: "Target"}, Type: target})
 	r := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "add_field"},
-		Struct:       "Target",
+		Struct:       rule.NewStructSelector("Target"),
 		NewField:     []*rule.InstStructField{{Name: "Existing", Type: "bool"}},
 	}
 
-	err := newTestPhase().applyStructRule(t.Context(), r, file)
+	_, err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `struct "Target" already has a field named "Existing"`)
@@ -76,11 +82,11 @@ func TestApplyStructRule_BlankFieldDoesNotCollide(t *testing.T) {
 	file := typeDeclFile(&dst.TypeSpec{Name: &dst.Ident{Name: "Target"}, Type: target})
 	r := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "add_field"},
-		Struct:       "Target",
+		Struct:       rule.NewStructSelector("Target"),
 		NewField:     []*rule.InstStructField{{Name: "_", Type: "bool"}, {Name: "_", Type: "string"}},
 	}
 
-	err := newTestPhase().applyStructRule(t.Context(), r, file)
+	_, err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.Len(t, target.Fields.List, 3)
@@ -117,11 +123,11 @@ func TestApplyStructRule_CollidesWithEmbeddedField_ReturnsError(t *testing.T) {
 			file := typeDeclFile(&dst.TypeSpec{Name: &dst.Ident{Name: "Target"}, Type: target})
 			r := &rule.InstStructRule{
 				InstBaseRule: rule.InstBaseRule{Name: "add_field"},
-				Struct:       "Target",
+				Struct:       rule.NewStructSelector("Target"),
 				NewField:     []*rule.InstStructField{{Name: c.newField, Type: "bool"}},
 			}
 
-			err := newTestPhase().applyStructRule(t.Context(), r, file)
+			_, err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), `already has a field named "`+c.newField+`"`)
@@ -164,11 +170,11 @@ func TestApplyStructRule_GroupedTypeBlock_TargetsNamedStruct(t *testing.T) {
 	)
 	r := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "add_field"},
-		Struct:       "Second",
+		Struct:       rule.NewStructSelector("Second"),
 		NewField:     []*rule.InstStructField{{Name: "X", Type: "int"}},
 	}
 
-	err := newTestPhase().applyStructRule(t.Context(), r, file)
+	_, err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.Len(t, target.Fields.List, 1)
@@ -186,11 +192,11 @@ type S struct{}
 `)
 	r := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "add_field"},
-		Struct:       "S",
+		Struct:       rule.NewStructSelector("S"),
 		NewField:     []*rule.InstStructField{{Name: "Ctx", Type: "context.Context"}},
 	}
 
-	err := newTestPhase().applyStructRule(t.Context(), r, root)
+	_, err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	structType := findStructTypeInFile(t, root, "S")
@@ -211,11 +217,11 @@ func TestApplyStructRule_InvalidFieldType(t *testing.T) {
 	)
 	r := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "add_field"},
-		Struct:       "S",
+		Struct:       rule.NewStructSelector("S"),
 		NewField:     []*rule.InstStructField{{Name: "Bad", Type: "func("}},
 	}
 
-	err := newTestPhase().applyStructRule(t.Context(), r, file)
+	_, err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `failed to parse type "func("`)
@@ -241,11 +247,11 @@ type S struct{}
 			Name:    "add_field",
 			Imports: map[string]string{"context": "context"},
 		},
-		Struct:   "S",
+		Struct:   rule.NewStructSelector("S"),
 		NewField: []*rule.InstStructField{{Name: "Ctx", Type: "context.Context"}},
 	}
 
-	err := newTestPhase().applyStructRule(t.Context(), r, root)
+	_, err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	structType := findStructTypeInFile(t, root, "S")
@@ -278,14 +284,14 @@ type S struct{}
 			Name:    "add_field",
 			Imports: map[string]string{"traced": importPath},
 		},
-		Struct:   "S",
+		Struct:   rule.NewStructSelector("S"),
 		NewField: []*rule.InstStructField{{Name: "Client", Type: "*traced.Client"}},
 	}
 
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	err := ip.applyStructRule(t.Context(), r, root)
+	_, err := ip.applyStructRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	structType := findStructTypeInFile(t, root, "S")
@@ -314,11 +320,11 @@ type S struct{}
 			Name:    "add_field",
 			Imports: map[string]string{".": "runtime"},
 		},
-		Struct:   "S",
+		Struct:   rule.NewStructSelector("S"),
 		NewField: []*rule.InstStructField{{Name: "X", Type: "int"}},
 	}
 
-	err := newTestPhase().applyStructRule(t.Context(), r, root)
+	_, err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dot-import conflict")
@@ -338,11 +344,11 @@ type S struct{}
 			Name:    "add_field",
 			Imports: map[string]string{"traced": "fmt"},
 		},
-		Struct:   "S",
+		Struct:   rule.NewStructSelector("S"),
 		NewField: []*rule.InstStructField{{Name: "Traced", Type: "bool"}},
 	}
 
-	err := newTestPhase().applyStructRule(t.Context(), r, root)
+	_, err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, countImportSpecs(root))
@@ -379,14 +385,15 @@ type Conn struct {
 `)
 	r := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "conn_slot"},
-		Struct:       "Conn",
+		Struct:       rule.NewStructSelector("Conn"),
 		NewField: []*rule.InstStructField{
 			{Name: "otelState", Type: "any", Accessors: true},
 			{Name: "plain", Type: "int"},
 		},
 	}
 
-	require.NoError(t, newTestPhase().applyStructRule(t.Context(), r, root))
+	_, err := newTestPhase().applyStructRule(t.Context(), r, root)
+	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.Contains(t, src, `import _ "unsafe"`, "//go:linkname needs the file to import unsafe")
@@ -411,11 +418,12 @@ type Conn struct {
 `)
 	r := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "conn_slot"},
-		Struct:       "Conn",
+		Struct:       rule.NewStructSelector("Conn"),
 		NewField:     []*rule.InstStructField{{Name: "otelOnce", Type: "*sync.Once", Accessors: true}},
 	}
 
-	require.NoError(t, newTestPhase().applyStructRule(t.Context(), r, root))
+	_, err := newTestPhase().applyStructRule(t.Context(), r, root)
+	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.Contains(t, src, "func otelcGet_Conn_otelOnce(otelcRecv *Conn) *sync.Once { return otelcRecv.otelOnce }")
@@ -432,11 +440,12 @@ type Conn struct{}
 `)
 	r := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "conn_field"},
-		Struct:       "Conn",
+		Struct:       rule.NewStructSelector("Conn"),
 		NewField:     []*rule.InstStructField{{Name: "state", Type: "any"}},
 	}
 
-	require.NoError(t, newTestPhase().applyStructRule(t.Context(), r, root))
+	_, err := newTestPhase().applyStructRule(t.Context(), r, root)
+	require.NoError(t, err)
 
 	assert.NotContains(t, renderFile(t, root), "unsafe")
 }
@@ -450,11 +459,11 @@ type Box[T any] struct {
 `)
 	r := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "box_slot"},
-		Struct:       "Box",
+		Struct:       rule.NewStructSelector("Box"),
 		NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
 	}
 
-	err := newTestPhase().applyStructRule(t.Context(), r, root)
+	_, err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `struct "Box" is generic`)
@@ -469,12 +478,249 @@ func otelcGet_Conn_otelState() {}
 `)
 	r := &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "conn_slot"},
-		Struct:       "Conn",
+		Struct:       rule.NewStructSelector("Conn"),
 		NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
 	}
 
-	err := newTestPhase().applyStructRule(t.Context(), r, root)
+	_, err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "otelcGet_Conn_otelState is already declared")
+}
+
+func TestApplyStructRule_PatternExportedWithAccessors(t *testing.T) {
+	const srcText = `package lib
+
+type Conn struct {
+	Addr string
+}
+
+type hidden struct {
+	id int
+}
+
+type Iface interface {
+	Close() error
+}
+
+type Box[T any] struct {
+	V T
+}
+
+type (
+	Pool struct {
+		Size int
+	}
+	internalPool struct{}
+)
+`
+
+	t.Run("exported true adds fields and accessors to all non-generic exported structs", func(t *testing.T) {
+		root := parseFile(t, srcText)
+		var logs bytes.Buffer
+		ip := &instrumentPhase{
+			logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		}
+		r := &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{Name: "tag_exported"},
+			Struct:       rule.StructSelector{Exported: new(true)},
+			NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+		}
+
+		matched, err := ip.applyStructRule(t.Context(), r, root)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"Conn", "Pool"}, matched)
+		assert.Contains(t, logs.String(), `structs="[Conn Pool]"`)
+		assert.Contains(t, logs.String(), "Skip generic struct for pattern rule")
+		assert.Contains(t, logs.String(), "struct=Box")
+
+		src := renderFile(t, root)
+		assert.Contains(t, src, "otelcGet_Conn_otelState")
+		assert.Contains(t, src, "otelcSet_Conn_otelState")
+		assert.Contains(t, src, "otelcGet_Pool_otelState")
+		assert.Contains(t, src, "otelcSet_Pool_otelState")
+		assert.NotContains(t, src, "otelcGet_Box_otelState")
+		assert.NotContains(t, src, "otelcGet_hidden_otelState")
+		assert.NotContains(t, src, "otelcGet_internalPool_otelState")
+		assert.Len(t, findStructTypeInFile(t, root, "Box").Fields.List, 1)
+		assert.Len(t, findStructTypeInFile(t, root, "hidden").Fields.List, 1)
+		assert.Empty(t, findStructTypeInFile(t, root, "internalPool").Fields.List)
+		requireTypeChecks(t, src)
+	})
+
+	t.Run("exported false adds fields and accessors only to unexported structs", func(t *testing.T) {
+		root := parseFile(t, srcText)
+		r := &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{Name: "tag_unexported"},
+			Struct:       rule.StructSelector{Exported: new(false)},
+			NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+		}
+
+		matched, err := newTestPhase().applyStructRule(t.Context(), r, root)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"hidden", "internalPool"}, matched)
+
+		src := renderFile(t, root)
+		assert.Contains(t, src, "otelcGet_hidden_otelState")
+		assert.Contains(t, src, "otelcSet_hidden_otelState")
+		assert.Contains(t, src, "otelcGet_internalPool_otelState")
+		assert.Contains(t, src, "otelcSet_internalPool_otelState")
+		assert.NotContains(t, src, "otelcGet_Conn_otelState")
+		assert.NotContains(t, src, "otelcGet_Pool_otelState")
+		requireTypeChecks(t, src)
+	})
+}
+
+func setupStructImplementsPhase(
+	t *testing.T,
+	files map[string]string,
+	targetFile string,
+) (*instrumentPhase, *dst.File) {
+	t.Helper()
+	dir := t.TempDir()
+	archives := stdlibArchives(t, "io", "net/http")
+
+	compileArgs := make([]string, 0, 3+len(files))
+	compileArgs = append(compileArgs, "compile", "-p", "example.com/lib")
+	var targetPath string
+	for name, content := range files {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+		compileArgs = append(compileArgs, p)
+		if name == targetFile {
+			targetPath = p
+		}
+	}
+	require.NotEmpty(t, targetPath)
+
+	ip := &instrumentPhase{
+		logger:       slog.New(slog.DiscardHandler),
+		compileArgs:  compileArgs,
+		importConfig: imports.ImportConfig{PackageFile: archives},
+	}
+	require.NotNil(t, ip.ensureMethodCallInfo(t.Context()))
+	require.NoError(t, ip.methodCallInfo.firstTypeError)
+	root, err := ip.parseFile(targetPath)
+	require.NoError(t, err)
+	return ip, root
+}
+
+func TestApplyStructRule_ImplementsAndCombinedSelectors(t *testing.T) {
+	pkgFiles := map[string]string{
+		"types.go": `package lib
+
+import "io"
+
+type ValCloser struct{}
+type PtrCloser struct{}
+type EmbedIface struct{ io.Closer }
+type EmbedPtrMethod struct{ PtrCloser }
+type Plain struct{}
+type WrongClose struct{}
+type GenericCloser[T any] struct{ V T }
+type unexportedCloser struct{}
+`,
+		"methods.go": `package lib
+
+func (ValCloser) Close() error          { return nil }
+func (*PtrCloser) Close() error         { return nil }
+func (*WrongClose) Close(int) error     { return nil }
+func (*GenericCloser[T]) Close() error  { return nil }
+func (*unexportedCloser) Close() error  { return nil }
+`,
+	}
+
+	t.Run("implements io.Closer matches value, pointer, embedded, and unexported structs", func(t *testing.T) {
+		ip, root := setupStructImplementsPhase(t, pkgFiles, "types.go")
+		r := &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{Name: "tag_closers"},
+			Struct:       rule.StructSelector{Implements: "io.Closer"},
+			NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+		}
+
+		matched, err := ip.applyStructRule(t.Context(), r, root)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ValCloser", "PtrCloser", "EmbedIface", "EmbedPtrMethod", "unexportedCloser"}, matched)
+
+		src := renderFile(t, root)
+		for _, name := range matched {
+			assert.Contains(t, src, "otelcGet_"+name+"_otelState")
+			assert.Contains(t, src, "otelcSet_"+name+"_otelState")
+		}
+		assert.NotContains(t, src, "otelcGet_Plain_otelState")
+		assert.NotContains(t, src, "otelcGet_WrongClose_otelState")
+		assert.NotContains(t, src, "otelcGet_GenericCloser_otelState")
+		assert.Len(t, findStructTypeInFile(t, root, "GenericCloser").Fields.List, 1)
+		assert.Empty(t, findStructTypeInFile(t, root, "Plain").Fields.List)
+		assert.Empty(t, findStructTypeInFile(t, root, "WrongClose").Fields.List)
+	})
+
+	t.Run("filterStructsImplementing skips uninstantiated generic named types", func(t *testing.T) {
+		ip, root := setupStructImplementsPhase(t, pkgFiles, "types.go")
+		allDecls := ast.FindStructTypeSpecs(root, nil)
+		matched, err := ip.fileTypes().filterStructsImplementing(allDecls, "io.Closer")
+		require.NoError(t, err)
+		names := make([]string, 0, len(matched))
+		for _, d := range matched {
+			names = append(names, d.Spec.Name.Name)
+		}
+		assert.Equal(t, []string{"ValCloser", "PtrCloser", "EmbedIface", "EmbedPtrMethod", "unexportedCloser"}, names)
+	})
+
+	t.Run("exported true combined with implements io.Closer skips unexported structs", func(t *testing.T) {
+		ip, root := setupStructImplementsPhase(t, pkgFiles, "types.go")
+		r := &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{Name: "tag_exported_closers"},
+			Struct:       rule.StructSelector{Exported: new(true), Implements: "io.Closer"},
+			NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+		}
+
+		matched, err := ip.applyStructRule(t.Context(), r, root)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ValCloser", "PtrCloser", "EmbedIface", "EmbedPtrMethod"}, matched)
+
+		src := renderFile(t, root)
+		assert.NotContains(t, src, "otelcGet_unexportedCloser_otelState")
+		assert.Empty(t, findStructTypeInFile(t, root, "unexportedCloser").Fields.List)
+	})
+
+	t.Run("implements non-interface returns error", func(t *testing.T) {
+		ip, root := setupStructImplementsPhase(t, map[string]string{
+			"types.go": `package lib
+
+import "net/http"
+
+var _ *http.Request
+type Conn struct{}
+`,
+		}, "types.go")
+		r := &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{Name: "bad_iface"},
+			Struct:       rule.StructSelector{Implements: "net/http.Request"},
+			NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any"}},
+		}
+
+		_, err := ip.applyStructRule(t.Context(), r, root)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not an interface type")
+	})
+
+	t.Run("implements interface from invisible package skips without error", func(t *testing.T) {
+		ip, root := setupStructImplementsPhase(t, map[string]string{
+			"types.go": `package lib
+
+type Conn struct{}
+func (*Conn) Close() error { return nil }
+`,
+		}, "types.go")
+		r := &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{Name: "invisible_iface"},
+			Struct:       rule.StructSelector{Implements: "io.Closer"},
+			NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any"}},
+		}
+
+		matched, err := ip.applyStructRule(t.Context(), r, root)
+		require.NoError(t, err)
+		assert.Empty(t, matched)
+	})
 }

@@ -4,7 +4,10 @@
 package ast
 
 import (
+	goast "go/ast"
+	"go/parser"
 	"go/token"
+	"go/types"
 	"testing"
 
 	"github.com/dave/dst"
@@ -1719,4 +1722,113 @@ func Touch(p unsafe.Pointer) {
 	)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"lit in Touch"}, funcBodyNames(t, bodies))
+}
+
+func TestFindStructTypeSpecs(t *testing.T) {
+	file := parseSource(t, `package p
+
+type ExportedOne struct{ X int }
+type unexportedOne struct{ y int }
+type Iface interface{ Close() error }
+type NamedInt int
+type Alias = struct{ Z int }
+type _ struct{}
+
+type (
+	ExportedTwo struct{}
+	unexportedTwo struct{}
+)
+
+func f() {
+	type LocalExported struct{}
+	_ = LocalExported{}
+}
+`)
+
+	namesOf := func(decls []StructDecl) []string {
+		out := make([]string, 0, len(decls))
+		for _, d := range decls {
+			out = append(out, d.Spec.Name.Name)
+		}
+		return out
+	}
+
+	assert.Equal(t,
+		[]string{"ExportedOne", "unexportedOne", "ExportedTwo", "unexportedTwo"},
+		namesOf(FindStructTypeSpecs(file, nil)),
+	)
+	assert.Equal(t,
+		[]string{"ExportedOne", "ExportedTwo"},
+		namesOf(FindStructTypeSpecs(file, new(true))),
+	)
+	assert.Equal(t,
+		[]string{"unexportedOne", "unexportedTwo"},
+		namesOf(FindStructTypeSpecs(file, new(false))),
+	)
+}
+
+func TestIsGenericTypeSpec(t *testing.T) {
+	file := parseSource(t, `package p
+
+type Plain struct{}
+type Generic[T any] struct{ V T }
+`)
+	decls := FindStructTypeSpecs(file, nil)
+	require.Len(t, decls, 2)
+	assert.False(t, IsGenericTypeSpec(nil))
+	assert.False(t, IsGenericTypeSpec(decls[0].Spec))
+	assert.True(t, IsGenericTypeSpec(decls[1].Spec))
+}
+
+func TestTopLevelNames(t *testing.T) {
+	file := parseSource(t, `package p
+
+var V1, V2 = 1, 2
+const C1 = "a"
+type S struct{}
+func TopFunc() {}
+func (S) MethodOnly() {}
+`)
+	got := TopLevelNames(file)
+	assert.True(t, got["V1"])
+	assert.True(t, got["V2"])
+	assert.True(t, got["C1"])
+	assert.True(t, got["S"])
+	assert.True(t, got["TopFunc"])
+	assert.False(t, got["MethodOnly"])
+}
+
+func TestFilterStructsImplementing(t *testing.T) {
+	src := `package p
+
+type Closer interface{ Close() error }
+type ValCloser struct{}
+func (ValCloser) Close() error { return nil }
+type PtrCloser struct{}
+func (*PtrCloser) Close() error { return nil }
+type Plain struct{}
+type GenCloser[T any] struct{}
+func (*GenCloser[T]) Close() error { return nil }
+`
+	dstFile := parseSource(t, src)
+	decls := FindStructTypeSpecs(dstFile, nil)
+
+	fset := token.NewFileSet()
+	goFile, err := parser.ParseFile(fset, "p.go", src, 0)
+	require.NoError(t, err)
+	var conf types.Config
+	pkg, err := conf.Check("example.com/p", fset, []*goast.File{goFile}, nil)
+	require.NoError(t, err)
+
+	iface, ok := pkg.Scope().Lookup("Closer").Type().Underlying().(*types.Interface)
+	require.True(t, ok)
+
+	matched := FilterStructsImplementing(pkg.Scope(), decls, iface)
+	names := make([]string, 0, len(matched))
+	for _, d := range matched {
+		names = append(names, d.Spec.Name.Name)
+	}
+	assert.Equal(t, []string{"ValCloser", "PtrCloser"}, names)
+	assert.Nil(t, FilterStructsImplementing(nil, decls, iface))
+	assert.Nil(t, FilterStructsImplementing(pkg.Scope(), decls, nil))
 }

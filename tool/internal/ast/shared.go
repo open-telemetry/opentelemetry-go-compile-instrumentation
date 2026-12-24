@@ -6,6 +6,7 @@ package ast
 import (
 	"go/format"
 	"go/token"
+	"go/types"
 	"strconv"
 	"strings"
 
@@ -421,6 +422,46 @@ func findTypeDecl(root *dst.File, name string) *dst.GenDecl {
 	return nil
 }
 
+// TopLevelNames returns the set of package-level func (without receiver), var,
+// const, and type names declared in root.
+func TopLevelNames(root *dst.File) map[string]bool {
+	names := make(map[string]bool, len(root.Decls))
+	for _, decl := range root.Decls {
+		switch d := decl.(type) {
+		case *dst.FuncDecl:
+			if !HasReceiver(d) && d.Name != nil {
+				names[d.Name.Name] = true
+			}
+		case *dst.GenDecl:
+			addGenDeclNames(names, d)
+		}
+	}
+	return names
+}
+
+func addGenDeclNames(names map[string]bool, d *dst.GenDecl) {
+	if d.Tok == token.VAR || d.Tok == token.CONST {
+		for _, spec := range d.Specs {
+			vs, ok := spec.(*dst.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, ident := range vs.Names {
+				names[ident.Name] = true
+			}
+		}
+		return
+	}
+	if d.Tok != token.TYPE {
+		return
+	}
+	for _, spec := range d.Specs {
+		if ts, ok := spec.(*dst.TypeSpec); ok && ts.Name != nil {
+			names[ts.Name.Name] = true
+		}
+	}
+}
+
 // FindNamedDecl finds a package-level declaration by name and optional kind.
 // kind may be "func", "var", "const", "type", or "" to match any.
 // Returns the matched AST node (FuncDecl, ValueSpec, or GenDecl) or nil.
@@ -506,6 +547,81 @@ func IsEmptyInterfaceType(t dst.Expr) bool {
 func IsEllipsis(t dst.Expr) bool {
 	_, ok := t.(*dst.Ellipsis)
 	return ok
+}
+
+// IsGenericTypeSpec reports whether ts declares type parameters.
+func IsGenericTypeSpec(ts *dst.TypeSpec) bool {
+	return ts != nil && ts.TypeParams != nil && len(ts.TypeParams.List) > 0
+}
+
+// StructDecl pairs a package-level struct TypeSpec with its StructType.
+type StructDecl struct {
+	Spec *dst.TypeSpec
+	Type *dst.StructType
+}
+
+// FilterStructsImplementing returns the subset of decls whose package-level
+// type in scope is valid, non-generic, and implements iface (by value or
+// pointer receiver).
+func FilterStructsImplementing(scope *types.Scope, decls []StructDecl, iface *types.Interface) []StructDecl {
+	if scope == nil || iface == nil {
+		return nil
+	}
+	matched := make([]StructDecl, 0, len(decls))
+	for _, decl := range decls {
+		obj := scope.Lookup(decl.Spec.Name.Name)
+		if obj == nil {
+			continue
+		}
+		typ := obj.Type()
+		if !isValidTypesType(typ) {
+			continue
+		}
+		if named, ok := typ.(*types.Named); ok && named.TypeParams().Len() > 0 {
+			continue
+		}
+		if types.Implements(typ, iface) || types.Implements(types.NewPointer(typ), iface) {
+			matched = append(matched, decl)
+		}
+	}
+	return matched
+}
+
+func isValidTypesType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	basic, isBasic := t.Underlying().(*types.Basic)
+	return !isBasic || basic.Kind() != types.Invalid
+}
+
+// FindStructTypeSpecs returns every package-level defined struct type
+// declaration in root matching exported (nil matches all, *true matches
+// exported, *false matches unexported), in source order. Type aliases and
+// blank type declarations are skipped.
+func FindStructTypeSpecs(root *dst.File, exported *bool) []StructDecl {
+	var decls []StructDecl
+	for _, decl := range root.Decls {
+		genDecl, ok := decl.(*dst.GenDecl)
+		if !ok || genDecl.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range genDecl.Specs {
+			ts, tsOK := spec.(*dst.TypeSpec)
+			if !tsOK || ts.Assign || ts.Name == nil || ts.Name.Name == "" || ts.Name.Name == IdentIgnore {
+				continue
+			}
+			st, stOK := ts.Type.(*dst.StructType)
+			if !stOK {
+				continue
+			}
+			if exported != nil && token.IsExported(ts.Name.Name) != *exported {
+				continue
+			}
+			decls = append(decls, StructDecl{Spec: ts, Type: st})
+		}
+	}
+	return decls
 }
 
 // FindStructType returns the *dst.StructType declared under name, or nil if there
