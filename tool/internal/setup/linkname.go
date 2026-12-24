@@ -72,6 +72,10 @@ type linknameHostKey struct {
 	mainDir    string
 }
 
+func (k linknameHostKey) isTestHost() bool {
+	return k.isTest || strings.HasSuffix(k.importPath, "_test")
+}
+
 type linknameTarget struct {
 	pkg string
 	sym string
@@ -157,7 +161,7 @@ func (sp *setupPhase) resolveAndValidateLinknames(
 		return err
 	}
 
-	synthetic, err := resolveExposeVars(varSets, loaded, mainTargets, typeCtx)
+	synthetic, err := resolveExposeVars(varSets, loaded, typeCtx)
 	if err != nil {
 		return err
 	}
@@ -170,8 +174,8 @@ func (sp *setupPhase) resolveAndValidateLinknames(
 	return sp.validateHookPkgExposeVarLinknames(hookPkgPaths, loaded, synthetic)
 }
 
-// validateAddFileLinknames checks active add_file rules for bodyless
-// //go:linkname declarations against their target symbols during setup.
+// validateAddFileLinknames is a test helper for resolveAndValidateLinknames. It
+// validates add_file bridges and hook stubs, and fills expose_vars ResolvedVars.
 func (sp *setupPhase) validateAddFileLinknames(
 	ctx context.Context,
 	matched []*rule.InstRuleSet,
@@ -587,9 +591,6 @@ func (sp *setupPhase) loadLinknamePackages(
 	typeCtx *types.Context,
 ) (*linknameLoadedPackages, error) {
 	mainTargets := req.mainTargets
-	if len(mainTargets.pkgPaths) == 0 && len(mainTargets.cmdLineFiles) == 0 && len(req.allPkgs) > 0 {
-		mainTargets = resolveMainPackageTargets(req.allPkgs)
-	}
 	patterns, testTargets, needCmdLine := collectLinknameLoadPlan(
 		req.bundles, req.varSets, req.hookPkgPaths, mainTargets,
 	)
@@ -688,7 +689,7 @@ func collectLinknameLoadPlan(
 			needCmdLine = true
 		case host.importPath == mainPackagePath:
 			needMain = true
-		case host.isTest || strings.HasSuffix(host.importPath, "_test"):
+		case host.isTestHost():
 			if _, ok := seenTestTargets[host]; !ok {
 				seenTestTargets[host] = struct{}{}
 				testTargets = append(testTargets, host)
@@ -753,7 +754,7 @@ func resolveBundleHostPackages(
 
 	hostPkgs := make(map[linknameHostKey]*packages.Package, len(bundles)+len(varSets))
 	recordHost := func(host linknameHostKey) {
-		if host.isTest || strings.HasSuffix(host.importPath, "_test") {
+		if host.isTestHost() {
 			return
 		}
 		if host.importPath == mainPackagePath && host.mainDir != "" {
@@ -1030,62 +1031,6 @@ func resolveTestHostPackages(
 	}
 }
 
-func collectDeclaredTypeNames(files []*goast.File) map[string]bool {
-	names := make(map[string]bool)
-	for _, f := range files {
-		for _, d := range f.Decls {
-			gd, ok := d.(*goast.GenDecl)
-			if !ok || gd.Tok != token.TYPE {
-				continue
-			}
-			for _, spec := range gd.Specs {
-				ts, isType := spec.(*goast.TypeSpec)
-				if isType && ts.Name != nil && ts.Name.Name != "_" && !ts.Assign.IsValid() {
-					names[ts.Name.Name] = true
-				}
-			}
-		}
-	}
-	return names
-}
-
-func receiverBaseTypeName(recv *goast.FieldList) string {
-	if recv == nil || len(recv.List) == 0 {
-		return ""
-	}
-	expr := recv.List[0].Type
-	for {
-		switch e := expr.(type) {
-		case *goast.Ident:
-			return e.Name
-		case *goast.StarExpr:
-			expr = e.X
-		case *goast.IndexExpr:
-			expr = e.X
-		case *goast.IndexListExpr:
-			expr = e.X
-		case *goast.ParenExpr:
-			expr = e.X
-		default:
-			return ""
-		}
-	}
-}
-
-func sanitizeTestFileForTypeCheck(file *goast.File, localTypes map[string]bool) *goast.File {
-	decls := make([]goast.Decl, 0, len(file.Decls))
-	for _, d := range file.Decls {
-		if fd, ok := d.(*goast.FuncDecl); ok && localTypes != nil && fd.Recv != nil &&
-			!localTypes[receiverBaseTypeName(fd.Recv)] {
-			continue
-		}
-		decls = append(decls, d)
-	}
-	fileCopy := *file
-	fileCopy.Decls = decls
-	return &fileCopy
-}
-
 func typeCheckTestHostPackage(
 	testPkg *packages.Package,
 	basePkg *packages.Package,
@@ -1106,46 +1051,39 @@ func typeCheckTestHostPackage(
 		}
 	}
 	synth := types.NewPackage(testPkg.PkgPath, pkgName)
-	populateScopeFromHostPkg(synth, basePkg)
-
-	rawFiles := make([]*goast.File, 0, len(testPkg.Syntax))
-	for _, f := range testPkg.Syntax {
-		if basePkg != nil && !strings.HasSuffix(testPkg.Fset.Position(f.Pos()).Filename, "_test.go") {
-			continue
+	var checkErrors []packages.Error
+	cfg := newLinknameTypesConfig(
+		typeCtx,
+		testPkg,
+		byPath,
+		importAliases,
+		func(err error) {
+			if typeErr, ok := errors.AsType[types.Error](err); ok {
+				checkErrors = append(checkErrors, packages.Error{
+					Pos:  testPkg.Fset.Position(typeErr.Pos).String(),
+					Msg:  typeErr.Msg,
+					Kind: packages.TypeError,
+				})
+			}
+		},
+	)
+	_ = types.NewChecker(cfg, testPkg.Fset, synth, nil).Files(testPkg.Syntax)
+	if len(testPkg.Errors) == 0 && len(checkErrors) > 0 {
+		testPkg.Errors = checkErrors
+	}
+	if basePkg != nil && basePkg.Types != nil {
+		merged := types.NewPackage(testPkg.PkgPath, pkgName)
+		populateScopeFromHostPkg(merged, basePkg)
+		for _, name := range synth.Scope().Names() {
+			if merged.Scope().Lookup(name) == nil {
+				merged.Scope().Insert(synth.Scope().Lookup(name))
+			}
 		}
-		rawFiles = append(rawFiles, f)
+		merged.MarkComplete()
+		testPkg.Types = merged
+	} else {
+		testPkg.Types = synth
 	}
-	var localTypes map[string]bool
-	if basePkg != nil {
-		localTypes = collectDeclaredTypeNames(rawFiles)
-	}
-	files := make([]*goast.File, 0, len(rawFiles))
-	for _, f := range rawFiles {
-		files = append(files, sanitizeTestFileForTypeCheck(f, localTypes))
-	}
-	if len(files) > 0 {
-		var checkErrors []packages.Error
-		cfg := newLinknameTypesConfig(
-			typeCtx,
-			testPkg,
-			byPath,
-			importAliases,
-			func(err error) {
-				if typeErr, ok := errors.AsType[types.Error](err); ok {
-					checkErrors = append(checkErrors, packages.Error{
-						Pos:  testPkg.Fset.Position(typeErr.Pos).String(),
-						Msg:  typeErr.Msg,
-						Kind: packages.TypeError,
-					})
-				}
-			},
-		)
-		_ = types.NewChecker(cfg, testPkg.Fset, synth, nil).Files(files)
-		if len(testPkg.Errors) == 0 && len(checkErrors) > 0 {
-			testPkg.Errors = checkErrors
-		}
-	}
-	testPkg.Types = synth
 }
 
 func validateBundleLinknames(
@@ -1183,7 +1121,7 @@ func validateBundleLinknames(
 	}
 
 	scope := linknameConsumerScope{
-		testOwner: linknameTestOwner(bundle.host.importPath, bundle.host.isTest),
+		testOwner: linknameTestOwner(bundle.host),
 		mainDir:   bundle.host.mainDir,
 	}
 	if scope.mainDir == "" && basePkg != nil && basePkg.Name == mainPackagePath {
@@ -1400,11 +1338,7 @@ func checkTargetMatch(
 			}
 		}
 		if ch.hasNoescape {
-			return ex.Newf(
-				"rule %q (%s:%d): //go:noescape on //go:linkname %s targets generated Go function %s.%s "+
-					"which has a body (escape analysis is not checked across //go:linkname)",
-				ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
-			)
+			return generatedFuncNoescapeError(fmt.Sprintf("rule %q", ch.ruleName), ch)
 		}
 		return nil
 	}
@@ -1442,6 +1376,14 @@ func checkTargetMatch(
 	return nil
 }
 
+func generatedFuncNoescapeError(owner string, ch *linknameCheck) error {
+	return ex.Newf(
+		"%s (%s:%d): //go:noescape on //go:linkname %s targets generated Go function %s.%s "+
+			"which has a body (escape analysis is not checked across //go:linkname)",
+		owner, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
+	)
+}
+
 func checkObjectKindAndType(ch *linknameCheck, bridgeObj, targetObj types.Object) error {
 	return checkLinknameObjectMatch(fmt.Sprintf("rule %q", ch.ruleName), ch, bridgeObj, targetObj)
 }
@@ -1465,7 +1407,7 @@ func checkLinknameObjectMatch(owner string, ch *linknameCheck, bridgeObj, target
 		}
 	}
 
-	if !types.Identical(bridgeObj.Type(), targetObj.Type()) {
+	if !typesIdenticalAcrossUniverses(bridgeObj.Type(), targetObj.Type()) {
 		return ex.Newf(
 			"%s (%s:%d): //go:linkname %s signature mismatch with %s.%s: got %s, want %s",
 			owner, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
@@ -1474,6 +1416,190 @@ func checkLinknameObjectMatch(owner string, ch *linknameCheck, bridgeObj, target
 		)
 	}
 	return nil
+}
+
+type typePair struct {
+	a, b types.Type
+}
+
+func typesIdenticalAcrossUniverses(a, b types.Type) bool {
+	return typesIdenticalRec(a, b, make(map[typePair]bool))
+}
+
+func typesIdenticalRec(a, b types.Type, seen map[typePair]bool) bool {
+	if types.Identical(a, b) {
+		return true
+	}
+	a = types.Unalias(a)
+	b = types.Unalias(b)
+	if types.Identical(a, b) {
+		return true
+	}
+	pair := typePair{a: a, b: b}
+	if seen[pair] {
+		return true
+	}
+	seen[pair] = true
+
+	switch ta := a.(type) {
+	case *types.Basic:
+		tb, ok := b.(*types.Basic)
+		return ok && ta.Kind() == tb.Kind()
+	case *types.Pointer:
+		tb, ok := b.(*types.Pointer)
+		return ok && typesIdenticalRec(ta.Elem(), tb.Elem(), seen)
+	case *types.Slice:
+		tb, ok := b.(*types.Slice)
+		return ok && typesIdenticalRec(ta.Elem(), tb.Elem(), seen)
+	case *types.Array:
+		tb, ok := b.(*types.Array)
+		return ok && ta.Len() == tb.Len() && typesIdenticalRec(ta.Elem(), tb.Elem(), seen)
+	case *types.Map:
+		tb, ok := b.(*types.Map)
+		return ok && typesIdenticalRec(ta.Key(), tb.Key(), seen) && typesIdenticalRec(ta.Elem(), tb.Elem(), seen)
+	case *types.Chan:
+		tb, ok := b.(*types.Chan)
+		return ok && ta.Dir() == tb.Dir() && typesIdenticalRec(ta.Elem(), tb.Elem(), seen)
+	default:
+		return compositeTypesIdenticalRec(a, b, seen)
+	}
+}
+
+func compositeTypesIdenticalRec(a, b types.Type, seen map[typePair]bool) bool {
+	switch ta := a.(type) {
+	case *types.Tuple:
+		tb, ok := b.(*types.Tuple)
+		return ok && tuplesIdenticalRec(ta, tb, seen)
+	case *types.Signature:
+		tb, ok := b.(*types.Signature)
+		return ok && signaturesIdenticalRec(ta, tb, seen)
+	case *types.Named:
+		tb, ok := b.(*types.Named)
+		return ok && namedTypesIdenticalRec(ta, tb, seen)
+	case *types.Struct:
+		tb, ok := b.(*types.Struct)
+		return ok && structsIdenticalRec(ta, tb, seen)
+	case *types.Interface:
+		tb, ok := b.(*types.Interface)
+		return ok && interfacesIdenticalRec(ta, tb, seen)
+	case *types.Union:
+		tb, ok := b.(*types.Union)
+		return ok && unionsIdenticalRec(ta, tb, seen)
+	case *types.TypeParam:
+		tb, ok := b.(*types.TypeParam)
+		return ok && ta.Index() == tb.Index() && typesIdenticalRec(ta.Constraint(), tb.Constraint(), seen)
+	default:
+		return false
+	}
+}
+
+func samePkgPath(a, b *types.Package) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Path() == b.Path()
+}
+
+func namedTypesIdenticalRec(a, b *types.Named, seen map[typePair]bool) bool {
+	if a.Obj().Name() != b.Obj().Name() || !samePkgPath(a.Obj().Pkg(), b.Obj().Pkg()) {
+		return false
+	}
+	aArgs, bArgs := a.TypeArgs(), b.TypeArgs()
+	if aArgs.Len() != bArgs.Len() {
+		return false
+	}
+	for i := range aArgs.Len() {
+		if !typesIdenticalRec(aArgs.At(i), bArgs.At(i), seen) {
+			return false
+		}
+	}
+	return true
+}
+
+func tuplesIdenticalRec(a, b *types.Tuple, seen map[typePair]bool) bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+	for i := range a.Len() {
+		if !typesIdenticalRec(a.At(i).Type(), b.At(i).Type(), seen) {
+			return false
+		}
+	}
+	return true
+}
+
+func signaturesIdenticalRec(a, b *types.Signature, seen map[typePair]bool) bool {
+	if a.Variadic() != b.Variadic() || a.TypeParams().Len() != b.TypeParams().Len() {
+		return false
+	}
+	return tuplesIdenticalRec(a.Params(), b.Params(), seen) &&
+		tuplesIdenticalRec(a.Results(), b.Results(), seen)
+}
+
+func structsIdenticalRec(a, b *types.Struct, seen map[typePair]bool) bool {
+	if a.NumFields() != b.NumFields() {
+		return false
+	}
+	for i := range a.NumFields() {
+		fa, fb := a.Field(i), b.Field(i)
+		if fa.Name() != fb.Name() || fa.Embedded() != fb.Embedded() || a.Tag(i) != b.Tag(i) {
+			return false
+		}
+		if !fa.Exported() && !samePkgPath(fa.Pkg(), fb.Pkg()) {
+			return false
+		}
+		if !typesIdenticalRec(fa.Type(), fb.Type(), seen) {
+			return false
+		}
+	}
+	return true
+}
+
+func interfacesIdenticalRec(a, b *types.Interface, seen map[typePair]bool) bool {
+	if a.NumMethods() != b.NumMethods() || a.IsComparable() != b.IsComparable() {
+		return false
+	}
+	for i := range a.NumMethods() {
+		ma, mb := a.Method(i), b.Method(i)
+		if ma.Name() != mb.Name() {
+			return false
+		}
+		if !ma.Exported() && !samePkgPath(ma.Pkg(), mb.Pkg()) {
+			return false
+		}
+		if !typesIdenticalRec(ma.Type(), mb.Type(), seen) {
+			return false
+		}
+	}
+	return interfaceTermsIdenticalRec(a, b, seen)
+}
+
+func interfaceTermsIdenticalRec(a, b *types.Interface, seen map[typePair]bool) bool {
+	if a.IsMethodSet() && b.IsMethodSet() {
+		return true
+	}
+	if a.IsMethodSet() != b.IsMethodSet() || a.NumEmbeddeds() != b.NumEmbeddeds() {
+		return false
+	}
+	for i := range a.NumEmbeddeds() {
+		if !typesIdenticalRec(a.EmbeddedType(i), b.EmbeddedType(i), seen) {
+			return false
+		}
+	}
+	return true
+}
+
+func unionsIdenticalRec(a, b *types.Union, seen map[typePair]bool) bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+	for i := range a.Len() {
+		ta, tb := a.Term(i), b.Term(i)
+		if ta.Tilde() != tb.Tilde() || !typesIdenticalRec(ta.Type(), tb.Type(), seen) {
+			return false
+		}
+	}
+	return true
 }
 
 func describeTargetKind(obj types.Object) string {

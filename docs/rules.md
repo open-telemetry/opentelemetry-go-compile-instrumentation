@@ -2071,6 +2071,7 @@ This rule generates unexported `//go:linkname` getter functions in the target pa
 
 - `expose_vars` does not accept point selectors (`func`, `struct`, `identifier`, etc.).
 - `where.file` predicates (such as `is_test` or `has_package`) are supported and evaluated across the target package, matching `add_file`.
+- Under `go test`, `target: main` does not match the test copy of a main package.
 
 **Modifier (`do: - expose_vars:`):**
 
@@ -2120,11 +2121,11 @@ func getMu() *sync.Mutex
 
 **Setup Validation:**
 
-During setup, otelc type-checks the target package and fails the build before compilation when:
+During setup, otelc type-checks the target package, plus the hook packages and bridges that reference `otelcVar_`, and fails the build before compilation when:
 
 - A listed name does not exist or is a `const`, `func`, or `type` instead of a package-level `var`.
 - The variable's type cannot be named outside the target package (for example, an unexported named type, a type from `package main`, an inaccessible `internal` or `vendor` package, or an anonymous struct/interface with unexported fields or methods).
 - The generated getter `otelcVar_<Name>` collides with an existing declaration in the target package.
-- A hook package or `add_file` bridge declares a bodyless `//go:linkname` targeting `otelcVar_<Name>` with a mismatched signature or with `//go:noescape`.
+- A hook package or `add_file` bridge declares a bodyless `//go:linkname` targeting `otelcVar_<Name>` with a mismatched signature or with `//go:noescape`. Setup checks only packages that a rule names directly, not packages that hooks import.
 
-If a hook package declares a bodyless `//go:linkname` targeting an `otelcVar_<Name>` symbol that no active `expose_vars` rule exposes, setup logs a warning instead of failing so multi-version hook packages can keep dead-code stubs for other library versions.
+If at least one `expose_vars` rule is active and a hook package declares a bodyless `//go:linkname` targeting an `otelcVar_<Name>` symbol that no active rule exposes, setup logs a warning instead of failing so multi-version hook packages can keep dead-code stubs for other library versions.

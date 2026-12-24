@@ -882,9 +882,15 @@ func (*genericBox[K, V]) Get(k K) V {
 var _ interface{ Get(string) int } = (*genericBox[string, int])(nil)
 
 func (*Service) testHelper() {}
+
+type helperIface interface {
+	testHelper()
+}
+
+var _ helperIface = (*Service)(nil)
 `)
 
-	t.Run("exposes prod var under go test when _test.go defines local types with methods", func(t *testing.T) {
+	t.Run("exposes prod var under go test with _test.go methods on prod types", func(t *testing.T) {
 		rs := rule.NewInstRuleSet("example.com/testmethods/svc")
 		rs.PackageName = "svc"
 		rs.IsTest = true
@@ -941,5 +947,212 @@ var (
 		assert.Equal(t, map[string]string{"otelcVarImp1": "sync"}, vr.ResolvedVars[1].Imports)
 		assert.Equal(t, "otelcVarImp2.Duration", vr.ResolvedVars[2].Type)
 		assert.Equal(t, map[string]string{"otelcVarImp2": "time"}, vr.ResolvedVars[2].Imports)
+	})
+}
+
+func TestValidateExposeVars_TestOnlyGetterWrongHookSignatureFailsSetup(t *testing.T) {
+	modDir := t.TempDir()
+	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/testonlyhook\n\ngo 1.25.0\n")
+	libFile := filepath.Join(modDir, "lib", "lib.go")
+	libTestFile := filepath.Join(modDir, "lib", "lib_test.go")
+	hooksDir := filepath.Join(modDir, "hooks")
+	writeFile(t, libFile, `package lib
+
+func Run() {}
+`)
+	writeFile(t, libTestFile, `package lib
+
+var testOnlyCount int
+`)
+	writeFile(t, filepath.Join(hooksDir, "hooks.go"), `package hooks
+
+import _ "unsafe"
+
+//go:linkname getTestOnlyCount example.com/testonlyhook/lib.otelcVar_testOnlyCount
+func getTestOnlyCount() *string
+
+func BeforeRun() { _ = getTestOnlyCount() }
+`)
+
+	t.Run("wrong-signature hook stub targeting test-only getter fails setup", func(t *testing.T) {
+		rs := rule.NewInstRuleSet("example.com/testonlyhook/lib")
+		rs.PackageName = "lib"
+		rs.IsTest = true
+		rs.AddVarRule(&rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "expose_test_only",
+				Target: rule.NewTarget("example.com/testonlyhook/lib"),
+			},
+			Names:      []string{"testOnlyCount"},
+			TargetFile: libTestFile,
+		})
+		rs.AddFuncRule(libFile, &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "hook_run",
+				Target: rule.NewTarget("example.com/testonlyhook/lib"),
+			},
+			Func:         "Run",
+			Before:       "BeforeRun",
+			Path:         "example.com/testonlyhook/hooks",
+			ResolvedPath: hooksDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "signature mismatch")
+	})
+}
+
+func TestValidateExposeVars_MultipleMainPackagesSameVarType(t *testing.T) {
+	modDir := t.TempDir()
+	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/multimainsame\n\ngo 1.25.0\n")
+	mainA := filepath.Join(modDir, "cmd", "a", "main.go")
+	mainB := filepath.Join(modDir, "cmd", "b", "main.go")
+	hooksDir := filepath.Join(modDir, "hooks")
+	writeFile(t, mainA, `package main
+
+var sharedCount = 1
+
+func main() {}
+`)
+	writeFile(t, mainB, `package main
+
+var sharedCount = 2
+
+func main() {}
+`)
+	writeFile(t, filepath.Join(hooksDir, "hooks.go"), `package hooks
+
+import _ "unsafe"
+
+//go:linkname getSharedCount main.otelcVar_sharedCount
+func getSharedCount() *int
+
+func BeforeMain() { _ = getSharedCount() }
+`)
+
+	t.Run("hook validates against multiple main packages exposing same var with same type", func(t *testing.T) {
+		rsA := rule.NewInstRuleSet("main")
+		rsA.PackageName = "main"
+		vrA := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_main_a", Target: rule.NewTarget("main")},
+			Names:        []string{"sharedCount"},
+			TargetFile:   mainA,
+		}
+		rsA.AddVarRule(vrA)
+		rsA.AddFuncRule(mainA, &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_main_a", Target: rule.NewTarget("main")},
+			Func:         "main",
+			Before:       "BeforeMain",
+			Path:         "example.com/multimainsame/hooks",
+			ResolvedPath: hooksDir,
+		})
+
+		rsB := rule.NewInstRuleSet("main")
+		rsB.PackageName = "main"
+		vrB := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_main_b", Target: rule.NewTarget("main")},
+			Names:        []string{"sharedCount"},
+			TargetFile:   mainB,
+		}
+		rsB.AddVarRule(vrB)
+
+		allPkgs := []*packages.Package{
+			{Name: "main", PkgPath: "example.com/multimainsame/cmd/a", GoFiles: []string{mainA}},
+			{Name: "main", PkgPath: "example.com/multimainsame/cmd/b", GoFiles: []string{mainB}},
+		}
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rsA, rsB}, allPkgs))
+		require.Len(t, vrA.ResolvedVars, 1)
+		assert.Equal(t, "int", vrA.ResolvedVars[0].Type)
+		require.Len(t, vrB.ResolvedVars, 1)
+		assert.Equal(t, "int", vrB.ResolvedVars[0].Type)
+	})
+}
+
+func TestValidateExposeVars_TestOnlyVarWithProductionNamedType(t *testing.T) {
+	modDir := t.TempDir()
+	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/testprodtype\n\ngo 1.25.0\n")
+	libFile := filepath.Join(modDir, "lib", "lib.go")
+	libTestFile := filepath.Join(modDir, "lib", "lib_test.go")
+	hooksDir := filepath.Join(modDir, "hooks")
+	writeFile(t, libFile, `package lib
+
+type Client struct {
+	ID int
+}
+
+func Run() {}
+`)
+	writeFile(t, libTestFile, `package lib
+
+var testClient *Client
+`)
+
+	newRuleSet := func() *rule.InstRuleSet {
+		rs := rule.NewInstRuleSet("example.com/testprodtype/lib")
+		rs.PackageName = "lib"
+		rs.IsTest = true
+		rs.AddVarRule(&rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "expose_test_client",
+				Target: rule.NewTarget("example.com/testprodtype/lib"),
+			},
+			Names:      []string{"testClient"},
+			TargetFile: libTestFile,
+		})
+		rs.AddFuncRule(libFile, &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "hook_run",
+				Target: rule.NewTarget("example.com/testprodtype/lib"),
+			},
+			Func:         "Run",
+			Before:       "BeforeRun",
+			Path:         "example.com/testprodtype/hooks",
+			ResolvedPath: hooksDir,
+		})
+		return rs
+	}
+
+	t.Run("matching hook stub for test-only var referencing production named type passes setup", func(t *testing.T) {
+		writeFile(t, filepath.Join(hooksDir, "hooks.go"), `package hooks
+
+import (
+	_ "unsafe"
+
+	"example.com/testprodtype/lib"
+)
+
+//go:linkname getTestClient example.com/testprodtype/lib.otelcVar_testClient
+func getTestClient() **lib.Client
+
+func BeforeRun() { _ = getTestClient() }
+`)
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{newRuleSet()}, nil))
+	})
+
+	t.Run("mismatched hook stub for test-only var referencing production named type fails setup", func(t *testing.T) {
+		writeFile(t, filepath.Join(hooksDir, "hooks.go"), `package hooks
+
+import (
+	_ "unsafe"
+
+	"example.com/testprodtype/lib"
+)
+
+//go:linkname getTestClient example.com/testprodtype/lib.otelcVar_testClient
+func getTestClient() *lib.Client
+
+func BeforeRun() { _ = getTestClient() }
+`)
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{newRuleSet()}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "signature mismatch")
 	})
 }

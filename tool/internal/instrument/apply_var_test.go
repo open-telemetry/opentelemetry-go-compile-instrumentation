@@ -162,6 +162,44 @@ var (
 	require.NoError(t, err)
 }
 
+func TestApplyVarRules_FuncParamNameNotTreatedAsAvoidedType(t *testing.T) {
+	t.Run("collectTypeAvoidNames ignores func parameter names", func(t *testing.T) {
+		typeExpr, err := parseGoTypeExpression("func(otelcVarImp0 otelcVarImp0.Mutex)")
+		require.NoError(t, err)
+
+		avoid := make(map[string]bool)
+		collectTypeAvoidNames(typeExpr, map[string]string{"otelcVarImp0": "sync"}, avoid)
+		assert.False(t, avoid["otelcVarImp0"])
+	})
+
+	t.Run("applyVarRules keeps otelcVarImp0 alias for var f func(otelcVarImp0 sync.Mutex)", func(t *testing.T) {
+		workDir := t.TempDir()
+		ip := &instrumentPhase{
+			logger:  slog.New(slog.DiscardHandler),
+			workDir: workDir,
+		}
+		r := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_fn"},
+			Names:        []string{"f"},
+			ResolvedVars: []rule.ResolvedVar{
+				{
+					Name:    "f",
+					Type:    "func(otelcVarImp0 otelcVarImp0.Mutex)",
+					Imports: map[string]string{"otelcVarImp0": "sync"},
+				},
+			},
+		}
+
+		require.NoError(t, ip.applyVarRules(t.Context(), []*rule.InstVarRule{r}, "pkg"))
+
+		got, err := os.ReadFile(filepath.Join(workDir, "otelc.vars.go"))
+		require.NoError(t, err)
+		src := string(got)
+		assert.Contains(t, src, `otelcVarImp0 "sync"`)
+		assert.Contains(t, src, "func otelcVar_f() *func(otelcVarImp0 otelcVarImp0.Mutex) { return &f }")
+	})
+}
+
 func TestApplyVarRules_Errors(t *testing.T) {
 	t.Run("missing package name", func(t *testing.T) {
 		ip := &instrumentPhase{logger: slog.New(slog.DiscardHandler), workDir: t.TempDir()}

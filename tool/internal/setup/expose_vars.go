@@ -89,6 +89,8 @@ func addRuleSetHookCandidates(
 	}
 }
 
+// dirContainsMarker reports whether any non-test Go file in dir contains marker.
+// On read errors it fails open (returns true) so setup still loads and validates the package.
 func dirContainsMarker(dir, marker string) bool {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -143,6 +145,9 @@ func (s *exposeVarSymbols) put(target linknameTarget, testOwner, mainDir string,
 	}] = fn
 }
 
+// lookup returns the getters a host can link to. A non-main target yields at
+// most one getter: the host's test-owned entry, else the plain entry. A main
+// target yields one getter per main directory that the host can see.
 func (s *exposeVarSymbols) lookup(target linknameTarget, hostTestOwner, hostMainDir string) []*types.Func {
 	if s == nil || len(s.entries) == 0 {
 		return nil
@@ -188,8 +193,6 @@ func (s *exposeVarSymbols) lookup(target linknameTarget, hostTestOwner, hostMain
 		if _, seen := byDir[k.mainDir]; !seen {
 			dirOrder = append(dirOrder, k.mainDir)
 			byDir[k.mainDir] = s.entries[k]
-		} else if k.testOwner != "" {
-			byDir[k.mainDir] = s.entries[k]
 		}
 	}
 	res := make([]*types.Func, 0, len(dirOrder))
@@ -199,15 +202,41 @@ func (s *exposeVarSymbols) lookup(target linknameTarget, hostTestOwner, hostMain
 	return res
 }
 
+func (s *exposeVarSymbols) lookupAllOwners(target linknameTarget) []*types.Func {
+	if s == nil || len(s.entries) == 0 {
+		return nil
+	}
+	var matchedKeys []exposeVarSymbolKey
+	for k := range s.entries {
+		if k.target == target {
+			matchedKeys = append(matchedKeys, k)
+		}
+	}
+	if len(matchedKeys) == 0 {
+		return nil
+	}
+	slices.SortFunc(matchedKeys, func(a, b exposeVarSymbolKey) int {
+		if c := cmp.Compare(a.mainDir, b.mainDir); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.testOwner, b.testOwner)
+	})
+	res := make([]*types.Func, 0, len(matchedKeys))
+	for _, k := range matchedKeys {
+		res = append(res, s.entries[k])
+	}
+	return res
+}
+
 func testOwnerVisible(entryTestOwner, hostTestOwner string) bool {
 	return entryTestOwner == "" || (hostTestOwner != "" && entryTestOwner == hostTestOwner)
 }
 
-func linknameTestOwner(importPath string, isTest bool) string {
-	if !isTest && !strings.HasSuffix(importPath, "_test") {
+func linknameTestOwner(host linknameHostKey) string {
+	if !host.isTestHost() {
 		return ""
 	}
-	return strings.TrimSuffix(importPath, "_test")
+	return strings.TrimSuffix(host.importPath, "_test")
 }
 
 func ruleSetHostKey(rs *rule.InstRuleSet) linknameHostKey {
@@ -224,12 +253,11 @@ func ruleSetHostKey(rs *rule.InstRuleSet) linknameHostKey {
 func resolveExposeVars(
 	varSets []*rule.InstRuleSet,
 	loaded *linknameLoadedPackages,
-	mainTargets mainPackageTargets,
 	typeCtx *types.Context,
 ) (*exposeVarSymbols, error) {
 	synthetic := newExposeVarSymbols()
 	for _, rs := range varSets {
-		if err := resolveRuleSetExposeVars(rs, loaded, mainTargets, typeCtx, synthetic); err != nil {
+		if err := resolveRuleSetExposeVars(rs, loaded, typeCtx, synthetic); err != nil {
 			return nil, err
 		}
 	}
@@ -239,22 +267,18 @@ func resolveExposeVars(
 func resolveRuleSetExposeVars(
 	rs *rule.InstRuleSet,
 	loaded *linknameLoadedPackages,
-	mainTargets mainPackageTargets,
 	typeCtx *types.Context,
 	synthetic *exposeVarSymbols,
 ) error {
-	targetPkg := findExposeVarTargetPkg(rs, loaded, mainTargets)
+	targetPkg := loaded.hostPkgs[ruleSetHostKey(rs)]
 	if targetPkg == nil || targetPkg.Types == nil {
-		return ex.Newf(
-			"rule %q: expose_vars target package %q could not be loaded",
-			rs.VarRules[0].Name, rs.ModulePath,
-		)
+		return ex.Newf("expose_vars target package %q could not be loaded", rs.ModulePath)
 	}
 	if len(targetPkg.Errors) > 0 {
 		return ex.Wrapf(
 			targetPkg.Errors[0],
-			"rule %q: loading expose_vars target package %q",
-			rs.VarRules[0].Name, rs.ModulePath,
+			"loading expose_vars target package %q",
+			rs.ModulePath,
 		)
 	}
 
@@ -265,7 +289,7 @@ func resolveRuleSetExposeVars(
 		avoidNames:  collectExposedVarNames(rs.VarRules, scope),
 		aliasByPath: make(map[string]string),
 	}
-	testOwner := linknameTestOwner(rs.ModulePath, rs.IsTest)
+	testOwner := linknameTestOwner(linknameHostKey{importPath: rs.ModulePath, isTest: rs.IsTest})
 	var mainDir string
 	if rs.ModulePath == mainPackagePath {
 		mainDir = normalizedPkgDir(targetPkg)
@@ -308,53 +332,8 @@ func resolveRuleSetExposeVars(
 	return nil
 }
 
-func findExposeVarTargetPkg(
-	rs *rule.InstRuleSet,
-	loaded *linknameLoadedPackages,
-	mainTargets mainPackageTargets,
-) *packages.Package {
-	host := ruleSetHostKey(rs)
-	if pkg := loaded.hostPkgs[host]; pkg != nil {
-		return pkg
-	}
-	if rs.IsTest {
-		return nil
-	}
-	if rs.ModulePath == mainPackagePath {
-		if targetDir := exposeVarRuleSetDir(rs); targetDir != "" {
-			if pkg := matchMainPkgByDir(targetDir, loaded.byPath, mainTargets); pkg != nil {
-				return pkg
-			}
-		}
-	}
-	return loaded.byPath[host.importPath]
-}
-
 func exposeVarRuleSetDir(rs *rule.InstRuleSet) string {
-	for _, vr := range rs.VarRules {
-		if vr != nil && vr.TargetFile != "" {
-			return filepath.Dir(vr.TargetFile)
-		}
-	}
-	for file := range rs.FuncRules {
-		return filepath.Dir(file)
-	}
-	for file := range rs.RawRules {
-		return filepath.Dir(file)
-	}
-	for file := range rs.StructRules {
-		return filepath.Dir(file)
-	}
-	for file := range rs.CallRules {
-		return filepath.Dir(file)
-	}
-	for file := range rs.LitRules {
-		return filepath.Dir(file)
-	}
-	for file := range rs.DirectiveRules {
-		return filepath.Dir(file)
-	}
-	for file := range rs.DeclRules {
+	for file := range rs.SourceFiles() {
 		return filepath.Dir(file)
 	}
 	return ""
@@ -446,9 +425,10 @@ func validateExposedVarType(
 		)
 	}
 	if err := checkExposedVarTypeVisible(varType, targetPkg, make(map[types.Type]bool)); err != nil {
-		return ex.Newf(
-			"rule %q: expose_vars variable %q in package %q has type %s not visible to hooks: %v",
-			ruleName, varName, pkgPath, types.TypeString(varType, nil), err,
+		return ex.Wrapf(
+			err,
+			"rule %q: expose_vars variable %q in package %q has type %s not visible to hooks",
+			ruleName, varName, pkgPath, types.TypeString(varType, nil),
 		)
 	}
 	return nil
@@ -628,13 +608,13 @@ func (r *varSpecResolver) resolveVarSpec(
 ) (rule.ResolvedVar, error) {
 	norm, err := r.normalizeType(varType)
 	if err != nil {
-		return rule.ResolvedVar{}, ex.Newf(
-			"rule %q: expose_vars variable %q in package %q has type %s that cannot be spelled in generated accessor: %v",
+		return rule.ResolvedVar{}, ex.Wrapf(
+			err,
+			"rule %q: expose_vars variable %q in package %q has type %s that cannot be spelled in generated accessor",
 			ruleName,
 			varName,
 			pkgPath,
 			types.TypeString(varType, nil),
-			err,
 		)
 	}
 
@@ -957,6 +937,9 @@ func (sp *setupPhase) validateOneHookPkgLinknames(
 			}
 			synObjs := synthetic.lookup(dir.target, "", "")
 			if len(synObjs) == 0 {
+				synObjs = synthetic.lookupAllOwners(dir.target)
+			}
+			if len(synObjs) == 0 {
 				sp.warnUnknownExposeVarLinkname(hookPkg, decl, dir, byPath)
 				continue
 			}
@@ -1004,7 +987,6 @@ func validateHookLinknameDecl(
 ) error {
 	pos := hookPkg.Fset.Position(decl.pos)
 	ch := &linknameCheck{
-		ruleName:    hookPkg.PkgPath,
 		sourceFile:  pos.Filename,
 		line:        pos.Line,
 		localName:   dir.localName,
@@ -1024,11 +1006,7 @@ func validateHookLinknameDecl(
 		return err
 	}
 	if ch.hasNoescape {
-		return ex.Newf(
-			"%s (%s:%d): //go:noescape on //go:linkname %s targets generated Go function %s.%s "+
-				"which has a body (escape analysis is not checked across //go:linkname)",
-			owner, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
-		)
+		return generatedFuncNoescapeError(owner, ch)
 	}
 	return nil
 }

@@ -19,8 +19,13 @@ import (
 	"go.opentelemetry.io/otelc/tool/util"
 )
 
-func TestExposeVars(t *testing.T) {
-	t.Parallel()
+type exposeVarsPaths struct {
+	otelcPath  string
+	pkgReplace string
+}
+
+func exposeVarsTestPaths(t *testing.T) exposeVarsPaths {
+	t.Helper()
 
 	otelcPath, err := testutil.OtelcPath()
 	require.NoError(t, err)
@@ -29,7 +34,17 @@ func TestExposeVars(t *testing.T) {
 
 	repoRoot, rootErr := filepath.Abs("../..")
 	require.NoError(t, rootErr)
-	pkgReplace := filepath.Join(repoRoot, "pkg")
+	return exposeVarsPaths{
+		otelcPath:  otelcPath,
+		pkgReplace: filepath.Join(repoRoot, "pkg"),
+	}
+}
+
+func TestExposeVars(t *testing.T) {
+	t.Parallel()
+
+	paths := exposeVarsTestPaths(t)
+	otelcPath, pkgReplace := paths.otelcPath, paths.pkgReplace
 
 	t.Run("hook reads unexported inferred var and locks unexported mutex", func(t *testing.T) {
 		t.Parallel()
@@ -336,15 +351,19 @@ hook_alpha:
 		out := buildAndRunExposeVars(t, otelcPath, appDir)
 		assert.Equal(t, "glob alpha-str 42", out)
 	})
+}
 
-	t.Run("otelc go test exercises test-host expose_vars path", func(t *testing.T) {
-		t.Parallel()
+func TestExposeVarsGoTest(t *testing.T) {
+	t.Parallel()
 
-		appDir := t.TempDir()
-		writeTestFile(t, appDir, "go.mod", "module example.com/exptestrun\n\ngo 1.25.0\n\n"+
-			"require go.opentelemetry.io/otelc/pkg v0.0.0\n\n"+
-			"replace go.opentelemetry.io/otelc/pkg => "+pkgReplace+"\n")
-		writeTestFile(t, appDir, "svc/svc.go", `package svc
+	paths := exposeVarsTestPaths(t)
+	otelcPath, pkgReplace := paths.otelcPath, paths.pkgReplace
+
+	appDir := t.TempDir()
+	writeTestFile(t, appDir, "go.mod", "module example.com/exptestrun\n\ngo 1.25.0\n\n"+
+		"require go.opentelemetry.io/otelc/pkg v0.0.0\n\n"+
+		"replace go.opentelemetry.io/otelc/pkg => "+pkgReplace+"\n")
+	writeTestFile(t, appDir, "svc/svc.go", `package svc
 
 var secret = "from-test"
 
@@ -352,7 +371,7 @@ var Observed string
 
 func Work() {}
 `)
-		writeTestFile(t, appDir, "svc/svc_test.go", `package svc
+	writeTestFile(t, appDir, "svc/svc_test.go", `package svc
 
 import "testing"
 
@@ -363,7 +382,7 @@ func TestWork(t *testing.T) {
 	}
 }
 `)
-		writeTestFile(t, appDir, "hooks/hooks.go", `package hooks
+	writeTestFile(t, appDir, "hooks/hooks.go", `package hooks
 
 import (
 	_ "unsafe"
@@ -380,7 +399,7 @@ func BeforeWork(_ hook.HookContext) {
 	svc.Observed = *getSecret()
 }
 `)
-		writeTestFile(t, appDir, "rules.yml", `version: "v1.2.0"
+	writeTestFile(t, appDir, "rules.yml", `version: "v1.2.0"
 
 expose_svc:
   target: example.com/exptestrun/svc
@@ -399,22 +418,227 @@ hook_work:
         path: example.com/exptestrun/hooks
 `)
 
-		cmd := exec.CommandContext(t.Context(), otelcPath, "go", "test", "-v", "./svc")
-		cmd.Dir = appDir
-		cmd.Env = append(os.Environ(), "GOWORK=off", "OTELC_RULES=rules.yml")
-		out, testErr := cmd.CombinedOutput()
-		require.NoError(t, testErr, "otelc go test must pass:\n%s", out)
-		assert.Contains(t, string(out), "PASS: TestWork")
-	})
+	cmd := exec.CommandContext(t.Context(), otelcPath, "go", "test", "-v", "./svc")
+	cmd.Dir = appDir
+	cmd.Env = append(preparedBuildBaseEnvironment(), "GOWORK=off", "OTELC_RULES=rules.yml")
+	out, testErr := cmd.CombinedOutput()
+	require.NoError(t, testErr, "otelc go test must pass:\n%s", out)
+	assert.Contains(t, string(out), "PASS: TestWork")
+}
 
-	t.Run("stdlib target push directive satisfies checklinkname", func(t *testing.T) {
+func TestExposeVarsMainPackage(t *testing.T) {
+	t.Parallel()
+
+	paths := exposeVarsTestPaths(t)
+	otelcPath, pkgReplace := paths.otelcPath, paths.pkgReplace
+
+	t.Run("otelc go build ./cmd/a with target main exposes var to hook", func(t *testing.T) {
 		t.Parallel()
 
 		appDir := t.TempDir()
-		writeTestFile(t, appDir, "go.mod", "module example.com/expstd\n\ngo 1.25.0\n\n"+
+		writeTestFile(t, appDir, "go.mod", "module example.com/expmain\n\ngo 1.25.0\n\n"+
 			"require go.opentelemetry.io/otelc/pkg v0.0.0\n\n"+
 			"replace go.opentelemetry.io/otelc/pkg => "+pkgReplace+"\n")
+		writeTestFile(t, appDir, "cmd/a/main.go", `package main
+
+var secret = "from-main-build"
+
+func run() {}
+
+func main() {
+	run()
+}
+`)
 		writeTestFile(t, appDir, "hooks/hooks.go", `package hooks
+
+import (
+	_ "unsafe"
+
+	"go.opentelemetry.io/otelc/pkg/hook"
+)
+
+//go:linkname getSecret main.otelcVar_secret
+func getSecret() *string
+
+func BeforeRun(_ hook.HookContext) {
+	println("main-build", *getSecret())
+}
+`)
+		writeTestFile(t, appDir, "rules.yml", `version: "v1.2.0"
+
+expose_main:
+  target: main
+  do:
+    - expose_vars:
+        names:
+          - secret
+
+hook_run:
+  target: main
+  where:
+    func: run
+  do:
+    - inject_hooks:
+        before: BeforeRun
+        path: example.com/expmain/hooks
+`)
+
+		bin := filepath.Join(appDir, "app")
+		if util.IsWindows() {
+			bin += ".exe"
+		}
+		cmd := exec.CommandContext(t.Context(), otelcPath, "go", "build", "-o", bin, "./cmd/a")
+		cmd.Dir = appDir
+		cmd.Env = append(preparedBuildBaseEnvironment(), "GOWORK=off", "OTELC_RULES=rules.yml")
+		buildOut, buildErr := cmd.CombinedOutput()
+		require.NoError(t, buildErr, "build must succeed:\n%s", buildOut)
+
+		runOut, runErr := exec.CommandContext(t.Context(), bin).CombinedOutput()
+		require.NoError(t, runErr, string(runOut))
+		assert.Equal(t, "main-build from-main-build", strings.TrimSpace(string(runOut)))
+	})
+
+	t.Run("otelc go test ./cmd/a matches main package import path and skips target main", func(t *testing.T) {
+		t.Parallel()
+
+		appDir := t.TempDir()
+		writeTestFile(t, appDir, "go.mod", "module example.com/expmaintest\n\ngo 1.25.0\n\n"+
+			"require go.opentelemetry.io/otelc/pkg v0.0.0\n\n"+
+			"replace go.opentelemetry.io/otelc/pkg => "+pkgReplace+"\n")
+		writeTestFile(t, appDir, "cmd/a/main.go", `package main
+
+import "example.com/expmaintest/state"
+
+var secret = "from-main-test"
+
+func run() {}
+
+func main() {
+	run()
+	_ = state.Observed
+}
+`)
+		writeTestFile(t, appDir, "cmd/a/main_test.go", `package main
+
+import (
+	"os"
+	"testing"
+
+	"example.com/expmaintest/state"
+)
+
+func TestRun(t *testing.T) {
+	state.Observed = ""
+	run()
+	want := os.Getenv("WANT_OBSERVED")
+	if state.Observed != want {
+		t.Fatalf("got %q, want %q", state.Observed, want)
+	}
+}
+`)
+		writeTestFile(t, appDir, "state/state.go", `package state
+
+var Observed string
+`)
+		writeTestFile(t, appDir, "hooks/hooks.go", `package hooks
+
+import (
+	_ "unsafe"
+
+	"go.opentelemetry.io/otelc/pkg/hook"
+
+	"example.com/expmaintest/state"
+)
+
+//go:linkname getSecret example.com/expmaintest/cmd/a.otelcVar_secret
+func getSecret() *string
+
+func BeforeRun(_ hook.HookContext) {
+	state.Observed = *getSecret()
+}
+`)
+		writeTestFile(t, appDir, "rules.yml", `version: "v1.2.0"
+
+expose_main_test:
+  target: example.com/expmaintest/cmd/a
+  do:
+    - expose_vars:
+        names:
+          - secret
+
+hook_run:
+  target: example.com/expmaintest/cmd/a
+  where:
+    func: run
+  do:
+    - inject_hooks:
+        before: BeforeRun
+        path: example.com/expmaintest/hooks
+`)
+		writeTestFile(t, appDir, "rules_main.yml", `version: "v1.2.0"
+
+expose_main_target:
+  target: main
+  do:
+    - expose_vars:
+        names:
+          - secret
+`)
+
+		cmd := exec.CommandContext(t.Context(), otelcPath, "go", "test", "-v", "./cmd/a")
+		cmd.Dir = appDir
+		cmd.Env = append(
+			preparedBuildBaseEnvironment(),
+			"GOWORK=off",
+			"OTELC_RULES=rules.yml",
+			"WANT_OBSERVED=from-main-test",
+		)
+		out, testErr := cmd.CombinedOutput()
+		require.NoError(t, testErr, "otelc go test ./cmd/a with import path target must pass:\n%s", out)
+		assert.Contains(t, string(out), "PASS: TestRun")
+
+		workMainDir := filepath.Join(appDir, "work-main")
+		cmdMain := exec.CommandContext(t.Context(), otelcPath, "go", "test", "-v", "./cmd/a")
+		cmdMain.Dir = appDir
+		cmdMain.Env = append(
+			preparedBuildBaseEnvironment(),
+			"GOWORK=off",
+			"OTELC_RULES=rules_main.yml",
+			"OTELC_WORK_DIR="+workMainDir,
+			"WANT_OBSERVED=",
+		)
+		outMain, errMain := cmdMain.CombinedOutput()
+		require.NoError(t, errMain, "otelc go test ./cmd/a with target main must pass uninstrumented:\n%s", outMain)
+		assert.Contains(t, string(outMain), "PASS: TestRun")
+
+		var generatedVarFiles []string
+		if _, statErr := os.Stat(workMainDir); statErr == nil {
+			walkErr := filepath.WalkDir(workMainDir, func(path string, d os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if !d.IsDir() && d.Name() == "otelc.vars.go" {
+					generatedVarFiles = append(generatedVarFiles, path)
+				}
+				return nil
+			})
+			require.NoError(t, walkErr)
+		}
+		assert.Empty(t, generatedVarFiles)
+	})
+}
+
+func TestExposeVarsStdlib(t *testing.T) {
+	t.Parallel()
+
+	paths := exposeVarsTestPaths(t)
+	otelcPath, pkgReplace := paths.otelcPath, paths.pkgReplace
+
+	appDir := t.TempDir()
+	writeTestFile(t, appDir, "go.mod", "module example.com/expstd\n\ngo 1.25.0\n\n"+
+		"require go.opentelemetry.io/otelc/pkg v0.0.0\n\n"+
+		"replace go.opentelemetry.io/otelc/pkg => "+pkgReplace+"\n")
+	writeTestFile(t, appDir, "hooks/hooks.go", `package hooks
 
 import (
 	_ "unsafe"
@@ -429,7 +653,7 @@ func BeforeRun(_ hook.HookContext) {
 	println("stdlib", (*getErrInvalidWrite()).Error())
 }
 `)
-		writeTestFile(t, appDir, "main.go", `package main
+	writeTestFile(t, appDir, "main.go", `package main
 
 import "io"
 
@@ -441,7 +665,7 @@ func main() {
 	run()
 }
 `)
-		writeTestFile(t, appDir, "rules.yml", `version: "v1.2.0"
+	writeTestFile(t, appDir, "rules.yml", `version: "v1.2.0"
 
 expose_io:
   target: io
@@ -460,20 +684,21 @@ hook_run:
         path: example.com/expstd/hooks
 `)
 
-		out := buildAndRunExposeVars(t, otelcPath, appDir)
-		assert.Equal(t, "stdlib invalid write result", out)
-	})
+	out := buildAndRunExposeVars(t, otelcPath, appDir)
+	assert.Equal(t, "stdlib invalid write result", out)
+}
 
-	t.Run(
-		"foreign unexported alias in generic type argument and anonymous struct compiles and runs",
-		func(t *testing.T) {
-			t.Parallel()
+func TestExposeVarsForeignAlias(t *testing.T) {
+	t.Parallel()
 
-			appDir := t.TempDir()
-			writeTestFile(t, appDir, "go.mod", "module example.com/expalias\n\ngo 1.25.0\n\n"+
-				"require go.opentelemetry.io/otelc/pkg v0.0.0\n\n"+
-				"replace go.opentelemetry.io/otelc/pkg => "+pkgReplace+"\n")
-			writeTestFile(t, appDir, "other/other.go", `package other
+	paths := exposeVarsTestPaths(t)
+	otelcPath, pkgReplace := paths.otelcPath, paths.pkgReplace
+
+	appDir := t.TempDir()
+	writeTestFile(t, appDir, "go.mod", "module example.com/expalias\n\ngo 1.25.0\n\n"+
+		"require go.opentelemetry.io/otelc/pkg v0.0.0\n\n"+
+		"replace go.opentelemetry.io/otelc/pkg => "+pkgReplace+"\n")
+	writeTestFile(t, appDir, "other/other.go", `package other
 
 import "sync/atomic"
 
@@ -490,7 +715,7 @@ func MakeStruct() struct{ X aliasInt } {
 	return struct{ X aliasInt }{X: 7}
 }
 `)
-			writeTestFile(t, appDir, "svc/svc.go", `package svc
+	writeTestFile(t, appDir, "svc/svc.go", `package svc
 
 import "example.com/expalias/other"
 
@@ -501,7 +726,7 @@ var (
 
 func Run() {}
 `)
-			writeTestFile(t, appDir, "hooks/hooks.go", `package hooks
+	writeTestFile(t, appDir, "hooks/hooks.go", `package hooks
 
 import (
 	"sync/atomic"
@@ -520,7 +745,7 @@ func BeforeRun(_ hook.HookContext) {
 	println("alias", *getAP().Load(), getST().X)
 }
 `)
-			writeTestFile(t, appDir, "main.go", `package main
+	writeTestFile(t, appDir, "main.go", `package main
 
 import "example.com/expalias/svc"
 
@@ -528,7 +753,7 @@ func main() {
 	svc.Run()
 }
 `)
-			writeTestFile(t, appDir, "rules.yml", `version: "v1.2.0"
+	writeTestFile(t, appDir, "rules.yml", `version: "v1.2.0"
 
 expose_alias_vars:
   target: example.com/expalias/svc
@@ -548,19 +773,21 @@ hook_run:
         path: example.com/expalias/hooks
 `)
 
-			out := buildAndRunExposeVars(t, otelcPath, appDir)
-			assert.Equal(t, "alias 99 7", out)
-		},
-	)
+	out := buildAndRunExposeVars(t, otelcPath, appDir)
+	assert.Equal(t, "alias 99 7", out)
+}
 
-	t.Run("dead-code unexposed otelcVar_ stub warns during setup and builds cleanly", func(t *testing.T) {
-		t.Parallel()
+func TestExposeVarsDeadCodeStub(t *testing.T) {
+	t.Parallel()
 
-		appDir := t.TempDir()
-		writeTestFile(t, appDir, "go.mod", "module example.com/expwarn\n\ngo 1.25.0\n\n"+
-			"require go.opentelemetry.io/otelc/pkg v0.0.0\n\n"+
-			"replace go.opentelemetry.io/otelc/pkg => "+pkgReplace+"\n")
-		writeTestFile(t, appDir, "svc/svc.go", `package svc
+	paths := exposeVarsTestPaths(t)
+	otelcPath, pkgReplace := paths.otelcPath, paths.pkgReplace
+
+	appDir := t.TempDir()
+	writeTestFile(t, appDir, "go.mod", "module example.com/expwarn\n\ngo 1.25.0\n\n"+
+		"require go.opentelemetry.io/otelc/pkg v0.0.0\n\n"+
+		"replace go.opentelemetry.io/otelc/pkg => "+pkgReplace+"\n")
+	writeTestFile(t, appDir, "svc/svc.go", `package svc
 
 import "sync"
 
@@ -570,7 +797,7 @@ func Work() {
 	println("work")
 }
 `)
-		writeTestFile(t, appDir, "hooks/hooks.go", `package hooks
+	writeTestFile(t, appDir, "hooks/hooks.go", `package hooks
 
 import (
 	"sync"
@@ -592,7 +819,7 @@ func BeforeWork(_ hook.HookContext) {
 	println("hook-ok")
 }
 `)
-		writeTestFile(t, appDir, "main.go", `package main
+	writeTestFile(t, appDir, "main.go", `package main
 
 import "example.com/expwarn/svc"
 
@@ -600,7 +827,7 @@ func main() {
 	svc.Work()
 }
 `)
-		writeTestFile(t, appDir, "rules.yml", `version: "v1.2.0"
+	writeTestFile(t, appDir, "rules.yml", `version: "v1.2.0"
 
 expose_svc:
   target: example.com/expwarn/svc
@@ -619,49 +846,52 @@ hook_work:
         path: example.com/expwarn/hooks
 `)
 
-		bin := filepath.Join(appDir, "app")
-		if util.IsWindows() {
-			bin += ".exe"
-		}
-		cmd := exec.CommandContext(t.Context(), otelcPath, "go", "build", "-o", bin, ".")
-		cmd.Dir = appDir
-		cmd.Env = append(os.Environ(), "GOWORK=off", "OTELC_RULES=rules.yml")
-		buildOut, buildErr := cmd.CombinedOutput()
-		require.NoError(t, buildErr, "build with dead-code stub must succeed:\n%s", buildOut)
+	bin := filepath.Join(appDir, "app")
+	if util.IsWindows() {
+		bin += ".exe"
+	}
+	cmd := exec.CommandContext(t.Context(), otelcPath, "go", "build", "-o", bin, ".")
+	cmd.Dir = appDir
+	cmd.Env = append(preparedBuildBaseEnvironment(), "GOWORK=off", "OTELC_RULES=rules.yml")
+	buildOut, buildErr := cmd.CombinedOutput()
+	require.NoError(t, buildErr, "build with dead-code stub must succeed:\n%s", buildOut)
 
-		debugLog, readErr := os.ReadFile(filepath.Join(appDir, util.BuildTempDir, "debug.log"))
-		require.NoError(t, readErr)
-		assert.Contains(t, string(debugLog), "unexposed expose_vars symbol")
-		assert.Contains(t, string(debugLog), "example.com/expwarn/svc.otelcVar_legacyOnly")
+	debugLog, readErr := os.ReadFile(filepath.Join(appDir, util.BuildTempDir, "debug.log"))
+	require.NoError(t, readErr)
+	assert.Contains(t, string(debugLog), "unexposed expose_vars symbol")
+	assert.Contains(t, string(debugLog), "example.com/expwarn/svc.otelcVar_legacyOnly")
 
-		runOut, runErr := exec.CommandContext(t.Context(), bin).CombinedOutput()
-		require.NoError(t, runErr, string(runOut))
-		assert.Equal(t, "hook-ok\nwork", strings.TrimSpace(string(runOut)))
-	})
+	runOut, runErr := exec.CommandContext(t.Context(), bin).CombinedOutput()
+	require.NoError(t, runErr, string(runOut))
+	assert.Equal(t, "hook-ok\nwork", strings.TrimSpace(string(runOut)))
+}
 
-	t.Run("setup rejects const, unexported type, and hook signature mismatch", func(t *testing.T) {
-		t.Parallel()
+func TestExposeVarsSetupRejectsInvalid(t *testing.T) {
+	t.Parallel()
 
-		cases := []struct {
-			name    string
-			varName string
-			hookSrc string
-			wantErr string
-		}{
-			{
-				name:    "const rejected",
-				varName: "version",
-				wantErr: "is a const, not a package-level var",
-			},
-			{
-				name:    "unexported type rejected",
-				varName: "hidden",
-				wantErr: "is unexported",
-			},
-			{
-				name:    "hook linkname signature mismatch rejected",
-				varName: "mu",
-				hookSrc: `package hooks
+	paths := exposeVarsTestPaths(t)
+	otelcPath, pkgReplace := paths.otelcPath, paths.pkgReplace
+
+	cases := []struct {
+		name    string
+		varName string
+		hookSrc string
+		wantErr string
+	}{
+		{
+			name:    "const rejected",
+			varName: "version",
+			wantErr: "is a const, not a package-level var",
+		},
+		{
+			name:    "unexported type rejected",
+			varName: "hidden",
+			wantErr: "is unexported",
+		},
+		{
+			name:    "hook linkname signature mismatch rejected",
+			varName: "mu",
+			hookSrc: `package hooks
 
 import (
 	"sync"
@@ -677,19 +907,19 @@ func BeforeWork(_ hook.HookContext) {
 	_ = getMu()
 }
 `,
-				wantErr: "signature mismatch",
-			},
-		}
+			wantErr: "signature mismatch",
+		},
+	}
 
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-				appDir := t.TempDir()
-				writeTestFile(t, appDir, "go.mod", "module example.com/expfail\n\ngo 1.25.0\n\n"+
-					"require go.opentelemetry.io/otelc/pkg v0.0.0\n\n"+
-					"replace go.opentelemetry.io/otelc/pkg => "+pkgReplace+"\n")
-				writeTestFile(t, appDir, "svc/svc.go", `package svc
+			appDir := t.TempDir()
+			writeTestFile(t, appDir, "go.mod", "module example.com/expfail\n\ngo 1.25.0\n\n"+
+				"require go.opentelemetry.io/otelc/pkg v0.0.0\n\n"+
+				"replace go.opentelemetry.io/otelc/pkg => "+pkgReplace+"\n")
+			writeTestFile(t, appDir, "svc/svc.go", `package svc
 
 import "sync"
 
@@ -704,14 +934,14 @@ var (
 
 func Work() {}
 `)
-				writeTestFile(t, appDir, "main.go", `package main
+			writeTestFile(t, appDir, "main.go", `package main
 
 import "example.com/expfail/svc"
 
 func main() { svc.Work() }
 `)
 
-				rulesYML := `version: "v1.2.0"
+			rulesYML := `version: "v1.2.0"
 
 expose_svc:
   target: example.com/expfail/svc
@@ -719,9 +949,9 @@ expose_svc:
     - expose_vars:
         names:
           - ` + tc.varName + "\n"
-				if tc.hookSrc != "" {
-					writeTestFile(t, appDir, "hooks/hooks.go", tc.hookSrc)
-					rulesYML += `
+			if tc.hookSrc != "" {
+				writeTestFile(t, appDir, "hooks/hooks.go", tc.hookSrc)
+				rulesYML += `
 hook_work:
   target: example.com/expfail/svc
   where:
@@ -731,19 +961,18 @@ hook_work:
         before: BeforeWork
         path: example.com/expfail/hooks
 `
-				}
-				writeTestFile(t, appDir, "rules.yml", rulesYML)
+			}
+			writeTestFile(t, appDir, "rules.yml", rulesYML)
 
-				bin := filepath.Join(appDir, "app")
-				cmd := exec.CommandContext(t.Context(), otelcPath, "go", "build", "-o", bin, ".")
-				cmd.Dir = appDir
-				cmd.Env = append(os.Environ(), "GOWORK=off", "OTELC_RULES=rules.yml")
-				out, buildErr := cmd.CombinedOutput()
-				require.Error(t, buildErr, "build must fail during setup:\n%s", out)
-				assert.Contains(t, string(out), tc.wantErr)
-			})
-		}
-	})
+			bin := filepath.Join(appDir, "app")
+			cmd := exec.CommandContext(t.Context(), otelcPath, "go", "build", "-o", bin, ".")
+			cmd.Dir = appDir
+			cmd.Env = append(preparedBuildBaseEnvironment(), "GOWORK=off", "OTELC_RULES=rules.yml")
+			out, buildErr := cmd.CombinedOutput()
+			require.Error(t, buildErr, "build must fail during setup:\n%s", out)
+			assert.Contains(t, string(out), tc.wantErr)
+		})
+	}
 }
 
 func buildAndRunExposeVars(t *testing.T, otelcPath, appDir string) string {
@@ -755,7 +984,7 @@ func buildAndRunExposeVars(t *testing.T, otelcPath, appDir string) string {
 	}
 	cmd := exec.CommandContext(t.Context(), otelcPath, "go", "build", "-o", bin, ".")
 	cmd.Dir = appDir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "OTELC_RULES=rules.yml")
+	cmd.Env = append(preparedBuildBaseEnvironment(), "GOWORK=off", "OTELC_RULES=rules.yml")
 	out, buildErr := cmd.CombinedOutput()
 	require.NoError(t, buildErr, "build must succeed:\n%s", out)
 

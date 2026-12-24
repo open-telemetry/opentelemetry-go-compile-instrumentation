@@ -152,6 +152,9 @@ func buildExposeVarsFile(pkgName string, resolvedVars []rule.ResolvedVar) (*dst.
 func collectTypeAvoidNames(typeExpr dst.Expr, localImports map[string]string, avoid map[string]bool) {
 	dst.Inspect(typeExpr, func(n dst.Node) bool {
 		switch node := n.(type) {
+		case *dst.Field:
+			collectTypeAvoidNames(node.Type, localImports, avoid)
+			return false
 		case *dst.SelectorExpr:
 			if ident, ok := node.X.(*dst.Ident); ok {
 				if _, isImport := localImports[ident.Name]; isImport {
