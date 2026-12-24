@@ -118,8 +118,30 @@ type linknameDirective struct {
 }
 
 type linknameLoadedPackages struct {
-	byPath   map[string]*packages.Package
-	hostPkgs map[linknameHostKey]*packages.Package
+	byPath       map[string]*packages.Package
+	hostPkgs     map[linknameHostKey]*packages.Package
+	testBasePkgs map[string]*packages.Package
+}
+
+func (l *linknameLoadedPackages) packageForRuleSet(rs *rule.InstRuleSet) *packages.Package {
+	if l == nil || rs == nil {
+		return nil
+	}
+	if rs.IsTest || strings.HasSuffix(rs.ModulePath, "_test") {
+		if pkg := l.hostPkgs[linknameHostKey{importPath: rs.ModulePath, isTest: true}]; pkg != nil {
+			return pkg
+		}
+		if pkg := l.testBasePkgs[rs.ModulePath]; pkg != nil {
+			return pkg
+		}
+	}
+	if pkg := l.byPath[rs.ModulePath]; pkg != nil {
+		return pkg
+	}
+	if !rs.IsTest && rs.PackageName == mainPackagePath {
+		return l.byPath[mainPackagePath]
+	}
+	return nil
 }
 
 type parsedAddFile struct {
@@ -304,6 +326,10 @@ func (sp *setupPhase) validateAddFileLinknames(
 		return err
 	}
 
+	if err = refineStructAccessorSymbols(matched, ruleAdded, loaded); err != nil {
+		return err
+	}
+
 	for _, bundle := range bundles {
 		if err = validateBundleLinknames(bundle, loaded, typeCtx, ruleAdded); err != nil {
 			return err
@@ -339,7 +365,7 @@ func (sp *setupPhase) collectRuleAddedSymbolsWithCache(
 		if rs == nil {
 			continue
 		}
-		if err := collectStructAccessorSymbols(rs, added); err != nil {
+		if err := collectStructAccessorSymbols(rs, added, nil); err != nil {
 			return nil, err
 		}
 		for _, fr := range rs.FileRules {
@@ -371,7 +397,56 @@ func (sp *setupPhase) collectRuleAddedSymbolsWithCache(
 	return added, nil
 }
 
-func collectStructAccessorSymbols(rs *rule.InstRuleSet, added *linknameRuleSymbols) error {
+func refineStructAccessorSymbols(
+	matched []*rule.InstRuleSet,
+	added *linknameRuleSymbols,
+	loaded *linknameLoadedPackages,
+) error {
+	if !hasImplementsStructRule(matched) {
+		return nil
+	}
+	for key, syms := range added.decls {
+		for sym, decl := range syms {
+			if decl.isAccessor {
+				delete(syms, sym)
+			}
+		}
+		if len(syms) == 0 {
+			delete(added.decls, key)
+		}
+	}
+	for _, rs := range matched {
+		if rs == nil {
+			continue
+		}
+		if err := collectStructAccessorSymbols(rs, added, loaded); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func hasImplementsStructRule(matched []*rule.InstRuleSet) bool {
+	for _, rs := range matched {
+		if rs == nil {
+			continue
+		}
+		for _, rules := range rs.StructRules {
+			for _, sr := range rules {
+				if sr != nil && sr.Struct.HasImplements() {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func collectStructAccessorSymbols(
+	rs *rule.InstRuleSet,
+	added *linknameRuleSymbols,
+	loaded *linknameLoadedPackages,
+) error {
 	for _, filePath := range slices.Sorted(maps.Keys(rs.StructRules)) {
 		var parsedFile *dst.File
 		for _, sr := range rs.StructRules[filePath] {
@@ -393,12 +468,147 @@ func collectStructAccessorSymbols(rs *rule.InstRuleSet, added *linknameRuleSymbo
 				}
 				parsedFile = root
 			}
-			for _, decl := range ast.FindStructTypeSpecs(parsedFile, sr.Struct.Exported) {
-				if decl.Spec.TypeParams != nil && decl.Spec.TypeParams.NumFields() > 0 {
-					continue
+			decls := nonGenericStructDecls(ast.FindStructTypeSpecs(parsedFile, sr.Struct.Exported))
+			if sr.Struct.HasImplements() && loaded != nil {
+				var err error
+				decls, err = filterLinknameStructsImplementing(loaded, rs, decls, sr.Struct.Implements)
+				if err != nil {
+					return err
 				}
+			}
+			for _, decl := range decls {
 				addStructAccessorsForName(rs, added, decl.Spec.Name.Name, filePath, sr.Imports, accessorFields)
 			}
+		}
+	}
+	return nil
+}
+
+func nonGenericStructDecls(decls []ast.StructDecl) []ast.StructDecl {
+	out := make([]ast.StructDecl, 0, len(decls))
+	for _, decl := range decls {
+		if decl.Spec.TypeParams != nil && decl.Spec.TypeParams.NumFields() > 0 {
+			continue
+		}
+		out = append(out, decl)
+	}
+	return out
+}
+
+func filterLinknameStructsImplementing(
+	loaded *linknameLoadedPackages,
+	rs *rule.InstRuleSet,
+	decls []ast.StructDecl,
+	ifaceName string,
+) ([]ast.StructDecl, error) {
+	pkg := loaded.packageForRuleSet(rs)
+	if pkg == nil || pkg.Types == nil {
+		return nil, nil
+	}
+	iface, found, err := lookupLinknameInterface(pkg, loaded.byPath, ifaceName)
+	if err != nil || !found {
+		return nil, err
+	}
+	scope := pkg.Types.Scope()
+	matched := make([]ast.StructDecl, 0, len(decls))
+	for _, decl := range decls {
+		obj := scope.Lookup(decl.Spec.Name.Name)
+		if obj == nil {
+			continue
+		}
+		typ := obj.Type()
+		if !isValidLinknameStructType(typ) {
+			continue
+		}
+		if named, ok := typ.(*types.Named); ok && named.TypeParams().Len() > 0 {
+			continue
+		}
+		if types.Implements(typ, iface) || types.Implements(types.NewPointer(typ), iface) {
+			matched = append(matched, decl)
+		}
+	}
+	return matched, nil
+}
+
+func isValidLinknameStructType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	basic, isBasic := t.Underlying().(*types.Basic)
+	return !isBasic || basic.Kind() != types.Invalid
+}
+
+func lookupLinknameInterface(
+	pkg *packages.Package,
+	byPath map[string]*packages.Package,
+	name string,
+) (*types.Interface, bool, error) {
+	path, typeName, err := ast.ParseInterfaceName(name)
+	if err != nil {
+		return nil, false, err
+	}
+	var obj types.Object
+	if path == "" {
+		obj = types.Universe.Lookup(typeName)
+	}
+	if obj == nil {
+		if targetPkg := lookupLoadedPackage(pkg, byPath, path); targetPkg != nil {
+			obj = targetPkg.Scope().Lookup(typeName)
+		}
+	}
+	if obj == nil {
+		return nil, false, nil
+	}
+	if _, isTypeName := obj.(*types.TypeName); !isTypeName {
+		return nil, false, ex.Newf("%q is not a type", name)
+	}
+	iface, isInterface := obj.Type().Underlying().(*types.Interface)
+	if !isInterface {
+		return nil, false, ex.Newf("%q is not an interface type", name)
+	}
+	return iface, true, nil
+}
+
+func lookupLoadedPackage(
+	pkg *packages.Package,
+	byPath map[string]*packages.Package,
+	targetPath string,
+) *types.Package {
+	if pkg == nil || pkg.Types == nil {
+		return nil
+	}
+	if targetPath == "" || targetPath == pkg.Types.Path() {
+		return pkg.Types
+	}
+	visited := make(map[*types.Package]bool)
+	queue := make([]*types.Package, 0, len(pkg.Types.Imports())+len(pkg.Imports))
+	enqueue := func(p *types.Package) {
+		if p != nil && !visited[p] {
+			visited[p] = true
+			queue = append(queue, p)
+		}
+	}
+	for _, imp := range pkg.Types.Imports() {
+		enqueue(imp)
+	}
+	for _, imp := range pkg.Imports {
+		if imp == nil {
+			continue
+		}
+		if imp.Types != nil {
+			enqueue(imp.Types)
+		} else if loaded := byPath[imp.PkgPath]; loaded != nil {
+			enqueue(loaded.Types)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur.Path() == targetPath {
+			return cur
+		}
+		for _, next := range cur.Imports() {
+			enqueue(next)
 		}
 	}
 	return nil
@@ -1048,11 +1258,15 @@ func (sp *setupPhase) loadLinknamePackages(
 	}
 
 	hostPkgs := resolveBundleHostPackages(bundles, byPath, mainTargets)
+	var testBasePkgs map[string]*packages.Package
 	if len(testTargets) > 0 {
 		resolveTestHostPackages(testTargets, testHostSyntax, byPath, hostPkgs, typeCtx)
+		if testHostSyntax != nil {
+			testBasePkgs = testHostSyntax.augmentedBase
+		}
 	}
 
-	return &linknameLoadedPackages{byPath: byPath, hostPkgs: hostPkgs}, nil
+	return &linknameLoadedPackages{byPath: byPath, hostPkgs: hostPkgs, testBasePkgs: testBasePkgs}, nil
 }
 
 type mainPackageTargets struct {

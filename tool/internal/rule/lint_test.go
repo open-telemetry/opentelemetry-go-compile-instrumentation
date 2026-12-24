@@ -297,6 +297,26 @@ rule_l:
 			wantSuggests:   []string{""},
 		},
 		{
+			name: "required rejected with struct implements selector",
+			content: `rule_s:
+  target: main
+  required: true
+  where:
+    struct:
+      exported: true
+      implements: io.Closer
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+`,
+			wantCount:      1,
+			wantSubstrings: []string{"required cannot be combined with struct.implements selector"},
+			wantLines:      []int{5},
+			wantSuggests:   []string{""},
+		},
+		{
 			name: "required rejected with modifiers whose rule type does not support it",
 			content: `rule_m:
   target: main
