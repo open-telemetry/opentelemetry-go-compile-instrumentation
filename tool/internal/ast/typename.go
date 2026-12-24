@@ -169,7 +169,7 @@ func ParseInterfaceName(name string) (string, string, error) {
 // import path.
 //
 // When two imports of different paths map to the same local identifier,
-// authoritative names (an explicit import alias or an entry in resolvedNames)
+// authoritative names (explicit aliases or non-empty resolvedNames entries)
 // take precedence over guessed default names. If two imports at the same
 // confidence level map different paths to the same identifier, that identifier
 // is ambiguous and omitted from the returned map. Duplicate imports of the
@@ -302,7 +302,7 @@ func importSpecs(file *dst.File) []*dst.ImportSpec {
 type importEntry struct {
 	path     string
 	alias    string
-	resolved bool
+	resolved bool // True for an explicit alias or a non-empty resolved package name.
 }
 
 type aliasState uint8
@@ -331,22 +331,29 @@ func (b *aliasMapBuilder) add(entry importEntry) {
 	if entry.alias == "" {
 		return
 	}
-	cur := b.state[entry.alias]
 	if entry.resolved {
-		switch cur {
-		case aliasUnseen, aliasGuessed, aliasGuessedConflict:
-			b.aliases[entry.alias] = entry.path
-			b.state[entry.alias] = aliasResolved
-		case aliasResolved:
-			if b.aliases[entry.alias] != entry.path {
-				delete(b.aliases, entry.alias)
-				b.state[entry.alias] = aliasResolvedConflict
-			}
-		case aliasResolvedConflict:
-		}
+		b.addResolved(entry)
 		return
 	}
-	switch cur {
+	b.addGuessed(entry)
+}
+
+func (b *aliasMapBuilder) addResolved(entry importEntry) {
+	switch b.state[entry.alias] {
+	case aliasUnseen, aliasGuessed, aliasGuessedConflict:
+		b.aliases[entry.alias] = entry.path
+		b.state[entry.alias] = aliasResolved
+	case aliasResolved:
+		if b.aliases[entry.alias] != entry.path {
+			delete(b.aliases, entry.alias)
+			b.state[entry.alias] = aliasResolvedConflict
+		}
+	case aliasResolvedConflict:
+	}
+}
+
+func (b *aliasMapBuilder) addGuessed(entry importEntry) {
+	switch b.state[entry.alias] {
 	case aliasUnseen:
 		b.aliases[entry.alias] = entry.path
 		b.state[entry.alias] = aliasGuessed

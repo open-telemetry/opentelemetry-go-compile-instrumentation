@@ -4745,6 +4745,7 @@ func TestCollectCallsAndLiterals_InstrumentParity(t *testing.T) {
 		{name: "dot import", imports: `. "net/http"`, body: `func f() { Get("x"); _ = Transport{} }`, wantCall: true},
 		{name: "different names", imports: `"net/http"`, body: `func f() { http.Post("x"); _ = http.Client{} }`},
 		{name: "different package", imports: `http "example.com/http"`, body: `func f() { http.Get("x"); _ = http.Transport{} }`},
+		{name: "colliding guesses", imports: `("example.org/http"; "net/http")`, body: `func f() { http.Get("x"); _ = http.Transport{} }`},
 		{name: "generic", imports: `"net/http"`, body: `func f() { http.Get[int](); _ = http.Transport[int, string]{} }`, wantCall: true, wantLiteral: true},
 		{name: "generic reverse", imports: `"net/http"`, body: `func f() { http.Get[int, string](); _ = http.Transport[int]{} }`, wantCall: true, wantLiteral: true},
 		{name: "receiver shadow", imports: `"net/http"`, body: `func (http client) f() { http.Get("x") }`, shadowed: true},
