@@ -47,18 +47,34 @@ type modfileKey struct{}
 func contextWithModfile(ctx context.Context, subcommand string, args []string) (context.Context, error) {
 	path := ""
 	for _, a := range classifyArgs(subcommand, args) {
-		if a.FlagName == flagModfile && (a.HasValue || a.Kind == ArgBuildFlagValue) {
+		if a.FlagName == flagModfile && ((a.Kind == ArgBuildFlag && a.HasValue) || a.Kind == ArgBuildFlagValue) {
 			path = a.Value
 		}
 	}
 	if path != "" && !filepath.IsAbs(path) {
-		dir, err := buildCommandDir(args)
+		dir, err := resolveChangeDir(buildDir(subcommand, args))
 		if err != nil {
 			return nil, err
 		}
 		path = filepath.Join(dir, path)
 	}
 	return context.WithValue(ctx, modfileKey{}, path), nil
+}
+
+// resolveChangeDir returns the absolute path for chdir, or the current directory if chdir is empty.
+func resolveChangeDir(chdir string) (string, error) {
+	if chdir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", ex.Wrapf(err, "getting the build directory")
+		}
+		return wd, nil
+	}
+	abs, err := filepath.Abs(chdir)
+	if err != nil {
+		return "", ex.Wrapf(err, "resolving -C directory %s", chdir)
+	}
+	return abs, nil
 }
 
 // modfileFlag returns the -modfile flag for a go command that setup runs. The
