@@ -8,7 +8,7 @@ Proposed
 
 ## Context
 
-Downstream OpenTelemetry Go distributions (vendor wrappers or corporate builds) want to ship a single Go binary backed by `otelc` with their own binary name, tool file conventions, directive aliases, and default instrumentation catalog, without maintaining a fork.
+Downstream OpenTelemetry Go distributions (vendor wrappers or corporate builds) want to ship a single Go binary backed by `otelc` with their own binary name, tool file conventions, directive aliases, and default instrumentation registries, without maintaining a fork.
 
 Today `otelc` cannot be embedded as a Go library:
 
@@ -20,35 +20,39 @@ Today `otelc` cannot be embedded as a Go library:
 
 ## Decision
 
-1. Export one additive-only package under `tool/` (for example `go.opentelemetry.io/otelc/tool/distro`) with a single plain-data entrypoint:
+1. Export one additive-only package under `tool/` (for example `go.opentelemetry.io/otelc/tool/distro`) with an opaque `Distribution` constructed through functional options and a single entrypoint:
 
    ```go
+   type Option func(*Distribution)
+   type Distribution struct { /* unexported fields */ }
+
+   func NewDistribution(opts ...Option) Distribution
    func Main(ctx context.Context, args []string, d Distribution) int
    ```
 
-   The public signature contains no `urfave/cli` types and no engine internal types. `tool/cmd/otelc/main.go` becomes a thin caller of `Main(ctx, os.Args, DefaultDistribution())`, keeping default `otelc` behavior unchanged.
+   Functional options match OpenTelemetry Go conventions, keep internal fields hidden, and prevent new options from breaking callers using unkeyed struct literals. The public signature contains no `urfave/cli` types and no engine internal types. `tool/cmd/otelc/main.go` becomes a thin caller of `Main(ctx, os.Args, NewDistribution())`, keeping default `otelc` behavior unchanged.
 
-2. Keep `Distribution` to declarative data fields (zero values fall back to `otelc` defaults), plumbed through `context.Context` rather than mutable package globals (keeping `gochecknoglobals` intact):
+2. Keep `Option` constructors to declarative distribution settings (omitted options fall back to `otelc` defaults), plumbed through `context.Context` rather than mutable package globals (keeping `gochecknoglobals` intact):
 
-   - `Name` and `Version`: display name and build-tool identity (reused for `pkg/hook` linker metadata per #708).
-   - `ToolFile` and `ToolFileAliases`: default tool filename written by `pin`, plus recognized aliases. Aliases apply to the main module only; dependency modules continue using canonical `otel.instrumentation.go` and `otelc.tool.go` so legacy dependency files do not interfere with rule discovery.
-   - `DirectiveAliases`: map from distribution directive names to built-in `otelc` directives (for example mapping a custom ignore directive to `otelc:ignore`). Unlike `ToolFileAliases`, directive aliases apply across all compiled packages in the build (main module and dependencies) so libraries and instrumentation packages carrying a distribution's ignore directive behave consistently.
-   - `SelfModule` and `GenerateCommand`: Go module path and `//go:generate` command used by `pin`. When `SelfModule` is set and already required in `go.mod`, `ensureOtelcRequire` is a no-op (skipping `f.AddTool`, skipping adding `go.opentelemetry.io/otelc`, and skipping version bumps) so `-mod=readonly` and offline builds do not modify `go.mod` or trigger `go mod tidy`. When `SelfModule` is set and not yet required, `ensureOtelcRequire` does not inject `go.opentelemetry.io/otelc/tool/cmd/otelc`; a `ToolCmd` field can be added additively later if a distribution wants `pin` to manage a `tool` directive in `go.mod`.
-   - `Catalog`, `TrustedModules`, and `PreferredModules`: optional compiled-in `schema_version: 1` catalog bytes (matching [ADR-0010](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/pull/2060)) that replace the default manifest without printing the custom-registry `stderr` warning, together with auto-pin trust patterns and target conflict ranking overrides.
+   - `WithName` and `WithVersion`: display name and build-tool identity (reused for `pkg/hook` linker metadata per #708).
+   - `WithToolFile` and `WithToolFileAliases`: `WithToolFile` sets the default filename written by `pin` when no tool file exists yet (default `otel.instrumentation.go`). Canonical `otel.instrumentation.go` and `otelc.tool.go` remain recognized alongside the custom `ToolFile` and `ToolFileAliases` when scanning the main module (preserving the existing conflict error if more than one recognized file exists in the same main-module directory). Aliases apply to the main module only; dependency modules continue scanning only canonical `otel.instrumentation.go` and `otelc.tool.go`. This prevents dual-file migration packages in dependencies (shipping both canonical `otel.instrumentation.go` and a legacy alias file for older tool versions) from triggering the multiple-tool-files conflict error, and stops unmigrated dependencies carrying only a legacy tool file from being misread as `otelc` rule bundles.
+   - `WithDirectiveAliases`: map from distribution directive names to built-in `otelc` directives (for example mapping a custom ignore directive to `otelc:ignore`). Unlike `WithToolFileAliases`, directive aliases apply across all compiled packages in the build (main module and dependencies) so libraries and instrumentation packages carrying a distribution's ignore directive behave consistently.
+   - `WithSelfModule` and `WithGenerateCommand`: Go module path and `//go:generate` command used by `pin`. When `SelfModule` is set and already required in `go.mod`, `ensureOtelcRequire` is a no-op (skipping `f.AddTool`, skipping adding `go.opentelemetry.io/otelc`, and skipping version bumps) so `-mod=readonly` and offline builds do not modify `go.mod` or trigger `go mod tidy`. When `SelfModule` is set and not yet required, `ensureOtelcRequire` does not inject `go.opentelemetry.io/otelc/tool/cmd/otelc`; a `WithToolCmd` option can be added additively later if a distribution wants `pin` to manage a `tool` directive in `go.mod`.
+   - `WithRegistryResolver`, `WithRegistries`, `WithTrustedModules`, and `WithPreferredModules`: aligned with [ADR-0010](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/pull/2060), where a catalog discovers releases and a registry contains the `schema_version: 1` instrumentation list. `WithRegistryResolver` accepts a minimal interface returning ordered ADR-0010 `schema_version: 1` registry JSON payloads (`Resolve(ctx context.Context) ([][]byte, error)`) so `otelc` validates every returned registry against the versioned schema without exporting internal Go registry structs and without printing the custom-registry `stderr` warning. `WithRegistries(payloads ...[]byte)` provides a convenience option for static compiled-in registry JSON bytes. `WithTrustedModules` and `WithPreferredModules` configure auto-pin trust patterns and target conflict ranking overrides alongside custom resolution.
 
 3. Leave CLI cosmetics to the wrapper. Downstream binaries handle their own top-level help text, env-var aliases, wrapper-specific flags, and removed-command stubs before calling `Main`, forwarding `go`, `pin`, and `toolexec`. Wrappers should route `toolexec` straight into `Main` with no extra flag parsing or heavy `init()` dependencies so per-spawn overhead stays flat.
 
-4. Out of scope: exporting `tool/internal/*` packages, exposing `urfave/cli` command structs, and making internal cross-process environment variables (`OTELC_HELD_BUILD_LOCKS`, `OTELC_BUILD_SERVER_AUTH`, and similar) or `.otelc-build` internal artifact filenames configurable.
+4. Out of scope: exporting `tool/internal/*` packages, exposing `urfave/cli` command structs, exporting internal registry Go types, and making internal cross-process environment variables (`OTELC_HELD_BUILD_LOCKS`, `OTELC_BUILD_SERVER_AUTH`, and similar) or `.otelc-build` internal artifact filenames configurable.
 
 ## Rollout
 
-1. Extract `tool/cmd/otelc` into the new root package with `DefaultDistribution()` as a pure no-op refactor.
-2. Plumb `Distribution` fields through `context.Context` in `tool/internal/setup` and `tool/internal/instrument` with unit tests covering a non-default distribution.
-3. Align `Catalog`, `TrustedModules`, and `PreferredModules` with ADR-0010 as registry discovery lands.
+1. Extract `tool/cmd/otelc` into the new package with `NewDistribution()` as a pure no-op refactor.
+2. Plumb `Distribution` settings through `context.Context` in `tool/internal/setup` and `tool/internal/instrument` with unit tests covering a non-default distribution.
+3. Wire `WithRegistryResolver`, `WithRegistries`, `WithTrustedModules`, and `WithPreferredModules` against ADR-0010 as registry discovery lands.
 
 ## Consequences
 
 - Downstream distributions can import `go.opentelemetry.io/otelc` directly as a normal Go dependency with zero forks or patches.
-- The exported API stays tiny and additive-only inside the `v1` root module, insulating external callers from `urfave/cli` upgrades and internal refactors.
-- Adding a new override point requires an explicit field addition to `Distribution` rather than exposing internal engine details.
+- The exported API stays tiny and additive-only inside the `v1` root module, insulating external callers from `urfave/cli` upgrades, struct layout changes, and internal refactors.
+- Adding a new override point requires an explicit `Option` constructor rather than exposing internal engine types.
 - Because `toolexec` runs once per compiler/linker action, downstream wrappers remain responsible for keeping their own `main` package init cost small.
