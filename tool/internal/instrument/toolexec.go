@@ -928,16 +928,11 @@ func appendLinkerVariableFlag(args []string, linkerVariable, val string, overwri
 	if found {
 		return updated
 	}
-	// The Go linker stops parsing options at the main package archive. Keep
-	// the injected -X before that positional argument rather than appending it
-	// to the end of the command, unless the trailing argument is a flag or a
-	// flag's value (e.g. "-importcfg <path>").
-	insertAt := len(updated)
-	if insertAt > 1 &&
-		!strings.HasPrefix(updated[insertAt-1], "-") &&
-		!strings.HasPrefix(updated[insertAt-2], "-") {
-		insertAt--
-	}
+	// The Go linker stops parsing options at the first positional argument
+	// (the main package archive). Insert new -X flags immediately after the
+	// linker executable so they always precede all positional arguments and
+	// never split a trailing "-flag value" pair.
+	insertAt := min(1, len(updated))
 	return slices.Insert(updated, insertAt, "-X", value)
 }
 

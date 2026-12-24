@@ -1173,7 +1173,12 @@ func TestAppendConfigurationSnapshotLinkerFlag(t *testing.T) {
 	wantSetting := util.ConfigurationSnapshotLinkerVariable + "=" + string(snapshot)
 	got, err := appendConfigurationSnapshotLinkerFlag([]string{"/go/link", "-buildid", "id", "main.o"})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"/go/link", "-buildid", "id", "-X", wantSetting, "main.o"}, got)
+	assert.Equal(t, []string{"/go/link", "-X", wantSetting, "-buildid", "id", "main.o"}, got)
+
+	// Trailing boolean flag before positional archive still receives -X before main.o.
+	got, err = appendConfigurationSnapshotLinkerFlag([]string{"/go/link", "-s", "main.o"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/go/link", "-X", wantSetting, "-s", "main.o"}, got)
 
 	got, err = appendConfigurationSnapshotLinkerFlag([]string{
 		"/go/link", "-X", "example.com/other.version=keep", "-X",
@@ -1293,9 +1298,31 @@ func TestAppendConfigurationSnapshotLinkerFlagRejectsMissingState(t *testing.T) 
 func TestAppendToolIdentityLinkerFlags(t *testing.T) {
 	got := appendToolIdentityLinkerFlagsWithVersion([]string{"/go/link", "-buildid", "id", "main.o"}, "v1.9.0")
 	assert.Equal(t, []string{
-		"/go/link", "-buildid", "id",
-		"-X", util.ToolNameLinkerVariable + "=" + util.DefaultToolName,
+		"/go/link",
 		"-X", util.ToolVersionLinkerVariable + "=v1.9.0",
+		"-X", util.ToolNameLinkerVariable + "=" + util.DefaultToolName,
+		"-buildid", "id", "main.o",
+	}, got)
+
+	// Trailing boolean flag before positional archive still receives -X before main.o.
+	got = appendToolIdentityLinkerFlagsWithVersion([]string{"/go/link", "-s", "main.o"}, "v1.9.0")
+	assert.Equal(t, []string{
+		"/go/link",
+		"-X", util.ToolVersionLinkerVariable + "=v1.9.0",
+		"-X", util.ToolNameLinkerVariable + "=" + util.DefaultToolName,
+		"-s", "main.o",
+	}, got)
+
+	// Single -X= override before positional archive inserts the missing flag before main.o.
+	got = appendToolIdentityLinkerFlagsWithVersion([]string{
+		"/go/link",
+		"-X=" + util.ToolNameLinkerVariable + "=custom-distro",
+		"main.o",
+	}, "v1.9.0")
+	assert.Equal(t, []string{
+		"/go/link",
+		"-X", util.ToolVersionLinkerVariable + "=v1.9.0",
+		"-X=" + util.ToolNameLinkerVariable + "=custom-distro",
 		"main.o",
 	}, got)
 
