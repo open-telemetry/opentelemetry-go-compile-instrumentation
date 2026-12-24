@@ -19,12 +19,11 @@ func main() {}
 
 //line /<generated>:1
 type HookContextImpl2035128499 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	r0        int
+	r1        error
+	skipCall  bool
+	retsReady bool
+	data      interface{}
 }
 
 func (c *HookContextImpl2035128499) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -67,35 +66,46 @@ func (c *HookContextImpl2035128499) SetParam(idx int, val interface{}) {
 }
 
 func (c *HookContextImpl2035128499) GetReturnVal(idx int) interface{} {
+	if !c.retsReady {
+		return nil
+	}
 	switch idx {
 	case 0:
-		return *(c.returnVals[0].(*int))
+		return c.r0
 	case 1:
-		return *(c.returnVals[1].(*error))
+		return c.r1
 	}
 	return nil
 }
 
 func (c *HookContextImpl2035128499) SetReturnVal(idx int, val interface{}) {
+	if !c.retsReady {
+		return
+	}
 	switch idx {
 	case 0:
 		if val == nil {
-			*(c.returnVals[0].(*int)) = *new(int)
+			c.r0 = *new(int)
 		} else {
-			*(c.returnVals[0].(*int)) = val.(int)
+			c.r0 = val.(int)
 		}
 	case 1:
 		if val == nil {
-			*(c.returnVals[1].(*error)) = *new(error)
+			c.r1 = *new(error)
 		} else {
-			*(c.returnVals[1].(*error)) = val.(error)
+			c.r1 = val.(error)
 		}
 	}
 }
-func (c *HookContextImpl2035128499) GetParamCount() int     { return len(c.params) }
-func (c *HookContextImpl2035128499) GetReturnValCount() int { return len(c.returnVals) }
-func (c *HookContextImpl2035128499) GetFuncName() string    { return c.funcName }
-func (c *HookContextImpl2035128499) GetPackageName() string { return c.packageName }
+func (c *HookContextImpl2035128499) GetParamCount() int { return 0 }
+func (c *HookContextImpl2035128499) GetReturnValCount() int {
+	if !c.retsReady {
+		return 0
+	}
+	return 2
+}
+func (c *HookContextImpl2035128499) GetFuncName() string    { return "UnderscoreReturnFunc" }
+func (c *HookContextImpl2035128499) GetPackageName() string { return "main" }
 
 func OtelAfterTrampoline_UnderscoreReturnFunc2035128499(hookContext OtelHookContext, arg0 *int, arg1 *error) {
 	defer func() {

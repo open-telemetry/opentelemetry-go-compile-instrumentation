@@ -25,12 +25,8 @@ func init() {
 
 //line /<generated>:1
 type HookContextImpl3635181990 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	skipCall bool
+	data     interface{}
 }
 
 func (c *HookContextImpl3635181990) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -82,10 +78,10 @@ func (c *HookContextImpl3635181990) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	}
 }
-func (c *HookContextImpl3635181990) GetParamCount() int     { return len(c.params) }
-func (c *HookContextImpl3635181990) GetReturnValCount() int { return len(c.returnVals) }
-func (c *HookContextImpl3635181990) GetFuncName() string    { return c.funcName }
-func (c *HookContextImpl3635181990) GetPackageName() string { return c.packageName }
+func (c *HookContextImpl3635181990) GetParamCount() int     { return 0 }
+func (c *HookContextImpl3635181990) GetReturnValCount() int { return 0 }
+func (c *HookContextImpl3635181990) GetFuncName() string    { return "init" }
+func (c *HookContextImpl3635181990) GetPackageName() string { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_init3635181990() (hookContext *HookContextImpl3635181990, skipCall bool) {
@@ -142,12 +138,8 @@ func otelc_hook_3220407352_InitBefore(hookContext OtelHookContext)
 func otelc_hook_3220407352_InitAfter(hookContext OtelHookContext)
 
 type HookContextImpl1391953024 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	skipCall bool
+	data     interface{}
 }
 
 func (c *HookContextImpl1391953024) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -199,10 +191,10 @@ func (c *HookContextImpl1391953024) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	}
 }
-func (c *HookContextImpl1391953024) GetParamCount() int     { return len(c.params) }
-func (c *HookContextImpl1391953024) GetReturnValCount() int { return len(c.returnVals) }
-func (c *HookContextImpl1391953024) GetFuncName() string    { return c.funcName }
-func (c *HookContextImpl1391953024) GetPackageName() string { return c.packageName }
+func (c *HookContextImpl1391953024) GetParamCount() int     { return 0 }
+func (c *HookContextImpl1391953024) GetReturnValCount() int { return 0 }
+func (c *HookContextImpl1391953024) GetFuncName() string    { return "init" }
+func (c *HookContextImpl1391953024) GetPackageName() string { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_init1391953024() (hookContext *HookContextImpl1391953024, skipCall bool) {

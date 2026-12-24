@@ -1,0 +1,20 @@
+Handle:
+  target: main
+  where:
+    func: Handle
+    recv: server
+  do:
+    - inject_hooks:
+        before: HandleBefore
+        after: HandleAfter
+        path: testdata/golden/typed-hook-context
+Skip:
+  target: main
+  where:
+    func: Skip
+    recv: "*server"
+  do:
+    - inject_hooks:
+        before: SkipBefore
+        after: SkipAfter
+        path: testdata/golden/typed-hook-context

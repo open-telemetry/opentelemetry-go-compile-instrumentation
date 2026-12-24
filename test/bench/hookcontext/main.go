@@ -6,6 +6,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"os"
 	"testing"
 )
 
@@ -46,6 +47,17 @@ type benchmark struct {
 func main() {
 	testing.Init()
 	flag.Parse()
+	if *checkAllocs {
+		failures := allocsOverBudget()
+		for _, failure := range failures {
+			fmt.Println(failure)
+		}
+		if len(failures) > 0 {
+			os.Exit(1)
+		}
+		fmt.Println("allocations within budget")
+		return
+	}
 	benchmarks := []benchmark{
 		{"Before0", func(b *testing.B) {
 			for b.Loop() {

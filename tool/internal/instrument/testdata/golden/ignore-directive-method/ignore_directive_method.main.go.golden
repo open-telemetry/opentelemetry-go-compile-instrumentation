@@ -23,12 +23,10 @@ func main() {}
 
 //line /<generated>:1
 type HookContextImpl3533141232 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	p0       *T
+	p1       string
+	skipCall bool
+	data     interface{}
 }
 
 func (c *HookContextImpl3533141232) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -62,9 +60,9 @@ func (c *HookContextImpl3533141232) HasKeyData(key string) bool {
 func (c *HookContextImpl3533141232) GetParam(idx int) interface{} {
 	switch idx {
 	case 0:
-		return *(c.params[0].(**T))
+		return c.p0
 	case 1:
-		return *(c.params[1].(*string))
+		return c.p1
 	}
 	return nil
 }
@@ -73,15 +71,15 @@ func (c *HookContextImpl3533141232) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			*(c.params[0].(**T)) = *new(*T)
+			c.p0 = *new(*T)
 		} else {
-			*(c.params[0].(**T)) = val.(*T)
+			c.p0 = val.(*T)
 		}
 	case 1:
 		if val == nil {
-			*(c.params[1].(*string)) = *new(string)
+			c.p1 = *new(string)
 		} else {
-			*(c.params[1].(*string)) = val.(string)
+			c.p1 = val.(string)
 		}
 	}
 }
@@ -96,10 +94,10 @@ func (c *HookContextImpl3533141232) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	}
 }
-func (c *HookContextImpl3533141232) GetParamCount() int     { return len(c.params) }
-func (c *HookContextImpl3533141232) GetReturnValCount() int { return len(c.returnVals) }
-func (c *HookContextImpl3533141232) GetFuncName() string    { return c.funcName }
-func (c *HookContextImpl3533141232) GetPackageName() string { return c.packageName }
+func (c *HookContextImpl3533141232) GetParamCount() int     { return 2 }
+func (c *HookContextImpl3533141232) GetReturnValCount() int { return 0 }
+func (c *HookContextImpl3533141232) GetFuncName() string    { return "InstrumentedMethod" }
+func (c *HookContextImpl3533141232) GetPackageName() string { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_InstrumentedMethod3533141232(recv0 **T, param0 *string) (hookContext *HookContextImpl3533141232, skipCall bool) {
