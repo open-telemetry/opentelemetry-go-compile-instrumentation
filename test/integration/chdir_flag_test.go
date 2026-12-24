@@ -159,6 +159,34 @@ func TestChangeDirectoryFlag(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(appDir, util.OtelcRuntimeFile))
 	})
 
+	t.Run("go run with -C, relative -modfile, and program args", func(t *testing.T) {
+		t.Parallel()
+
+		parentDir := t.TempDir()
+		appDir := filepath.Join(parentDir, "submod")
+		writeChdirTestModule(t, appDir)
+
+		goMod, readErr := os.ReadFile(filepath.Join(appDir, "go.mod"))
+		require.NoError(t, readErr)
+		altModPath := filepath.Join(appDir, "alt.mod")
+		require.NoError(t, os.WriteFile(altModPath, goMod, 0o644))
+
+		env := append(preparedBuildBaseEnvironment(), "GOWORK=off")
+		output := runOtelcCommand(
+			t, parentDir, env, otelcPath,
+			"go", "run", "-C", "submod", "-modfile=alt.mod", ".", "-C", "other",
+		)
+
+		assert.Contains(t, output, "chdir-hooked")
+		assert.Contains(t, output, "hello")
+		assert.Contains(t, output, `args=["-C" "other"]`)
+		assert.NoFileExists(t, filepath.Join(appDir, util.OtelcRuntimeFile))
+
+		altModAfter, readErr := os.ReadFile(altModPath)
+		require.NoError(t, readErr)
+		assert.Equal(t, string(goMod), string(altModAfter), "alt.mod must be restored after build")
+	})
+
 	t.Run("go install with -C", func(t *testing.T) {
 		t.Parallel()
 
@@ -236,12 +264,16 @@ package main
 
 import (
 	"fmt"
+	"os"
 
 	"example.com/otelc-chdir-app/greet"
 )
 
 func main() {
 	fmt.Println(greet.Greet())
+	if len(os.Args) > 1 {
+		fmt.Printf("args=%q\n", os.Args[1:])
+	}
 }
 `)
 	writeTestFile(t, moduleDir, filepath.Join("greet", "greet.go"), `// Copyright The OpenTelemetry Authors
@@ -293,8 +325,7 @@ hook_greet:
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		goModAfter, readErr := os.ReadFile(filepath.Join(moduleDir, "go.mod"))
-		if readErr == nil {
-			assert.Equal(t, string(goModBefore), string(goModAfter), "go.mod must be restored after build")
-		}
+		require.NoError(t, readErr)
+		assert.Equal(t, string(goModBefore), string(goModAfter), "go.mod must be restored after build")
 	})
 }

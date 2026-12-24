@@ -61,6 +61,7 @@ func contextWithModfile(ctx context.Context, subcommand string, args []string) (
 	return context.WithValue(ctx, modfileKey{}, path), nil
 }
 
+// resolveChangeDir returns the absolute path for chdir, or the current directory if chdir is empty.
 func resolveChangeDir(chdir string) (string, error) {
 	if chdir == "" {
 		wd, err := os.Getwd()
