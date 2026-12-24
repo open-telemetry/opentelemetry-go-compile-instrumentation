@@ -149,6 +149,31 @@ func TestRaceGoroutineGLSRecyclingAndPartialPropagation(t *testing.T) {
 
 	moduleDir := t.TempDir()
 	writeTestFile(t, moduleDir, "go.mod", "module example.com/otelc-race-gls-recycle\n\ngo 1.25.0\n")
+	writeTestFile(t, moduleDir, "rules/doc.go", `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package rules
+`)
+	writeTestFile(t, moduleDir, "rules/current_g.go", `//go:build ignore
+
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package rules
+
+import "unsafe"
+
+func OtelcTestCurrentG() uintptr {
+	return uintptr(unsafe.Pointer(getg()))
+}
+`)
+	writeTestFile(t, moduleDir, "rules.yml", `test_current_g:
+  target: runtime
+  do:
+    - add_file:
+        file: current_g.go
+        path: example.com/otelc-race-gls-recycle/rules
+`)
 	writeTestFile(t, moduleDir, "gls_test.go", `// Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
@@ -167,7 +192,6 @@ type cloner struct {
 }
 
 func (c *cloner) Clone() any {
-	// Touch shared memory so -race exercises the borrowed racectx on g0.
 	c.loads.Load()
 	return &cloner{loads: c.loads, tag: c.tag}
 }
@@ -177,22 +201,27 @@ func TestNilGLSRecycledGoroutinesStayClean(t *testing.T) {
 	defer runtime.GOMAXPROCS(prev)
 
 	dirty := &cloner{loads: new(atomic.Int64), tag: "stale"}
+	dirtyGs := make(map[uintptr]struct{})
 	for range 64 {
-		done := make(chan struct{})
+		done := make(chan uintptr, 1)
 		go func() {
 			runtime.SetTraceContextToGLS(dirty)
 			runtime.SetBaggageContainerToGLS(dirty)
 			runtime.SuppressHooks()
-			close(done)
+			done <- runtime.OtelcTestCurrentG()
 		}()
-		<-done
+		dirtyGs[<-done] = struct{}{}
 	}
 
 	runtime.SetTraceContextToGLS(nil)
 	runtime.SetBaggageContainerToGLS(nil)
+	reused := 0
 	for range 128 {
 		var wg sync.WaitGroup
 		wg.Go(func() {
+			if _, ok := dirtyGs[runtime.OtelcTestCurrentG()]; ok {
+				reused++
+			}
 			if got := runtime.GetTraceContextFromGLS(); got != nil {
 				t.Errorf("recycled goroutine leaked trace context: %v", got)
 			}
@@ -205,6 +234,9 @@ func TestNilGLSRecycledGoroutinesStayClean(t *testing.T) {
 		})
 		wg.Wait()
 	}
+	if reused == 0 {
+		t.Fatal("expected at least one checker goroutine to reuse a dirty runtime.g descriptor")
+	}
 }
 
 func TestPartialGLSPropagation(t *testing.T) {
@@ -214,21 +246,26 @@ func TestPartialGLSPropagation(t *testing.T) {
 	traceVal := &cloner{loads: new(atomic.Int64), tag: "trace-only"}
 	baggageVal := &cloner{loads: new(atomic.Int64), tag: "baggage-only"}
 
+	dirtyGs := make(map[uintptr]struct{})
 	for range 32 {
-		done := make(chan struct{})
+		done := make(chan uintptr, 1)
 		go func() {
 			runtime.SetTraceContextToGLS(traceVal)
 			runtime.SetBaggageContainerToGLS(baggageVal)
-			close(done)
+			done <- runtime.OtelcTestCurrentG()
 		}()
-		<-done
+		dirtyGs[<-done] = struct{}{}
 	}
 
 	runtime.SetTraceContextToGLS(traceVal)
 	runtime.SetBaggageContainerToGLS(nil)
+	reusedTrace := 0
 	for range 64 {
 		var wg sync.WaitGroup
 		wg.Go(func() {
+			if _, ok := dirtyGs[runtime.OtelcTestCurrentG()]; ok {
+				reusedTrace++
+			}
 			gotTrace, ok := runtime.GetTraceContextFromGLS().(*cloner)
 			if !ok || gotTrace.tag != "trace-only" {
 				t.Errorf("trace-only child got trace=%v", runtime.GetTraceContextFromGLS())
@@ -239,12 +276,19 @@ func TestPartialGLSPropagation(t *testing.T) {
 		})
 		wg.Wait()
 	}
+	if reusedTrace == 0 {
+		t.Fatal("expected at least one trace-only checker goroutine to reuse a dirty runtime.g descriptor")
+	}
 
 	runtime.SetTraceContextToGLS(nil)
 	runtime.SetBaggageContainerToGLS(baggageVal)
+	reusedBaggage := 0
 	for range 64 {
 		var wg sync.WaitGroup
 		wg.Go(func() {
+			if _, ok := dirtyGs[runtime.OtelcTestCurrentG()]; ok {
+				reusedBaggage++
+			}
 			if gotTrace := runtime.GetTraceContextFromGLS(); gotTrace != nil {
 				t.Errorf("baggage-only child leaked trace=%v", gotTrace)
 			}
@@ -255,17 +299,21 @@ func TestPartialGLSPropagation(t *testing.T) {
 		})
 		wg.Wait()
 	}
+	if reusedBaggage == 0 {
+		t.Fatal("expected at least one baggage-only checker goroutine to reuse a dirty runtime.g descriptor")
+	}
 
 	runtime.SetTraceContextToGLS(nil)
 	runtime.SetBaggageContainerToGLS(nil)
 }
 `)
 
-	nonRaceOut := runOtelcCommand(t, moduleDir, os.Environ(), otelcPath, "go", "test", "-count=1", "-v", ".")
+	env := append(os.Environ(), "GOWORK=off", "OTELC_EXTRA_RULES=rules.yml")
+	nonRaceOut := runOtelcCommand(t, moduleDir, env, otelcPath, "go", "test", "-count=1", "-v", ".")
 	require.Contains(t, nonRaceOut, "--- PASS: TestNilGLSRecycledGoroutinesStayClean")
 	require.Contains(t, nonRaceOut, "--- PASS: TestPartialGLSPropagation")
 
-	output := runOtelcCommand(t, moduleDir, os.Environ(), otelcPath, "go", "test", "-race", "-count=1", "-v", ".")
+	output := runOtelcCommand(t, moduleDir, env, otelcPath, "go", "test", "-race", "-count=1", "-v", ".")
 	require.Contains(t, output, "--- PASS: TestNilGLSRecycledGoroutinesStayClean")
 	require.Contains(t, output, "--- PASS: TestPartialGLSPropagation")
 }

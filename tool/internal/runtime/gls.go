@@ -72,8 +72,13 @@ func RawRule() *rule.InstRawRule {
 
 // CleanupRawRule returns the InstRawRule that clears GLS fields in runtime.gfput
 // before a dead g enters gFree. This prevents recycled goroutines from inheriting
-// stale GLS state when newproc1 takes the nil-GLS fast path, and avoids retaining
+// stale GLS state when newproc1 takes the nil-GLS fast path and avoids retaining
 // dead goroutine contexts in gFree.
+//
+// Each field has its own non-zero guard. Unconditional nil stores to interface
+// fields invoke the GC write barrier even when the field is already nil, and
+// unconditional writes dirty the g cache line on every goroutine exit in the
+// common nil-GLS path.
 func CleanupRawRule() *rule.InstRawRule {
 	return &rule.InstRawRule{
 		InstBaseRule: rule.InstBaseRule{

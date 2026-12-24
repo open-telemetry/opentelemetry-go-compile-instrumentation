@@ -111,6 +111,21 @@ func TestRawRuleGatesDeferOnNilCheckAndClonesBeforeDefer(t *testing.T) {
 	condBin, ok := gate.Cond.(*goast.BinaryExpr)
 	require.True(t, ok)
 	assert.Equal(t, token.LOR, condBin.Op)
+	wantGateFields := []string{"otel_trace_context", "otel_baggage_container"}
+	for i, operand := range []goast.Expr{condBin.X, condBin.Y} {
+		cmp, isCmp := operand.(*goast.BinaryExpr)
+		require.True(t, isCmp, "gate operand %d must compare a field with nil", i)
+		assert.Equal(t, token.NEQ, cmp.Op)
+		field, isField := cmp.X.(*goast.SelectorExpr)
+		require.True(t, isField)
+		caller, isCaller := field.X.(*goast.Ident)
+		require.True(t, isCaller)
+		assert.Equal(t, "callergp", caller.Name)
+		assert.Equal(t, wantGateFields[i], field.Sel.Name)
+		nilValue, isNil := cmp.Y.(*goast.Ident)
+		require.True(t, isNil)
+		assert.Equal(t, "nil", nilValue.Name)
+	}
 
 	stmts := gate.Body.List
 	require.GreaterOrEqual(t, len(stmts), 2)
@@ -152,12 +167,27 @@ func TestCleanupRawRuleParsesAndGuardsWrites(t *testing.T) {
 	require.NoError(t, err)
 
 	stmts := file.Decls[0].(*goast.FuncDecl).Body.List
-	require.Len(t, stmts, 3)
-	for _, stmt := range stmts {
+	wantFields := make([]string, 0, len(StructRule().NewField))
+	for _, field := range StructRule().NewField {
+		wantFields = append(wantFields, field.Name)
+	}
+	require.Len(t, stmts, len(wantFields))
+	for i, stmt := range stmts {
 		ifStmt, ok := stmt.(*goast.IfStmt)
 		require.True(t, ok, "each cleanup write must be guarded by a non-zero check")
 		assert.Nil(t, ifStmt.Else)
-		assert.Len(t, ifStmt.Body.List, 1)
+		require.Len(t, ifStmt.Body.List, 1)
+		cond, isCond := ifStmt.Cond.(*goast.BinaryExpr)
+		require.True(t, isCond)
+		guarded, isGuarded := cond.X.(*goast.SelectorExpr)
+		require.True(t, isGuarded)
+		assign, isAssign := ifStmt.Body.List[0].(*goast.AssignStmt)
+		require.True(t, isAssign)
+		require.Len(t, assign.Lhs, 1)
+		cleared, isCleared := assign.Lhs[0].(*goast.SelectorExpr)
+		require.True(t, isCleared)
+		assert.Equal(t, wantFields[i], guarded.Sel.Name)
+		assert.Equal(t, guarded.Sel.Name, cleared.Sel.Name)
 	}
 }
 

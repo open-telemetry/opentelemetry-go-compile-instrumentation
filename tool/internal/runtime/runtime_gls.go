@@ -62,11 +62,12 @@ func HooksSuppressed() bool {
 // storage (GLS) can implement to customize how their state is cloned when propagated
 // to newly spawned goroutines in runtime.newproc1.
 //
-// When a new goroutine is created, runtime.newproc1 calls propagateGoroutineContext on
-// the parent goroutine's otel_trace_context and otel_baggage_container. If the value
-// implements OtelContextCloner, Clone() is invoked to create an isolated snapshot for
-// the child goroutine. This avoids data races and state pollution between concurrent
-// goroutines mutating their respective span or baggage stacks.
+// When a new goroutine is created, runtime.newproc1 calls propagateGoroutineContext
+// only for non-nil otel_trace_context or otel_baggage_container fields on the parent
+// goroutine. When both fields are nil, runtime.newproc1 skips the helper and defer
+// completely. If a non-nil value implements OtelContextCloner, Clone() creates an
+// isolated snapshot for the child goroutine. This avoids data races and state
+// pollution between concurrent goroutines that mutate their span or baggage stacks.
 type OtelContextCloner interface {
 	Clone() interface{}
 }
