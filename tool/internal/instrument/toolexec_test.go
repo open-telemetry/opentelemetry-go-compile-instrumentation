@@ -1313,7 +1313,7 @@ func TestAppendToolIdentityLinkerFlags(t *testing.T) {
 		"-s", "main.o",
 	}, got)
 
-	// Single -X= override before positional archive inserts the missing flag before main.o.
+	// Single -X= override before positional archive is overwritten and the missing flag is inserted before main.o.
 	got = appendToolIdentityLinkerFlagsWithVersion([]string{
 		"/go/link",
 		"-X=" + util.ToolNameLinkerVariable + "=custom-distro",
@@ -1322,11 +1322,11 @@ func TestAppendToolIdentityLinkerFlags(t *testing.T) {
 	assert.Equal(t, []string{
 		"/go/link",
 		"-X", util.ToolVersionLinkerVariable + "=v1.9.0",
-		"-X=" + util.ToolNameLinkerVariable + "=custom-distro",
+		"-X=" + util.ToolNameLinkerVariable + "=" + util.DefaultToolName,
 		"main.o",
 	}, got)
 
-	// Preserves existing -X and -X= overrides for downstream distributions.
+	// Overwrites existing -X and -X= values so the active tool owns its identity.
 	got = appendToolIdentityLinkerFlagsWithVersion([]string{
 		"/go/link",
 		"-X", util.ToolNameLinkerVariable + "=custom-distro",
@@ -1335,8 +1335,8 @@ func TestAppendToolIdentityLinkerFlags(t *testing.T) {
 	}, "v1.9.0")
 	assert.Equal(t, []string{
 		"/go/link",
-		"-X", util.ToolNameLinkerVariable + "=custom-distro",
-		"-X=" + util.ToolVersionLinkerVariable + "=v2.0.0",
+		"-X", util.ToolNameLinkerVariable + "=" + util.DefaultToolName,
+		"-X=" + util.ToolVersionLinkerVariable + "=v1.9.0",
 		"main.o",
 	}, got)
 

@@ -884,43 +884,39 @@ func appendConfigurationSnapshotLinkerFlag(args []string) ([]string, error) {
 	if !present {
 		return args, nil
 	}
-	return appendLinkerVariableFlag(args, util.ConfigurationSnapshotLinkerVariable, string(snapshot), true), nil
+	return appendLinkerVariableFlag(args, util.ConfigurationSnapshotLinkerVariable, string(snapshot)), nil
 }
 
 // appendToolIdentityLinkerFlags stamps the compile-time otelc name and
-// version into pkg/hook via linker -X flags, preserving any explicit -X
-// overrides already present on the command line (for downstream distros).
+// version into pkg/hook via linker -X flags, overwriting any existing values
+// so the active otelc/distribution owns the reported tool identity.
 func appendToolIdentityLinkerFlags(args []string) []string {
 	return appendToolIdentityLinkerFlagsWithVersion(args, util.Version)
 }
 
 func appendToolIdentityLinkerFlagsWithVersion(args []string, version string) []string {
-	updated := appendLinkerVariableFlag(args, util.ToolNameLinkerVariable, util.DefaultToolName, false)
+	updated := appendLinkerVariableFlag(args, util.ToolNameLinkerVariable, util.DefaultToolName)
 	if version != "" {
-		updated = appendLinkerVariableFlag(updated, util.ToolVersionLinkerVariable, version, false)
+		updated = appendLinkerVariableFlag(updated, util.ToolVersionLinkerVariable, version)
 	}
 	return updated
 }
 
-func appendLinkerVariableFlag(args []string, linkerVariable, val string, overwrite bool) []string {
+func appendLinkerVariableFlag(args []string, linkerVariable, val string) []string {
 	value := linkerVariable + "=" + val
 	updated := slices.Clone(args)
 	found := false
 	for i := 1; i < len(updated); i++ {
 		if updated[i] == "-X" && i+1 < len(updated) {
 			if name, _, ok := strings.Cut(updated[i+1], "="); ok && name == linkerVariable {
-				if overwrite {
-					updated[i+1] = value
-				}
+				updated[i+1] = value
 				found = true
 				continue
 			}
 		}
 		if setting, ok := strings.CutPrefix(updated[i], "-X="); ok {
 			if name, _, hasSetting := strings.Cut(setting, "="); hasSetting && name == linkerVariable {
-				if overwrite {
-					updated[i] = "-X=" + value
-				}
+				updated[i] = "-X=" + value
 				found = true
 			}
 		}
