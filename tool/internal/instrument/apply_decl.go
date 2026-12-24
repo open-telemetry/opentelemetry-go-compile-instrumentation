@@ -73,7 +73,11 @@ func (ip *instrumentPhase) applyDeclRule(ctx context.Context, r *rule.InstDeclRu
 	if r.Wrap != "" {
 		usedAliases, err = wrapDeclValueWithImports(spec, r.Wrap, nameIdx, r.Imports, ip.cloneWithPositions)
 	} else {
+		inheritedType := inheritedConstType(root, spec)
 		usedAliases, err = replaceDeclValue(spec, r.Replace, nameIdx, r.Imports)
+		if err == nil && inheritedType != nil {
+			spec.Type = inheritedType
+		}
 	}
 	if err != nil {
 		return err
@@ -129,6 +133,38 @@ func rejectIotaCascade(root *dst.File, spec *dst.ValueSpec, identifier string) e
 			)
 		}
 		return nil
+	}
+	return nil
+}
+
+// inheritedConstType returns a copy of the type that spec implicitly repeats
+// from the closest preceding const spec with an initializer, or nil when spec
+// has its own initializer, is not a const, or repeats an untyped constant. Go
+// repeats the type only together with the value, so a spec that is given its
+// own value must also spell out the type to keep it.
+func inheritedConstType(root *dst.File, spec *dst.ValueSpec) dst.Expr {
+	if len(spec.Values) > 0 {
+		return nil
+	}
+	for _, decl := range root.Decls {
+		genDecl, ok := decl.(*dst.GenDecl)
+		if !ok || genDecl.Tok != token.CONST {
+			continue
+		}
+		specIdx := slices.Index(genDecl.Specs, dst.Spec(spec))
+		if specIdx < 0 {
+			continue
+		}
+		for _, prev := range slices.Backward(genDecl.Specs[:specIdx]) {
+			prevSpec, isValueSpec := prev.(*dst.ValueSpec)
+			if !isValueSpec || len(prevSpec.Values) == 0 {
+				continue
+			}
+			if prevSpec.Type == nil {
+				return nil
+			}
+			return util.AssertType[dst.Expr](dst.Clone(prevSpec.Type))
+		}
 	}
 	return nil
 }
