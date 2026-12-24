@@ -25,6 +25,11 @@ import (
 
 const maxBuildPlanBufferSize = 10 * 1024 * 1024 // 10MB
 
+const (
+	bannerBorder = "#"
+	bannerPrefix = "# "
+)
+
 //nolint:gochecknoglobals // allows us to mock exec.CommandContext in tests
 var execCommandContext = exec.CommandContext
 
@@ -37,6 +42,8 @@ type Dependency struct {
 	// from the compile command, because the generated _testmain.go does not
 	// exist yet when the build plan is listed and so is not in Sources.
 	IsTest bool
+
+	MainImportPath string
 }
 
 func (d *Dependency) String() string {
@@ -44,6 +51,15 @@ func (d *Dependency) String() string {
 		return fmt.Sprintf("{%s: %v}", d.ImportPath, d.Sources)
 	}
 	return fmt.Sprintf("{%s@%s: %v}", d.ImportPath, d.Version, d.Sources)
+}
+
+func parsePackageBanner(previous, line string) (string, bool) {
+	importPath, ok := strings.CutPrefix(line, bannerPrefix)
+	if !ok || previous != bannerBorder {
+		return "", false
+	}
+	importPath, _, _ = strings.Cut(importPath, " [")
+	return importPath, true
 }
 
 // parseCdDir extracts the directory path from a "cd" command line.
@@ -60,7 +76,7 @@ func parseCdDir(line string) (string, bool) {
 }
 
 // findCommands scans the build plan log and returns relevant commands
-// (cd, cgo, cover, and compile) for processing by findDeps.
+// (package banners, cd, cgo, cover, and compile) for processing by findDeps.
 func findCommands(buildPlanLog *os.File) ([]string, error) {
 	scanner, err := util.NewFileScanner(buildPlanLog, maxBuildPlanBufferSize)
 	if err != nil {
@@ -68,12 +84,18 @@ func findCommands(buildPlanLog *os.File) ([]string, error) {
 	}
 
 	var commands []string
+	var previous string
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if util.IsWindows() {
 			line = strings.ReplaceAll(line, `\\`, `\`)
 		}
 		line = filepath.ToSlash(line)
+
+		if importPath, ok := parsePackageBanner(previous, line); ok {
+			commands = append(commands, bannerPrefix+importPath)
+		}
+		previous = line
 
 		args := util.SplitCompileCmds(line)
 		if _, ok := parseCdDir(line); ok || util.IsCgoCommand(line) ||
@@ -395,6 +417,7 @@ func findDeps(ctx context.Context, subcommand string, cmdArgs []string, discardO
 		cgoObjDirs   = make(map[string]string)
 		coverObjDirs = make(map[string]bool)
 		currentDir   string
+		currentPath  string
 		// A package can be compiled more than once with the same sources,
 		// e.g. once with and once without a PGO profile when only some of the
 		// main packages have a default.pgo. Keep one of them.
@@ -408,6 +431,10 @@ func findDeps(ctx context.Context, subcommand string, cmdArgs []string, discardO
 			currentDir = dir
 			continue
 		}
+		if importPath, ok := parsePackageBanner(bannerBorder, cmd); ok {
+			currentPath = importPath
+			continue
+		}
 
 		args := util.SplitCompileCmds(cmd)
 		switch {
@@ -418,6 +445,9 @@ func findDeps(ctx context.Context, subcommand string, cmdArgs []string, discardO
 			}
 			if dep.Version == "" && len(dep.Sources) > 0 {
 				dep.Version = vs.packageVersion(dep.ImportPath, dep.Sources[0])
+			}
+			if dep.ImportPath == mainPackagePath && len(dep.Sources) > 0 {
+				dep.MainImportPath = currentPath
 			}
 			key := depKey(dep)
 			if seen[key] {

@@ -5876,3 +5876,13 @@ func TestMatchOneRule_IgnoredTargets(t *testing.T) {
 		})
 	}
 }
+
+func TestRunMatch_RecordsMainImportPath(t *testing.T) {
+	sp := newTestSetupPhase()
+	for _, importPath := range []string{"", "example.com/app/cmd/api"} {
+		dep := &Dependency{ImportPath: "main", MainImportPath: importPath}
+		set, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, importPath, set.MainImportPath)
+	}
+}

@@ -56,3 +56,27 @@ func mergeRuleSets(matched []*rule.InstRuleSet, deps []*Dependency) []*rule.Inst
 	}
 	return merged
 }
+
+func addEmptyMainSets(sets []*rule.InstRuleSet, deps []*Dependency) []*rule.InstRuleSet {
+	hasMainSet := false
+	recorded := make(map[string]bool)
+	for _, set := range sets {
+		if set.ModulePath == mainPackagePath {
+			hasMainSet = true
+			recorded[set.MainImportPath] = true
+		}
+	}
+	if !hasMainSet {
+		return sets
+	}
+	for _, dep := range deps {
+		if dep.MainImportPath == "" || recorded[dep.MainImportPath] {
+			continue
+		}
+		recorded[dep.MainImportPath] = true
+		empty := rule.NewInstRuleSet(mainPackagePath)
+		empty.MainImportPath = dep.MainImportPath
+		sets = append(sets, empty)
+	}
+	return sets
+}

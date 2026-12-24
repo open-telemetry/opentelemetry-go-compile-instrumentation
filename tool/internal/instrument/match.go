@@ -7,10 +7,17 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
+)
+
+const (
+	envToolexecImportPath = "TOOLEXEC_IMPORTPATH"
+	testMainSuffix        = ".test"
+	mainPackagePath       = "main"
 )
 
 // load loads the matched rules from the build temp directory.
@@ -74,6 +81,9 @@ func (ip *instrumentPhase) match(allSet []*rule.InstRuleSet, args []string) *rul
 			compiled[abs] = true
 		}
 	}
+	if importPath == mainPackagePath {
+		allSet = mainSetCandidates(allSet, os.Getenv(envToolexecImportPath))
+	}
 	for _, rset := range allSet {
 		if rset.ModulePath == importPath && rset.IsTest == isTest && ip.compilesRuleFiles(rset, compiled) {
 			ip.Debug("Match rule set", "set", rset)
@@ -81,6 +91,23 @@ func (ip *instrumentPhase) match(allSet []*rule.InstRuleSet, args []string) *rul
 		}
 	}
 	return nil
+}
+
+func mainSetCandidates(allSet []*rule.InstRuleSet, importPath string) []*rule.InstRuleSet {
+	importPath, _, _ = strings.Cut(importPath, " [")
+	var own, others []*rule.InstRuleSet
+	for _, rset := range allSet {
+		switch {
+		case rset.MainImportPath != "" && rset.MainImportPath == importPath:
+			own = append(own, rset)
+		case rset.MainImportPath == "" || !strings.HasSuffix(importPath, testMainSuffix):
+			others = append(others, rset)
+		}
+	}
+	if len(own) > 0 {
+		return own
+	}
+	return others
 }
 
 // compilesRuleFiles reports whether every file rset has rules for is in

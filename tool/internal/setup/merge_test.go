@@ -165,3 +165,49 @@ func TestMergeRuleSetsLeavesSingleSetsUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, string(before), string(after))
 }
+
+func TestAddEmptyMainSets(t *testing.T) {
+	deps := []*Dependency{
+		{ImportPath: "main", MainImportPath: "example.com/app/cmd/api"},
+		{ImportPath: "main", MainImportPath: "example.com/app/cmd/worker"},
+		{ImportPath: "main", IsTest: true},
+		{ImportPath: "example.com/app/lib"},
+	}
+	lib := rule.NewInstRuleSet("example.com/app/lib")
+	worker := rule.NewInstRuleSet("main")
+	worker.MainImportPath = "example.com/app/cmd/worker"
+	worker.AddFileRule(&rule.InstFileRule{File: "consumer.go"})
+
+	t.Run("adds a set for a main package without rules", func(t *testing.T) {
+		sets := addEmptyMainSets([]*rule.InstRuleSet{lib, worker}, deps)
+		require.Len(t, sets, 3)
+		assert.Same(t, lib, sets[0])
+		assert.Same(t, worker, sets[1])
+		assert.True(t, sets[2].IsEmpty())
+		assert.Equal(t, "main", sets[2].ModulePath)
+		assert.Equal(t, "example.com/app/cmd/api", sets[2].MainImportPath)
+	})
+	t.Run("adds nothing when no main package has rules", func(t *testing.T) {
+		assert.Equal(t, []*rule.InstRuleSet{lib}, addEmptyMainSets([]*rule.InstRuleSet{lib}, deps))
+	})
+	t.Run("adds nothing without import paths", func(t *testing.T) {
+		unnamed := []*Dependency{{ImportPath: "main"}, {ImportPath: "main"}}
+		assert.Equal(t, []*rule.InstRuleSet{worker}, addEmptyMainSets([]*rule.InstRuleSet{worker}, unnamed))
+	})
+}
+
+func TestMergeRuleSetsKeepsMainImportPath(t *testing.T) {
+	const importPath = "example.com/app/cmd/api"
+	deps := []*Dependency{{ImportPath: "main", MainImportPath: importPath}}
+	first := rule.NewInstRuleSet("main")
+	first.AddFileRule(&rule.InstFileRule{File: "first.go"})
+	second := rule.NewInstRuleSet("main")
+	second.MainImportPath = importPath
+	second.AddFileRule(&rule.InstFileRule{File: "second.go"})
+
+	sets := addEmptyMainSets(mergeRuleSets([]*rule.InstRuleSet{first, second}, deps), deps)
+
+	require.Len(t, sets, 1)
+	assert.Equal(t, importPath, sets[0].MainImportPath)
+	assert.Len(t, sets[0].FileRules, 2)
+}

@@ -776,7 +776,7 @@ func (sp *setupPhase) storeBuildArtifacts(
 
 	// Write the matched ruleset to matched.json for further instrument phase,
 	// with one rule set for each package compile.
-	if err = sp.store(mergeRuleSets(matched, deps)); err != nil {
+	if err = sp.store(addEmptyMainSets(mergeRuleSets(matched, deps), deps)); err != nil {
 		return err
 	}
 	if err = sp.writeRulesDigest(digestRes); err != nil {
