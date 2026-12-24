@@ -783,6 +783,7 @@ func interceptLink(ctx context.Context, args []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	args = appendToolIdentityLinkerFlags(args)
 
 	// Extract -importcfg flag for link
 	importCfgPath := util.FindFlagValue(args, "-importcfg")
@@ -883,37 +884,57 @@ func appendConfigurationSnapshotLinkerFlag(args []string) ([]string, error) {
 	if !present {
 		return args, nil
 	}
-	linkerVariable := util.ConfigurationSnapshotLinkerVariable
-	value := linkerVariable + "=" + string(snapshot)
+	return appendLinkerVariableFlag(args, util.ConfigurationSnapshotLinkerVariable, string(snapshot), true), nil
+}
+
+// appendToolIdentityLinkerFlags stamps the compile-time otelc name and
+// version into pkg/hook via linker -X flags, preserving any explicit -X
+// overrides already present on the command line (for downstream distros).
+func appendToolIdentityLinkerFlags(args []string) []string {
+	updated := appendLinkerVariableFlag(args, util.ToolNameLinkerVariable, util.DefaultToolName, false)
+	if util.Version != "" {
+		updated = appendLinkerVariableFlag(updated, util.ToolVersionLinkerVariable, util.Version, false)
+	}
+	return updated
+}
+
+func appendLinkerVariableFlag(args []string, linkerVariable, val string, overwrite bool) []string {
+	value := linkerVariable + "=" + val
 	updated := slices.Clone(args)
 	found := false
 	for i := 1; i < len(updated); i++ {
 		if updated[i] == "-X" && i+1 < len(updated) {
 			if name, _, ok := strings.Cut(updated[i+1], "="); ok && name == linkerVariable {
-				updated[i+1] = value
+				if overwrite {
+					updated[i+1] = value
+				}
 				found = true
 				continue
 			}
 		}
 		if setting, ok := strings.CutPrefix(updated[i], "-X="); ok {
 			if name, _, hasSetting := strings.Cut(setting, "="); hasSetting && name == linkerVariable {
-				updated[i] = "-X=" + value
+				if overwrite {
+					updated[i] = "-X=" + value
+				}
 				found = true
 			}
 		}
 	}
 	if found {
-		return updated, nil
+		return updated
 	}
 	// The Go linker stops parsing options at the main package archive. Keep
 	// the injected -X before that positional argument rather than appending it
-	// to the end of the command.
+	// to the end of the command, unless the trailing argument is a flag or a
+	// flag's value (e.g. "-importcfg <path>").
 	insertAt := len(updated)
-	if insertAt > 1 {
+	if insertAt > 1 &&
+		!strings.HasPrefix(updated[insertAt-1], "-") &&
+		!strings.HasPrefix(updated[insertAt-2], "-") {
 		insertAt--
 	}
-	updated = slices.Insert(updated, insertAt, "-X", value)
-	return updated, nil
+	return slices.Insert(updated, insertAt, "-X", value)
 }
 
 // exportClosureResolver resolves the export closures of rule-added imports;
