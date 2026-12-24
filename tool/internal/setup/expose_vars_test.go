@@ -165,8 +165,8 @@ func TestValidateExposeVars(t *testing.T) {
 				assert.Equal(t, "int", resolved[2].Type)
 
 				assert.Equal(t, "ptr", resolved[3].Name)
-				assert.Equal(t, "otelcVarImp0.Pointer", resolved[3].Type)
-				assert.Equal(t, map[string]string{"otelcVarImp0": "unsafe"}, resolved[3].Imports)
+				assert.Equal(t, "otelcVarImp1.Pointer", resolved[3].Type)
+				assert.Equal(t, map[string]string{"otelcVarImp1": "unsafe"}, resolved[3].Imports)
 
 				assert.Equal(t, "aliasedInt", resolved[4].Name)
 				assert.Equal(t, "int", resolved[4].Type)
@@ -178,12 +178,12 @@ func TestValidateExposeVars(t *testing.T) {
 				assert.Equal(t, "struct{A int}", resolved[6].Type)
 
 				assert.Equal(t, "localAliasAtomic", resolved[7].Name)
-				assert.Equal(t, "otelcVarImp0.Pointer[int]", resolved[7].Type)
-				assert.Equal(t, map[string]string{"otelcVarImp0": "sync/atomic"}, resolved[7].Imports)
+				assert.Equal(t, "otelcVarImp2.Pointer[int]", resolved[7].Type)
+				assert.Equal(t, map[string]string{"otelcVarImp2": "sync/atomic"}, resolved[7].Imports)
 
 				assert.Equal(t, "foreignAtomic", resolved[8].Name)
-				assert.Equal(t, "otelcVarImp0.Pointer[int]", resolved[8].Type)
-				assert.Equal(t, map[string]string{"otelcVarImp0": "sync/atomic"}, resolved[8].Imports)
+				assert.Equal(t, "otelcVarImp2.Pointer[int]", resolved[8].Type)
+				assert.Equal(t, map[string]string{"otelcVarImp2": "sync/atomic"}, resolved[8].Imports)
 
 				assert.Equal(t, "foreignStruct", resolved[9].Name)
 				assert.Equal(t, "struct{X int}", resolved[9].Type)
@@ -808,13 +808,16 @@ func otelcVar_collVal() {}
 	}}
 
 	t.Run("finds variable declared in main_test.go", func(t *testing.T) {
-		rs := rule.NewInstRuleSet("main")
+		rs := rule.NewInstRuleSet("example.com/maintest/cmd/a")
 		rs.PackageName = "main"
 		rs.IsTest = true
 		vr := &rule.InstVarRule{
-			InstBaseRule: rule.InstBaseRule{Name: "expose_main_test", Target: rule.NewTarget("main")},
-			Names:        []string{"testOnlyVal"},
-			TargetFile:   mainTestFile,
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "expose_main_test",
+				Target: rule.NewTarget("example.com/maintest/cmd/a"),
+			},
+			Names:      []string{"testOnlyVal"},
+			TargetFile: mainTestFile,
 		}
 		rs.AddVarRule(vr)
 
@@ -825,13 +828,16 @@ func otelcVar_collVal() {}
 	})
 
 	t.Run("catches collision with otelcVar_ declared in main_test.go", func(t *testing.T) {
-		rs := rule.NewInstRuleSet("main")
+		rs := rule.NewInstRuleSet("example.com/maintest/cmd/a")
 		rs.PackageName = "main"
 		rs.IsTest = true
 		rs.AddVarRule(&rule.InstVarRule{
-			InstBaseRule: rule.InstBaseRule{Name: "expose_main_coll", Target: rule.NewTarget("main")},
-			Names:        []string{"collVal"},
-			TargetFile:   mainTestFile,
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "expose_main_coll",
+				Target: rule.NewTarget("example.com/maintest/cmd/a"),
+			},
+			Names:      []string{"collVal"},
+			TargetFile: mainTestFile,
 		})
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
@@ -855,6 +861,10 @@ type Service struct{}
 var prodCounter int
 `)
 	writeFile(t, filepath.Join(modDir, "svc", "svc_test.go"), `package svc
+
+func init() {}
+
+func eq[T comparable](a, b T) bool { return a == b }
 
 type fakeReader struct{}
 
@@ -896,7 +906,10 @@ func TestValidateExposeVars_AvoidsPackageScopeImportAliasShadowing(t *testing.T)
 	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/aliasshadow\n\ngo 1.25.0\n")
 	writeFile(t, filepath.Join(modDir, "pkg", "pkg.go"), `package pkg
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
 type otelcVarImp0 int
 type PublicAlias = otelcVarImp0
@@ -904,10 +917,11 @@ type PublicAlias = otelcVarImp0
 var (
 	x  PublicAlias
 	mu sync.Mutex
+	d  time.Duration
 )
 `)
 
-	t.Run("skips otelcVarImp0 when package declares type otelcVarImp0", func(t *testing.T) {
+	t.Run("skips otelcVarImp0 and allocates unique aliases across vars", func(t *testing.T) {
 		rs := rule.NewInstRuleSet("example.com/aliasshadow/pkg")
 		rs.PackageName = "pkg"
 		vr := &rule.InstVarRule{
@@ -915,15 +929,17 @@ var (
 				Name:   "expose_shadow",
 				Target: rule.NewTarget("example.com/aliasshadow/pkg"),
 			},
-			Names: []string{"x", "mu"},
+			Names: []string{"x", "mu", "d"},
 		}
 		rs.AddVarRule(vr)
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
 		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, nil))
-		require.Len(t, vr.ResolvedVars, 2)
+		require.Len(t, vr.ResolvedVars, 3)
 		assert.Equal(t, "PublicAlias", vr.ResolvedVars[0].Type)
 		assert.Equal(t, "otelcVarImp1.Mutex", vr.ResolvedVars[1].Type)
 		assert.Equal(t, map[string]string{"otelcVarImp1": "sync"}, vr.ResolvedVars[1].Imports)
+		assert.Equal(t, "otelcVarImp2.Duration", vr.ResolvedVars[2].Type)
+		assert.Equal(t, map[string]string{"otelcVarImp2": "time"}, vr.ResolvedVars[2].Imports)
 	})
 }
