@@ -1823,6 +1823,64 @@ func Asm(x int) int
 	assert.False(t, applied)
 }
 
+// TestApplyRawRule_PatternOnIgnoredFunctionErrors checks that a rule that
+// cannot be matched against an ignored function reports an error, and does not
+// treat the function as one that the rule skips.
+func TestApplyRawRule_PatternOnIgnoredFunctionErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		source  string
+		pattern string
+		wantErr string
+	}{
+		{
+			name:    "invalid pattern",
+			source:  "package main\n\n//otelc:ignore\nfunc Run() { println() }\n",
+			pattern: `[`,
+			wantErr: "invalid raw rule pattern",
+		},
+		{
+			name:    "function without a body",
+			source:  "package main\n\n//otelc:ignore\nfunc Run()\n",
+			pattern: `println`,
+			wantErr: "no statement matches the pattern",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := parseFile(t, tt.source)
+			r := &rule.InstRawRule{
+				InstBaseRule: rule.InstBaseRule{Name: "raw_pattern"},
+				Func:         "Run",
+				Pattern:      tt.pattern,
+				Raw:          `println("injected")`,
+			}
+
+			applied, err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.False(t, applied)
+		})
+	}
+}
+
+func TestApplyRawRule_AddImportErrorPropagates(t *testing.T) {
+	root := parseFile(t, "package main\n\nfunc Run() {}\n")
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "inject_missing",
+			Imports: map[string]string{"missing": "example.invalid/nonexistent/pkg"},
+		},
+		Func: "Run",
+		Raw:  `missing.Call()`,
+	}
+
+	applied, err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+	require.ErrorContains(t, err, "adding imports for inject_missing")
+	assert.False(t, applied)
+}
+
 // requireRawRule applies r to root and requires no error.
 func requireRawRule(t *testing.T, ip *instrumentPhase, r *rule.InstRawRule, root *dst.File) {
 	t.Helper()

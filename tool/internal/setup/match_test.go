@@ -5800,11 +5800,13 @@ func TestMatchOneRule_IgnoredTargets(t *testing.T) {
 		rule   string
 		source string
 		want   bool
+		reason string
 	}{
 		{
 			name:   "inject_code into an ignored function",
 			rule:   "where: {func: Run}\n  do:\n    - inject_code: {raw: 'println()'}",
 			source: "//otelc:ignore\nfunc Run() {}\n",
+			reason: "ignored",
 		},
 		{
 			name:   "inject_code into two inits, one ignored",
@@ -5816,6 +5818,7 @@ func TestMatchOneRule_IgnoredTargets(t *testing.T) {
 			name:   "inject_code without func, every match in an ignored function",
 			rule:   "where: {last_result: error}\n  do:\n    - inject_code: {raw: 'println()'}",
 			source: "//otelc:ignore\nfunc Run() error {\n\tf := func() error { return nil }\n\treturn f()\n}\n",
+			reason: "ignored",
 		},
 		{
 			name:   "inject_code without func, a literal outside the ignored function",
@@ -5827,11 +5830,13 @@ func TestMatchOneRule_IgnoredTargets(t *testing.T) {
 			name:   "directive on an ignored function",
 			rule:   "where: {directive: 'sample:trace'}\n  do:\n    - expand_directive: {template: 'println()'}",
 			source: "//otelc:ignore\n//sample:trace\nfunc Run() {}\n",
+			reason: "ignored",
 		},
 		{
 			name:   "directive on a literal in an ignored function",
 			rule:   "where: {directive: 'sample:trace'}\n  do:\n    - expand_directive: {template: 'println()'}",
 			source: "//otelc:ignore\nfunc Run() {\n\t//sample:trace\n\tf := func() {}\n\tf()\n}\n",
+			reason: "ignored",
 		},
 		{
 			name:   "directive on an ignored function and on another one",
@@ -5845,6 +5850,8 @@ func TestMatchOneRule_IgnoredTargets(t *testing.T) {
 			source := filepath.Join(t.TempDir(), "sample.go")
 			dep := &Dependency{ImportPath: "example.com/sample"}
 			sp := newTestSetupPhase()
+			var reasons []string
+			sp.decision = func(_ string, _ rule.InstRule, reason string) { reasons = append(reasons, reason) }
 			set := rule.NewInstRuleSet("example.com/sample")
 
 			doc, err := rule.ParseFile([]byte("sample_rule:\n  target: example.com/sample\n  " + tt.rule + "\n"))
@@ -5865,6 +5872,7 @@ func TestMatchOneRule_IgnoredTargets(t *testing.T) {
 			} else {
 				assert.Zero(t, listed)
 			}
+			assert.Equal(t, []string{tt.reason}, reasons)
 		})
 	}
 }

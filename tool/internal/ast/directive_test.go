@@ -663,6 +663,32 @@ func (T) Bar() {}
 	}
 }
 
+func TestNodeHasDirective(t *testing.T) {
+	withDecs := func(start, end []string) dst.Node {
+		ident := dst.NewIdent("x")
+		ident.Decs.Start = start
+		ident.Decs.End = end
+		return ident
+	}
+	tests := []struct {
+		name     string
+		node     dst.Node
+		expected bool
+	}{
+		{name: "before the node", node: withDecs([]string{"// doc", "//otelc:span"}, nil), expected: true},
+		{name: "after the node", node: withDecs(nil, []string{"\n", "//otelc:span"}), expected: true},
+		{name: "another directive", node: withDecs([]string{"//otelc:ignore"}, []string{"// doc"})},
+		{name: "no comments", node: withDecs(nil, nil)},
+		{name: "nil node", node: nil},
+		{name: "node that cannot hold comments", node: &dst.Package{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, NodeHasDirective(tt.node, "otelc:span"))
+		})
+	}
+}
+
 func TestFileHasLeadingDirective(t *testing.T) {
 	tests := []struct {
 		name      string
