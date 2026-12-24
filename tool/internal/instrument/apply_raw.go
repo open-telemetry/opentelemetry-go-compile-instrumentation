@@ -74,7 +74,6 @@ func insertRawAtPattern(
 	pos, stmts, ruleAliases := insertion.pos, insertion.stmts, insertion.ruleAliases
 	inserted := false
 	var shadowErr error
-	logger := util.LoggerFromContext(ctx)
 
 	dstutil.Apply(decl.Body, func(cursor *dstutil.Cursor) bool {
 		if inserted || shadowErr != nil {
@@ -82,22 +81,7 @@ func insertRawAtPattern(
 		}
 
 		stmt, isStmt := cursor.Node().(dst.Stmt)
-		if !isStmt {
-			return true
-		}
-
-		if !inStatementList(cursor) {
-			return true
-		}
-
-		text, err := ast.RenderNode(restorer, stmt)
-		if err != nil {
-			logger.WarnContext(ctx, "Failed to restore AST node to source code", "error", err)
-			return true
-		}
-
-		logger.DebugContext(ctx, "Matching statement with pattern", "stmt", text, "pattern", pos.pattern.String())
-		if !pos.pattern.MatchString(text) {
+		if !isStmt || !stmtMatchesPattern(ctx, cursor, restorer, pos.pattern) {
 			return true
 		}
 
@@ -123,6 +107,72 @@ func insertRawAtPattern(
 	}, nil)
 
 	return inserted, shadowErr
+}
+
+// stmtMatchesPattern reports whether the statement at cursor is one that raw
+// code can be inserted next to (see inStatementList) and its source matches
+// pattern.
+func stmtMatchesPattern(
+	ctx context.Context,
+	cursor *dstutil.Cursor,
+	restorer *decorator.Restorer,
+	pattern *regexp.Regexp,
+) bool {
+	stmt, isStmt := cursor.Node().(dst.Stmt)
+	if !isStmt || !inStatementList(cursor) {
+		return false
+	}
+	logger := util.LoggerFromContext(ctx)
+	text, err := ast.RenderNode(restorer, stmt)
+	if err != nil {
+		logger.WarnContext(ctx, "Failed to restore AST node to source code", "error", err)
+		return false
+	}
+	logger.DebugContext(ctx, "Matching statement with pattern", "stmt", text, "pattern", pattern.String())
+	return pattern.MatchString(text)
+}
+
+// ruleMatchesIgnoredFunc reports whether r would apply to funcDecl, a function
+// with //otelc:ignore above it, or matchedBefore is true. A rule with a pattern
+// applies only when a statement of funcDecl matches it.
+func ruleMatchesIgnoredFunc(
+	ctx context.Context,
+	r *rule.InstRawRule,
+	root *dst.File,
+	funcDecl *dst.FuncDecl,
+	matchedBefore bool,
+) (bool, error) {
+	if matchedBefore || r.Pattern == "" {
+		return true, nil
+	}
+	return funcMatchesPattern(ctx, r, root, funcDecl)
+}
+
+// funcMatchesPattern reports whether a statement of funcDecl matches the
+// pattern of r, without inserting anything.
+func funcMatchesPattern(
+	ctx context.Context,
+	r *rule.InstRawRule,
+	root *dst.File,
+	funcDecl *dst.FuncDecl,
+) (bool, error) {
+	if funcDecl.Body == nil {
+		return false, nil
+	}
+	restorer := decorator.NewRestorer()
+	if _, err := restorer.RestoreFile(root); err != nil {
+		return false, ex.Wrapf(err, "failed to restore the AST")
+	}
+	pattern, err := regexp.Compile(r.Pattern)
+	if err != nil {
+		return false, ex.Wrapf(err, "invalid raw rule pattern %q", r.Pattern)
+	}
+	matched := false
+	dstutil.Apply(funcDecl.Body, func(cursor *dstutil.Cursor) bool {
+		matched = matched || stmtMatchesPattern(ctx, cursor, restorer, pattern)
+		return !matched
+	}, nil)
+	return matched, nil
 }
 
 // inStatementList reports whether the cursor sits on a statement that raw
@@ -300,21 +350,17 @@ func (e *noPatternMatchError) Error() string {
 }
 
 // applyRawRule injects the raw code into every function the rule targets, at
-// the beginning of the function or at the position the rule's pattern selects.
-// A file can hold several declarations of the same name only for init, and the
-// rule applies to each of them. When the rule has a pattern, an init that has
-// no matching statement is left alone as long as another one has. A rule
+// the beginning of the function or at the position the rule's pattern selects,
+// and reports whether it injected code. A file can hold several declarations
+// of the same name only for init, and the rule applies to each of them. When
+// the rule has a pattern, an init that has no matching statement is left alone
+// as long as another one has, also one with //otelc:ignore above it. A rule
 // without func applies to every function body whose signature matches, and
 // only to the ones in the original source, not to code that other rules
-// injected. Finding no such body is not an error.
-func (ip *instrumentPhase) applyRawRule(ctx context.Context, rule *rule.InstRawRule, root *dst.File) error {
-	_, err := ip.applyRawRuleReporting(ctx, rule, root)
-	return err
-}
-
-// applyRawRuleReporting is applyRawRule, and also reports whether it injected
-// code.
-func (ip *instrumentPhase) applyRawRuleReporting(
+// injected. Finding no such body is not an error. A function with
+// //otelc:ignore above it, and a function literal inside one, is left alone,
+// and the rule reports false when it targets only such bodies.
+func (ip *instrumentPhase) applyRawRule(
 	ctx context.Context,
 	rule *rule.InstRawRule,
 	root *dst.File,
@@ -353,6 +399,11 @@ func (ip *instrumentPhase) applyRawRuleReporting(
 	}
 	applied := false
 	var patternErr error
+	multiple := len(bodies) > 1
+	bodies, ignoredMatched, err := ip.withoutIgnoredBodies(ctx, rule, root, bodies)
+	if err != nil {
+		return false, err
+	}
 	usedAliases := make(map[string]bool)
 	for _, body := range bodies {
 		target := ip.rawTarget(body)
@@ -363,7 +414,7 @@ func (ip *instrumentPhase) applyRawRuleReporting(
 		used, err = ip.applyRawRuleTo(ctx, rule, root, target)
 		maps.Copy(usedAliases, used)
 		var noMatch *noPatternMatchError
-		if errors.As(err, &noMatch) && len(bodies) > 1 {
+		if errors.As(err, &noMatch) && multiple {
 			patternErr = err
 			continue
 		}
@@ -373,6 +424,12 @@ func (ip *instrumentPhase) applyRawRuleReporting(
 		applied = true
 	}
 	if !applied {
+		if ignoredMatched {
+			return false, nil
+		}
+		if patternErr == nil && rule.Pattern != "" {
+			patternErr = &noPatternMatchError{pattern: rule.Pattern}
+		}
 		return false, patternErr
 	}
 	// Add the imports once for the whole file, since a rule without func can
@@ -382,6 +439,34 @@ func (ip *instrumentPhase) applyRawRuleReporting(
 	}
 	ip.Debug("Apply raw rule", "rule", rule)
 	return true, nil
+}
+
+// withoutIgnoredBodies returns bodies without the ones that //otelc:ignore
+// opts out: a function with it above, and a function literal inside such a
+// function. It also reports whether r would have applied to
+// one of them, so that a pattern that matches only there is not an error.
+func (ip *instrumentPhase) withoutIgnoredBodies(
+	ctx context.Context,
+	r *rule.InstRawRule,
+	root *dst.File,
+	bodies []ast.FuncBody,
+) ([]ast.FuncBody, bool, error) {
+	kept := make([]ast.FuncBody, 0, len(bodies))
+	matched := false
+	for _, body := range bodies {
+		if !funcIgnored(body.OuterFunc()) {
+			kept = append(kept, body)
+			continue
+		}
+		target := ip.rawTarget(body)
+		var err error
+		if matched, err = ruleMatchesIgnoredFunc(ctx, r, root, target.decl, matched); err != nil {
+			return nil, false, err
+		}
+		ip.ignoredMatches++
+		ip.Debug("Skip raw rule due to //otelc:ignore", "func", target.name, "rule", r.Name)
+	}
+	return kept, matched, nil
 }
 
 // literalScopes finds the names in scope around each function literal that a

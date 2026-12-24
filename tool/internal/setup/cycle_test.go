@@ -219,6 +219,10 @@ func TestFindRuleImportCycle(t *testing.T) {
 	callsOther := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.Other()\n")
 	ignoresNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\n"+
 		"func x() int {\n\t//otelc:ignore\n\tv := lib.New()\n\treturn v\n}\n")
+	funcIgnoresNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\n"+
+		"//otelc:ignore\nfunc x() int {\n\tf := func() int { return lib.New() }\n\treturn f()\n}\n")
+	funcIgnoresConfig := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\n"+
+		"//otelc:ignore\nfunc x() *lib.Config {\n\treturn &lib.Config{A: 1}\n}\n")
 	aliasesNew := writeGoFile(t, "package a\n\nimport l \"example.com/lib\"\n\nvar X = l.New()\n")
 	spreadsNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\n"+
 		"func x(opts []lib.Option) { lib.New(opts...) }\n")
@@ -382,6 +386,19 @@ func TestFindRuleImportCycle(t *testing.T) {
 				"example.com/helper": {"example.com/a"},
 			},
 			matched: []*rule.InstRuleSet{withCall(ignoresNew)},
+		},
+		{
+			name: "call rule whose only call is in an ignored function",
+			graph: map[string][]string{
+				"example.com/a":      {"example.com/lib"},
+				"example.com/helper": {"example.com/a"},
+			},
+			matched: []*rule.InstRuleSet{withCall(funcIgnoresNew)},
+		},
+		{
+			name:    "literal rule whose only literal is in an ignored function",
+			graph:   litCycle,
+			matched: []*rule.InstRuleSet{withLit(funcIgnoresConfig, setsA)},
 		},
 		{
 			name: "call rule with a matching call and an unused import",
@@ -636,6 +653,12 @@ func TestCheckRuleImportCycles_MethodCall(t *testing.T) {
 			name: "ignored call of the method",
 			aSource: "import \"example.com/app/lib\"\n\nvar X = get()\n\n" +
 				"func get() int {\n\t//otelc:ignore\n\tv := (&lib.Client{}).Do()\n\treturn v\n}\n",
+			helperImportsA: true,
+		},
+		{
+			name: "call of the method in an ignored function",
+			aSource: "import \"example.com/app/lib\"\n\nvar X = get()\n\n" +
+				"//otelc:ignore\nfunc get() int {\n\treturn (&lib.Client{}).Do()\n}\n",
 			helperImportsA: true,
 		},
 		{

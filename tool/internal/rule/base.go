@@ -120,7 +120,7 @@ type InstRuleSet struct {
 	DeclRules      map[string][]*InstDeclRule      `json:"decl_rules"`
 	FileRules      []*InstFileRule                 `json:"file_rules"`
 	// IgnoredCallFiles lists source files that hold a //otelc:ignore comment
-	// above a call.
+	// above a call, or above a function that holds a call.
 	IgnoredCallFiles []string `json:"ignored_call_files,omitempty"`
 	// IsTest reports whether the set was matched against a test build of the
 	// package. A go test run can compile the same import path both ways.
@@ -244,7 +244,7 @@ func (irs *InstRuleSet) AddDeclRule(file string, rule *InstDeclRule) {
 }
 
 // AddIgnoredCallFile records that file holds a //otelc:ignore comment above
-// a call.
+// a call, or above a function that holds a call.
 func (irs *InstRuleSet) AddIgnoredCallFile(file string) {
 	util.Assert(filepath.IsAbs(file), "file must be an absolute path")
 	irs.IgnoredCallFiles = append(irs.IgnoredCallFiles, file)
@@ -387,7 +387,7 @@ func (irs *InstRuleSet) AllFuncRules() []*InstFuncRule {
 }
 
 // AnySetHasIgnoredCallFiles reports whether any rule set in sets records a
-// //otelc:ignore comment above a call.
+// //otelc:ignore comment above a call, or above a function that holds a call.
 func AnySetHasIgnoredCallFiles(sets []*InstRuleSet) bool {
 	for _, set := range sets {
 		if len(set.IgnoredCallFiles) > 0 {

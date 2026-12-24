@@ -158,6 +158,7 @@ type matchedCall struct {
 //
 // A //otelc:ignore comment above a matching call's enclosing statement opts
 // that one call site out and leaves every other matching call site wrapped.
+// A //otelc:ignore comment above a function opts out every call in it.
 func (ip *instrumentPhase) applyCallReplace(
 	ctx context.Context,
 	r *rule.InstCallRule,
@@ -187,8 +188,8 @@ func (ip *instrumentPhase) applyCallReplace(
 		if !ip.matchesRule(ctx, call, r, importAliases, dotImportedPaths) {
 			return true
 		}
-		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
-			ip.ignoredCallSites++
+		if callIgnored(stmts[call], enclosing) {
+			ip.ignoredMatches++
 			ip.Debug("Skip call site due to //otelc:ignore", "rule", r.Name)
 			return true
 		}
@@ -496,7 +497,8 @@ func collectAndPruneCallAliases(
 // applyCallAppendArgs appends r's extra arguments to every call site that
 // matches r. A //otelc:ignore comment above a matching call's enclosing
 // statement opts that one call site out and leaves every other matching call
-// site appended.
+// site appended. A //otelc:ignore comment above a function opts out every
+// call in it.
 func (ip *instrumentPhase) applyCallAppendArgs(
 	ctx context.Context,
 	r *rule.InstCallRule,
@@ -526,8 +528,8 @@ func (ip *instrumentPhase) applyCallAppendArgs(
 		if !ip.matchesRule(ctx, call, r, importAliases, dotImportedPaths) {
 			return true
 		}
-		if ast.HasLeadingDirective(stmts[call], util.DirectiveIgnore) {
-			ip.ignoredCallSites++
+		if callIgnored(stmts[call], enclosing) {
+			ip.ignoredMatches++
 			ip.Debug("Skip call site due to //otelc:ignore", "rule", r.Name)
 			return true
 		}
@@ -1321,26 +1323,11 @@ func hasMultipleCalls(stmt dst.Stmt) bool {
 			// A type conversion such as []byte(s) or map[string]int(m) parses
 			// as a CallExpr but is never a hookable call, so it must not count
 			// toward the limit.
-			if !isSyntacticConversion(node) {
+			if !ast.IsSyntacticConversion(node) {
 				calls++
 			}
 		}
 		return true
 	})
 	return calls > 1
-}
-
-// isSyntacticConversion reports whether call is unambiguously a type
-// conversion rather than a function call, based on syntax alone. A conversion
-// whose target type is a named identifier (for example string(b) or int(x)) is
-// indistinguishable from a call without type information and is not detected
-// here.
-func isSyntacticConversion(call *dst.CallExpr) bool {
-	switch call.Fun.(type) {
-	case *dst.ArrayType, *dst.MapType, *dst.ChanType,
-		*dst.StructType, *dst.InterfaceType, *dst.FuncType:
-		return true
-	default:
-		return false
-	}
 }

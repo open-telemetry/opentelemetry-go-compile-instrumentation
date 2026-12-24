@@ -113,7 +113,7 @@ func (sp *setupPhase) matchGlobRules(
 }
 
 // markIgnoredCallFiles records source files in dep that hold a
-// //otelc:ignore comment directly above a call.
+// //otelc:ignore comment that suppresses hooks (see suppressesHooks).
 func markIgnoredCallFiles(dep *Dependency, set *rule.InstRuleSet) error {
 	for _, source := range dep.Sources {
 		maybe, err := ast.FileContainsDirectiveText(source, util.DirectiveIgnore)
@@ -127,11 +127,19 @@ func markIgnoredCallFiles(dep *Dependency, set *rule.InstRuleSet) error {
 		if err != nil {
 			return ex.Wrapf(err, "parsing %s for %s", source, util.DirectiveIgnore)
 		}
-		if ast.FileHasIgnoredCall(tree, util.DirectiveIgnore) {
+		if suppressesHooks(tree) {
 			set.AddIgnoredCallFile(source)
 		}
 	}
 	return nil
+}
+
+// suppressesHooks reports whether tree holds a //otelc:ignore comment that
+// turns off hooks at run time: one directly above a call, or one directly
+// above a function that holds a call.
+func suppressesHooks(tree *dst.File) bool {
+	return ast.FileHasIgnoredCall(tree, util.DirectiveIgnore) ||
+		ast.FileHasIgnoredFunc(tree, util.DirectiveIgnore)
 }
 
 type pkgImportKey struct {
@@ -638,8 +646,7 @@ func (sp *setupPhase) matchCallLitFile(env *preciseMatchEnv, source string) erro
 			return parseErr
 		}
 		sp.warnUnknownDirectives(source, dstTree, env.known)
-		if ast.ContainsIgnoringCR(src, "//"+util.DirectiveIgnore) &&
-			ast.FileHasIgnoredCall(dstTree, util.DirectiveIgnore) {
+		if ast.ContainsIgnoringCR(src, "//"+util.DirectiveIgnore) && suppressesHooks(dstTree) {
 			env.set.AddIgnoredCallFile(source)
 		}
 	}
@@ -990,7 +997,7 @@ func (sp *setupPhase) ruleItselfNeedsAST(r rule.InstRule, src []byte) astRequire
 			if !signatureFiltersMayMatch(rt, src) {
 				return astNotNeeded
 			}
-			return astWithoutComments
+			return ignoreAwareAST(src)
 		}
 		if !bytes.Contains(src, []byte(rt.Func)) {
 			return astNotNeeded
@@ -998,7 +1005,7 @@ func (sp *setupPhase) ruleItselfNeedsAST(r rule.InstRule, src []byte) astRequire
 		if sp.decision == nil && rt.Recv != "" && !bytes.Contains(src, []byte(strings.TrimLeft(rt.Recv, "*"))) {
 			return astNotNeeded
 		}
-		return astWithoutComments
+		return ignoreAwareAST(src)
 	case *rule.InstStructRule:
 		if !bytes.Contains(src, []byte(rt.Struct)) {
 			return astNotNeeded
@@ -1019,6 +1026,15 @@ func (sp *setupPhase) ruleItselfNeedsAST(r rule.InstRule, src []byte) astRequire
 	default:
 		return astWithoutComments
 	}
+}
+
+// ignoreAwareAST returns the AST that a rule needs to see //otelc:ignore above
+// a function: with comments when src can hold the directive.
+func ignoreAwareAST(src []byte) astRequirement {
+	if ast.ContainsIgnoringCR(src, "//"+util.DirectiveIgnore) {
+		return astWithComments
+	}
+	return astWithoutComments
 }
 
 func (sp *setupPhase) generalFileASTRequirement(
@@ -1241,8 +1257,7 @@ func (sp *setupPhase) matchParsedGeneralFile(
 
 	if withComments && ast.ContainsIgnoringCR(src, "//"+util.DirectivePrefix) {
 		sp.warnUnknownDirectives(source, tree, env.known)
-		if ast.ContainsIgnoringCR(src, "//"+util.DirectiveIgnore) &&
-			ast.FileHasIgnoredCall(tree, util.DirectiveIgnore) {
+		if ast.ContainsIgnoringCR(src, "//"+util.DirectiveIgnore) && suppressesHooks(tree) {
 			env.set.AddIgnoredCallFile(source)
 		}
 	}
@@ -1390,21 +1405,19 @@ func (sp *setupPhase) matchOneRule(
 		if err != nil {
 			return err
 		}
-		if len(bodies) > 0 {
+		switch {
+		case slices.ContainsFunc(bodies, bodyNotIgnored):
 			set.AddRawRule(source, rt)
 			sp.Debug("Match raw rule", "rule", rt, "dep", dep)
+		case len(bodies) > 0:
+			reason = ignoredReason
 		}
 	case *rule.InstCallRule:
 		reason = sp.matchCallRule(tree, source, rt, set, dep)
 	case *rule.InstLitRule:
 		reason = sp.matchLitRule(tree, source, rt, set, dep)
 	case *rule.InstDirectiveRule:
-		reason = "directive_not_found"
-		if ast.FileHasDirective(tree, rt.Directive) {
-			reason = ""
-			set.AddDirectiveRule(source, rt)
-			sp.Debug("Match directive rule", "rule", rt, "dep", dep)
-		}
+		reason = sp.matchDirectiveRule(tree, source, rt, set, dep)
 	case *rule.InstDeclRule:
 		reason = "declaration_not_found"
 		if ast.FindNamedDecl(tree, rt.Identifier, rt.Kind) != nil {
@@ -1419,6 +1432,39 @@ func (sp *setupPhase) matchOneRule(
 	}
 	sp.reportDecision(source, r, reason)
 	return nil
+}
+
+// ignoredReason is the match decision of a rule whose every target in a file
+// has //otelc:ignore above it, or is inside such a function.
+const ignoredReason = "ignored"
+
+// bodyNotIgnored reports whether body is outside every function with
+// //otelc:ignore above it. A rule changes nothing in such a function, so the
+// imports of a rule that targets only such bodies must not count in the
+// import cycle check.
+func bodyNotIgnored(body ast.FuncBody) bool {
+	return !isIgnoredFunc(body.OuterFunc())
+}
+
+// matchDirectiveRule adds r to set when tree holds its directive outside every
+// function with //otelc:ignore above it, and returns the match decision.
+func (sp *setupPhase) matchDirectiveRule(
+	tree *dst.File,
+	source string,
+	r *rule.InstDirectiveRule,
+	set *rule.InstRuleSet,
+	dep *Dependency,
+) string {
+	hasDirective := func(n dst.Node) bool { return ast.NodeHasDirective(n, r.Directive) }
+	if containsNode(tree, hasDirective) {
+		set.AddDirectiveRule(source, r)
+		sp.Debug("Match directive rule", "rule", r, "dep", dep)
+		return ""
+	}
+	if sp.decision != nil && ast.FileHasDirective(tree, r.Directive) {
+		return ignoredReason
+	}
+	return "directive_not_found"
 }
 
 // canCallMethod reports whether dep can call the method of r, when r is a

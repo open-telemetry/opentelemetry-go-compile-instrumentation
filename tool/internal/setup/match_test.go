@@ -3302,7 +3302,7 @@ func TestMarkIgnoredCallFiles_DirectiveAboveCall(t *testing.T) {
 	assert.Equal(t, []string{srcFile}, set.IgnoredCallFiles)
 }
 
-func TestMarkIgnoredCallFiles_DirectiveAboveFunctionDoesNotCount(t *testing.T) {
+func TestMarkIgnoredCallFiles_DirectiveAboveFunctionWithoutCallDoesNotCount(t *testing.T) {
 	srcFile := writeGoSource(t, "owner.go", "package owner\n\n//otelc:ignore\nfunc Foo() {}\n")
 	dep := &Dependency{Sources: []string{srcFile}}
 
@@ -3310,6 +3310,20 @@ func TestMarkIgnoredCallFiles_DirectiveAboveFunctionDoesNotCount(t *testing.T) {
 	require.NoError(t, markIgnoredCallFiles(dep, set))
 
 	assert.Empty(t, set.IgnoredCallFiles)
+}
+
+func TestMarkIgnoredCallFiles_DirectiveAboveFunctionWithCall(t *testing.T) {
+	srcFile := writeGoSource(
+		t,
+		"owner.go",
+		"package owner\n\n//otelc:ignore\nfunc Foo() {\n\tBar()\n}\n\nfunc Bar() {}\n",
+	)
+	dep := &Dependency{Sources: []string{srcFile}}
+
+	set := rule.NewInstRuleSet("example.com/owner")
+	require.NoError(t, markIgnoredCallFiles(dep, set))
+
+	assert.Equal(t, []string{srcFile}, set.IgnoredCallFiles)
 }
 
 func TestMarkIgnoredCallFiles_NoDirective(t *testing.T) {
@@ -4928,6 +4942,36 @@ func TestMatchGeneralFile_Ignore(t *testing.T) {
 	assert.Equal(t, []*rule.InstCallRule{call}, env.set.CallRules[source])
 }
 
+func TestMatchGeneralFile_IgnoredFunction(t *testing.T) {
+	source := writeGoSource(
+		t,
+		"p.go",
+		"package p\nimport \"net/http\"\n//otelc:ignore\nfunc f() {\nhttp.Get(\"x\")\n}\n",
+	)
+	call := &rule.InstCallRule{ImportPath: "net/http", FuncName: "Get"}
+	env := &preciseMatchEnv{
+		dep: &Dependency{}, set: rule.NewInstRuleSet("example.com/p"),
+		ruleFilters: []ruleFilter{{rule: call}}, known: knownDirectiveNames(nil),
+	}
+	require.NoError(t, newTestSetupPhase().matchGeneralFile(env, source, nil))
+	assert.Equal(t, []string{source}, env.set.IgnoredCallFiles)
+}
+
+func TestPreciseMatching_CallLitFastPathIgnoredFunction(t *testing.T) {
+	src := writeGoSource(t, "dir.go",
+		"package p\n\nimport \"net/http\"\n\n//otelc:ignore\nfunc F() {\n\t_, _ = http.Get(\"x\")\n}\n")
+	dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+	callRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "http-get", Target: rule.NewTarget("**")},
+		FunctionCall: "net/http.Get", ImportPath: "net/http", FuncName: "Get",
+	}
+
+	sp := newTestSetupPhase()
+	got, err := sp.runMatch(t.Context(), dep, nil, []targetRule{{target: &callRule.Target, rule: callRule}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{src}, got.IgnoredCallFiles)
+}
+
 func TestMatchDeferredCallLitRules_AddFileFallback(t *testing.T) {
 	source := writeGoSource(t, "p.go", "package p\nimport \"net/http\"\nconst code = http.StatusOK\n")
 	tree, err := ast.ParseFileFast(source)
@@ -5742,6 +5786,93 @@ func TestMarkIgnoredCallFiles_DirectiveWithCarriageReturn(t *testing.T) {
 			require.NoError(t, markIgnoredCallFiles(dep, set))
 
 			assert.Equal(t, []string{srcFile}, set.IgnoredCallFiles)
+		})
+	}
+}
+
+// TestMatchOneRule_IgnoredTargets checks that an inject_code or
+// expand_directive rule is not listed for a file where every target has
+// //otelc:ignore above it, or is inside such a function. The import cycle
+// check then leaves out the imports of the rule.
+func TestMatchOneRule_IgnoredTargets(t *testing.T) {
+	tests := []struct {
+		name   string
+		rule   string
+		source string
+		want   bool
+		reason string
+	}{
+		{
+			name:   "inject_code into an ignored function",
+			rule:   "where: {func: Run}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() {}\n",
+			reason: "ignored",
+		},
+		{
+			name:   "inject_code into two inits, one ignored",
+			rule:   "where: {func: init}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc init() {}\n\nfunc init() {}\n",
+			want:   true,
+		},
+		{
+			name:   "inject_code without func, every match in an ignored function",
+			rule:   "where: {last_result: error}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() error {\n\tf := func() error { return nil }\n\treturn f()\n}\n",
+			reason: "ignored",
+		},
+		{
+			name:   "inject_code without func, a literal outside the ignored function",
+			rule:   "where: {last_result: error}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() error { return nil }\n\nvar f = func() error { return nil }\n",
+			want:   true,
+		},
+		{
+			name:   "directive on an ignored function",
+			rule:   "where: {directive: 'sample:trace'}\n  do:\n    - expand_directive: {template: 'println()'}",
+			source: "//otelc:ignore\n//sample:trace\nfunc Run() {}\n",
+			reason: "ignored",
+		},
+		{
+			name:   "directive on a literal in an ignored function",
+			rule:   "where: {directive: 'sample:trace'}\n  do:\n    - expand_directive: {template: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() {\n\t//sample:trace\n\tf := func() {}\n\tf()\n}\n",
+			reason: "ignored",
+		},
+		{
+			name:   "directive on an ignored function and on another one",
+			rule:   "where: {directive: 'sample:trace'}\n  do:\n    - expand_directive: {template: 'println()'}",
+			source: "//otelc:ignore\n//sample:trace\nfunc Run() {}\n\n//sample:trace\nfunc Kept() {}\n",
+			want:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := filepath.Join(t.TempDir(), "sample.go")
+			dep := &Dependency{ImportPath: "example.com/sample"}
+			sp := newTestSetupPhase()
+			var reasons []string
+			sp.decision = func(_ string, _ rule.InstRule, reason string) { reasons = append(reasons, reason) }
+			set := rule.NewInstRuleSet("example.com/sample")
+
+			doc, err := rule.ParseFile([]byte("sample_rule:\n  target: example.com/sample\n  " + tt.rule + "\n"))
+			require.NoError(t, err)
+			rules, err := doc.Rules()
+			require.NoError(t, err)
+			require.Len(t, rules, 1)
+
+			src := "package sample\n\n" + tt.source
+			assert.Equal(t, astWithComments, sp.ruleItselfNeedsAST(rules[0], []byte(src)),
+				"the rule must see //otelc:ignore")
+			tree, err := ast.NewAstParser().ParseSource(src)
+			require.NoError(t, err)
+			require.NoError(t, sp.matchOneRule(tree, source, rules[0], set, dep))
+			listed := len(set.RawRules[source]) + len(set.DirectiveRules[source])
+			if tt.want {
+				assert.Equal(t, 1, listed)
+			} else {
+				assert.Zero(t, listed)
+			}
+			assert.Equal(t, []string{tt.reason}, reasons)
 		})
 	}
 }
