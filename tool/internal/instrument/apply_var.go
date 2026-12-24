@@ -84,33 +84,44 @@ func collectUniqueResolvedVars(varRules []*rule.InstVarRule) ([]rule.ResolvedVar
 }
 
 func buildExposeVarsFile(pkgName string, resolvedVars []rule.ResolvedVar) (*dst.File, error) {
-	exposedNames := make(map[string]bool, len(resolvedVars))
-	for _, rv := range resolvedVars {
-		exposedNames[rv.Name] = true
+	avoidNames := make(map[string]bool, len(resolvedVars))
+	parsedTypes := make([]dst.Expr, len(resolvedVars))
+	for i, rv := range resolvedVars {
+		avoidNames[rv.Name] = true
+		typeExpr, err := parseGoTypeExpression(rv.Type)
+		if err != nil {
+			return nil, ex.Wrapf(err, "failed to parse resolved type %q for var %q", rv.Type, rv.Name)
+		}
+		parsedTypes[i] = typeExpr
+		collectTypeAvoidNames(typeExpr, rv.Imports, avoidNames)
 	}
 
 	pathToAlias := make(map[string]string)
+	usedAliases := make(map[string]bool)
 	nextIdx := 0
-	assignAlias := func(impPath string) string {
+	assignAlias := func(impPath, preferredAlias string) string {
 		if alias, ok := pathToAlias[impPath]; ok {
 			return alias
+		}
+		if preferredAlias != "" && !avoidNames[preferredAlias] && !usedAliases[preferredAlias] {
+			pathToAlias[impPath] = preferredAlias
+			usedAliases[preferredAlias] = true
+			return preferredAlias
 		}
 		for {
 			alias := fmt.Sprintf("otelcVarImp%d", nextIdx)
 			nextIdx++
-			if !exposedNames[alias] {
+			if !avoidNames[alias] && !usedAliases[alias] {
 				pathToAlias[impPath] = alias
+				usedAliases[alias] = true
 				return alias
 			}
 		}
 	}
 
 	funcDecls := make([]dst.Decl, 0, len(resolvedVars))
-	for _, rv := range resolvedVars {
-		typeExpr, err := parseGoTypeExpression(rv.Type)
-		if err != nil {
-			return nil, ex.Wrapf(err, "failed to parse resolved type %q for var %q", rv.Type, rv.Name)
-		}
+	for i, rv := range resolvedVars {
+		typeExpr := parsedTypes[i]
 		if len(rv.Imports) > 0 {
 			rewriteTypeImportAliases(typeExpr, rv.Imports, assignAlias)
 		}
@@ -138,10 +149,28 @@ func buildExposeVarsFile(pkgName string, resolvedVars []rule.ResolvedVar) (*dst.
 	}, nil
 }
 
+func collectTypeAvoidNames(typeExpr dst.Expr, localImports map[string]string, avoid map[string]bool) {
+	dst.Inspect(typeExpr, func(n dst.Node) bool {
+		switch node := n.(type) {
+		case *dst.SelectorExpr:
+			if ident, ok := node.X.(*dst.Ident); ok {
+				if _, isImport := localImports[ident.Name]; isImport {
+					return false
+				}
+			}
+			collectTypeAvoidNames(node.X, localImports, avoid)
+			return false
+		case *dst.Ident:
+			avoid[node.Name] = true
+		}
+		return true
+	})
+}
+
 func rewriteTypeImportAliases(
 	typeExpr dst.Expr,
 	localImports map[string]string,
-	assignAlias func(impPath string) string,
+	assignAlias func(impPath, preferredAlias string) string,
 ) {
 	dst.Inspect(typeExpr, func(n dst.Node) bool {
 		sel, ok := n.(*dst.SelectorExpr)
@@ -153,7 +182,7 @@ func rewriteTypeImportAliases(
 			return true
 		}
 		if impPath, exists := localImports[ident.Name]; exists {
-			ident.Name = assignAlias(impPath)
+			ident.Name = assignAlias(impPath, ident.Name)
 		}
 		return true
 	})

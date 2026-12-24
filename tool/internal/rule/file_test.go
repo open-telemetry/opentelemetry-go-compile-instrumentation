@@ -428,6 +428,7 @@ func TestFileRules_RequiredModifiers(t *testing.T) {
 			"  do:\n    - set_fields:\n        field:\n          - name: X\n            value: \"1\"\n",
 		modifierWrapLiteral: "  where:\n    struct_literal: net/http.Transport\n" +
 			"  do:\n    - wrap_literal:\n        value: wrap({{ . }})\n",
+		modifierExposeVars: "  do:\n    - expose_vars:\n        names: [X]\n",
 	}
 
 	for _, m := range allModifiers() {
