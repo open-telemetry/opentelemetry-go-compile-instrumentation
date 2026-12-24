@@ -129,9 +129,9 @@ An unrecognized name is silently ignored. Because `OTEL_GO_ENABLED_INSTRUMENTATI
 allowlist, a typo in it turns off every other instrumentation with no warning, so take care to use
 the exact names.
 
-For the list of accepted instrumentation names and the library each one instruments, see
-[Instrumentation Selection](https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/main/docs/configuration.md#instrumentation-selection)
-in the opentelemetry-go-compile-contrib configuration docs.
+For the full list of accepted instrumentation names, see
+[Runtime Selection](https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/main/docs/troubleshooting.md#runtime-selection)
+in the opentelemetry-go-compile-contrib troubleshooting guide.
 
 ```bash
 # Run only net/http and gRPC instrumentation
