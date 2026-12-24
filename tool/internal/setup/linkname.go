@@ -14,6 +14,7 @@ import (
 	"go/types"
 	"maps"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -36,6 +37,7 @@ const (
 	noescapeDirective       = "//go:noescape"
 	linknameCImport         = "C"
 	linknameFuncLabel       = "func"
+	linknameVarLabel        = "var"
 
 	linknameLoadMode = packages.NeedName |
 		packages.NeedFiles |
@@ -64,6 +66,13 @@ const (
 	linknameFunc linknameKind = iota
 	linknameVar
 )
+
+func (k linknameKind) label() string {
+	if k == linknameFunc {
+		return linknameFuncLabel
+	}
+	return linknameVarLabel
+}
 
 type linknameHostKey struct {
 	importPath string
@@ -128,50 +137,137 @@ type linknameRuleSymbolKey struct {
 	testOwner string
 }
 
-type linknameRuleSymbols map[linknameRuleSymbolKey]map[string]bool
+type linknameAddedDecl struct {
+	marked        bool
+	kind          linknameKind
+	localName     string
+	fset          *token.FileSet
+	file          *goast.File
+	srcPkgPath    string
+	srcPkgName    string
+	srcIsTest     bool
+	isAccessor    bool
+	structName    string
+	fieldType     string
+	structFile    string
+	structImports map[string]string
+	isSetter      bool
+}
+
+type linknameRuleSymbols struct {
+	decls map[linknameRuleSymbolKey]map[string]linknameAddedDecl
+	files map[linknameRuleSymbolKey][]*goast.File
+}
 
 func linknameTestOwner(importPath string, isTest bool) string {
-	if isTest || strings.HasSuffix(importPath, "_test") {
+	if isTest {
 		return strings.TrimSuffix(importPath, "_test")
 	}
 	return ""
 }
 
-func (s linknameRuleSymbols) add(pkgPath, testOwner, sym string, marked bool) {
+func (s *linknameRuleSymbols) add(pkgPath, testOwner, sym string, decl linknameAddedDecl) {
 	if pkgPath == "" || sym == "" {
 		return
 	}
+	if s.decls == nil {
+		s.decls = make(map[linknameRuleSymbolKey]map[string]linknameAddedDecl)
+	}
 	key := linknameRuleSymbolKey{pkgPath: pkgPath, testOwner: testOwner}
-	if s[key] == nil {
-		s[key] = make(map[string]bool)
+	if s.decls[key] == nil {
+		s.decls[key] = make(map[string]linknameAddedDecl)
 	}
-	s[key][sym] = s[key][sym] || marked
+	if prev, exists := s.decls[key][sym]; exists {
+		if prev.marked && !decl.marked {
+			return
+		}
+		decl.marked = prev.marked || decl.marked
+	}
+	s.decls[key][sym] = decl
 }
 
-func (s linknameRuleSymbols) addForRuleSet(rs *rule.InstRuleSet, sym string, marked bool) {
+func (s *linknameRuleSymbols) addFile(rs *rule.InstRuleSet, file *goast.File) {
+	if rs == nil || file == nil || rs.ModulePath == "" {
+		return
+	}
+	if s.files == nil {
+		s.files = make(map[linknameRuleSymbolKey][]*goast.File)
+	}
 	owner := linknameTestOwner(rs.ModulePath, rs.IsTest)
-	s.add(rs.ModulePath, owner, sym, marked)
+	key := linknameRuleSymbolKey{pkgPath: rs.ModulePath, testOwner: owner}
+	s.files[key] = append(s.files[key], file)
 	if !rs.IsTest && rs.PackageName == mainPackagePath && rs.ModulePath != mainPackagePath {
-		s.add(mainPackagePath, "", sym, marked)
+		mainKey := linknameRuleSymbolKey{pkgPath: mainPackagePath}
+		s.files[mainKey] = append(s.files[mainKey], file)
 	}
 }
 
-func (s linknameRuleSymbols) allows(pkgPath, hostTestOwner, sym string, requirePush bool) bool {
-	if marked, ok := s[linknameRuleSymbolKey{pkgPath: pkgPath}][sym]; ok && (!requirePush || marked) {
-		return true
+func (s *linknameRuleSymbols) filesForDecl(decl linknameAddedDecl) []*goast.File {
+	if s != nil && decl.srcPkgPath != "" {
+		owner := linknameTestOwner(decl.srcPkgPath, decl.srcIsTest)
+		if files := s.files[linknameRuleSymbolKey{pkgPath: decl.srcPkgPath, testOwner: owner}]; len(files) > 0 {
+			return files
+		}
+	}
+	if decl.file != nil {
+		return []*goast.File{decl.file}
+	}
+	return nil
+}
+
+func (s *linknameRuleSymbols) addForRuleSet(rs *rule.InstRuleSet, sym string, decl linknameAddedDecl) {
+	owner := linknameTestOwner(rs.ModulePath, rs.IsTest)
+	s.add(rs.ModulePath, owner, sym, decl)
+	if !rs.IsTest && rs.PackageName == mainPackagePath && rs.ModulePath != mainPackagePath {
+		s.add(mainPackagePath, "", sym, decl)
+	}
+}
+
+func (s *linknameRuleSymbols) lookupKey(
+	key linknameRuleSymbolKey,
+	sym string,
+	requirePush bool,
+) (linknameAddedDecl, bool) {
+	if s == nil {
+		return linknameAddedDecl{}, false
+	}
+	decl, ok := s.decls[key][sym]
+	if !ok || (requirePush && !decl.marked) {
+		return linknameAddedDecl{}, false
+	}
+	return decl, true
+}
+
+func (s *linknameRuleSymbols) lookup(
+	pkgPath, hostTestOwner, sym string,
+	requirePush bool,
+) (linknameAddedDecl, bool) {
+	if decl, ok := s.lookupKey(linknameRuleSymbolKey{pkgPath: pkgPath}, sym, requirePush); ok {
+		return decl, true
 	}
 	if hostTestOwner == "" {
-		return false
+		return linknameAddedDecl{}, false
 	}
-	if marked, ok := s[linknameRuleSymbolKey{pkgPath: pkgPath, testOwner: hostTestOwner}][sym]; ok &&
-		(!requirePush || marked) {
-		return true
+	if decl, ok := s.lookupKey(
+		linknameRuleSymbolKey{pkgPath: pkgPath, testOwner: hostTestOwner},
+		sym,
+		requirePush,
+	); ok {
+		return decl, true
 	}
 	if pkgPath == mainPackagePath {
-		marked, ok := s[linknameRuleSymbolKey{pkgPath: mainPackagePath, testOwner: mainPackagePath}][sym]
-		return ok && (!requirePush || marked)
+		return s.lookupKey(
+			linknameRuleSymbolKey{pkgPath: mainPackagePath, testOwner: mainPackagePath},
+			sym,
+			requirePush,
+		)
 	}
-	return false
+	return linknameAddedDecl{}, false
+}
+
+func (s *linknameRuleSymbols) allows(pkgPath, hostTestOwner, sym string, requirePush bool) bool {
+	_, ok := s.lookup(pkgPath, hostTestOwner, sym, requirePush)
+	return ok
 }
 
 type linknameFileDirectives struct {
@@ -201,20 +297,20 @@ func (sp *setupPhase) validateAddFileLinknames(
 	}
 
 	typeCtx := types.NewContext()
-	loaded, err := sp.loadLinknamePackages(ctx, bundles, allPkgs, typeCtx)
+	loaded, err := sp.loadLinknamePackages(ctx, bundles, allPkgs, typeCtx, ruleAdded)
 	if err != nil {
 		return err
 	}
 
 	for _, bundle := range bundles {
-		if err = sp.validateBundleLinknames(bundle, loaded, typeCtx, ruleAdded); err != nil {
+		if err = validateBundleLinknames(bundle, loaded, typeCtx, ruleAdded); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (linknameRuleSymbols, error) {
+func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (*linknameRuleSymbols, error) {
 	type seenRuleFileKey struct {
 		importPath   string
 		isTest       bool
@@ -225,7 +321,7 @@ func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (link
 	bctx := sp.getBuildContext()
 	fset := token.NewFileSet()
 	seenFiles := make(map[seenRuleFileKey]struct{})
-	added := make(linknameRuleSymbols)
+	added := &linknameRuleSymbols{}
 
 	for _, rs := range matched {
 		if rs == nil {
@@ -256,8 +352,8 @@ func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (link
 	return added, nil
 }
 
-func collectStructAccessorSymbols(rs *rule.InstRuleSet, added linknameRuleSymbols) {
-	for _, rules := range rs.StructRules {
+func collectStructAccessorSymbols(rs *rule.InstRuleSet, added *linknameRuleSymbols) {
+	for structFile, rules := range rs.StructRules {
 		for _, sr := range rules {
 			if sr == nil {
 				continue
@@ -266,8 +362,19 @@ func collectStructAccessorSymbols(rs *rule.InstRuleSet, added linknameRuleSymbol
 				if f == nil || !f.Accessors {
 					continue
 				}
-				added.addForRuleSet(rs, rule.StructFieldGetterName(sr.Struct, f.Name), true)
-				added.addForRuleSet(rs, rule.StructFieldSetterName(sr.Struct, f.Name), true)
+				base := linknameAddedDecl{
+					marked:        true,
+					kind:          linknameFunc,
+					isAccessor:    true,
+					structName:    sr.Struct,
+					fieldType:     f.Type,
+					structFile:    structFile,
+					structImports: sr.Imports,
+				}
+				added.addForRuleSet(rs, rule.StructFieldGetterName(sr.Struct, f.Name), base)
+				setter := base
+				setter.isSetter = true
+				added.addForRuleSet(rs, rule.StructFieldSetterName(sr.Struct, f.Name), setter)
 			}
 		}
 	}
@@ -278,30 +385,35 @@ func collectFileRuleSymbols(
 	fset *token.FileSet,
 	rs *rule.InstRuleSet,
 	fr *rule.InstFileRule,
-	added linknameRuleSymbols,
+	added *linknameRuleSymbols,
 ) error {
 	srcPath, data, err := imports.ReadFileRuleSource(fr)
 	if err != nil {
 		return err
 	}
-	match, err := ast.MatchFileConstraints(bctx, fr.ResolvedPath, fr.File, data)
-	if err != nil {
-		return ex.Wrapf(err, "matching build constraints for %s", srcPath)
+	parsed, match, err := parseDeferredSiblingFile(bctx, fset, parsedAddFile{fr: fr, srcPath: srcPath, data: data})
+	if err != nil || !match {
+		return err
 	}
-	if !match {
-		return nil
-	}
-	stripped := ast.StripBuildIgnoreTag(string(data))
-	parsed, err := parser.ParseFile(fset, srcPath, stripped, parser.ParseComments)
-	if err != nil {
-		return ex.Wrapf(err, "parsing rule source file %s", srcPath)
-	}
-	recordAddedFileDecls(rs, parsed, added)
+	added.addFile(rs, parsed)
+	recordAddedFileDecls(rs, fset, parsed, added)
 	return nil
 }
 
-func recordAddedFileDecls(rs *rule.InstRuleSet, file *goast.File, added linknameRuleSymbols) {
+func recordAddedFileDecls(
+	rs *rule.InstRuleSet,
+	fset *token.FileSet,
+	file *goast.File,
+	added *linknameRuleSymbols,
+) {
 	dirs := parseFileLinknameDirectives(file)
+	base := linknameAddedDecl{
+		fset:       fset,
+		file:       file,
+		srcPkgPath: rs.ModulePath,
+		srcPkgName: rs.PackageName,
+		srcIsTest:  rs.IsTest,
+	}
 	for _, d := range file.Decls {
 		switch decl := d.(type) {
 		case *goast.FuncDecl:
@@ -309,12 +421,15 @@ func recordAddedFileDecls(rs *rule.InstRuleSet, file *goast.File, added linkname
 				decl.Name.Name == "_" || decl.Name.Name == "init" {
 				continue
 			}
-			recordRuleAddedDecl(rs, decl.Name.Name, dirs, added)
+			entry := base
+			entry.kind = linknameFunc
+			entry.localName = decl.Name.Name
+			recordRuleAddedDecl(rs, entry, dirs, added)
 		case *goast.GenDecl:
 			if decl.Tok != token.VAR {
 				continue
 			}
-			recordAddedVarDecls(rs, decl, dirs, added)
+			recordAddedVarDecls(rs, decl, dirs, base, added)
 		}
 	}
 }
@@ -323,7 +438,8 @@ func recordAddedVarDecls(
 	rs *rule.InstRuleSet,
 	decl *goast.GenDecl,
 	dirs linknameFileDirectives,
-	added linknameRuleSymbols,
+	base linknameAddedDecl,
+	added *linknameRuleSymbols,
 ) {
 	for _, spec := range decl.Specs {
 		vs, ok := spec.(*goast.ValueSpec)
@@ -338,26 +454,30 @@ func recordAddedVarDecls(
 			if isLinknamePullVar {
 				continue
 			}
-			recordRuleAddedDecl(rs, name.Name, dirs, added)
+			entry := base
+			entry.kind = linknameVar
+			entry.localName = name.Name
+			recordRuleAddedDecl(rs, entry, dirs, added)
 		}
 	}
 }
 
 func recordRuleAddedDecl(
 	rs *rule.InstRuleSet,
-	localName string,
+	decl linknameAddedDecl,
 	dirs linknameFileDirectives,
-	added linknameRuleSymbols,
+	added *linknameRuleSymbols,
 ) {
-	if targets := dirs.twoArgByName[localName]; len(targets) > 0 {
+	if targets := dirs.twoArgByName[decl.localName]; len(targets) > 0 {
 		owner := linknameTestOwner(rs.ModulePath, rs.IsTest)
+		decl.marked = true
 		for _, target := range targets {
-			added.add(target.pkg, owner, target.sym, true)
+			added.add(target.pkg, owner, target.sym, decl)
 		}
 		return
 	}
-	_, hasOneArg := dirs.oneArg[localName]
-	added.addForRuleSet(rs, localName, hasOneArg)
+	_, decl.marked = dirs.oneArg[decl.localName]
+	added.addForRuleSet(rs, decl.localName, decl)
 }
 
 func (sp *setupPhase) collectLinknameBundles(matched []*rule.InstRuleSet) ([]*linknameHostBundle, error) {
@@ -596,6 +716,10 @@ func collectTopLevelBodylessDecls(file *goast.File) map[string]linknameDeclInfo 
 }
 
 func sanitizeFileForSignatureCheck(file *goast.File) *goast.File {
+	return sanitizeFileForTypeCheck(file, "", false)
+}
+
+func sanitizeFileForTypeCheck(file *goast.File, pkgName string, keepUntypedVarInits bool) *goast.File {
 	decls := make([]goast.Decl, 0, len(file.Decls))
 	for _, d := range file.Decls {
 		switch decl := d.(type) {
@@ -609,7 +733,7 @@ func sanitizeFileForSignatureCheck(file *goast.File) *goast.File {
 			declCopy.Body = nil
 			decls = append(decls, &declCopy)
 		case *goast.GenDecl:
-			if sanitized := sanitizeGenDecl(decl); sanitized != nil {
+			if sanitized := sanitizeGenDecl(decl, keepUntypedVarInits); sanitized != nil {
 				decls = append(decls, sanitized)
 			}
 		default:
@@ -618,11 +742,16 @@ func sanitizeFileForSignatureCheck(file *goast.File) *goast.File {
 	}
 
 	fileCopy := *file
+	if pkgName != "" && file.Name != nil {
+		nameCopy := *file.Name
+		nameCopy.Name = pkgName
+		fileCopy.Name = &nameCopy
+	}
 	fileCopy.Decls = decls
 	return &fileCopy
 }
 
-func sanitizeGenDecl(decl *goast.GenDecl) goast.Decl {
+func sanitizeGenDecl(decl *goast.GenDecl, keepUntypedVarInits bool) goast.Decl {
 	if decl.Tok != token.VAR {
 		return decl
 	}
@@ -640,6 +769,10 @@ func sanitizeGenDecl(decl *goast.GenDecl) goast.Decl {
 			vsCopy := *vs
 			vsCopy.Values = nil
 			filteredSpecs = append(filteredSpecs, &vsCopy)
+			continue
+		}
+		if keepUntypedVarInits {
+			filteredSpecs = append(filteredSpecs, vs)
 		}
 	}
 	if len(filteredSpecs) == 0 {
@@ -674,13 +807,17 @@ func parseFileLinknameDirectives(file *goast.File) linknameFileDirectives {
 	return dirs
 }
 
-func parseOneArgLinknameComment(text string) (string, bool) {
+func linknameFields(text string) ([]string, bool) {
 	rest, ok := strings.CutPrefix(text, linknameDirectivePrefix)
 	if !ok || rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
-		return "", false
+		return nil, false
 	}
-	fields := strings.Fields(rest)
-	if len(fields) != 1 {
+	return strings.Fields(rest), true
+}
+
+func parseOneArgLinknameComment(text string) (string, bool) {
+	fields, ok := linknameFields(text)
+	if !ok || len(fields) != 1 {
 		return "", false
 	}
 	localName := fields[0]
@@ -715,12 +852,8 @@ func insideFuncBody(pos token.Pos, ranges []posRange) bool {
 }
 
 func parseLinknameComment(text string) (linknameDirective, bool) {
-	rest, ok := strings.CutPrefix(text, linknameDirectivePrefix)
-	if !ok || rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
-		return linknameDirective{}, false
-	}
-	fields := strings.Fields(rest)
-	if len(fields) != linknameArgCount {
+	fields, ok := linknameFields(text)
+	if !ok || len(fields) != linknameArgCount {
 		return linknameDirective{}, false
 	}
 	localName := fields[0]
@@ -782,9 +915,10 @@ func (sp *setupPhase) loadLinknamePackages(
 	bundles []*linknameHostBundle,
 	allPkgs []*packages.Package,
 	typeCtx *types.Context,
+	ruleAdded *linknameRuleSymbols,
 ) (*linknameLoadedPackages, error) {
 	mainTargets := resolveMainPackageTargets(allPkgs)
-	patterns, testTargets, needCmdLine := collectLinknameLoadPlan(bundles, mainTargets)
+	patterns, testTargets, needCmdLine := collectLinknameLoadPlan(bundles, mainTargets, ruleAdded)
 
 	var cmdPkg *packages.Package
 	if needCmdLine {
@@ -865,6 +999,7 @@ func resolveMainPackageTargets(allPkgs []*packages.Package) mainPackageTargets {
 func collectLinknameLoadPlan(
 	bundles []*linknameHostBundle,
 	mainTargets mainPackageTargets,
+	ruleAdded *linknameRuleSymbols,
 ) ([]string, []linknameHostKey, bool) {
 	patternSet := make(map[string]struct{})
 	var testTargets []linknameHostKey
@@ -872,6 +1007,7 @@ func collectLinknameLoadPlan(
 	needMain := false
 
 	for _, bundle := range bundles {
+		hostTestOwner := linknameTestOwner(bundle.host.importPath, bundle.host.isTest)
 		for _, imp := range bundle.imports {
 			patternSet[imp] = struct{}{}
 		}
@@ -881,6 +1017,7 @@ func collectLinknameLoadPlan(
 			} else {
 				patternSet[ch.target.pkg] = struct{}{}
 			}
+			collectRuleAddedTargetImports(ch, hostTestOwner, ruleAdded, patternSet)
 		}
 		switch {
 		case bundle.host.importPath == pkgload.CommandLineArgumentsPackage:
@@ -909,6 +1046,40 @@ func collectLinknameLoadPlan(
 	}
 	slices.Sort(patterns)
 	return patterns, testTargets, needCmdLine
+}
+
+func collectRuleAddedTargetImports(
+	ch *linknameCheck,
+	hostTestOwner string,
+	ruleAdded *linknameRuleSymbols,
+	patternSet map[string]struct{},
+) {
+	decl, ok := ruleAdded.lookup(ch.target.pkg, hostTestOwner, ch.target.sym, false)
+	if !ok {
+		return
+	}
+	if decl.isAccessor {
+		for _, impPath := range decl.structImports {
+			if impPath != "" && impPath != linknameCImport && impPath != unsafePackageName {
+				patternSet[impPath] = struct{}{}
+			}
+		}
+		return
+	}
+	for _, f := range ruleAdded.filesForDecl(decl) {
+		for _, imp := range f.Imports {
+			impPath := strings.Trim(imp.Path.Value, `"`)
+			if impPath != "" && impPath != linknameCImport && impPath != unsafePackageName {
+				patternSet[impPath] = struct{}{}
+			}
+		}
+	}
+	if !decl.srcIsTest && decl.srcPkgPath != "" &&
+		decl.srcPkgPath != ch.target.pkg &&
+		decl.srcPkgPath != mainPackagePath &&
+		decl.srcPkgPath != pkgload.CommandLineArgumentsPackage {
+		patternSet[decl.srcPkgPath] = struct{}{}
+	}
 }
 
 func resolveBundleHostPackages(
@@ -1253,11 +1424,11 @@ func typeCheckTestHostPackage(
 	testPkg.Types = synth
 }
 
-func (sp *setupPhase) validateBundleLinknames(
+func validateBundleLinknames(
 	bundle *linknameHostBundle,
 	loaded *linknameLoadedPackages,
 	typeCtx *types.Context,
-	ruleAdded linknameRuleSymbols,
+	ruleAdded *linknameRuleSymbols,
 ) error {
 	basePkg := loaded.hostPkgs[bundle.host]
 	pkgName := resolveBundlePkgName(bundle, basePkg)
@@ -1302,8 +1473,13 @@ func (sp *setupPhase) validateBundleLinknames(
 				ch.ruleName, ch.sourceFile, ch.line, ch.localName,
 			)
 		}
-		hostTestOwner := linknameTestOwner(bundle.host.importPath, bundle.host.isTest)
-		if err := sp.checkTargetMatch(ch, bridgeObj, loaded.byPath, ruleAdded, hostTestOwner); err != nil {
+		targetEnv := linknameTargetEnv{
+			byPath:        loaded.byPath,
+			typeCtx:       typeCtx,
+			ruleAdded:     ruleAdded,
+			hostTestOwner: linknameTestOwner(bundle.host.importPath, bundle.host.isTest),
+		}
+		if err := checkTargetMatch(ch, bridgeObj, targetEnv); err != nil {
 			return err
 		}
 	}
@@ -1479,14 +1655,15 @@ func (f importerFunc) ImportFrom(path, _ string, _ types.ImportMode) (*types.Pac
 	return f(path)
 }
 
-func (sp *setupPhase) checkTargetMatch(
-	ch *linknameCheck,
-	bridgeObj types.Object,
-	byPath map[string]*packages.Package,
-	ruleAdded linknameRuleSymbols,
-	hostTestOwner string,
-) error {
-	extPkg := byPath[ch.target.pkg]
+type linknameTargetEnv struct {
+	byPath        map[string]*packages.Package
+	typeCtx       *types.Context
+	ruleAdded     *linknameRuleSymbols
+	hostTestOwner string
+}
+
+func checkTargetMatch(ch *linknameCheck, bridgeObj types.Object, env linknameTargetEnv) error {
+	extPkg := env.byPath[ch.target.pkg]
 	if extPkg == nil || extPkg.Types == nil {
 		return ex.Newf(
 			"rule %q (%s:%d): //go:linkname %s target package %q could not be loaded",
@@ -1503,15 +1680,9 @@ func (sp *setupPhase) checkTargetMatch(
 
 	targetObj := extPkg.Types.Scope().Lookup(ch.target.sym)
 	if targetObj == nil {
-		if ruleAdded.allows(ch.target.pkg, hostTestOwner, ch.target.sym, extPkg.Module == nil) {
-			sp.Debug(
-				"Skipping //go:linkname target check for rule-added symbol",
-				"rule", ch.ruleName,
-				"local", ch.localName,
-				"target_pkg", ch.target.pkg,
-				"target_sym", ch.target.sym,
-			)
-			return nil
+		requirePush := extPkg.Module == nil && extPkg.PkgPath != pkgload.CommandLineArgumentsPackage
+		if decl, ok := env.ruleAdded.lookup(ch.target.pkg, env.hostTestOwner, ch.target.sym, requirePush); ok {
+			return checkRuleAddedTargetMatch(ch, bridgeObj, extPkg, env, decl)
 		}
 		return ex.Newf(
 			"rule %q (%s:%d): //go:linkname %s target symbol %q not found in package %q",
@@ -1529,23 +1700,218 @@ func (sp *setupPhase) checkTargetMatch(
 	return nil
 }
 
+func checkRuleAddedTargetMatch(
+	ch *linknameCheck,
+	bridgeObj types.Object,
+	extPkg *packages.Package,
+	env linknameTargetEnv,
+	decl linknameAddedDecl,
+) error {
+	targetObj, checkErr := typeCheckRuleAddedDecl(ch, extPkg, env, decl)
+	if targetObj == nil || containsInvalidType(targetObj.Type(), make(map[types.Type]bool)) {
+		if err := checkTargetKind(ch, decl.kind.label()); err != nil {
+			return err
+		}
+		if checkErr != nil {
+			return ex.Wrapf(
+				checkErr,
+				"rule %q (%s:%d): type-checking rule-added //go:linkname target %s.%s",
+				ch.ruleName, ch.sourceFile, ch.line, ch.target.pkg, ch.target.sym,
+			)
+		}
+		return ex.Newf(
+			"rule %q (%s:%d): failed to resolve type of rule-added //go:linkname target %s.%s",
+			ch.ruleName, ch.sourceFile, ch.line, ch.target.pkg, ch.target.sym,
+		)
+	}
+
+	if err := checkObjectKindAndType(ch, bridgeObj, targetObj); err != nil {
+		return err
+	}
+
+	if ch.hasNoescape {
+		return checkNoescapeForFunc(ch, true, false)
+	}
+	return nil
+}
+
+func typeCheckRuleAddedDecl(
+	ch *linknameCheck,
+	extPkg *packages.Package,
+	env linknameTargetEnv,
+	decl linknameAddedDecl,
+) (types.Object, error) {
+	hostPkg := resolveRuleAddedHostPkg(ch, extPkg, env.byPath, decl)
+	pkgName := resolveRuleAddedPkgName(hostPkg, decl)
+
+	var (
+		fset        *token.FileSet
+		targetFiles []*goast.File
+		lookupName  string
+	)
+	if decl.isAccessor {
+		fset = token.NewFileSet()
+		targetFile, err := synthesizeAccessorFile(fset, pkgName, ch.target.sym, decl, extPkg)
+		if err != nil {
+			return nil, err
+		}
+		targetFiles = []*goast.File{targetFile}
+		lookupName = ch.target.sym
+	} else {
+		rawFiles := env.ruleAdded.filesForDecl(decl)
+		if len(rawFiles) == 0 {
+			return nil, ex.Newf("missing rule-added source file for %s.%s", ch.target.pkg, ch.target.sym)
+		}
+		fset = decl.fset
+		targetFiles = make([]*goast.File, 0, len(rawFiles))
+		for _, f := range rawFiles {
+			targetFiles = append(targetFiles, sanitizeFileForTypeCheck(f, pkgName, true))
+		}
+		lookupName = decl.localName
+	}
+
+	synthTarget := types.NewPackage(hostPkg.PkgPath, pkgName)
+	populateScopeFromHostPkg(synthTarget, hostPkg)
+
+	var firstErr error
+	cfg := newLinknameTypesConfig(
+		env.typeCtx,
+		hostPkg,
+		env.byPath,
+		nil,
+		func(err error) {
+			if firstErr == nil {
+				firstErr = err
+			}
+		},
+	)
+	if err := types.NewChecker(cfg, fset, synthTarget, nil).Files(targetFiles); err != nil &&
+		firstErr == nil {
+		firstErr = err
+	}
+	return synthTarget.Scope().Lookup(lookupName), firstErr
+}
+
+func resolveRuleAddedHostPkg(
+	ch *linknameCheck,
+	extPkg *packages.Package,
+	byPath map[string]*packages.Package,
+	decl linknameAddedDecl,
+) *packages.Package {
+	if !decl.isAccessor && decl.srcPkgPath != "" && decl.srcPkgPath != ch.target.pkg {
+		if srcPkg, ok := byPath[decl.srcPkgPath]; ok && srcPkg != nil && srcPkg.Types != nil {
+			return srcPkg
+		}
+	}
+	return extPkg
+}
+
+func resolveRuleAddedPkgName(hostPkg *packages.Package, decl linknameAddedDecl) string {
+	if hostPkg != nil && hostPkg.Name != "" {
+		return hostPkg.Name
+	}
+	if decl.srcPkgName != "" {
+		return decl.srcPkgName
+	}
+	return mainPackagePath
+}
+
+func synthesizeAccessorFile(
+	fset *token.FileSet,
+	pkgName string,
+	sym string,
+	decl linknameAddedDecl,
+	extPkg *packages.Package,
+) (*goast.File, error) {
+	importBlock := buildAccessorImports(extPkg, decl)
+	sig := "(*" + decl.structName + ") " + decl.fieldType
+	if decl.isSetter {
+		sig = "(*" + decl.structName + ", " + decl.fieldType + ")"
+	}
+	src := "package " + pkgName + "\n" + importBlock + "func " + sym + sig + "\n"
+	return parser.ParseFile(fset, "<struct-accessor>", src, 0)
+}
+
+func buildAccessorImports(extPkg *packages.Package, decl linknameAddedDecl) string {
+	seenAliases := make(map[string]struct{})
+	seenPaths := make(map[string]struct{})
+	var lines []string
+	hasUnsafe := false
+
+	addImport := func(alias, impPath string) {
+		if impPath == "" {
+			return
+		}
+		if impPath == unsafePackageName {
+			hasUnsafe = true
+		}
+		if alias != "" && alias != "_" {
+			if _, ok := seenAliases[alias]; ok {
+				return
+			}
+		}
+		if _, ok := seenPaths[impPath]; ok && alias == "" {
+			return
+		}
+		if alias != "" && alias != "_" {
+			seenAliases[alias] = struct{}{}
+		}
+		seenPaths[impPath] = struct{}{}
+		if alias != "" {
+			lines = append(lines, "\t"+alias+` "`+impPath+`"`)
+		} else {
+			lines = append(lines, "\t"+`"`+impPath+`"`)
+		}
+	}
+
+	if f := findStructSyntaxFile(extPkg, decl.structFile); f != nil {
+		for _, imp := range f.Imports {
+			alias := ""
+			if imp.Name != nil {
+				alias = imp.Name.Name
+			}
+			addImport(alias, strings.Trim(imp.Path.Value, `"`))
+		}
+	}
+
+	if len(decl.structImports) > 0 {
+		aliases := slices.Sorted(maps.Keys(decl.structImports))
+		for _, alias := range aliases {
+			addImport(alias, decl.structImports[alias])
+		}
+	}
+
+	if !hasUnsafe {
+		lines = append(lines, "\t"+`"`+unsafePackageName+`"`)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "import (\n" + strings.Join(lines, "\n") + "\n)\n"
+}
+
+func findStructSyntaxFile(extPkg *packages.Package, structFile string) *goast.File {
+	if extPkg == nil || extPkg.Fset == nil || structFile == "" {
+		return nil
+	}
+	cleanTarget := filepath.Clean(structFile)
+	for _, f := range extPkg.Syntax {
+		if filepath.Clean(extPkg.Fset.Position(f.Pos()).Filename) == cleanTarget {
+			return f
+		}
+	}
+	baseTarget := filepath.Base(cleanTarget)
+	for _, f := range extPkg.Syntax {
+		if filepath.Base(extPkg.Fset.Position(f.Pos()).Filename) == baseTarget {
+			return f
+		}
+	}
+	return nil
+}
+
 func checkObjectKindAndType(ch *linknameCheck, bridgeObj, targetObj types.Object) error {
-	targetKind := describeTargetKind(targetObj)
-	switch ch.kind {
-	case linknameFunc:
-		if _, ok := targetObj.(*types.Func); !ok {
-			return ex.Newf(
-				"rule %q (%s:%d): //go:linkname %s declares a func, but %s.%s is a %s",
-				ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
-			)
-		}
-	case linknameVar:
-		if _, ok := targetObj.(*types.Var); !ok {
-			return ex.Newf(
-				"rule %q (%s:%d): //go:linkname %s declares a var, but %s.%s is a %s",
-				ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
-			)
-		}
+	if err := checkTargetKind(ch, describeTargetKind(targetObj)); err != nil {
+		return err
 	}
 
 	if !types.Identical(bridgeObj.Type(), targetObj.Type()) {
@@ -1559,12 +1925,32 @@ func checkObjectKindAndType(ch *linknameCheck, bridgeObj, targetObj types.Object
 	return nil
 }
 
+func checkTargetKind(ch *linknameCheck, targetKind string) error {
+	switch ch.kind {
+	case linknameFunc:
+		if targetKind != linknameFuncLabel {
+			return ex.Newf(
+				"rule %q (%s:%d): //go:linkname %s declares a func, but %s.%s is a %s",
+				ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
+			)
+		}
+	case linknameVar:
+		if targetKind != linknameVarLabel {
+			return ex.Newf(
+				"rule %q (%s:%d): //go:linkname %s declares a var, but %s.%s is a %s",
+				ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
+			)
+		}
+	}
+	return nil
+}
+
 func describeTargetKind(obj types.Object) string {
 	switch obj.(type) {
 	case *types.Func:
 		return linknameFuncLabel
 	case *types.Var:
-		return "var"
+		return linknameVarLabel
 	case *types.Const:
 		return "const"
 	case *types.TypeName:
@@ -1579,14 +1965,18 @@ func checkNoescapeCompatibility(ch *linknameCheck, extPkg *packages.Package) err
 	if targetFD == nil {
 		return nil
 	}
-	if targetFD.Body != nil {
+	return checkNoescapeForFunc(ch, targetFD.Body != nil, hasNoescapeDirective(targetFD.Doc))
+}
+
+func checkNoescapeForFunc(ch *linknameCheck, hasBody, targetHasNoescape bool) error {
+	if hasBody {
 		return ex.Newf(
 			"rule %q (%s:%d): //go:noescape on //go:linkname %s targets Go function %s.%s "+
 				"which has a body (escape analysis is not checked across //go:linkname)",
 			ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
 		)
 	}
-	if !hasNoescapeDirective(targetFD.Doc) {
+	if !targetHasNoescape {
 		return ex.Newf(
 			"rule %q (%s:%d): //go:noescape on //go:linkname %s requires matching //go:noescape on %s.%s",
 			ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
