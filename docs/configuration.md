@@ -191,7 +191,8 @@ for the supported metadata fields and shared catalog.
 `otelc` resolves rules from the following sources, in priority order (highest first):
 
 1. **`OTELC_RULES` environment variable** — path to a rule file or comma-separated list of
-   paths. When set, all other sources are ignored.
+   paths. When set, `--rules`, tool files, and manifest discovery are ignored (use
+   `--extra-rules` / `OTELC_EXTRA_RULES` to layer additional rules on top).
 2. **`--rules` flag** — same format as `OTELC_RULES`. Takes effect when `OTELC_RULES` is not
    set.
 3. **Tool files** (`otel.instrumentation.go` / `otelc.tool.go`) — when the project declares
@@ -199,8 +200,12 @@ for the supported metadata fields and shared catalog.
 4. **Manifest-based automatic discovery** — dynamically discovers rules for dependencies matching the
    instrumentation manifest when no explicit tool file or `--rules` flag is provided.
 
-Each source entirely replaces those below it. There is no merging: when `--rules` is provided,
+Each base source entirely replaces those below it. Base sources are not merged: when `--rules` is provided,
 tool files and manifest discovery are not consulted.
+
+To layer additional rule files on top of `otel.instrumentation.go` (or an active base source)
+without replacing it, use `--extra-rules` or `OTELC_EXTRA_RULES` (see
+[Loading Rules](rules.md#loading-rules)).
 
 ### Using `--rules` for development and debugging
 

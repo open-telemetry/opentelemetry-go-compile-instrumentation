@@ -87,13 +87,14 @@ type instrumentPhase struct {
 	// the same hook used in two files is declared once and both trampolines
 	// call that name.
 	emittedHookDecls map[string]struct{}
-	// Raw-rule applications already performed during this package's
-	// instrumentation, keyed by the target *dst.FuncDecl. The inner key is
+	// Raw-rule applications already performed in the current file, keyed by
+	// the target *dst.FuncDecl or *dst.FuncLit. The inner key is
 	// rawRuleDedupKey (Identity plus Pattern, Placement, and Imports).
 	// Scoped to the function, not the package, because inject_code inserts
 	// into a specific function body; a package may have several func init()
 	// declarations across files, each of which must receive the injection.
-	appliedRawIdentities map[*dst.FuncDecl]map[string]struct{}
+	// instrumentFile resets it for each file.
+	appliedRawIdentities map[dst.Node]map[string]struct{}
 	// importNames maps an import path to a package name, resolved
 	// during setup instead of guessed from the import path. importNames
 	// has no entries when the table is unavailable, such as after an
@@ -118,6 +119,13 @@ type instrumentPhase struct {
 	// resolveAddedImport resolves the export files of an import a rule added
 	// to the compile; nil means pkgload.ResolveExportFiles. Tests replace it.
 	resolveAddedImport func(ctx context.Context, importPath string, buildFlags ...string) (map[string]string, error)
+	// currentSourceFile is the cleaned path of the file currently being
+	// instrumented by instrumentFile, so sibling scans skip the in-memory AST.
+	currentSourceFile string
+	// genericTypeDecls caches generic type declarations loaded lazily from
+	// sibling source files in the current package, keyed by type name.
+	genericTypeDecls   map[string]*siblingGenericTypeDecl
+	loadedGenericFiles map[string]bool
 	// methodCallInfo is built lazily by ensureMethodCallInfo.
 	methodCallInfo       *methodCallPackageInfo
 	methodCallInfoLoaded bool
@@ -1488,15 +1496,15 @@ func interceptVet(ctx context.Context, args []string) ([]string, error) {
 
 	var updated bool
 	for i, file := range goFiles {
-		if !strings.HasSuffix(file, ".cgo1.go") {
+		if !isGeneratedSource(file) {
 			continue
 		}
-		vetFile := cgoVetSourcePath(file)
+		vetFile := generatedVetSourcePath(file)
 		if _, statErr := os.Stat(vetFile); statErr != nil {
 			if os.IsNotExist(statErr) {
 				continue
 			}
-			return nil, ex.Wrapf(statErr, "checking preserved cgo source")
+			return nil, ex.Wrapf(statErr, "checking preserved generated source")
 		}
 		goFiles[i] = vetFile
 		updated = true
@@ -1518,6 +1526,107 @@ func interceptVet(ctx context.Context, args []string) ([]string, error) {
 	}
 
 	return args, nil
+}
+
+const (
+	coverToolName         = "cover"
+	otelcRuntimeCoverFile = "otelc.runtime.cover.go"
+)
+
+func interceptCover(ctx context.Context, args []string) ([]string, error) {
+	rewritten, err := skipRuntimeFileInCover(args)
+	if err != nil {
+		util.LoggerFromContext(ctx).DebugContext(ctx,
+			"running cover unchanged", "args", args, "error", err)
+		return args, nil
+	}
+	return rewritten, nil
+}
+
+func skipRuntimeFileInCover(args []string) ([]string, error) {
+	if !slices.ContainsFunc(args[1:], isOtelcRuntimeFile) {
+		return args, nil
+	}
+	listFlag := -1
+	i := 1
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		switch args[i] {
+		case "-pkgcfg", "-mode", "-var", "-outfilelist":
+		default:
+			return nil, ex.Newf("unexpected cover flag %q", args[i])
+		}
+		if i+1 >= len(args) {
+			return nil, ex.Newf("cover flag %q has no value", args[i])
+		}
+		if args[i] == "-outfilelist" {
+			listFlag = i + 1
+		}
+		i += 2
+	}
+	inputs := args[i:]
+	if listFlag < 0 {
+		return nil, ex.New("cover command has no -outfilelist flag")
+	}
+	if len(inputs) == 1 {
+		return nil, ex.New("otelc runtime file is the only cover input")
+	}
+
+	listPath := args[listFlag]
+	data, err := os.ReadFile(listPath)
+	if err != nil {
+		return nil, ex.Wrapf(err, "reading cover output list")
+	}
+	outputs := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(outputs) != len(inputs)+1 {
+		return nil, ex.Newf("cover output list has %d entries for %d inputs", len(outputs), len(inputs))
+	}
+
+	keptInputs := make([]string, 0, len(inputs)-1)
+	keptOutputs := slices.Clone(outputs[:1])
+	for k, input := range inputs {
+		output := outputs[k+1]
+		if !isOtelcRuntimeFile(input) {
+			keptInputs = append(keptInputs, input)
+			keptOutputs = append(keptOutputs, output)
+			continue
+		}
+		if filepath.Base(output) != otelcRuntimeCoverFile {
+			return nil, ex.Newf("unexpected cover output %q for %q", output, input)
+		}
+		src, readErr := os.ReadFile(input)
+		if readErr != nil {
+			return nil, ex.Wrapf(readErr, "reading %s", input)
+		}
+		content := append([]byte("//line "+input+":1:1\n"), src...)
+		if writeErr := util.WriteFileAtomic(output, content); writeErr != nil {
+			return nil, ex.Wrapf(writeErr, "writing %s", output)
+		}
+	}
+
+	newListPath := filepath.Join(filepath.Dir(listPath), "otelc."+filepath.Base(listPath))
+	newList := strings.Join(keptOutputs, "\n") + "\n"
+	if err = util.WriteFileAtomic(newListPath, []byte(newList)); err != nil {
+		return nil, ex.Wrapf(err, "writing cover output list")
+	}
+
+	rewritten := slices.Clone(args[:i])
+	rewritten[listFlag] = newListPath
+	return append(rewritten, keptInputs...), nil
+}
+
+func isOtelcRuntimeFile(path string) bool {
+	return filepath.Base(path) == util.OtelcRuntimeFile
+}
+
+func isGeneratedSource(path string) bool {
+	return strings.HasSuffix(path, ".cgo1.go") || strings.HasSuffix(path, ".cover.go")
+}
+
+func generatedVetSourcePath(path string) string {
+	if strings.HasSuffix(path, ".cgo1.go") {
+		return cgoVetSourcePath(path)
+	}
+	return strings.TrimSuffix(path, ".go") + ".otelc.vet.go"
 }
 
 func cgoVetSourcePath(path string) string {
@@ -1761,8 +1870,8 @@ func Toolexec(ctx context.Context, args []string, nested bool) error {
 	return util.WrapExitCode(err)
 }
 
-// interceptToolCommand rewrites the compile, link, and vet commands otelc cares
-// about; every other tool invocation is returned unchanged.
+// interceptToolCommand rewrites the compile, link, vet, and cover commands otelc
+// cares about; every other tool invocation is returned unchanged.
 func interceptToolCommand(ctx context.Context, args []string) ([]string, error) {
 	// Intercept compile commands for instrumentation
 	if util.IsCompileCommandWithArgs(args) {
@@ -1774,6 +1883,9 @@ func interceptToolCommand(ctx context.Context, args []string) ([]string, error) 
 	}
 	if len(args) > 0 && strings.TrimSuffix(filepath.Base(args[0]), ".exe") == vetToolName {
 		return interceptVet(ctx, args)
+	}
+	if len(args) > 0 && strings.TrimSuffix(filepath.Base(args[0]), ".exe") == coverToolName {
+		return interceptCover(ctx, args)
 	}
 	return args, nil
 }

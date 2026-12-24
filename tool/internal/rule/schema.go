@@ -106,18 +106,31 @@ func acceptsOrder(m string) bool {
 	return m == string(modifierInjectCode) || m == string(modifierExpandDirective)
 }
 
+// requiredModifiers lists, in a stable order, the modifiers whose rule type
+// (func, raw, struct and decl rules) accepts the top-level required key.
+func requiredModifiers() []modifier {
+	return []modifier{modifierInjectHooks, modifierInjectCode, modifierAddStructFields, modifierAssignValue}
+}
+
+// acceptsRequired reports whether the modifier m accepts the top-level required key.
+func acceptsRequired(m string) bool {
+	return slices.Contains(requiredModifiers(), modifier(m))
+}
+
 // Structured top-level keys and modifier payload keys.
 const (
-	keyTarget  = selTarget
-	keyVersion = selVersion
-	keyWhere   = "where"
-	keyDo      = "do"
-	keyImports = "imports"
-	keyName    = "name"
+	keyTarget   = selTarget
+	keyVersion  = selVersion
+	keyWhere    = "where"
+	keyDo       = "do"
+	keyImports  = "imports"
+	keyName     = "name"
+	keyRequired = "required"
 
 	fieldBefore       = "before"
 	fieldAfter        = "after"
 	fieldPath         = "path"
+	fieldLinks        = "links"
 	fieldLang         = "lang"
 	fieldNewField     = "new_field"
 	fieldField        = "field"
@@ -127,6 +140,7 @@ const (
 	fieldPointer      = "pointer"
 	fieldValue        = "value"
 	fieldType         = "type"
+	fieldAccessors    = "accessors"
 	fieldVariadicType = "variadic_type"
 	fieldAppendArgs   = "append_args"
 )
@@ -233,7 +247,7 @@ func allModifiers() []modifier {
 
 // allTopLevelKeys returns every valid top-level key of a structured rule.
 func allTopLevelKeys() []string {
-	return []string{keyTarget, keyVersion, keyWhere, keyDo, keyImports, keyName}
+	return []string{keyTarget, keyVersion, keyWhere, keyDo, keyImports, keyName, keyRequired}
 }
 
 // allWhereFileKeys returns every valid key inside a where.file predicate node.
@@ -297,10 +311,13 @@ func lookupModifierSchema(m modifier) (modifierSchema, bool) {
 		}, true
 	case modifierInjectCode:
 		return modifierSchema{
-			payloadKeys:   []string{rawField, fieldLang, orderField},
-			requiredWhere: []string{selFunc},
+			payloadKeys: []string{rawField, fieldLang, orderField},
+			// Without func, a signature filter selects the functions.
+			requiredWhere: []string{
+				selFunc, selSignature, selSignatureContains, selResult, selLastResult, selParam,
+			},
 			allowedWhere: []string{
-				selFunc, selRecv, selSignature, selSignatureContains,
+				selFunc, selRecv, selKind, selSignature, selSignatureContains,
 				selResult, selLastResult, selParam, selPattern, selPlacement,
 			},
 		}, true
@@ -312,7 +329,7 @@ func lookupModifierSchema(m modifier) (modifierSchema, bool) {
 		}, true
 	case modifierAddFile:
 		return modifierSchema{
-			payloadKeys: []string{whereFile, fieldPath},
+			payloadKeys: []string{whereFile, fieldPath, fieldLinks},
 		}, true
 	case modifierWrapCall:
 		return modifierSchema{
@@ -354,7 +371,7 @@ func signatureKeys() []string {
 }
 
 func structFieldKeys() []string {
-	return []string{keyName, fieldType}
+	return []string{keyName, fieldType, fieldAccessors}
 }
 
 func litFieldKeys() []string {

@@ -43,11 +43,16 @@ func goOutput(t *testing.T, dir string, args ...string) string {
 
 func copyTestApp(t *testing.T, appName string) string {
 	t.Helper()
-	source, err := filepath.Abs(filepath.Join("..", "apps", appName))
+	return copyTestModule(t, filepath.Join("..", "apps", appName))
+}
+
+func copyTestModule(t *testing.T, moduleDir string) string {
+	t.Helper()
+	source, err := filepath.Abs(moduleDir)
 	require.NoError(t, err)
 	tempDir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	appDir := filepath.Join(tempDir, appName)
+	appDir := filepath.Join(tempDir, filepath.Base(moduleDir))
 	require.NoError(t, os.CopyFS(appDir, os.DirFS(source)))
 
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))

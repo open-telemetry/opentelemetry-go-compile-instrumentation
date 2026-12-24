@@ -4,6 +4,7 @@
 package rule
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -199,6 +200,21 @@ func TestFileRules(t *testing.T) {
 			wantErr: "no recognised selector",
 		},
 		{
+			name:     "inject_code without func selects by signature",
+			content:  "rule:\n  target: example.com/pkg\n  where:\n    kind: func_literal\n    last_result: error\n  do:\n    - inject_code:\n        raw: _ = 0\n",
+			wantType: &InstRawRule{},
+		},
+		{
+			name:    "inject_hooks with kind func_literal",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n    kind: func_literal\n  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n",
+			wantErr: "field kind not found",
+		},
+		{
+			name:    "inject_hooks with kind var",
+			content: "rule:\n  target: example.com/pkg\n  where:\n    func: Run\n    kind: var\n  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n",
+			wantErr: "field kind not found",
+		},
+		{
 			name:    "inject_code without func",
 			content: "rule:\n  target: example.com/pkg\n  do:\n    - inject_code:\n        raw: _ = 0\n",
 			wantErr: "func cannot be empty",
@@ -389,6 +405,117 @@ func TestFileRules_Order(t *testing.T) {
 	}
 }
 
+// TestFileRules_RequiredModifiers loads a rule with required: true for every
+// modifier: the modifiers acceptsRequired lists must load it, and the others
+// must be rejected.
+func TestFileRules_RequiredModifiers(t *testing.T) {
+	// The where and do of a minimal valid rule for each modifier.
+	rules := map[modifier]string{
+		modifierInjectHooks: "  where:\n    func: main\n" +
+			"  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n",
+		modifierInjectCode: "  where:\n    func: main\n" +
+			"  do:\n    - inject_code:\n        raw: _ = 0\n",
+		modifierAddStructFields: "  where:\n    struct: S\n" +
+			"  do:\n    - add_struct_fields:\n        new_field:\n          - name: X\n            type: int\n",
+		modifierAssignValue: "  where:\n    kind: var\n    identifier: X\n" +
+			"  do:\n    - assign_value:\n        replace: nil\n",
+		modifierAddFile: "  do:\n    - add_file:\n        file: helpers.go\n        path: example.com/helpers\n",
+		modifierWrapCall: "  where:\n    function_call: net/http.Get\n" +
+			"  do:\n    - wrap_call:\n        replace: traced({{ . }})\n",
+		modifierExpandDirective: "  where:\n    directive: otelc:span\n" +
+			"  do:\n    - expand_directive:\n        template: _ = 0\n",
+		modifierSetFields: "  where:\n    struct_literal: net/http.Transport\n" +
+			"  do:\n    - set_fields:\n        field:\n          - name: X\n            value: \"1\"\n",
+		modifierWrapLiteral: "  where:\n    struct_literal: net/http.Transport\n" +
+			"  do:\n    - wrap_literal:\n        value: wrap({{ . }})\n",
+	}
+
+	for _, m := range allModifiers() {
+		t.Run(string(m), func(t *testing.T) {
+			body, ok := rules[m]
+			require.True(t, ok, "add a minimal rule for modifier %q to this test", m)
+			file, err := ParseFile([]byte("rule:\n  target: main\n  required: true\n" + body))
+			require.NoError(t, err)
+
+			loaded, err := file.Rules()
+			if !acceptsRequired(string(m)) {
+				require.ErrorContains(t, err,
+					fmt.Sprintf("do[0]: modifier %q does not accept required; only "+
+						`"inject_hooks", "inject_code", "add_struct_fields", "assign_value" accept it`, m))
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, loaded, 1)
+			assert.True(t, loaded[0].IsRequired())
+		})
+	}
+}
+
+func TestFileRules_Required(t *testing.T) {
+	tests := []struct {
+		name         string
+		content      string
+		wantRequired []bool
+		wantErr      string
+	}{
+		{
+			name: "map form",
+			content: "rule:\n  target: main\n  required: true\n  where:\n    func: main\n" +
+				"  do:\n    inject_code:\n      raw: _ = 0\n",
+			wantRequired: []bool{true},
+		},
+		{
+			name: "false",
+			content: "rule:\n  target: main\n  required: false\n  where:\n    func: main\n" +
+				"  do:\n    - inject_code:\n        raw: _ = 0\n",
+			wantRequired: []bool{false},
+		},
+		{
+			name: "map form with a modifier that does not accept it",
+			content: "rule:\n  target: main\n  required: true\n  where:\n    directive: otelc:span\n" +
+				"  do:\n    expand_directive:\n      template: _ = 0\n",
+			wantErr: `modifier "expand_directive" does not accept required`,
+		},
+		{
+			name: "false with a modifier that does not accept it",
+			content: "rule:\n  target: main\n  required: false\n  where:\n    function_call: net/http.Get\n" +
+				"  do:\n    - wrap_call:\n        replace: traced({{ . }})\n",
+			wantErr: `do[0]: modifier "wrap_call" does not accept required`,
+		},
+		{
+			name: "second do item does not accept it",
+			content: "rule:\n  target: main\n  required: true\n  where:\n    func: main\n" +
+				"  do:\n    - inject_code:\n        raw: _ = 0\n" +
+				"    - add_file:\n        file: helpers.go\n        path: example.com/helpers\n",
+			wantErr: `do[1]: modifier "add_file" does not accept required`,
+		},
+		{
+			name:    "flat rule",
+			content: "rule:\n  target: main\n  func: main\n  raw: _ = 0\n  required: true\n",
+			wantErr: "required can only be set on a structured rule with where and do",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := ParseFile([]byte(test.content))
+			require.NoError(t, err)
+
+			rules, err := file.Rules()
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			got := make([]bool, 0, len(rules))
+			for _, r := range rules {
+				got = append(got, r.IsRequired())
+			}
+			assert.Equal(t, test.wantRequired, got)
+		})
+	}
+}
+
 func TestFileRulesDecodeError(t *testing.T) {
 	var node yaml.Node
 	require.NoError(t, yaml.Unmarshal([]byte("- value"), &node))
@@ -396,6 +523,74 @@ func TestFileRulesDecodeError(t *testing.T) {
 
 	_, err := file.Rules()
 	require.ErrorContains(t, err, "parsing rule")
+}
+
+func TestFileRules_RequiredWithIsTest(t *testing.T) {
+	const wantErr = "required cannot be combined with where.file.is_test\nline 2"
+	tests := []struct {
+		name     string
+		required string
+		file     string
+		wantErr  string
+	}{
+		{name: "is_test true", required: "true", file: "{is_test: true}", wantErr: wantErr},
+		{name: "is_test false", required: "true", file: "{is_test: false}", wantErr: wantErr},
+		{name: "in all-of", required: "true", file: "{all-of: [{has_func: F}, {is_test: true}]}", wantErr: wantErr},
+		{name: "in one-of", required: "true", file: "{one-of: [{has_func: F}, {is_test: true}]}", wantErr: wantErr},
+		{name: "in not", required: "true", file: "{not: {is_test: true}}", wantErr: wantErr},
+		{name: "nested", required: "true", file: "{all-of: [{not: {one-of: [{is_test: true}]}}]}", wantErr: wantErr},
+		{name: "not required", required: "false", file: "{is_test: true}"},
+		{name: "other predicates", required: "true", file: "{all-of: [{has_func: F}, {not: {has_struct: S}}]}"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := ParseFile([]byte("rule:\n  target: main\n  required: " + test.required +
+				"\n  where:\n    func: F\n    file: " + test.file +
+				"\n  do:\n    - inject_code:\n        raw: _ = 0\n"))
+			require.NoError(t, err)
+
+			rules, err := file.Rules()
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, rules, 1)
+		})
+	}
+}
+
+func TestFileRules_RequiredWithImplements(t *testing.T) {
+	const wantErr = "required cannot be combined with *_implements selectors"
+	tests := []struct {
+		name     string
+		required string
+		selector string
+		wantErr  string
+	}{
+		{name: "param_implements", required: "true", selector: "param_implements", wantErr: wantErr},
+		{name: "result_implements", required: "true", selector: "result_implements", wantErr: wantErr},
+		{name: "last_result_implements", required: "true", selector: "last_result_implements", wantErr: wantErr},
+		{name: "not required", required: "false", selector: "last_result_implements"},
+		{name: "other signature filter", required: "true", selector: "last_result"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := ParseFile([]byte("rule:\n  target: main\n  required: " + test.required +
+				"\n  where:\n    func: F\n    " + test.selector + ": error" +
+				"\n  do:\n    - inject_hooks:\n        before: Before\n        path: example.com/hooks\n"))
+			require.NoError(t, err)
+
+			rules, err := file.Rules()
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				require.ErrorContains(t, err, "line 2")
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, rules, 1)
+		})
+	}
 }
 
 func TestFileRulesIncludesLineAndRejectsUnknownPayloadKeys(t *testing.T) {
@@ -567,6 +762,80 @@ func TestFileRulesErrorNamesFileAndRule(t *testing.T) {
 	require.ErrorContains(t, err, `rule "rule" in rules/otelc.yaml`)
 }
 
+func TestFileRulesWhereOneOfMethodCallAndStructLiteral(t *testing.T) {
+	t.Run("expands method_call one-of alternatives", func(t *testing.T) {
+		file, err := ParseFile([]byte(`wrap_zap_logs:
+  target: main
+  where:
+    one-of:
+      - method_call: go.uber.org/zap.*Logger.Debug
+      - method_call: go.uber.org/zap.*Logger.Info
+  do:
+    - wrap_call:
+        replace: "{{ .CallReceiver }}.With(fields...).{{ .CallMethodName }}({{ .CallArguments }})"
+`))
+		require.NoError(t, err)
+
+		rules, err := file.Rules()
+		require.NoError(t, err)
+		require.Len(t, rules, 2)
+
+		first, ok := rules[0].(*InstCallRule)
+		require.True(t, ok)
+		assert.Equal(t, "wrap_zap_logs", first.GetName())
+		assert.Equal(t, "go.uber.org/zap", first.ImportPath)
+		assert.Equal(t, "*Logger", first.RecvType)
+		assert.Equal(t, "Debug", first.FuncName)
+
+		second, ok := rules[1].(*InstCallRule)
+		require.True(t, ok)
+		assert.Equal(t, "wrap_zap_logs", second.GetName())
+		assert.Equal(t, "Info", second.FuncName)
+	})
+
+	t.Run("expands struct_literal one-of alternatives", func(t *testing.T) {
+		file, err := ParseFile([]byte(`mark_http_literals:
+  target: main
+  where:
+    one-of:
+      - struct_literal: net/http.Client
+      - struct_literal: net/http.Transport
+  do:
+    - wrap_literal:
+        pointer: "wrap({{ . }})"
+`))
+		require.NoError(t, err)
+
+		rules, err := file.Rules()
+		require.NoError(t, err)
+		require.Len(t, rules, 2)
+
+		first, ok := rules[0].(*InstLitRule)
+		require.True(t, ok)
+		assert.Equal(t, "mark_http_literals", first.GetName())
+		assert.Equal(t, "net/http", first.ImportPath)
+		assert.Equal(t, "Client", first.TypeName)
+
+		second, ok := rules[1].(*InstLitRule)
+		require.True(t, ok)
+		assert.Equal(t, "mark_http_literals", second.GetName())
+		assert.Equal(t, "Transport", second.TypeName)
+	})
+
+	t.Run("rejects mismatched placeholder and null selector in one-of", func(t *testing.T) {
+		for _, content := range []string{
+			"bad_fn:\n  target: main\n  where:\n    one-of:\n      - function_call: net/http.Get\n  do:\n    - wrap_call:\n        replace: \"w.{{ .CallMethodName }}({{ .CallArguments }})\"\n",
+			"bad_method:\n  target: main\n  where:\n    one-of:\n      - method_call: go.uber.org/zap.*Logger.Info\n  do:\n    - wrap_call:\n        replace: \"{{ .CallReceiver }}.{{ .CallFuncName }}({{ .CallArguments }})\"\n",
+			"null_entry:\n  target: main\n  where:\n    one-of:\n      - method_call:\n  do:\n    - wrap_call:\n        replace: \"wrap({{ . }})\"\n",
+		} {
+			file, err := ParseFile([]byte(content))
+			require.NoError(t, err)
+			_, err = file.Rules()
+			require.Error(t, err)
+		}
+	})
+}
+
 func TestCheckVersion(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -610,4 +879,29 @@ func entryNames(entries []Entry) []string {
 		names[i] = entry.Name
 	}
 	return names
+}
+
+func TestFileRules_AddStructFieldsKeepsAccessors(t *testing.T) {
+	content := []byte(`slot:
+  target: example.com/lib
+  where:
+    struct: Conn
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+            accessors: true
+`)
+	assert.Empty(t, Lint(content), "accessors must be a known new_field key for the linter")
+
+	file, err := ParseFile(content)
+	require.NoError(t, err)
+	rules, err := file.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	r, ok := rules[0].(*InstStructRule)
+	require.True(t, ok, "got %T", rules[0])
+	require.Len(t, r.NewField, 1)
+	assert.True(t, r.NewField[0].Accessors)
 }

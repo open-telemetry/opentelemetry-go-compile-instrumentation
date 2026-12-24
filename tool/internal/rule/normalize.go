@@ -6,6 +6,8 @@ package rule
 import (
 	"fmt"
 	"maps"
+	"strconv"
+	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
@@ -59,7 +61,12 @@ func Normalize(fields map[string]any) ([]map[string]any, error) {
 	}
 	_, hasWhere := fields[keyWhere]
 	_, hasDo := fields[keyDo]
+	_, hasRequired := fields[keyRequired]
 	if !hasWhere && !hasDo {
+		// Only some modifiers accept required, and a flat rule names none.
+		if hasRequired {
+			return nil, ex.Newf("required can only be set on a structured rule with where and do")
+		}
 		return []map[string]any{fields}, nil
 	}
 	if !hasDo {
@@ -85,7 +92,7 @@ func Normalize(fields map[string]any) ([]map[string]any, error) {
 		}
 	}
 
-	doItems, err := normalizeDo(fields[keyDo])
+	doItems, err := normalizeDo(fields[keyDo], hasRequired)
 	if err != nil {
 		return nil, err
 	}
@@ -140,8 +147,8 @@ func expandWhereBases(common map[string]any, whereRaw any) ([]map[string]any, er
 
 // expandWhereOneOf returns one where map per where.one-of alternative. Each
 // map holds the selectors written next to one-of (for example recv or file)
-// plus the single selector of that alternative. Only func and function_call
-// may be used as alternatives.
+// plus the single selector of that alternative. Only func, function_call,
+// method_call, and struct_literal may be used as alternatives.
 func expandWhereOneOf(oneOfRaw any, where map[string]any) ([]map[string]any, error) {
 	oneOfSlice, isSlice := oneOfRaw.([]any)
 	if !isSlice {
@@ -155,9 +162,9 @@ func expandWhereOneOf(oneOfRaw any, where map[string]any) ([]map[string]any, err
 	normWhere := maps.Clone(where)
 	delete(normWhere, combOneOf)
 
-	// The alternatives provide the func or function_call selector, so one set
-	// next to one-of would be silently replaced or combined with them.
-	for _, key := range []string{selFunc, selFunctionCall} {
+	// The alternatives provide the primary selector, so one set next to one-of
+	// would be silently replaced or combined with them.
+	for _, key := range []string{selFunc, selFunctionCall, selMethodCall, selStructLiteral} {
 		if _, exists := normWhere[key]; exists {
 			return nil, ex.Newf(
 				"where.%s cannot be used together with where.one-of; add it as a one-of alternative", key)
@@ -178,11 +185,12 @@ func expandWhereOneOf(oneOfRaw any, where map[string]any) ([]map[string]any, err
 		whereClone := maps.Clone(normWhere)
 		for key, value := range itemMap {
 			switch key {
-			case selFunc, selFunctionCall:
+			case selFunc, selFunctionCall, selMethodCall, selStructLiteral:
 				whereClone[key] = value
 			default:
-				return nil, ex.Newf("where.one-of[%d]: selector %q is not supported; use %q or %q",
-					i, key, selFunc, selFunctionCall)
+				return nil, ex.Newf(
+					"where.one-of[%d]: selector %q is not supported; use %q, %q, %q, or %q",
+					i, key, selFunc, selFunctionCall, selMethodCall, selStructLiteral)
 			}
 		}
 
@@ -241,19 +249,20 @@ func normalizeWhere(common, where map[string]any) (map[string]any, error) {
 //   - single-key map (sugar for a one-element sequence).
 //
 // Both shapes produce the same internal representation: an ordered list of
-// modifier-payload maps, one per modifier entry.
-func normalizeDo(doRaw any) ([]map[string]any, error) {
+// modifier-payload maps, one per modifier entry. required reports whether the
+// rule sets the top-level required key, which every modifier must accept.
+func normalizeDo(doRaw any, required bool) ([]map[string]any, error) {
 	switch typed := doRaw.(type) {
 	case []any:
-		return normalizeDoSequence(typed)
+		return normalizeDoSequence(typed, required)
 	case map[string]any:
-		return normalizeDoMap(typed)
+		return normalizeDoMap(typed, required)
 	default:
 		return nil, ex.Newf("do must be a single-key map or a non-empty list of single-key modifier objects")
 	}
 }
 
-func normalizeDoSequence(items []any) ([]map[string]any, error) {
+func normalizeDoSequence(items []any, required bool) ([]map[string]any, error) {
 	if len(items) == 0 {
 		return nil, ex.Newf("do must not be empty")
 	}
@@ -286,6 +295,9 @@ func normalizeDoSequence(items []any) ([]map[string]any, error) {
 			if err := checkOrder(fmt.Sprintf("do[%d]: ", idx), modifierName, modifierFields); err != nil {
 				return nil, err
 			}
+			if err := checkRequired(fmt.Sprintf("do[%d]: ", idx), modifierName, required); err != nil {
+				return nil, err
+			}
 			normalized = append(normalized, maps.Clone(modifierFields))
 		}
 	}
@@ -293,7 +305,7 @@ func normalizeDoSequence(items []any) ([]map[string]any, error) {
 	return normalized, nil
 }
 
-func normalizeDoMap(modifier map[string]any) ([]map[string]any, error) {
+func normalizeDoMap(modifier map[string]any, required bool) ([]map[string]any, error) {
 	if len(modifier) == 0 {
 		return nil, ex.Newf("do must not be empty")
 	}
@@ -315,6 +327,9 @@ func normalizeDoMap(modifier map[string]any) ([]map[string]any, error) {
 			return nil, ex.Newf("do modifier payload must be a map")
 		}
 		if err := checkOrder("", modifierName, modifierFields); err != nil {
+			return nil, err
+		}
+		if err := checkRequired("", modifierName, required); err != nil {
 			return nil, err
 		}
 		return []map[string]any{maps.Clone(modifierFields)}, nil
@@ -342,4 +357,19 @@ func checkOrder(prefix, modifierName string, payload map[string]any) error {
 		return ex.Newf("%sorder must be an integer, got %v", prefix, value)
 	}
 	return nil
+}
+
+// checkRequired reports an error when the rule sets the top-level required key
+// and the modifier named modifierName does not accept it. prefix starts the
+// error message.
+func checkRequired(prefix, modifierName string, required bool) error {
+	if !required || acceptsRequired(modifierName) {
+		return nil
+	}
+	accepted := make([]string, 0, len(requiredModifiers()))
+	for _, m := range requiredModifiers() {
+		accepted = append(accepted, strconv.Quote(string(m)))
+	}
+	return ex.Newf("%smodifier %q does not accept required; only %s accept it",
+		prefix, modifierName, strings.Join(accepted, ", "))
 }

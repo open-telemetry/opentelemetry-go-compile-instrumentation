@@ -1,0 +1,41 @@
+replaced:
+  target: main
+  where:
+    func: Replaced
+  do:
+    - inject_hooks:
+        before: ReplaceBefore
+        after: ReplaceAfter
+        path: testdata/golden/before-replace-call
+replaced_before_only:
+  target: main
+  where:
+    func: ReplacedBeforeOnly
+  do:
+    - inject_hooks:
+        before: ReplaceBefore
+        path: testdata/golden/before-replace-call
+replaced_generic:
+  target: main
+  where:
+    func: ReplacedGeneric
+  do:
+    - inject_hooks:
+        before: ReplaceGenericBefore
+        path: testdata/golden/before-replace-call
+replaced_in_helper:
+  target: main
+  where:
+    func: ReplacedInHelper
+  do:
+    - inject_hooks:
+        before: ReplaceInHelperBefore
+        path: testdata/golden/before-replace-call
+skipped_only:
+  target: main
+  where:
+    func: SkippedOnly
+  do:
+    - inject_hooks:
+        before: SkipBefore
+        path: testdata/golden/before-replace-call

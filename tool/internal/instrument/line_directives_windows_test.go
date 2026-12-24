@@ -7,7 +7,6 @@ package instrument
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"go/parser"
 	"os"
@@ -175,7 +174,7 @@ func helper() {
 // "C:\Users\Jane Doe"), so only the first space separates the two parts.
 func windowsGoRun(t *testing.T, dir, file string) map[string]string {
 	t.Helper()
-	cmd := exec.CommandContext(context.Background(), "go", "run", file)
+	cmd := exec.CommandContext(t.Context(), "go", "run", file)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod", "GO111MODULE=on")
 	var buf bytes.Buffer

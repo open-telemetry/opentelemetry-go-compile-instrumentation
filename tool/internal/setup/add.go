@@ -54,7 +54,7 @@ var requiredImports = map[string]string{
 
 func genImportDecl(
 	funcRules []*rule.InstFuncRule,
-	fileRules []*rule.InstFileRule,
+	fileLinks []string,
 ) []dst.Decl {
 	var imports map[string]string
 	if len(funcRules) > 0 {
@@ -67,10 +67,8 @@ func genImportDecl(
 	} else {
 		imports = make(map[string]string)
 	}
-	for _, m := range fileRules {
-		if m.Path != util.InternalPath {
-			imports[m.Path] = ast.IdentIgnore
-		}
+	for _, path := range fileLinks {
+		imports[path] = ast.IdentIgnore
 	}
 	importDecls := make([]dst.Decl, 0, len(imports))
 	// Sort the keys to ensure deterministic order
@@ -353,23 +351,28 @@ func collectFileRules(
 	matched []*rule.InstRuleSet,
 	pkg runtimePackage,
 	skippedHooks map[string]bool,
-) []*rule.InstFileRule {
-	fileRules := []*rule.InstFileRule{}
+) ([]*rule.InstFileRule, []string) {
+	var fileRules []*rule.InstFileRule
+	var links []string
 
 	for _, m := range matched {
 		for _, fileRule := range m.FileRules {
-			if fileRule.Path == util.InternalPath {
-				continue
+			// Only attribute the runtime file to rules that contribute an import.
+			start := len(links)
+			for _, path := range fileRule.LinkPaths() {
+				if skipHook(path, pkg) {
+					recordSkippedHook(skippedHooks, path, pkg)
+					continue
+				}
+				links = append(links, path)
 			}
-			if skipHook(fileRule.Path, pkg) {
-				recordSkippedHook(skippedHooks, fileRule.Path, pkg)
-				continue
+			if len(links) > start {
+				fileRules = append(fileRules, fileRule)
 			}
-			fileRules = append(fileRules, fileRule)
 		}
 	}
 
-	return fileRules
+	return fileRules, links
 }
 
 // addTestOnlyHooks adds to testHooks the hook packages of pkg.testRuleSets that
@@ -378,21 +381,19 @@ func addTestOnlyHooks(
 	testHooks map[string]bool,
 	pkg runtimePackage,
 	funcRules []*rule.InstFuncRule,
-	fileRules []*rule.InstFileRule,
+	fileLinks []string,
 ) {
 	if len(pkg.testRuleSets) == 0 {
 		return
 	}
-	imported := make(map[string]bool, len(funcRules)+len(fileRules))
+	imported := make(map[string]bool, len(funcRules)+len(fileLinks))
 	for _, r := range funcRules {
 		if r.Path != util.InternalPath {
 			imported[r.Path] = true
 		}
 	}
-	for _, r := range fileRules {
-		if r.Path != util.InternalPath {
-			imported[r.Path] = true
-		}
+	for _, path := range fileLinks {
+		imported[path] = true
 	}
 	add := func(hookPath string) {
 		if hookPath != util.InternalPath && hookPath != pkg.importPath && !imported[hookPath] {
@@ -404,7 +405,9 @@ func addTestOnlyHooks(
 			add(r.Path)
 		}
 		for _, r := range m.FileRules {
-			add(r.Path)
+			for _, path := range r.LinkPaths() {
+				add(path)
+			}
 		}
 	}
 }
@@ -423,8 +426,8 @@ func (sp *setupPhase) addDeps(
 	pkg runtimePackage,
 ) error {
 	funcRules, testHooks := collectFunctionRules(matched, pkg)
-	fileRules := collectFileRules(matched, pkg, testHooks)
-	addTestOnlyHooks(testHooks, pkg, funcRules, fileRules)
+	fileRules, fileLinks := collectFileRules(matched, pkg, testHooks)
+	addTestOnlyHooks(testHooks, pkg, funcRules, fileLinks)
 
 	// Keep the hooks that the runtime file cannot import, and the hooks that
 	// only the test binary needs, linked into the test binary through a
@@ -434,12 +437,12 @@ func (sp *setupPhase) addDeps(
 		return err
 	}
 
-	if len(funcRules) == 0 && len(fileRules) == 0 {
+	if len(funcRules) == 0 && len(fileLinks) == 0 {
 		return sp.removeRuntimeFile(ctx, pkg.dir)
 	}
 
 	// Add required imports.
-	importDecls := genImportDecl(funcRules, fileRules)
+	importDecls := genImportDecl(funcRules, fileLinks)
 
 	// Generate the variable declarations used by the runtime.
 	varDecls := genVarDecl(funcRules)

@@ -4,6 +4,7 @@
 package rule
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -128,5 +129,48 @@ path: github.com/example/pkg
 				tt.check(t, r)
 			}
 		})
+	}
+}
+
+func TestFileRuleInternalLinks(t *testing.T) {
+	const source = "file: runtime_gls.go\npath: <internal>\n"
+	_, invalidErr := NewInstFileRule([]byte(source+"links: [example.com/hooks]"), "internal")
+	require.ErrorContains(t, invalidErr, "links cannot be set for path <internal>")
+
+	for _, links := range []string{"", "links: []"} {
+		r, err := NewInstFileRule([]byte(source+links), "internal")
+		require.NoError(t, err)
+		assert.Empty(t, r.LinkPaths())
+	}
+}
+
+func TestFileRuleLinkPaths(t *testing.T) {
+	const source = "file: bridge.go\npath: example.com/source\n"
+	for _, tc := range []struct {
+		yaml string
+		want []string
+	}{
+		{"", []string{"example.com/source"}},
+		{"links: []", []string{}},
+		{"links: [example.com/a, example.com/b]", []string{"example.com/a", "example.com/b"}},
+	} {
+		r, err := NewInstFileRule([]byte(source+tc.yaml), "bridge")
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, r.LinkPaths())
+		assert.Equal(t, "example.com/source", r.Path)
+
+		// The stored rule must distinguish omitted links from an explicit empty list.
+		data, err := json.Marshal(r)
+		require.NoError(t, err)
+		if tc.yaml == "" {
+			assert.NotContains(t, string(data), `"links"`)
+		}
+		var stored InstFileRule
+		require.NoError(t, json.Unmarshal(data, &stored))
+		assert.Equal(t, tc.want, stored.LinkPaths())
+	}
+	for _, path := range []string{"", " ", "../hooks", "example.com/bad path"} {
+		_, err := NewInstFileRule([]byte(source+"links: ['"+path+"']"), "bridge")
+		require.ErrorContains(t, err, "invalid add_file link")
 	}
 }

@@ -93,6 +93,9 @@ func NewInstFuncRule(data []byte, name string) (*InstFuncRule, error) {
 }
 
 func (r *InstFuncRule) validate() error {
+	if r.IsRequired() && r.HasImplementsFilters() {
+		return ex.Newf("required cannot be combined with *_implements selectors")
+	}
 	if strings.TrimSpace(r.Func) == "" {
 		return ex.Newf("func cannot be empty")
 	}

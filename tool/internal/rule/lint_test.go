@@ -53,6 +53,31 @@ func TestLintFile_EmptyDocument(t *testing.T) {
 	assert.Empty(t, rule.LintFile("empty.yaml", []byte("# only comment\n")))
 }
 
+func TestLintFile_ReportsDocumentErrorsOnTheirLine(t *testing.T) {
+	const validRule = "r:\n  target: main\n  where:\n    func: Run\n  do:\n    - inject_code:\n        raw: _ = 0\n"
+	tests := []struct {
+		name     string
+		data     string
+		wantLine int
+		wantMsg  string
+	}{
+		{"tab indentation", validRule + "bad:\n\ttarget: main\n", 9, "cannot start any token"},
+		{"wrong indentation", validRule + "bad:\n  target: main\n   where: {}\n", 10, "mapping values are not allowed"},
+		{"second document", validRule + "---\nother:\n  target: main\n", 8, "second YAML document"},
+		{"syntax error in second document", validRule + "---\nother:\n\ttarget: main\n", 10, "cannot start any token"},
+		{"error without a line", validRule + "bad: *missing\n", 1, "unknown anchor"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diags := rule.LintFile("f.yaml", []byte(tt.data))
+			require.Len(t, diags, 1)
+			assert.Equal(t, "f.yaml", diags[0].File)
+			assert.Equal(t, tt.wantLine, diags[0].Line)
+			assert.Contains(t, diags[0].Message, tt.wantMsg)
+		})
+	}
+}
+
 func TestLintFile_ReportsMultipleDiagnosticsWithLinesAndSuggestions(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -234,6 +259,100 @@ rule_l:
 			wantSubstrings: []string{`invalid regex pattern`, `1bad`},
 			wantLines:      []int{5, 16},
 			wantSuggests:   []string{"", ""},
+		},
+		{
+			name: "required rejected with is_test",
+			content: `rule_r:
+  target: main
+  required: true
+  where:
+    func: Foo
+    file:
+      is_test: true
+  do:
+    - inject_code:
+        raw: _ = 0
+`,
+			wantCount:      1,
+			wantSubstrings: []string{"required cannot be combined with where.file.is_test"},
+			wantLines:      []int{6},
+			wantSuggests:   []string{""},
+		},
+		{
+			name: "required rejected with implements selectors",
+			content: `rule_i:
+  target: main
+  required: true
+  where:
+    func: Foo
+    last_result_implements: error
+  do:
+    - inject_hooks:
+        before: Before
+        path: example.com/hooks
+`,
+			wantCount:      1,
+			wantSubstrings: []string{"required cannot be combined with *_implements selectors"},
+			wantLines:      []int{1},
+			wantSuggests:   []string{""},
+		},
+		{
+			name: "required rejected with modifiers whose rule type does not support it",
+			content: `rule_m:
+  target: main
+  required: true
+  where:
+    function_call: net/http.Get
+  do:
+    - wrap_call:
+        replace: traced({{ . }})
+rule_n:
+  target: main
+  required: true
+  where:
+    struct_literal: example.com/p.S
+  do:
+    - set_fields:
+        field:
+          - name: X
+            value: "1"
+`,
+			wantCount: 2,
+			wantSubstrings: []string{
+				`modifier "wrap_call" does not accept required`,
+				`modifier "set_fields" does not accept required`,
+			},
+			wantLines:    []int{3, 11},
+			wantSuggests: []string{"", ""},
+		},
+		{
+			name: "required must be a boolean",
+			content: `rule_o:
+  target: main
+  required: "true"
+  where:
+    func: Foo
+  do:
+    - inject_hooks:
+        before: B
+        path: example.com/h
+rule_p:
+  target: main
+  required: yes
+  where:
+    func: Foo
+  do:
+    - inject_hooks:
+        before: B
+        path: example.com/h
+`,
+			wantCount: 2,
+			wantSubstrings: []string{
+				"required must be a boolean",
+				"required must be a boolean",
+			},
+			wantLines:    []int{3, 12},
+			wantSuggests: []string{"", ""},
 		},
 	}
 
@@ -688,6 +807,53 @@ r_flat_bad_lang:
 		assert.Contains(t, joined, "1bad")
 		assert.Contains(t, joined, "lang")
 	})
+}
+
+func TestLintFile_InjectCodeWithoutFunc(t *testing.T) {
+	valid := `wrap_errors:
+  target: [$root, main]
+  where:
+    last_result: error
+  do:
+    - inject_code:
+        raw: println("wrapped")
+
+literals_only:
+  target: main
+  where:
+    kind: func_literal
+    signature_contains:
+      returns: [error]
+  do:
+    - inject_code:
+        raw: println("literal")
+
+declarations_by_name:
+  target: main
+  where:
+    func: Run
+    kind: func
+  do:
+    - inject_code:
+        raw: println("declaration")
+`
+	assert.Empty(t, rule.LintFile("otelc.yaml", []byte(valid)))
+
+	missing := `no_selector:
+  target: main
+  where:
+    kind: func_literal
+  do:
+    - inject_code:
+        raw: println("x")
+`
+	diags := rule.LintFile("otelc.yaml", []byte(missing))
+	require.Len(t, diags, 1)
+	assert.Contains(
+		t,
+		diags[0].Message,
+		`modifier "inject_code" requires func or signature or signature_contains or result or last_result or param in where`,
+	)
 }
 
 func TestLint_OmitsRuleConstructorWrapper(t *testing.T) {

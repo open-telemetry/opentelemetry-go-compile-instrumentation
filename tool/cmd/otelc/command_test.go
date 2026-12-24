@@ -29,7 +29,7 @@ func TestCommandVersion(t *testing.T) {
 		Writer:   &buf,
 		Commands: []*cli.Command{&commandVersion},
 	}
-	require.NoError(t, app.Run(context.Background(), []string{"otelc", "version", "--verbose"}))
+	require.NoError(t, app.Run(t.Context(), []string{"otelc", "version", "--verbose"}))
 
 	out := buf.String()
 	assert.Contains(t, out, "otelc version")
@@ -45,8 +45,10 @@ func TestCommandsRejectArguments(t *testing.T) {
 			cmd := *c
 			cmd.Before = nil
 			app := &cli.Command{Name: "otelc", Writer: &bytes.Buffer{}, Commands: []*cli.Command{&cmd}}
-			err := app.Run(context.Background(), []string{"otelc", cmd.Name, "./other"})
+			err := app.Run(t.Context(), []string{"otelc", cmd.Name, "./other"})
 			require.ErrorContains(t, err, "otelc "+cmd.Name+" takes no arguments")
+			var usageErr *util.UsageError
+			require.ErrorAs(t, err, &usageErr, "a bad command line is reported without a stack trace")
 		})
 	}
 }
@@ -71,7 +73,7 @@ func TestCommandToolexecNestedKeepsToolexec(t *testing.T) {
 	toolexec := commandToolexec
 	toolexec.Before = nil
 	app := &cli.Command{Name: "otelc", Commands: []*cli.Command{&toolexec}}
-	require.NoError(t, app.Run(context.Background(), []string{"otelc", "toolexec", goBin, "env", "GOROOT"}))
+	require.NoError(t, app.Run(t.Context(), []string{"otelc", "toolexec", goBin, "env", "GOROOT"}))
 
 	tokens := util.SplitGoflags(os.Getenv("GOFLAGS"))
 	assert.Contains(t, tokens, "-mod=mod")
@@ -90,7 +92,7 @@ func TestCommandSetupPassesBuildFlags(t *testing.T) {
 		return nil
 	}
 	app := &cli.Command{Name: "otelc", Commands: []*cli.Command{&setupCmd}}
-	require.NoError(t, app.Run(context.Background(), []string{"otelc", "setup", "-tags", "foo", "-trimpath", "./..."}))
+	require.NoError(t, app.Run(t.Context(), []string{"otelc", "setup", "-tags", "foo", "-trimpath", "./..."}))
 	assert.Equal(t, []string{"-tags", "foo", "-trimpath", "./..."}, got)
 }
 
@@ -182,7 +184,7 @@ func TestInstrumentationConfigFlagRejectsMultipleSources(t *testing.T) {
 		Commands: []*cli.Command{&version},
 		Writer:   &output,
 	}
-	err := app.Run(context.Background(), []string{
+	err := app.Run(t.Context(), []string{
 		"otelc",
 		"--instrumentation-config", "first.yaml",
 		"--instrumentation-config", "second.yaml",
@@ -205,7 +207,7 @@ func TestInstrumentationConfigFlagIsAvailableToSetup(t *testing.T) {
 		Flags:    rootFlags(),
 		Commands: []*cli.Command{setupCommand},
 	}
-	require.NoError(t, app.Run(context.Background(), []string{
+	require.NoError(t, app.Run(t.Context(), []string{
 		"otelc", "--instrumentation-config", "instrumentation.yaml", "setup",
 	}))
 	assert.Equal(t, "instrumentation.yaml", got)

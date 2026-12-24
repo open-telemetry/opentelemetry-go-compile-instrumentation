@@ -95,7 +95,7 @@ func TestWithLoadSlotCanceled(t *testing.T) {
 	hold := make(chan struct{})
 	held := make(chan struct{})
 	go func() {
-		_ = WithLoadSlot(context.Background(), func(context.Context) error {
+		_ = WithLoadSlot(t.Context(), func(context.Context) error {
 			close(held)
 			<-hold
 			return nil

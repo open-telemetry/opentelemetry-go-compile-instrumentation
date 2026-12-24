@@ -458,7 +458,7 @@ func TestBuildServerExportClosureValidation(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, linkRes.failed, "example.com/hook/a")
 
-		require.NoError(t, srv.Close(context.Background()))
+		require.NoError(t, srv.Close(t.Context()))
 		assert.Nil(t, ip.loadCompileStateFromServer(t.Context(), "example.com/app"))
 		_, err = ip.resolveImportsViaServer(
 			t.Context(), []string{"example.com/hook/a"}, false, &memoHits, &goListCalls,

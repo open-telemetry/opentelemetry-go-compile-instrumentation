@@ -11,7 +11,6 @@ import (
 	"go/token"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/dave/dst"
 
@@ -196,6 +195,9 @@ func createTJumpIf(file *dst.File, t *rule.InstFuncRule, funcDecl *dst.FuncDecl,
 	funcSuffix := t.Identity()
 	argsToBefore := createTrampArgs(args)
 	argsToAfter := createTrampArgs(retVals)
+	if typedHookContext(file, funcDecl) {
+		argsToAfter = append(createTrampArgs(args), argsToAfter...)
+	}
 	argHookContext := ast.Ident(trampolineHookContextName + funcSuffix)
 	argsToAfter = append([]dst.Expr{argHookContext}, argsToAfter...)
 	beforeCallName := makeName(t, funcDecl, true)
@@ -272,15 +274,19 @@ func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule
 	// the context, handles exceptions, etc, and ultimately jumps to the real
 	// hook code. By inserting trampoline-jump-if at the target function entry,
 	// we can intercept the original function and execute before/after hooks.
-	tjump := createTJumpIf(ip.target, t, funcDecl, args, retVals)
+	ifStmt := createTJumpIf(ip.target, t, funcDecl, args, retVals)
 
 	// Record the trampoline-jump-if as they can be optimized later, they are
 	// performance-critical
-	ip.tjumps = append(ip.tjumps, &tJump{target: funcDecl, ifStmt: tjump, rule: t})
+	tjump := &tJump{
+		target: funcDecl, ifStmt: ifStmt, rule: t,
+		typedContext: typedHookContext(ip.target, funcDecl),
+	}
+	ip.tjumps = append(ip.tjumps, tjump)
 
 	// Find if there is already a trampoline-jump-if, insert new tjump if so,
 	// otherwise prepend to block body.
-	insertToFunc(funcDecl, tjump)
+	insertToFunc(funcDecl, ifStmt)
 
 	// Trampoline-jump-if ultimately jumps to the trampoline function, which
 	// typically has the following form
@@ -299,7 +305,10 @@ func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule
 	// hook context for the real hook code. Once all preparations are done, it
 	// jumps to the real hook code. Note that each trampoline has its own hook
 	// context implementation, which is generated dynamically.
-	return ip.createTrampoline(ctx, t)
+	if err := ip.createTrampoline(ctx, t); err != nil {
+		return err
+	}
+	return ip.passRetValsToBefore(tjump, retVals)
 }
 
 func (ip *instrumentPhase) addCompileArg(newArg string) {
@@ -345,11 +354,11 @@ func (ip *instrumentPhase) writeGlobals(pkgName string) error {
 }
 
 // runtimeFileDeclaresStackHelpers reports whether this compile invocation
-// includes a generated otelc.runtime.go that already declares the stack helper
-// variables OtelGetStackImpl and OtelPrintStackImpl.
+// includes a generated otelc.runtime.go, or its cover output, that already
+// declares the stack helper variables OtelGetStackImpl and OtelPrintStackImpl.
 func (ip *instrumentPhase) runtimeFileDeclaresStackHelpers() bool {
 	for _, arg := range ip.compileArgs {
-		if filepath.Base(arg) != util.OtelcRuntimeFile {
+		if !slices.Contains([]string{util.OtelcRuntimeFile, otelcRuntimeCoverFile}, filepath.Base(arg)) {
 			continue
 		}
 		root, err := ast.ParseFileFast(arg)
@@ -404,12 +413,13 @@ func renameHookContextDecl(decls []dst.Decl) {
 func (ip *instrumentPhase) writeInstrumented(root *dst.File, oldFile string, changes []ruleChange) error {
 	// Write the instrumented AST to the new file in the working directory
 	newFile := filepath.Join(ip.workDir, filepath.Base(oldFile))
-	if strings.HasSuffix(oldFile, ".cgo1.go") {
-		// The vet configuration refers to cgo's generated source. Preserve that
-		// source because vet must not analyze otelc's injected declarations.
-		vetFile := cgoVetSourcePath(oldFile)
+	if oldFile == newFile && isGeneratedSource(oldFile) {
+		// The vet configuration refers to cgo's or cover's generated source.
+		// Preserve that source because vet must not analyze otelc's injected
+		// declarations.
+		vetFile := generatedVetSourcePath(oldFile)
 		if err := util.CopyFile(oldFile, vetFile); err != nil {
-			return ex.Wrapf(err, "preserving cgo source for vet %s", oldFile)
+			return ex.Wrapf(err, "preserving generated source for vet %s", oldFile)
 		}
 	}
 	err := ast.WriteFile(newFile, root)

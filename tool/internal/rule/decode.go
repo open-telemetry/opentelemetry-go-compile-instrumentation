@@ -75,7 +75,7 @@ func annotateUnknownField(msg string) string {
 }
 
 func knownYAMLFieldsForType(typeName string) []string {
-	base := []string{keyName, keyTarget, keyVersion, keyImports, keyWhere, orderField}
+	base := []string{keyName, keyTarget, keyVersion, keyImports, keyWhere, orderField, keyRequired}
 	switch {
 	case strings.HasSuffix(typeName, ".InstFuncRule"):
 		return append(base,
@@ -85,7 +85,7 @@ func knownYAMLFieldsForType(typeName string) []string {
 		)
 	case strings.HasSuffix(typeName, ".InstRawRule"):
 		return append(base,
-			selFunc, selRecv, rawField, selPattern, selPlacement,
+			selFunc, selRecv, selKind, rawField, selPattern, selPlacement,
 			selSignature, selSignatureContains, selResult, selLastResult, selParam, fieldLang,
 		)
 	case strings.HasSuffix(typeName, ".InstCallRule"):
@@ -97,7 +97,7 @@ func knownYAMLFieldsForType(typeName string) []string {
 	case strings.HasSuffix(typeName, ".InstStructRule"):
 		return append(base, selStruct, fieldNewField)
 	case strings.HasSuffix(typeName, ".InstFileRule"):
-		return append(base, whereFile, fieldPath)
+		return append(base, whereFile, fieldPath, fieldLinks)
 	case strings.HasSuffix(typeName, ".InstDirectiveRule"):
 		return append(base, selDirective, fieldTemplate)
 	case strings.HasSuffix(typeName, ".FilterDef"):

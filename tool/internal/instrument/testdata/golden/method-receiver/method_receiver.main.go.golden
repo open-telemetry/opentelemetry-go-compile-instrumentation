@@ -26,12 +26,14 @@ func (_ignoredParam_1380706877_0 T) Func3() {
 
 //line /<generated>:1
 type HookContextImpl3482884715 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	p0        *T
+	p1        string
+	p2        int
+	r0        float32
+	r1        error
+	skipCall  bool
+	retsReady bool
+	data      interface{}
 }
 
 func (c *HookContextImpl3482884715) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -65,11 +67,11 @@ func (c *HookContextImpl3482884715) HasKeyData(key string) bool {
 func (c *HookContextImpl3482884715) GetParam(idx int) interface{} {
 	switch idx {
 	case 0:
-		return *(c.params[0].(**T))
+		return c.p0
 	case 1:
-		return *(c.params[1].(*string))
+		return c.p1
 	case 2:
-		return *(c.params[2].(*int))
+		return c.p2
 	}
 	return nil
 }
@@ -78,55 +80,66 @@ func (c *HookContextImpl3482884715) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			*(c.params[0].(**T)) = *new(*T)
+			c.p0 = *new(*T)
 		} else {
-			*(c.params[0].(**T)) = val.(*T)
+			c.p0 = val.(*T)
 		}
 	case 1:
 		if val == nil {
-			*(c.params[1].(*string)) = *new(string)
+			c.p1 = *new(string)
 		} else {
-			*(c.params[1].(*string)) = val.(string)
+			c.p1 = val.(string)
 		}
 	case 2:
 		if val == nil {
-			*(c.params[2].(*int)) = *new(int)
+			c.p2 = *new(int)
 		} else {
-			*(c.params[2].(*int)) = val.(int)
+			c.p2 = val.(int)
 		}
 	}
 }
 
 func (c *HookContextImpl3482884715) GetReturnVal(idx int) interface{} {
+	if !c.retsReady {
+		return nil
+	}
 	switch idx {
 	case 0:
-		return *(c.returnVals[0].(*float32))
+		return c.r0
 	case 1:
-		return *(c.returnVals[1].(*error))
+		return c.r1
 	}
 	return nil
 }
 
 func (c *HookContextImpl3482884715) SetReturnVal(idx int, val interface{}) {
+	if !c.retsReady {
+		return
+	}
 	switch idx {
 	case 0:
 		if val == nil {
-			*(c.returnVals[0].(*float32)) = *new(float32)
+			c.r0 = *new(float32)
 		} else {
-			*(c.returnVals[0].(*float32)) = val.(float32)
+			c.r0 = val.(float32)
 		}
 	case 1:
 		if val == nil {
-			*(c.returnVals[1].(*error)) = *new(error)
+			c.r1 = *new(error)
 		} else {
-			*(c.returnVals[1].(*error)) = val.(error)
+			c.r1 = val.(error)
 		}
 	}
 }
-func (c *HookContextImpl3482884715) GetParamCount() int     { return len(c.params) }
-func (c *HookContextImpl3482884715) GetReturnValCount() int { return len(c.returnVals) }
-func (c *HookContextImpl3482884715) GetFuncName() string    { return c.funcName }
-func (c *HookContextImpl3482884715) GetPackageName() string { return c.packageName }
+func (c *HookContextImpl3482884715) GetParamCount() int { return 3 }
+func (c *HookContextImpl3482884715) GetReturnValCount() int {
+	if !c.retsReady {
+		return 0
+	}
+	return 2
+}
+func (c *HookContextImpl3482884715) GetFuncName() string    { return "Func1" }
+func (c *HookContextImpl3482884715) GetPackageName() string { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_Func13482884715(recv0 **T, param0 *string, param1 *int) (hookContext *HookContextImpl3482884715, skipCall bool) {
@@ -183,12 +196,9 @@ func otelc_hook_532392343_H3Before(hookContext OtelHookContext, recv0 interface{
 func otelc_hook_532392343_H3After(hookContext OtelHookContext, arg0 float32, arg1 error)
 
 type HookContextImpl1380706877 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	p0       T
+	skipCall bool
+	data     interface{}
 }
 
 func (c *HookContextImpl1380706877) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -222,7 +232,7 @@ func (c *HookContextImpl1380706877) HasKeyData(key string) bool {
 func (c *HookContextImpl1380706877) GetParam(idx int) interface{} {
 	switch idx {
 	case 0:
-		return *(c.params[0].(*T))
+		return c.p0
 	}
 	return nil
 }
@@ -231,9 +241,9 @@ func (c *HookContextImpl1380706877) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			*(c.params[0].(*T)) = *new(T)
+			c.p0 = *new(T)
 		} else {
-			*(c.params[0].(*T)) = val.(T)
+			c.p0 = val.(T)
 		}
 	}
 }
@@ -241,10 +251,10 @@ func (c *HookContextImpl1380706877) SetParam(idx int, val interface{}) {
 func (c *HookContextImpl1380706877) GetReturnVal(idx int) interface{} { return nil }
 
 func (c *HookContextImpl1380706877) SetReturnVal(idx int, val interface{}) {}
-func (c *HookContextImpl1380706877) GetParamCount() int                    { return len(c.params) }
+func (c *HookContextImpl1380706877) GetParamCount() int                    { return 1 }
 func (c *HookContextImpl1380706877) GetReturnValCount() int                { return 0 }
-func (c *HookContextImpl1380706877) GetFuncName() string                   { return c.funcName }
-func (c *HookContextImpl1380706877) GetPackageName() string                { return c.packageName }
+func (c *HookContextImpl1380706877) GetFuncName() string                   { return "Func3" }
+func (c *HookContextImpl1380706877) GetPackageName() string                { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_Func31380706877(recv0 *T) (hookContext *HookContextImpl1380706877, skipCall bool) {

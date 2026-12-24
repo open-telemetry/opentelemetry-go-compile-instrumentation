@@ -1155,3 +1155,63 @@ func BenchmarkFileContainsDirectiveText(b *testing.B) {
 		}
 	}
 }
+
+func TestContainsIgnoringCR(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		src    string
+		needle string
+		want   bool
+	}{
+		{"plain match", "package p\n//custom:trace\n", "//custom:trace", true},
+		{"plain miss", "package p\n", "//custom:trace", false},
+		{"cr inside directive", "package p\n//custom:\rtrace\n", "//custom:trace", true},
+		{"cr inside prefix", "package p\n//otel\rc:ignore\n", "otelc:", true},
+		{"crlf line endings without directive", "package p\r\nfunc f() {}\r\n", "//custom:trace", false},
+		{"cr present but directive absent", "package p\n//custom:\rother\n", "//custom:trace", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ContainsIgnoringCR([]byte(tt.src), tt.needle))
+		})
+	}
+}
+
+func TestFileContainsDirectiveText_CarriageReturn(t *testing.T) {
+	t.Run("cr inside directive", func(t *testing.T) {
+		path := writeGoTempFile(t, "package p\n\nfunc Foo() {\n\t//otelc:\rignore\n\tBar()\n}\n")
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		require.NoError(t, err)
+		assert.True(t, found)
+	})
+
+	t.Run("control without cr", func(t *testing.T) {
+		path := writeGoTempFile(t, "package p\n\nfunc Foo() {\n\t//otelc:ignore\n\tBar()\n}\n")
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		require.NoError(t, err)
+		assert.True(t, found)
+	})
+
+	t.Run("cr present but directive absent", func(t *testing.T) {
+		path := writeGoTempFile(t, "package p\r\n\r\nfunc Foo() {}\r\n")
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
+
+	t.Run("cr inside directive straddling chunk boundary", func(t *testing.T) {
+		const straddleOffset = 6
+		src := strings.Repeat(" ", directiveScanBufSize-straddleOffset) + "//otel\rc:ignore\n"
+		path := writeGoTempFile(t, src)
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		require.NoError(t, err)
+		assert.True(t, found)
+	})
+
+	t.Run("cr inside directive longer than scan buffer", func(t *testing.T) {
+		longDirective := "otelc:" + strings.Repeat("x", directiveScanBufSize)
+		path := writeGoTempFile(t, "package p\n//otelc:\r"+longDirective[len("otelc:"):]+"\nfunc Foo() {}\n")
+		found, err := FileContainsDirectiveText(path, longDirective)
+		require.NoError(t, err)
+		assert.True(t, found)
+	})
+}

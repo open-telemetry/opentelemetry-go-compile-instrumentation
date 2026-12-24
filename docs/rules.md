@@ -53,6 +53,7 @@ version: "v1.2.0"
 rule_name:
   target: <package pattern or list>   # required
   version: <version range>            # optional
+  required: <bool>                    # optional; fail setup if the rule matches nothing
   where:                              # optional; non-package selectors
     <selector keys>
     file:
@@ -83,19 +84,24 @@ treated as requiring `v1.0.0` and produce a warning.
 
 ### Top-level fields
 
-| Key       | Required | Meaning                                                            |
-| --------- | -------- | ------------------------------------------------------------------ |
-| `target`  | yes      | Package pattern, or a list of them, matched against the `-p` flag. |
-| `version` | no       | Version range `start_inclusive,end_exclusive`. Omit to match all.  |
-| `where`   | no       | Non-package selectors and file-level predicates.                   |
-| `do`      | yes      | Ordered modifier list. Modifier name declares the rule type.       |
-| `imports` | no       | `alias: path` map merged into instrumented files.                  |
-| `name`    | no       | Explicit rule name; defaults to the YAML map key.                  |
+| Key        | Required | Meaning                                                                         |
+| ---------- | -------- | ------------------------------------------------------------------------------- |
+| `target`   | yes      | Package pattern, or a list of them, matched against the `-p` flag.              |
+| `version`  | no       | Version range `start_inclusive,end_exclusive`. Omit to match all.               |
+| `required` | no       | `true` fails setup when the target package is in the build but nothing matches. |
+| `where`    | no       | Non-package selectors and file-level predicates.                                |
+| `do`       | yes      | Ordered modifier list. Modifier name declares the rule type.                    |
+| `imports`  | no       | `alias: path` map merged into instrumented files.                               |
+| `name`     | no       | Explicit rule name; defaults to the YAML map key.                               |
 
 Field notes:
 
 - `target` (pattern or list, required): The import path of the Go package to be instrumented. For example, `golang.org/x/time/rate` or `main` for the main package. May also be a glob to match a package family — see [Glob targets](#glob-targets). It can also be a list of patterns, including entries that exclude packages. See [Target lists](#target-lists).
 - `version` (string, optional): Specifies a version range for the target package using the format `start_inclusive,end_exclusive`. For example, `v0.11.0,v0.12.0` matches versions ≥ `v0.11.0` and < `v0.12.0`. Omit to match all versions.
+- `required` (bool, optional): When `true`, setup fails if the rule's target package is in the build, at a version inside `version`, but the rule matches nothing in it. Defaults to `false`.
+  Only the modifiers that look up a declaration of the target package accept `required`: `inject_hooks`, `inject_code`, `add_struct_fields` and `assign_value`.
+  `required: true` cannot be combined with the `where.file.is_test` predicate. `is_test` limits a rule to either test builds or normal builds, so a correct rule would fail setup under `otelc go build` or `otelc go test`.
+  It also cannot be combined with the `param_implements`, `result_implements` and `last_result_implements` selectors. Setup has no type information to check them, so it could not detect that the rule matches nothing. See [Matching by interface](#matching-by-interface).
 - `where` (map, optional): Non-package selectors. Flat selector keys inside `where` are an implicit `all-of`. File-level predicates live under `where.file`. See [ADR-0003](adr/0003-structured-rule-schema.md#where-semantics) for the full list of selector keys and the qualifier composition (`all-of`, `one-of`, `not`).
 - `do` (sequence, required): Ordered list of modifier entries. Each entry is a single-key map whose key names the modifier (`inject_hooks`, `inject_code`, `add_struct_fields`, `add_file`, `wrap_call`, `expand_directive`, `assign_value`). A single-modifier rule may also use map form (`do: <modifier>: …`), but the canonical form is the sequence form.
 - `imports` (map[string]string, optional): A map of imports to inject into the instrumented file. The key is the import alias and the value is the import path. For standard imports without an alias, use the package name as both key and value. For blank imports, use `_` as the key. Function hook rules do not require this field — their imports are detected automatically from the hook source file.
@@ -188,11 +194,13 @@ This rule loads as two Function Hook Rules: one for `Open` and one for
 
 - `one-of` must be a non-empty list. Each item is a map that sets exactly one
   selector.
-- `func` or `function_call` are the only supported selectors.
-- `func` and `function_call` cannot also be set next to `one-of`. Add them to
-  the list instead.
+- `func`, `function_call`, `method_call`, and `struct_literal` are the
+  supported selectors.
+- None of `func`, `function_call`, `method_call`, or `struct_literal` can also
+  be set next to `one-of`. Add them to the list instead.
 - Other keys set next to `one-of`, such as `recv` and `file`, apply to every
   alternative.
+- With `required: true`, every alternative must match.
 
 ### `where.file` semantics
 
@@ -214,7 +222,8 @@ This rule loads as two Function Hook Rules: one for `Open` and one for
   takes effect when building through `otelc go test`; a plain `otelc go build`
   never produces test builds. Production code in a package whose tests are all
   external (`package xxx_test`, no in-package `_test.go`) shares a single
-  compile with normal builds, so `is_test` cannot gate that code.
+  compile with normal builds, so `is_test` cannot gate that code. It cannot be
+  used in a rule that sets `required: true`.
 - Exactly one leaf predicate must be active per `where.file` node;
   compositions are expressed via `all-of` / `one-of` / `not`.
 - `has_directive` matches source files that contain the specified Go compiler directive
@@ -225,8 +234,8 @@ This rule loads as two Function Hook Rules: one for `Open` and one for
   documented below are executed. `all-of` and `not` placed at the top level of
   `where` (outside `where.file`) are validated but return a descriptive "not yet
   supported" error at build time. `one-of` at the top level of `where` is
-  supported for `func` and `function_call` alternatives. See
-  [`where.one-of`](#whereone-of).
+  supported for `func`, `function_call`, `method_call`, and `struct_literal`
+  alternatives. See [`where.one-of`](#whereone-of).
 
 **`has_package` example — filter within a glob-matched package family:**
 
@@ -563,27 +572,33 @@ invalid_where_file_shape:
 
 Rules are normally distributed through instrumentation packages and enabled using `otel.instrumentation.go` (or `otelc.tool.go`) files.
 
-For development and debugging, rules may also be loaded directly using the `--rules` (or `OTELC_RULES` environment variable) flag.
+For development and debugging, rules may also be loaded directly using the `--rules` (or `OTELC_RULES` environment variable) flag, or layered on top of existing rule sources using `--extra-rules` (or `OTELC_EXTRA_RULES`).
 
 ### Rule Source Precedence
 
-When multiple rule sources are present, `otelc` resolves them using the following precedence order (highest to lowest):
+When multiple base rule sources are present, `otelc` resolves the primary rule set using the following precedence order (highest to lowest):
 
 1. `OTELC_RULES` environment variable
 2. `--rules` flag
 3. `otel.instrumentation.go` / `otelc.tool.go`
 4. Default embedded rules.
 
-Only the highest-precedence source that is present is used.
+Only the highest-precedence base source that is present is used:
 
-For example:
-
-- If `OTELC_RULES` is set, all other rule sources are ignored.
+- If `OTELC_RULES` is set, `--rules` and tool-file discovery are ignored.
 - If `--rules` is provided, discovery through tool files is skipped.
 - If an `otel.instrumentation.go` (or `otelc.tool.go`) file exists, embedded
   rules are not used.
 - Default embedded rules are only used when no higher-precedence rule source is
   available.
+
+#### Layering Extra Rule Files (`--extra-rules` / `OTELC_EXTRA_RULES`)
+
+Unlike `--rules` and `OTELC_RULES`, which replace tool-file discovery, `--extra-rules` (and `OTELC_EXTRA_RULES`) are **additive**: they load additional rule files or directories (comma-separated, using the same format as `--rules`) and append them after the resolved base rules.
+
+- When both `--extra-rules` and `OTELC_EXTRA_RULES` are set, `--extra-rules` takes precedence over `OTELC_EXTRA_RULES` (passing `--extra-rules=` disables `OTELC_EXTRA_RULES`).
+- Rules loaded from `--extra-rules` / `OTELC_EXTRA_RULES` are combined with `otel.instrumentation.go` (or whichever base rule source is active) in deterministic order: base rules first, followed by extra rules.
+- If a canonical rule file was already loaded by the active base source, it is skipped in `--extra-rules` / `OTELC_EXTRA_RULES` so its rules are not applied twice.
 
 For task-oriented guidance on choosing between these sources and verifying your
 configuration, see [Configuration and Fine-Tuning](configuration.md). For the full
@@ -644,7 +659,7 @@ The tool automatically reads the hook source file and ensures all of its imports
 
 #### Signature Sub-Filters
 
-By default the rule matches any function with the given name (and optional receiver). Eight optional sub-filters, placed under `where` alongside `func`, can narrow the match further by inspecting the function's parameter and result types. All specified sub-filters must match (AND logic); omitting a sub-filter places no constraint on that aspect of the signature. The same sub-filters apply to `inject_code` rules.
+By default the rule matches any function with the given name (and optional receiver). Eight optional sub-filters, placed under `where` alongside `func`, can narrow the match further by inspecting the function's parameter and result types. All specified sub-filters must match (AND logic); omitting a sub-filter places no constraint on that aspect of the signature. The same sub-filters, except for `param_implements`, `result_implements`, and `last_result_implements`, apply to `inject_code` rules.
 
 | Field | Type | Semantics |
 | --- | --- | --- |
@@ -742,7 +757,7 @@ The `param_implements`, `result_implements`, and `last_result_implements` select
 - The receiver of a method is never a parameter.
 - A pointer type, or a name that resolves to a type that is not an interface (for example `int` or `net/http.Request`), is an error.
 
-otelc type checks the target package once, before it changes any file, and only when one of its rules uses these selectors or helpers. A setup-phase match does not use type information, so a function rule with these selectors is first matched by name, receiver and the other sub-filters, and the instrument phase then skips the functions that do not satisfy them.
+otelc type checks the target package once, before it changes any file, and only when one of its rules uses these selectors or helpers. A setup-phase match does not use type information, so a function rule with these selectors is first matched by name, receiver and the other sub-filters, and the instrument phase then skips the functions that do not satisfy them. For this reason, these selectors cannot be used in a rule that sets `required: true`.
 
 When there is no type information for a parameter or result, it matches by type name, as `param` and `FuncArgumentOfType` do. This happens when the package has a type error that affects that type (otelc ignores type errors in the rest of the package), and for every parameter when the package of the interface is not visible from the target package: the target package does not import it, and the exported API of its imports does not refer to it.
 
@@ -768,6 +783,8 @@ This rule adds one or more new fields to a specified struct type.
 - `new_field` (list of objects, required): A list of new fields to add to the struct. Each object in the list must contain:
   - `name` (string, required): The name of the new field. It must be a valid Go identifier.
   - `type` (string, required): The Go type of the new field.
+  - `accessors` (bool, optional): Also add a getter and a setter for the field that a hook package
+    can call. See [Field accessors for hooks](#field-accessors-for-hooks).
 
 **Example:**
 
@@ -803,6 +820,66 @@ add_context_field:
     context: "context"
 ```
 
+#### Field accessors for hooks
+
+A hook package compiles against the uninstrumented target package, so it cannot see a field that
+`add_struct_fields` adds. Set `accessors: true` on the field and otelc also adds two functions to
+the target package, `otelcGet_<Struct>_<Field>` and `otelcSet_<Struct>_<Field>`, each marked with
+`//go:linkname`. The hook package declares them without a body and links to them by their symbol
+name, which is the target package's escaped symbol prefix, a `.`, and the function name:
+
+```yaml
+conn_state:
+  target: example.com/lib
+  where:
+    struct: Conn
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+            accessors: true
+```
+
+```go
+package hooks
+
+import (
+	_ "unsafe" // for go:linkname
+
+	"example.com/lib"
+)
+
+//go:linkname connState example.com/lib.otelcGet_Conn_otelState
+func connState(c *lib.Conn) any
+
+//go:linkname setConnState example.com/lib.otelcSet_Conn_otelState
+func setConnState(c *lib.Conn, v any)
+```
+
+The symbol prefix is not always the raw import path. Go escapes it the same way as
+`cmd/internal/objabi.PathToPrefix` (otelc has a copy in `util.LinknameSymbolPrefix` in
+`tool/util/shared.go`): a `.` in the last path element becomes `%2e`, and `%`, `"`, spaces, control
+characters and non-ASCII bytes become `%xx` anywhere in the path. For a target such as
+`gopkg.in/yaml.v3`, the hook must write:
+
+```go
+//go:linkname nodeState gopkg.in/yaml%2ev3.otelcGet_Node_otelState
+func nodeState(n *yaml.Node) any
+```
+
+Writing `gopkg.in/yaml.v3.otelcGet_Node_otelState` instead fails at link time with
+`relocation target not defined`. Paths like `example.com/lib` or `github.com/nats-io/nats.go/jetstream`,
+whose last element has no dot, are unchanged.
+
+This gives hooks per-instance state without a global side table keyed by the object. Packages in
+the module cache must not get new imports, so pick a field type the target file can already spell:
+a predeclared type such as `any`, or a type from a package that file already imports. If the
+target module's `go.mod` declares a Go version older than 1.18, as
+`gopkg.in/yaml.v3` does, write `interface{}` instead, since `any` does not exist at that language
+version. The hook declarations must match the field type exactly. Accessors are not
+supported on generic structs or on a `_` field.
+
 ### 3. Raw Code Injection Rule
 
 This rule injects a string of raw Go code at the beginning of a target function. This offers great flexibility but should be used with caution as the injected code is not checked for correctness at definition time.
@@ -816,10 +893,11 @@ This rule injects a string of raw Go code at the beginning of a target function.
 
 **Selectors (under `where`):**
 
-- `func` (string, required): The name of the target function.
-- `recv` (string, optional): The receiver type for a method, written as for [Function Hook Rule](#1-function-hook-rule).
+- `func` (string, optional): The name of the target function. Without `func`, the rule targets every function, method, and function literal whose signature satisfies the signature sub-filters, so at least one of them is required. See [Selecting functions by signature](#selecting-functions-by-signature).
+- `recv` (string, optional): The receiver type for a method, written as for [Function Hook Rule](#1-function-hook-rule). Requires `func`.
 - `signature`, `signature_contains`, `param`, `result`, `last_result` (optional): The same signature sub-filters as [Function Hook Rule](#signature-sub-filters). They narrow the match to functions whose parameter and result types satisfy the filter. A filter that does not match leaves the function uninstrumented.
-- `pattern` (string, optional): The position within the function where the raw code should be injected. By default, the code is injected at the start of the function body. If provided, the value must be a valid regular expression.
+- `kind` (string, optional): `func` limits the rule to function and method declarations, and `func_literal` to function literals. `func_literal` requires a rule without `func`. When `kind` is not set, a rule with `func` targets declarations, and a rule without `func` targets both.
+- `pattern` (string, optional): The position within the function where the raw code should be injected. By default, the code is injected at the start of the function body. If provided, the value must be a valid regular expression. Requires `func`.
 
   The pattern is matched against the canonical gofmt representation for each statement in the function body (not always the exact original source formatting). The injected code is placed immediately before/after the first statement that matches the pattern.
 
@@ -839,7 +917,7 @@ Top-level `imports` (map[string]string, optional): A map of imports to inject in
 
 | Placeholder                             | Replaced with                                                                                 |
 | --------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `{{.FuncName}}`                         | The name of the target function                                                               |
+| `{{.FuncName}}`                         | The name of the target function, or "" for a function literal                                 |
 | `{{.FuncArgument N}}`                   | The identifier of the N-th (0-indexed) parameter, excluding the receiver                      |
 | `{{.FuncReturn N}}`                     | The identifier of the N-th (0-indexed) return value                                           |
 | `{{.FuncArgumentCount}}`                | The number of parameters, excluding the receiver                                              |
@@ -960,6 +1038,33 @@ A rule can also put generated code inside a statement that the user wrote (for e
 
 With `go build -trimpath`, the Go compiler rewrites the original file path in the same way as for normal Go files. Injected code stays in `/<generated>` (on Windows, `<generated>` at the root of the volume), because the compiler does not rewrite this name. For a UNC path, the name includes the server and the share (for an extended UNC path, only with Go 1.27 and later).
 
+#### Selecting functions by signature
+
+A rule without `func` targets every function body of its target packages whose signature satisfies the signature sub-filters: function declarations, method declarations, and function literals, nested literals and literals in package-level variables included. A declaration without a body is skipped. The rule only targets function bodies of the source, not code that other rules inject.
+
+This rule wraps the returned error of every function, method, and function literal of the application, `main` included:
+
+```yaml
+wrap_errors:
+  target: [$root, main]
+  where:
+    last_result: error
+  do:
+    - inject_code:
+        raw: |-
+          {{- with .FuncReturnOfType "error" }}
+          defer func() {
+            if {{ . }} != nil {
+              {{ . }} = otelcfmt.Errorf("wrapped: %w", {{ . }})
+            }
+          }()
+          {{- end }}
+  imports:
+    otelcfmt: fmt
+```
+
+Add `kind: func_literal` to only change function literals, or `kind: func` to only change declarations. `recv` and `pattern` cannot be used without `func`.
+
 ### 4. Call Wrapping Rule
 
 This rule wraps function calls at call sites with instrumentation code. Unlike the Function Hook Rule which instruments function definitions, this rule instruments where functions are called.
@@ -978,7 +1083,7 @@ This rule wraps function calls at call sites with instrumentation code. Unlike t
 | `function_call` | string | One of `function_call`/`method_call` | Qualified function name: `package/path.FunctionName`                             |
 | `method_call`   | string | One of `function_call`/`method_call` | Qualified method name: `package/path.Type.Method` or `package/path.*Type.Method` |
 
-To wrap calls to several functions with one rule, list them as `function_call` alternatives under [`where.one-of`](#whereone-of). `method_call` cannot be used as an alternative.
+To wrap calls to several functions or methods with one rule, list them as `function_call` or `method_call` alternatives under [`where.one-of`](#whereone-of). Use `{{ .CallMethodName }}` or `{{ .CallFuncName }}` to preserve the matched call name when rebuilding calls in `replace`.
 
 **Modifier (`do: - wrap_call:`):**
 
@@ -1024,6 +1129,8 @@ Currently supported replace string features:
 | `{{.FuncArgumentThatImplements iface}}` | The first parameter of the enclosing function, excluding the receiver, whose type is or implements the interface |
 | `{{.FuncReturnThatImplements iface}}`   | The first return value of the enclosing function whose type is or implements the interface                       |
 | `{{.CallReceiver}}`                     | The source text of the receiver expression of the wrapped method call itself (`log` in `log.Info(msg)`)          |
+| `{{.CallMethodName}}`                   | The method name of the wrapped method call itself (`Info` in `log.Info(msg)`)                                    |
+| `{{.CallFuncName}}`                     | The function name of the wrapped function call itself (`Get` in `http.Get(url)`)                                 |
 | `{{.CallArgument N}}`                   | The source text of the N-th (0-indexed) argument of the wrapped call expression itself                           |
 | `{{.CallArgumentCount}}`                | The number of arguments in the wrapped call expression itself                                                    |
 | `{{.CallArguments}}`                    | The source text of all arguments of the wrapped call expression itself, as written, including a final `...`      |
@@ -1032,7 +1139,7 @@ These resolve against two different things: `Func*`/`Receiver` placeholders desc
 
 When the call is inside a function literal, the `Func*` placeholders describe that literal, not the function declaration around it. A literal has no name, so `{{.FuncName}}` is `""` there, and `{{.Receiver}}` is the receiver of the method that contains the literal. A literal can also sit outside every function declaration, e.g. `var handler = func(ctx context.Context) { ... }`, and its parameters are available the same way.
 
-A call site with no enclosing function or function literal (e.g. a package-level variable initializer such as `var resp, _ = http.Get(url)`) gives `""` for `{{.FuncArgumentOfType}}`, `{{.FuncReturnOfType}}`, `{{.FuncArgumentThatImplements}}` and `{{.FuncReturnThatImplements}}`, as when nothing matches, so a template can test the result and fall back to `{{ . }}`. The other `Func*` placeholders and `{{.Receiver}}` fail the build there with a descriptive error. `{{.Receiver}}` additionally fails the build if the enclosing function is not a method (has no receiver). `Call*` placeholders don't need an enclosing function, but only work when the wrapped expression is itself a function call — using one on a non-call expression (e.g. a decl rule's `wrap` applied to `var x = 5`) also fails the build with a descriptive error. `{{.CallReceiver}}` additionally requires a call matched by `method_call`: a `function_call` rule that uses it fails to load, and a decl or literal `wrap`, which has no `method_call`, fails the build.
+A call site with no enclosing function or function literal (e.g. a package-level variable initializer such as `var resp, _ = http.Get(url)`) gives `""` for `{{.FuncArgumentOfType}}`, `{{.FuncReturnOfType}}`, `{{.FuncArgumentThatImplements}}` and `{{.FuncReturnThatImplements}}`, as when nothing matches, so a template can test the result and fall back to `{{ . }}`. The other `Func*` placeholders and `{{.Receiver}}` fail the build there with a descriptive error. `{{.Receiver}}` additionally fails the build if the enclosing function is not a method (has no receiver). `Call*` placeholders don't need an enclosing function, but only work when the wrapped expression is itself a function call — using one on a non-call expression (e.g. a decl rule's `wrap` applied to `var x = 5`) also fails the build with a descriptive error. `{{.CallReceiver}}` and `{{.CallMethodName}}` additionally require a call matched by `method_call`: a `function_call` rule that uses them fails to load, and a decl or literal `wrap`, which has no `method_call`, fails the build. `{{.CallFuncName}}` is only available when calling a named function (without `method_call`): a `method_call` rule that uses it fails to load, and calling an anonymous function literal fails the build.
 
 `{{.CallReceiver}}` renders the receiver as written at the call site. It does not add the `&` or `*` that Go adds for a method call, and it names the outer value for a method promoted from an embedded field. `{{.CallArguments}}` renders an empty string for a call without arguments, so a template that puts another argument after it breaks on such calls (`info({{.CallArguments}}, extra)` becomes `info(, extra)`). Guard it with `{{ if .CallArgumentCount }}`…`{{ end }}`. When the call spreads its last argument (`log.Info(msg, fields...)`), the rendered list ends with `...`, so it must be the last argument of the call in the template.
 
@@ -1703,6 +1810,12 @@ A rule targeting `main` also applies to the `main` package that `go test` genera
   module is added to the build graph automatically. When supplying rules via `--rules` or the
   `OTELC_RULES` environment variable, the package must already be listed in the user's `go.mod`.
 
+- `links` (optional list of package import paths) specifies which packages to import for
+  initialization. If omitted, otelc imports the package named by `path`. Use `links: []`
+  to disable this implicit import. The added file keeps its own imports.
+  During package tests, otelc imports a link target that depends on the package under
+  test through an external test package to avoid a cycle.
+
 **Example:**
 
 ```yaml
@@ -1712,6 +1825,7 @@ add_new_file:
     - add_file:
         file: "new_helpers.go"
         path: "github.com/my-org/my-repo/instrumentation/helpers"
+        links: [github.com/my-org/my-repo/instrumentation/hooks]
 ```
 
 This rule would take the file `new_helpers.go` from the `github.com/my-org/my-repo/instrumentation/helpers` package and add it to the `main` package during compilation.
@@ -1815,6 +1929,8 @@ This rule sets fields on composite (struct) literals of a given type, or wraps t
 **Selectors (under `where`):**
 
 - `struct_literal` (string, required): The qualified type name in the form `package/path.TypeName`.
+
+To apply the same field settings or wrapper to several struct types with one rule, list them as `struct_literal` alternatives under [`where.one-of`](#whereone-of).
 
 **Modifier (`do: - set_fields:`):**
 

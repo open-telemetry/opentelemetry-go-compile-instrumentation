@@ -234,7 +234,7 @@ func (sp *setupPhase) runMatch(
 
 	if len(dep.CgoFiles) > 0 {
 		set.SetCgoFileMap(dep.CgoFiles)
-		sp.Debug("Set CGO file map", "dep", dep.ImportPath, "cgoFiles", dep.CgoFiles)
+		sp.Debug("Set CGO and cover file map", "dep", dep.ImportPath, "cgoFiles", dep.CgoFiles)
 	}
 
 	// Fast path: exact-target rules via a single map lookup.
@@ -264,6 +264,38 @@ func (sp *setupPhase) runMatch(
 	return sp.matchFilteredRules(ctx, dep, filteredRules, set)
 }
 
+// candidateRules is the set of rules that were a candidate for at least one
+// package: their target package is in the build, at a version inside the
+// rule's range. The test runner that go test generates does not count as a
+// target package. A candidate may still match nothing in the package source.
+type candidateRules struct {
+	mu    sync.Mutex
+	rules map[rule.InstRule]struct{}
+}
+
+func newCandidateRules() *candidateRules {
+	return &candidateRules{rules: make(map[rule.InstRule]struct{})}
+}
+
+func (cr *candidateRules) add(r rule.InstRule) {
+	if cr == nil {
+		return
+	}
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	cr.rules[r] = struct{}{}
+}
+
+func (cr *candidateRules) contains(r rule.InstRule) bool {
+	if cr == nil {
+		return false
+	}
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	_, ok := cr.rules[r]
+	return ok
+}
+
 func (sp *setupPhase) filterByVersion(dep *Dependency, rules []rule.InstRule) []rule.InstRule {
 	matched := make([]rule.InstRule, 0, len(rules))
 	for _, r := range rules {
@@ -288,6 +320,11 @@ func (sp *setupPhase) filterByMethodReceiver(dep *Dependency, rules []rule.InstR
 		if !sp.canCallMethod(dep, r) {
 			sp.reportDecision("", r, "receiver_not_in_deps")
 			continue
+		}
+		// The source of the test runner that go test generates, which compiles as
+		// main, does not exist yet, so no rule can match in it.
+		if !dep.IsTest || len(dep.Sources) > 0 {
+			sp.candidateRules.add(r)
 		}
 		filteredRules = append(filteredRules, r)
 	}
@@ -608,13 +645,13 @@ func (sp *setupPhase) matchCallLitFile(env *preciseMatchEnv, source string) erro
 	}
 	env.set.SetPackageName(impFile.Name.Name)
 
-	if bytes.Contains(src, []byte("//"+util.DirectivePrefix)) {
+	if ast.ContainsIgnoringCR(src, "//"+util.DirectivePrefix) {
 		dstTree, parseErr := ast.ParseBytesFast(source, src)
 		if parseErr != nil {
 			return parseErr
 		}
 		sp.warnUnknownDirectives(source, dstTree, env.known)
-		if bytes.Contains(src, []byte("//"+util.DirectiveIgnore)) &&
+		if ast.ContainsIgnoringCR(src, "//"+util.DirectiveIgnore) &&
 			ast.FileHasIgnoredCall(dstTree, util.DirectiveIgnore) {
 			env.set.AddIgnoredCallFile(source)
 		}
@@ -885,6 +922,63 @@ func (sp *setupPhase) ruleNeedsAST(
 	return ruleReq
 }
 
+// signatureFiltersMayMatch reports whether src can hold a function body that
+// passes the signature filters of r, a rule without func. A type written in
+// source holds the last identifier of the type name, whatever the import
+// alias, so a file without it cannot match.
+func signatureFiltersMayMatch(r *rule.InstRawRule, src []byte) bool {
+	if !bytes.Contains(src, []byte("func")) {
+		return false
+	}
+	has := func(typeName string) bool {
+		name := lastTypeIdentifier(typeName)
+		return name == "" || bytes.Contains(src, []byte(name))
+	}
+	for _, typeName := range []string{r.Result, r.LastResult, r.Param} {
+		if typeName != "" && !has(typeName) {
+			return false
+		}
+	}
+	if sig := r.Signature; sig != nil {
+		for _, typeName := range slices.Concat(sig.Args, sig.Returns) {
+			if !has(typeName) {
+				return false
+			}
+		}
+	}
+	if sig := r.SignatureContains; sig != nil {
+		types := slices.Concat(sig.Args, sig.Returns)
+		if len(types) > 0 && !slices.ContainsFunc(types, has) {
+			return false
+		}
+	}
+	return true
+}
+
+// lastTypeIdentifier returns the last identifier of typeName, such as Context
+// for context.Context or Request for *net/http.Request. It returns "" when
+// the type can match source that does not hold it: any and interface{} match
+// each other.
+func lastTypeIdentifier(typeName string) string {
+	isIdent := func(c byte) bool {
+		return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+	}
+	end := len(typeName)
+	for end > 0 && !isIdent(typeName[end-1]) {
+		end--
+	}
+	start := end
+	for start > 0 && isIdent(typeName[start-1]) {
+		start--
+	}
+	switch name := typeName[start:end]; name {
+	case "any", "interface":
+		return ""
+	default:
+		return name
+	}
+}
+
 func isCallOrLitRule(r rule.InstRule) bool {
 	switch r.(type) {
 	case *rule.InstCallRule, *rule.InstLitRule:
@@ -905,6 +999,12 @@ func (sp *setupPhase) ruleItselfNeedsAST(r rule.InstRule, src []byte) astRequire
 		}
 		return astWithoutComments
 	case *rule.InstRawRule:
+		if rt.Func == "" {
+			if !signatureFiltersMayMatch(rt, src) {
+				return astNotNeeded
+			}
+			return astWithoutComments
+		}
 		if !bytes.Contains(src, []byte(rt.Func)) {
 			return astNotNeeded
 		}
@@ -923,7 +1023,7 @@ func (sp *setupPhase) ruleItselfNeedsAST(r rule.InstRule, src []byte) astRequire
 		}
 		return astWithoutComments
 	case *rule.InstDirectiveRule:
-		if !bytes.Contains(src, []byte("//"+rt.Directive)) {
+		if !ast.ContainsIgnoringCR(src, "//"+rt.Directive) {
 			return astNotNeeded
 		}
 		return astWithComments
@@ -962,7 +1062,7 @@ func (sp *setupPhase) matchGeneralFile(env *preciseMatchEnv, source string, tree
 	if tree != nil {
 		return sp.matchParsedGeneralFile(env, source, src, tree, true)
 	}
-	if bytes.Contains(src, []byte("//"+util.DirectivePrefix)) {
+	if ast.ContainsIgnoringCR(src, "//"+util.DirectivePrefix) {
 		return sp.matchGeneralFileAST(env, source, src, true)
 	}
 
@@ -1152,9 +1252,9 @@ func (sp *setupPhase) matchParsedGeneralFile(
 	// this is idempotent across iterations; SetPackageName asserts non-empty.
 	env.set.SetPackageName(tree.Name.Name)
 
-	if withComments && bytes.Contains(src, []byte("//"+util.DirectivePrefix)) {
+	if withComments && ast.ContainsIgnoringCR(src, "//"+util.DirectivePrefix) {
 		sp.warnUnknownDirectives(source, tree, env.known)
-		if bytes.Contains(src, []byte("//"+util.DirectiveIgnore)) &&
+		if ast.ContainsIgnoringCR(src, "//"+util.DirectiveIgnore) &&
 			ast.FileHasIgnoredCall(tree, util.DirectiveIgnore) {
 			env.set.AddIgnoredCallFile(source)
 		}
@@ -1299,11 +1399,11 @@ func (sp *setupPhase) matchOneRule(
 			sp.Debug("Match struct rule", "rule", rt, "dep", dep)
 		}
 	case *rule.InstRawRule:
-		_, ok, err := ast.FindFuncDeclReporting(tree, rt, sp.resolvedNames, rejection)
+		bodies, err := ast.FindFuncBodiesReporting(tree, rt, sp.resolvedNames, rejection)
 		if err != nil {
 			return err
 		}
-		if ok {
+		if len(bodies) > 0 {
 			set.AddRawRule(source, rt)
 			sp.Debug("Match raw rule", "rule", rt, "dep", dep)
 		}
@@ -1457,6 +1557,18 @@ func loadCustomRules(
 	ctx context.Context,
 	ruleConfig, otelcVersion string,
 ) ([]rule.InstRule, map[rule.InstRule]string, error) {
+	rules, moduleRoots, _, err := loadCustomRulesExcluding(ctx, ruleConfig, otelcVersion, nil)
+	return rules, moduleRoots, err
+}
+
+// loadCustomRulesExcluding loads custom rules from ruleConfig, skipping any
+// canonical file already present in excludeFiles, and returns the canonical
+// keys of all files loaded by this call.
+func loadCustomRulesExcluding(
+	ctx context.Context,
+	ruleConfig, otelcVersion string,
+	excludeFiles map[string]bool,
+) ([]rule.InstRule, map[rule.InstRule]string, map[string]bool, error) {
 	// Deduplicate by YAML-entry name. A single entry can expand into several
 	// rules (e.g. a do: sequence with multiple modifiers), all sharing that
 	// name, so each name maps to the full slice of rules it produced. When two
@@ -1470,24 +1582,29 @@ func loadCustomRules(
 	// result is the same as when the file is loaded again.
 	loadedFiles := make(map[string]map[string][]rule.InstRule)
 	fileModuleRoots := make(map[string]string)
+	seenFiles := make(map[string]bool)
 	for path := range strings.SplitSeq(ruleConfig, ",") {
 		files, err := customRuleFiles(strings.TrimSpace(path))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for _, file := range files {
 			key := ruleFileKey(file)
+			if excludeFiles[key] {
+				continue
+			}
+			seenFiles[key] = true
 			if _, known := fileModuleRoots[key]; !known {
 				fileModuleRoots[key], err = customRuleModuleRoot(file)
 				if err != nil {
-					return nil, nil, ex.Wrapf(err, "locating module root for custom rule %s", file)
+					return nil, nil, nil, ex.Wrapf(err, "locating module root for custom rule %s", file)
 				}
 			}
 			grouped, loaded := loadedFiles[key]
 			if !loaded {
 				grouped, err = loadCustomRuleFile(ctx, file, otelcVersion)
 				if err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 				loadedFiles[key] = grouped
 			}
@@ -1504,7 +1621,7 @@ func loadCustomRules(
 	for _, name := range slices.Sorted(maps.Keys(ruleSet)) {
 		result = append(result, ruleSet[name]...)
 	}
-	return result, ruleModuleRoots, nil
+	return result, ruleModuleRoots, seenFiles, nil
 }
 
 func customRuleModuleRoot(file string) (string, error) {
@@ -1542,6 +1659,17 @@ func loadRulesFromToolFiles(
 	toolFiles []string,
 	otelcVersion string,
 ) ([]rule.InstRule, map[rule.InstRule]string, error) {
+	rules, moduleRoots, _, err := loadRulesFromToolFilesWithSeen(ctx, toolFiles, otelcVersion)
+	return rules, moduleRoots, err
+}
+
+// loadRulesFromToolFilesWithSeen loads rules from toolFiles and also returns
+// the canonical keys of every rule file loaded so extra rules can skip them.
+func loadRulesFromToolFilesWithSeen(
+	ctx context.Context,
+	toolFiles []string,
+	otelcVersion string,
+) ([]rule.InstRule, map[rule.InstRule]string, map[string]bool, error) {
 	ruleSet := make([]rule.InstRule, 0)
 	ruleModuleRoots := make(map[rule.InstRule]string)
 	// Two imports can find the same rule file. For example, the walk of the
@@ -1576,10 +1704,10 @@ func loadRulesFromToolFiles(
 		return true, nil
 	})
 	if walkErr != nil {
-		return nil, nil, walkErr
+		return nil, nil, nil, walkErr
 	}
 
-	return ruleSet, ruleModuleRoots, nil
+	return ruleSet, ruleModuleRoots, seenRuleFiles, nil
 }
 
 // ruleFileKey returns a key that identifies the rule file at path. Different
@@ -1612,52 +1740,81 @@ func ruleFileKey(path string) string {
 	return filepath.Clean(path)
 }
 
-func (sp *setupPhase) loadRules(ctx context.Context, moduleDirs []string) ([]rule.InstRule, error) {
+func (sp *setupPhase) loadBaseRules(
+	ctx context.Context,
+	moduleDirs []string,
+) ([]rule.InstRule, map[string]bool, error) {
 	// Load rules from environment variable OTELC_RULES if specified. It has the
-	// highest priority.
+	// highest priority among exclusive rule sources.
 	rulePath := os.Getenv(util.EnvOtelcRules)
 	if rulePath != "" {
 		sp.Debug("rules source: environment variable", "name", util.EnvOtelcRules, "path", rulePath)
-		return sp.loadCustomRules(ctx, rulePath)
+		return sp.loadCustomRules(ctx, rulePath, nil)
 	}
 
 	// Load custom rule(s) from config file if specified
 	if sp.ruleConfig != "" {
 		sp.Debug("rules source: ruleConfig", "path", sp.ruleConfig)
-		return sp.loadCustomRules(ctx, sp.ruleConfig)
+		return sp.loadCustomRules(ctx, sp.ruleConfig, nil)
 	}
 
 	// Load rules from tool files if available
 	toolFiles, err := findToolFiles(moduleDirs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(toolFiles) > 0 {
 		sp.Debug("rules source: tool files", "toolFiles", toolFiles)
-		rules, moduleRoots, loadErr := loadRulesFromToolFiles(ctx, toolFiles, util.Version)
+		rules, moduleRoots, seenFiles, loadErr := loadRulesFromToolFilesWithSeen(ctx, toolFiles, util.Version)
 		if loadErr != nil {
-			return nil, loadErr
+			return nil, nil, loadErr
 		}
 		for instRule, moduleRoot := range moduleRoots {
 			sp.recordRuleModuleRoot(instRule, moduleRoot)
 		}
-		return rules, nil
+		return rules, seenFiles, nil
 	}
 
 	// No tool files generated? Currently this part is un-reachable because
 	// auto-pinning always generates tool files.
-	return nil, nil
+	return nil, nil, nil
 }
 
-func (sp *setupPhase) loadCustomRules(ctx context.Context, ruleConfig string) ([]rule.InstRule, error) {
-	rules, moduleRoots, err := loadCustomRules(ctx, ruleConfig, util.Version)
+func (sp *setupPhase) loadRules(ctx context.Context, moduleDirs []string) ([]rule.InstRule, error) {
+	rules, baseFiles, err := sp.loadBaseRules(ctx, moduleDirs)
 	if err != nil {
 		return nil, err
+	}
+
+	extraRulePath := sp.extraRuleConfig
+	if !sp.extraRuleConfigSet && extraRulePath == "" {
+		extraRulePath = os.Getenv(util.EnvOtelcExtraRules)
+	}
+	if extraRulePath != "" {
+		sp.Debug("rules source: extraRules", "path", extraRulePath)
+		extraRules, _, extraErr := sp.loadCustomRules(ctx, extraRulePath, baseFiles)
+		if extraErr != nil {
+			return nil, extraErr
+		}
+		rules = append(rules, extraRules...)
+	}
+
+	return rules, nil
+}
+
+func (sp *setupPhase) loadCustomRules(
+	ctx context.Context,
+	ruleConfig string,
+	excludeFiles map[string]bool,
+) ([]rule.InstRule, map[string]bool, error) {
+	rules, moduleRoots, seenFiles, err := loadCustomRulesExcluding(ctx, ruleConfig, util.Version, excludeFiles)
+	if err != nil {
+		return nil, nil, err
 	}
 	for instRule, moduleRoot := range moduleRoots {
 		sp.recordRuleModuleRoot(instRule, moduleRoot)
 	}
-	return rules, nil
+	return rules, seenFiles, nil
 }
 
 type ruleIndex struct {

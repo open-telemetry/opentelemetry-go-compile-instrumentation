@@ -5,6 +5,7 @@ package rule
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,9 @@ const (
 	msgMustBeMap    = "%s must be a map"
 	keyValuePairLen = 2
 )
+
+// documentLinePattern matches the line number in an error from decodeSingleDocument.
+var documentLinePattern = regexp.MustCompile(`\bline (\d+)\b`)
 
 // Diagnostic describes a single rule schema or validation finding with its
 // YAML source position and optional typo suggestion.
@@ -81,7 +85,7 @@ func LintFile(file string, data []byte) []Diagnostic {
 	l := &fileLinter{file: file}
 	root, err := decodeSingleDocument(data)
 	if err != nil {
-		l.add(1, 0, "", err.Error(), "")
+		l.add(documentErrorLine(err), 0, "", err.Error(), "")
 		return l.diags
 	}
 	if len(root.Content) == 0 {
@@ -115,6 +119,20 @@ func LintFile(file string, data []byte) []Diagnostic {
 		l.lintRuleEntry(name, k, v)
 	}
 	return l.diags
+}
+
+// documentErrorLine returns the line that err names. Some YAML errors, such as
+// an unknown anchor, name no line and are reported on the first one.
+func documentErrorLine(err error) int {
+	m := documentLinePattern.FindStringSubmatch(err.Error())
+	if m == nil {
+		return 1
+	}
+	line, convErr := strconv.Atoi(m[1])
+	if convErr != nil {
+		return 1
+	}
+	return line
 }
 
 type fileLinter struct {
@@ -355,10 +373,30 @@ func (l *fileLinter) lintStructuredRule(
 	}
 
 	mods := l.lintDoNode(ruleName, doEntry.val)
+	if reqEntry, ok := byKey[keyRequired]; ok {
+		l.lintRequired(ruleName, reqEntry, mods)
+	}
 	if wInfo != nil {
 		l.lintWhereModifierCompat(ruleName, wInfo, mods)
 	} else {
 		l.lintModsWithoutWhere(ruleName, mods)
+	}
+}
+
+func (l *fileLinter) lintRequired(ruleName string, entry yamlEntry, mods []parsedModifier) {
+	compatible := true
+	for _, mod := range mods {
+		if !acceptsRequired(mod.name) {
+			l.addNode(entry.key, ruleName, fmt.Sprintf("modifier %q does not accept required", mod.name), "")
+			compatible = false
+		}
+	}
+	if !compatible {
+		return
+	}
+	resolved := resolveAlias(entry.val)
+	if resolved.Kind != yaml.ScalarNode || resolved.Tag != yamlTagBool {
+		l.addNode(resolved, ruleName, "required must be a boolean", "")
 	}
 }
 

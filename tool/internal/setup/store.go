@@ -525,6 +525,11 @@ func collectMatchedRuleInfo(matched []*rule.InstRuleSet) matchedRuleInfo {
 			}
 		}
 		for _, fr := range rs.FileRules {
+			for _, path := range fr.LinkPaths() {
+				if path != "" {
+					info.imports[path] = true
+				}
+			}
 			for _, imp := range fr.Imports {
 				if imp != "" {
 					info.imports[imp] = true
@@ -621,6 +626,16 @@ func hashAddFileEntries(w io.Writer, entries []addFileEntry) error {
 	return nil
 }
 
+// Hook packages contribute both their dependency graph and build-tag-excluded Go files.
+func addHookPaths(imports, hooks map[string]bool, paths ...string) {
+	for _, path := range paths {
+		if path != "" && path != util.InternalPath {
+			hooks[path] = true
+			imports[path] = true
+		}
+	}
+}
+
 func (sp *setupPhase) injectedHashForLoadedRules(
 	ctx context.Context,
 	matched []*rule.InstRuleSet,
@@ -645,11 +660,9 @@ func (sp *setupPhase) injectedHashForLoadedRules(
 		}
 		switch rt := r.(type) {
 		case *rule.InstFuncRule:
-			if rt.Path != "" && rt.Path != util.InternalPath {
-				hookPkgPaths[rt.Path] = true
-				allImportPaths[rt.Path] = true
-			}
+			addHookPaths(allImportPaths, hookPkgPaths, rt.Path)
 		case *rule.InstFileRule:
+			addHookPaths(allImportPaths, hookPkgPaths, rt.LinkPaths()...)
 			entry, ok, collectErr := sp.collectLoadedFileEntry(rt, resolvedDirs, info, allImportPaths)
 			if collectErr != nil {
 				return "", collectErr

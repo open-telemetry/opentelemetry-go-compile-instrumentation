@@ -100,7 +100,8 @@ func (t parsedTypeName) matches(node dst.Expr, imports map[string]string) bool {
 
 	case *dst.InterfaceType:
 		// Only the empty interface matches "any".
-		return len(n.Methods.List) == 0 && t.importPath == "" && t.name == nameAny
+		empty := n.Methods == nil || len(n.Methods.List) == 0
+		return !t.pointer && empty && t.importPath == "" && t.name == nameAny
 
 	case *dst.ArrayType, *dst.ChanType, *dst.MapType, *dst.FuncType, *dst.Ellipsis:
 		// A plain name cannot satisfy a composite or variadic type.
