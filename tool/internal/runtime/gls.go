@@ -38,6 +38,11 @@ func StructRule() *rule.InstStructRule {
 
 // RawRule returns the InstRawRule that injects the goroutine context propagation
 // defer into runtime.newproc1.
+//
+// When the parent goroutine carries neither trace context nor baggage, the
+// propagation path skips cloning and skips registering the defer. CleanupRawRule
+// clears GLS fields on dead goroutines in runtime.gfput before they enter gFree,
+// so recycled goroutines start with nil GLS without needing newproc1 to write nil.
 func RawRule() *rule.InstRawRule {
 	return &rule.InstRawRule{
 		InstBaseRule: rule.InstBaseRule{
@@ -45,12 +50,51 @@ func RawRule() *rule.InstRawRule {
 			Target: rule.NewTarget(TargetRuntime),
 		},
 		Func: "newproc1",
-		Raw: `otelTraceContext := propagateGoroutineContext(callergp.otel_trace_context)
-otelBaggageContainer := propagateGoroutineContext(callergp.otel_baggage_container)
-defer func(){
-  {{.FuncReturn 0}}.otel_trace_context = otelTraceContext;
-  {{.FuncReturn 0}}.otel_baggage_container = otelBaggageContainer;
-}()`,
+		Raw: `if callergp.otel_trace_context != nil || callergp.otel_baggage_container != nil {
+	var otelTraceContext, otelBaggageContainer any
+	if callergp.otel_trace_context != nil {
+		otelTraceContext = propagateGoroutineContext(callergp.otel_trace_context)
+	}
+	if callergp.otel_baggage_container != nil {
+		otelBaggageContainer = propagateGoroutineContext(callergp.otel_baggage_container)
+	}
+	defer func() {
+		if otelTraceContext != nil {
+			{{.FuncReturn 0}}.otel_trace_context = otelTraceContext
+		}
+		if otelBaggageContainer != nil {
+			{{.FuncReturn 0}}.otel_baggage_container = otelBaggageContainer
+		}
+	}()
+}`,
+	}
+}
+
+// CleanupRawRule returns the InstRawRule that clears GLS fields in runtime.gfput
+// before a dead g enters gFree. This prevents recycled goroutines from inheriting
+// stale GLS state when newproc1 takes the nil-GLS fast path and avoids retaining
+// dead goroutine contexts in gFree.
+//
+// Each field has its own non-zero guard. Unconditional nil stores to interface
+// fields invoke the GC write barrier even when the field is already nil, and
+// unconditional writes dirty the g cache line on every goroutine exit in the
+// common nil-GLS path.
+func CleanupRawRule() *rule.InstRawRule {
+	return &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "goroutine_cleanup",
+			Target: rule.NewTarget(TargetRuntime),
+		},
+		Func: "gfput",
+		Raw: `if gp.otel_trace_context != nil {
+	gp.otel_trace_context = nil
+}
+if gp.otel_baggage_container != nil {
+	gp.otel_baggage_container = nil
+}
+if gp.otel_ignored_call_count != 0 {
+	gp.otel_ignored_call_count = 0
+}`,
 	}
 }
 
@@ -86,6 +130,7 @@ func BuildRuleSet(runtime2File, procFile string) *rule.InstRuleSet {
 	}
 	if procFile != "" {
 		rset.AddRawRule(procFile, RawRule())
+		rset.AddRawRule(procFile, CleanupRawRule())
 	}
 	rset.AddFileRule(FileRule())
 
@@ -94,5 +139,5 @@ func BuildRuleSet(runtime2File, procFile string) *rule.InstRuleSet {
 
 // Rules returns the built-in GLS instrumentation rules.
 func Rules() []rule.InstRule {
-	return []rule.InstRule{StructRule(), RawRule(), FileRule()}
+	return []rule.InstRule{StructRule(), RawRule(), CleanupRawRule(), FileRule()}
 }

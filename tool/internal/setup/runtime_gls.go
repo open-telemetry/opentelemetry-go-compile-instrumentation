@@ -12,8 +12,9 @@ import (
 
 // matchRuntimeGLS builds the matched InstRuleSet for standard library runtime
 // when runtime is present in deps. It attaches struct rules (for runtime.g in
-// runtime2.go), raw rules (for runtime.newproc1 in proc.go), and an internal
-// file rule (for runtime_gls.go) read from embedded sources during instrumentation.
+// runtime2.go), raw rules (for runtime.newproc1 and runtime.gfput in proc.go),
+// and an internal file rule (for runtime_gls.go) read from embedded sources
+// during instrumentation.
 func matchRuntimeGLS(deps []*Dependency) []*rule.InstRuleSet {
 	var runtimeDep *Dependency
 	for _, dep := range deps {
