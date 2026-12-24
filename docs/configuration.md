@@ -125,6 +125,14 @@ Names are lowercase and matched case-insensitively, e.g. `nethttp,grpc`. When ne
 set, all instrumentations compiled into the binary run (the default). When both are set, the
 enabled allowlist is applied first, then the disabled list removes entries from it.
 
+An unrecognized name is silently ignored. Because `OTEL_GO_ENABLED_INSTRUMENTATIONS` is an
+allowlist, a typo in it turns off every other instrumentation with no warning, so take care to use
+the exact names.
+
+For the full list of accepted instrumentation names, see
+[Runtime Selection](https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/main/docs/troubleshooting.md#runtime-selection)
+in the opentelemetry-go-compile-contrib troubleshooting guide.
+
 ```bash
 # Run only net/http and gRPC instrumentation
 OTEL_GO_ENABLED_INSTRUMENTATIONS=nethttp,grpc ./myapp
