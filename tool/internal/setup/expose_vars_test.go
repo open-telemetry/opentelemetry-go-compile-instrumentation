@@ -589,3 +589,341 @@ func bridgeMu() *int
 		})
 	}
 }
+
+func TestValidateExposeVars_MultipleMainBridges(t *testing.T) {
+	modDir := setupExposeVarsFixture(t)
+	rulesDir := filepath.Join(modDir, "rules")
+	writeFile(t, filepath.Join(rulesDir, "doc.go"), "package rules\n")
+	writeFile(t, filepath.Join(rulesDir, "bridge_int.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getMainCount main.otelcVar_mainCount
+func getMainCount() *int
+`)
+	writeFile(t, filepath.Join(rulesDir, "bridge_str.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getMainCount main.otelcVar_mainCount
+func getMainCount() *string
+`)
+
+	mainA := filepath.Join(modDir, "cmd", "a", "main.go")
+	mainB := filepath.Join(modDir, "cmd", "b", "main.go")
+	allPkgs := []*packages.Package{
+		{Name: "main", PkgPath: "example.com/exptest/cmd/a", GoFiles: []string{mainA}},
+		{Name: "main", PkgPath: "example.com/exptest/cmd/b", GoFiles: []string{mainB}},
+	}
+
+	makeMainSets := func(bridgeA, bridgeB string) []*rule.InstRuleSet {
+		rsA := rule.NewInstRuleSet("main")
+		rsA.PackageName = "main"
+		rsA.AddVarRule(&rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_main_a", Target: rule.NewTarget("main")},
+			Names:        []string{"mainCount"},
+			TargetFile:   mainA,
+		})
+		if bridgeA != "" {
+			rsA.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "bridge_a", Target: rule.NewTarget("main")},
+				File:         bridgeA,
+				Path:         "example.com/exptest/rules",
+				ResolvedPath: rulesDir,
+			})
+		}
+
+		rsB := rule.NewInstRuleSet("main")
+		rsB.PackageName = "main"
+		rsB.AddVarRule(&rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_main_b", Target: rule.NewTarget("main")},
+			Names:        []string{"mainCount"},
+			TargetFile:   mainB,
+		})
+		if bridgeB != "" {
+			rsB.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "bridge_b", Target: rule.NewTarget("main")},
+				File:         bridgeB,
+				Path:         "example.com/exptest/rules",
+				ResolvedPath: rulesDir,
+			})
+		}
+		return []*rule.InstRuleSet{rsA, rsB}
+	}
+
+	t.Run("matching per-main bridges succeed", func(t *testing.T) {
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		sets := makeMainSets("bridge_int.go", "bridge_str.go")
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), sets, allPkgs))
+	})
+
+	t.Run("mismatched bridge in cmd/a fails", func(t *testing.T) {
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		err := sp.resolveAndValidateLinknames(t.Context(), makeMainSets("bridge_str.go", "bridge_str.go"), allPkgs)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "signature mismatch")
+	})
+
+	t.Run("mismatched bridge in cmd/b fails", func(t *testing.T) {
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		err := sp.resolveAndValidateLinknames(t.Context(), makeMainSets("bridge_int.go", "bridge_int.go"), allPkgs)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "signature mismatch")
+	})
+
+	t.Run("shared non-main library pulling incompatible main var fails", func(t *testing.T) {
+		sets := makeMainSets("", "")
+		libRS := rule.NewInstRuleSet("example.com/exptest/lib")
+		libRS.PackageName = "lib"
+		libRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "bridge_lib", Target: rule.NewTarget("example.com/exptest/lib")},
+			File:         "bridge_int.go",
+			Path:         "example.com/exptest/rules",
+			ResolvedPath: rulesDir,
+		})
+		sets = append(sets, libRS)
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		err := sp.resolveAndValidateLinknames(t.Context(), sets, allPkgs)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "signature mismatch")
+	})
+}
+
+func TestValidateExposeVars_TestBinaryIsolation(t *testing.T) {
+	modDir := t.TempDir()
+	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/testiso\n\ngo 1.25.0\n")
+	writeFile(t, filepath.Join(modDir, "svc", "svc.go"), "package svc\n\nvar prodVar int\n")
+	writeFile(t, filepath.Join(modDir, "svc", "svc_test.go"), "package svc\n\nvar testOnly int\n")
+	writeFile(t, filepath.Join(modDir, "svc", "svc_ext_test.go"), "package svc_test\n")
+	writeFile(t, filepath.Join(modDir, "other", "other.go"), "package other\n")
+	writeFile(t, filepath.Join(modDir, "other", "other_test.go"), "package other\n")
+
+	rulesDir := filepath.Join(modDir, "rules")
+	writeFile(t, filepath.Join(rulesDir, "doc.go"), "package rules\n")
+	writeFile(t, filepath.Join(rulesDir, "pull.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getTestOnly example.com/testiso/svc.otelcVar_testOnly
+func getTestOnly() *int
+`)
+
+	newTestExposeSet := func() *rule.InstRuleSet {
+		rs := rule.NewInstRuleSet("example.com/testiso/svc")
+		rs.PackageName = "svc"
+		rs.IsTest = true
+		rs.AddVarRule(&rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_svc_test", Target: rule.NewTarget("example.com/testiso/svc")},
+			Names:        []string{"testOnly"},
+		})
+		return rs
+	}
+
+	newBridgeSet := func(importPath, pkgName string, isTest bool) *rule.InstRuleSet {
+		rs := rule.NewInstRuleSet(importPath)
+		rs.PackageName = pkgName
+		rs.IsTest = isTest
+		rs.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pull_bridge", Target: rule.NewTarget(importPath)},
+			File:         "pull.go",
+			Path:         "example.com/testiso/rules",
+			ResolvedPath: rulesDir,
+		})
+		return rs
+	}
+
+	t.Run("non-test pull of test-only exposed var is rejected", func(t *testing.T) {
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		sets := []*rule.InstRuleSet{
+			newTestExposeSet(),
+			newBridgeSet("example.com/testiso/other", "other", false),
+		}
+		err := sp.resolveAndValidateLinknames(t.Context(), sets, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not found")
+	})
+
+	t.Run("other package test pull of test-only exposed var is rejected", func(t *testing.T) {
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		sets := []*rule.InstRuleSet{
+			newTestExposeSet(),
+			newBridgeSet("example.com/testiso/other", "other", true),
+		}
+		err := sp.resolveAndValidateLinknames(t.Context(), sets, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not found")
+	})
+
+	t.Run("same package internal test pull is allowed", func(t *testing.T) {
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		sets := []*rule.InstRuleSet{
+			newTestExposeSet(),
+			newBridgeSet("example.com/testiso/svc", "svc", true),
+		}
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), sets, nil))
+	})
+
+	t.Run("same package external _test pull is allowed", func(t *testing.T) {
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		sets := []*rule.InstRuleSet{
+			newTestExposeSet(),
+			newBridgeSet("example.com/testiso/svc_test", "svc_test", true),
+		}
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), sets, nil))
+	})
+}
+
+func TestValidateExposeVars_MainTestPackage(t *testing.T) {
+	modDir := t.TempDir()
+	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/maintest\n\ngo 1.25.0\n")
+	mainFile := filepath.Join(modDir, "cmd", "a", "main.go")
+	mainTestFile := filepath.Join(modDir, "cmd", "a", "main_test.go")
+	writeFile(t, mainFile, `package main
+
+var prodVal int
+
+func main() {}
+`)
+	writeFile(t, mainTestFile, `package main
+
+var (
+	testOnlyVal int
+	collVal     int
+)
+
+func otelcVar_collVal() {}
+`)
+
+	allPkgs := []*packages.Package{{
+		Name:    "main",
+		PkgPath: "example.com/maintest/cmd/a",
+		GoFiles: []string{mainFile},
+	}}
+
+	t.Run("finds variable declared in main_test.go", func(t *testing.T) {
+		rs := rule.NewInstRuleSet("main")
+		rs.PackageName = "main"
+		rs.IsTest = true
+		vr := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_main_test", Target: rule.NewTarget("main")},
+			Names:        []string{"testOnlyVal"},
+			TargetFile:   mainTestFile,
+		}
+		rs.AddVarRule(vr)
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs))
+		require.Len(t, vr.ResolvedVars, 1)
+		assert.Equal(t, "int", vr.ResolvedVars[0].Type)
+	})
+
+	t.Run("catches collision with otelcVar_ declared in main_test.go", func(t *testing.T) {
+		rs := rule.NewInstRuleSet("main")
+		rs.PackageName = "main"
+		rs.IsTest = true
+		rs.AddVarRule(&rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_main_coll", Target: rule.NewTarget("main")},
+			Names:        []string{"collVal"},
+			TargetFile:   mainTestFile,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "collides with an existing declaration")
+	})
+}
+
+func TestValidateExposeVars_TestLocalTypesWithMethods(t *testing.T) {
+	modDir := t.TempDir()
+	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/testmethods\n\ngo 1.25.0\n")
+	writeFile(t, filepath.Join(modDir, "svc", "svc.go"), `package svc
+
+type Reader interface {
+	Read()
+}
+
+type Service struct{}
+
+var prodCounter int
+`)
+	writeFile(t, filepath.Join(modDir, "svc", "svc_test.go"), `package svc
+
+type fakeReader struct{}
+
+func (*fakeReader) Read() {}
+
+var _ Reader = (*fakeReader)(nil)
+
+type genericBox[K comparable, V any] struct{}
+
+func (*genericBox[K, V]) Get(k K) V {
+	var zero V
+	return zero
+}
+
+var _ interface{ Get(string) int } = (*genericBox[string, int])(nil)
+
+func (*Service) testHelper() {}
+`)
+
+	t.Run("exposes prod var under go test when _test.go defines local types with methods", func(t *testing.T) {
+		rs := rule.NewInstRuleSet("example.com/testmethods/svc")
+		rs.PackageName = "svc"
+		rs.IsTest = true
+		vr := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_prod", Target: rule.NewTarget("example.com/testmethods/svc")},
+			Names:        []string{"prodCounter"},
+		}
+		rs.AddVarRule(vr)
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, nil))
+		require.Len(t, vr.ResolvedVars, 1)
+		assert.Equal(t, "int", vr.ResolvedVars[0].Type)
+	})
+}
+
+func TestValidateExposeVars_AvoidsPackageScopeImportAliasShadowing(t *testing.T) {
+	modDir := t.TempDir()
+	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/aliasshadow\n\ngo 1.25.0\n")
+	writeFile(t, filepath.Join(modDir, "pkg", "pkg.go"), `package pkg
+
+import "sync"
+
+type otelcVarImp0 int
+type PublicAlias = otelcVarImp0
+
+var (
+	x  PublicAlias
+	mu sync.Mutex
+)
+`)
+
+	t.Run("skips otelcVarImp0 when package declares type otelcVarImp0", func(t *testing.T) {
+		rs := rule.NewInstRuleSet("example.com/aliasshadow/pkg")
+		rs.PackageName = "pkg"
+		vr := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "expose_shadow",
+				Target: rule.NewTarget("example.com/aliasshadow/pkg"),
+			},
+			Names: []string{"x", "mu"},
+		}
+		rs.AddVarRule(vr)
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, nil))
+		require.Len(t, vr.ResolvedVars, 2)
+		assert.Equal(t, "PublicAlias", vr.ResolvedVars[0].Type)
+		assert.Equal(t, "otelcVarImp1.Mutex", vr.ResolvedVars[1].Type)
+		assert.Equal(t, map[string]string{"otelcVarImp1": "sync"}, vr.ResolvedVars[1].Imports)
+	})
+}

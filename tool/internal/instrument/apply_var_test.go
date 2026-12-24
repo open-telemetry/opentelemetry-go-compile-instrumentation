@@ -100,6 +100,35 @@ func TestApplyVarRules_UnsafePointerNoDuplicateImport(t *testing.T) {
 	assert.Contains(t, src, "func otelcVar_ptr() *otelcVarImp0.Pointer")
 }
 
+func TestApplyVarRules_AvoidsTypeNameImportAliasShadowing(t *testing.T) {
+	workDir := t.TempDir()
+	ip := &instrumentPhase{
+		logger:  slog.New(slog.DiscardHandler),
+		workDir: workDir,
+	}
+
+	r := &rule.InstVarRule{
+		InstBaseRule: rule.InstBaseRule{Name: "expose_shadow"},
+		Names:        []string{"x", "mu"},
+		ResolvedVars: []rule.ResolvedVar{
+			{Name: "x", Type: "otelcVarImp0"},
+			{Name: "mu", Type: "otelcVarImp1.Mutex", Imports: map[string]string{"otelcVarImp1": "sync"}},
+		},
+	}
+
+	err := ip.applyVarRules(t.Context(), []*rule.InstVarRule{r}, "pkg")
+	require.NoError(t, err)
+
+	got, err := os.ReadFile(filepath.Join(workDir, "otelc.vars.go"))
+	require.NoError(t, err)
+	src := string(got)
+
+	assert.NotContains(t, src, `otelcVarImp0 "sync"`)
+	assert.Contains(t, src, `otelcVarImp1 "sync"`)
+	assert.Contains(t, src, "func otelcVar_x() *otelcVarImp0 { return &x }")
+	assert.Contains(t, src, "func otelcVar_mu() *otelcVarImp1.Mutex { return &mu }")
+}
+
 func TestApplyVarRules_Errors(t *testing.T) {
 	t.Run("missing package name", func(t *testing.T) {
 		ip := &instrumentPhase{logger: slog.New(slog.DiscardHandler), workDir: t.TempDir()}

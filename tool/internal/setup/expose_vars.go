@@ -114,13 +114,129 @@ func dirContainsMarker(dir, marker string) bool {
 	return false
 }
 
+type exposeVarSymbolKey struct {
+	target    linknameTarget
+	testOwner string
+	mainDir   string
+}
+
+type exposeVarSymbols struct {
+	entries map[exposeVarSymbolKey]*types.Func
+}
+
+func newExposeVarSymbols() *exposeVarSymbols {
+	return &exposeVarSymbols{entries: make(map[exposeVarSymbolKey]*types.Func)}
+}
+
+func (s *exposeVarSymbols) len() int {
+	if s == nil {
+		return 0
+	}
+	return len(s.entries)
+}
+
+func (s *exposeVarSymbols) put(target linknameTarget, testOwner, mainDir string, fn *types.Func) {
+	s.entries[exposeVarSymbolKey{
+		target:    target,
+		testOwner: testOwner,
+		mainDir:   mainDir,
+	}] = fn
+}
+
+func (s *exposeVarSymbols) lookup(target linknameTarget, hostTestOwner, hostMainDir string) []*types.Func {
+	if s == nil || len(s.entries) == 0 {
+		return nil
+	}
+	if target.pkg != mainPackagePath {
+		if hostTestOwner != "" {
+			if fn, ok := s.entries[exposeVarSymbolKey{target: target, testOwner: hostTestOwner}]; ok {
+				return []*types.Func{fn}
+			}
+		}
+		if fn, ok := s.entries[exposeVarSymbolKey{target: target}]; ok {
+			return []*types.Func{fn}
+		}
+		return nil
+	}
+
+	var matchedKeys []exposeVarSymbolKey
+	for k := range s.entries {
+		if k.target != target {
+			continue
+		}
+		if !testOwnerVisible(k.testOwner, hostTestOwner, true) {
+			continue
+		}
+		if hostMainDir != "" && k.mainDir != "" && k.mainDir != hostMainDir {
+			continue
+		}
+		matchedKeys = append(matchedKeys, k)
+	}
+	if len(matchedKeys) == 0 {
+		return nil
+	}
+	slices.SortFunc(matchedKeys, func(a, b exposeVarSymbolKey) int {
+		if c := cmp.Compare(a.mainDir, b.mainDir); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.testOwner, b.testOwner)
+	})
+
+	byDir := make(map[string]*types.Func, len(matchedKeys))
+	var dirOrder []string
+	for _, k := range matchedKeys {
+		if _, seen := byDir[k.mainDir]; !seen {
+			dirOrder = append(dirOrder, k.mainDir)
+			byDir[k.mainDir] = s.entries[k]
+		} else if k.testOwner != "" {
+			byDir[k.mainDir] = s.entries[k]
+		}
+	}
+	res := make([]*types.Func, 0, len(dirOrder))
+	for _, dir := range dirOrder {
+		res = append(res, byDir[dir])
+	}
+	return res
+}
+
+func testOwnerVisible(entryTestOwner, hostTestOwner string, isMainTarget bool) bool {
+	if entryTestOwner == "" {
+		return true
+	}
+	if hostTestOwner == "" {
+		return false
+	}
+	if entryTestOwner == hostTestOwner {
+		return true
+	}
+	return isMainTarget && entryTestOwner == mainPackagePath
+}
+
+func linknameTestOwner(importPath string, isTest bool) string {
+	if !isTest && !strings.HasSuffix(importPath, "_test") {
+		return ""
+	}
+	return strings.TrimSuffix(importPath, "_test")
+}
+
+func ruleSetHostKey(rs *rule.InstRuleSet) linknameHostKey {
+	key := linknameHostKey{
+		importPath: rs.ModulePath,
+		isTest:     rs.IsTest,
+	}
+	if rs.ModulePath == mainPackagePath {
+		key.mainDir = canonicalDirPath(exposeVarRuleSetDir(rs))
+	}
+	return key
+}
+
 func resolveExposeVars(
 	varSets []*rule.InstRuleSet,
 	loaded *linknameLoadedPackages,
 	mainTargets mainPackageTargets,
 	typeCtx *types.Context,
-) (map[linknameTarget]*types.Func, error) {
-	synthetic := make(map[linknameTarget]*types.Func)
+) (*exposeVarSymbols, error) {
+	synthetic := newExposeVarSymbols()
 	for _, rs := range varSets {
 		if err := resolveRuleSetExposeVars(rs, loaded, mainTargets, typeCtx, synthetic); err != nil {
 			return nil, err
@@ -134,7 +250,7 @@ func resolveRuleSetExposeVars(
 	loaded *linknameLoadedPackages,
 	mainTargets mainPackageTargets,
 	typeCtx *types.Context,
-	synthetic map[linknameTarget]*types.Func,
+	synthetic *exposeVarSymbols,
 ) error {
 	targetPkg := findExposeVarTargetPkg(rs, loaded, mainTargets)
 	if targetPkg == nil || targetPkg.Types == nil {
@@ -151,8 +267,13 @@ func resolveRuleSetExposeVars(
 		)
 	}
 
-	avoidNames := collectExposedVarNames(rs.VarRules)
 	scope := targetPkg.Types.Scope()
+	avoidNames := collectExposedVarNames(rs.VarRules, scope)
+	testOwner := linknameTestOwner(rs.ModulePath, rs.IsTest)
+	var mainDir string
+	if rs.ModulePath == mainPackagePath {
+		mainDir = normalizedPkgDir(targetPkg)
+	}
 
 	for _, vr := range rs.VarRules {
 		resolved := make([]rule.ResolvedVar, 0, len(vr.Names))
@@ -185,7 +306,7 @@ func resolveRuleSetExposeVars(
 				false,
 			)
 			fnObj := types.NewFunc(token.NoPos, targetPkg.Types, getterName, sig)
-			synthetic[linknameTarget{pkg: rs.ModulePath, sym: getterName}] = fnObj
+			synthetic.put(linknameTarget{pkg: rs.ModulePath, sym: getterName}, testOwner, mainDir, fnObj)
 		}
 		vr.ResolvedVars = resolved
 	}
@@ -197,16 +318,19 @@ func findExposeVarTargetPkg(
 	loaded *linknameLoadedPackages,
 	mainTargets mainPackageTargets,
 ) *packages.Package {
-	host := linknameHostKey{importPath: rs.ModulePath, isTest: rs.IsTest}
+	host := ruleSetHostKey(rs)
+	if pkg := loaded.hostPkgs[host]; pkg != nil {
+		return pkg
+	}
+	if rs.IsTest {
+		return nil
+	}
 	if rs.ModulePath == mainPackagePath {
 		if targetDir := exposeVarRuleSetDir(rs); targetDir != "" {
 			if pkg := matchMainPkgByDir(targetDir, loaded.byPath, mainTargets); pkg != nil {
 				return pkg
 			}
 		}
-	}
-	if pkg := loaded.hostPkgs[host]; pkg != nil {
-		return pkg
 	}
 	return loaded.byPath[host.importPath]
 }
@@ -260,20 +384,37 @@ func matchMainPkgByDir(
 	return nil
 }
 
-func sameDirPath(a, b string) bool {
-	ca, cb := filepath.Clean(a), filepath.Clean(b)
-	if ca == cb {
-		return true
+func normalizedPkgDir(pkg *packages.Package) string {
+	if pkg == nil || len(pkg.GoFiles) == 0 {
+		return ""
 	}
-	ra, errA := filepath.EvalSymlinks(ca)
-	rb, errB := filepath.EvalSymlinks(cb)
-	return errA == nil && errB == nil && ra == rb
+	return canonicalDirPath(filepath.Dir(pkg.GoFiles[0]))
 }
 
-func collectExposedVarNames(rules []*rule.InstVarRule) map[string]bool {
+func canonicalDirPath(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(dir)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return resolved
+	}
+	return cleaned
+}
+
+func sameDirPath(a, b string) bool {
+	return canonicalDirPath(a) == canonicalDirPath(b)
+}
+
+func collectExposedVarNames(rules []*rule.InstVarRule, scope *types.Scope) map[string]bool {
 	names := make(map[string]bool)
 	for _, vr := range rules {
 		for _, n := range vr.Names {
+			names[n] = true
+		}
+	}
+	if scope != nil {
+		for _, n := range scope.Names() {
 			names[n] = true
 		}
 	}
@@ -772,9 +913,9 @@ func (r varSpecResolver) normalizeUnion(u *types.Union) (*types.Union, error) {
 func (sp *setupPhase) validateHookPkgExposeVarLinknames(
 	hookPkgPaths []string,
 	loaded *linknameLoadedPackages,
-	synthetic map[linknameTarget]*types.Func,
+	synthetic *exposeVarSymbols,
 ) error {
-	if len(synthetic) == 0 || len(hookPkgPaths) == 0 {
+	if synthetic.len() == 0 || len(hookPkgPaths) == 0 {
 		return nil
 	}
 	for _, pkgPath := range hookPkgPaths {
@@ -805,7 +946,7 @@ func (sp *setupPhase) validateHookPkgExposeVarLinknames(
 func (sp *setupPhase) validateOneHookPkgLinknames(
 	hookPkg *packages.Package,
 	byPath map[string]*packages.Package,
-	synthetic map[linknameTarget]*types.Func,
+	synthetic *exposeVarSymbols,
 ) error {
 	owner := fmt.Sprintf("hook package %q", hookPkg.PkgPath)
 	for _, file := range hookPkg.Syntax {
@@ -818,13 +959,15 @@ func (sp *setupPhase) validateOneHookPkgLinknames(
 			if !exists {
 				continue
 			}
-			synObj, ok := synthetic[dir.target]
-			if !ok {
+			synObjs := synthetic.lookup(dir.target, "", "")
+			if len(synObjs) == 0 {
 				sp.warnUnknownExposeVarLinkname(hookPkg, decl, dir, byPath)
 				continue
 			}
-			if err := validateHookLinknameDecl(owner, hookPkg, decl, dir, synObj); err != nil {
-				return err
+			for _, synObj := range synObjs {
+				if err := validateHookLinknameDecl(owner, hookPkg, decl, dir, synObj); err != nil {
+					return err
+				}
 			}
 		}
 	}
