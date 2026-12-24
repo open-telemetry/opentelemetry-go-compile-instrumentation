@@ -411,12 +411,27 @@ Run-time behavior can also be controlled using the two `otelc`-specific environm
 
 ## Verifying Your Configuration
 
-After a build, the file `.otelc-build/matched.json` lists every rule that matched a dependency
-and the locations it was applied. Inspect it to confirm that the instrumentations you expect
-are active:
+After a build, `.otelc-build/matched.json` records setup-time matches for packages
+examined during the build. Each entry includes:
+
+- `module_path` — the compiler's package path (`-p`)
+- `version` (optional) — the resolved dependency version (for example `v1.4.2`)
+- file-keyed rule maps (`func_rules`, `raw_rules`, `struct_rules`, `call_rules`,
+  `directive_rules`, `decl_rules`, …) and a flat `file_rules` array — setup-time
+  matches that toolexec still applies today
+- `candidates` (optional) — an object of typed arrays (`func_rules`, `file_rules`, etc.)
+  holding the same package's rules after `target` and `version` filtering, not
+  keyed by source path (package-level schema for later toolexec file matching)
+
+Inspect `.otelc-build/matched.json` to see which packages have setup-time applied rules.
+Entries whose file-keyed rule maps and `file_rules` array are all empty carry only
+`candidates` (target and version matches where no symbol or file rule applied, so the
+package was not instrumented); filter for entries with at least one applied rule (note
+that this can still include internal runtime rules even when no configured hooks were
+injected):
 
 ```bash
-cat .otelc-build/matched.json | jq '.[].Name'
+cat .otelc-build/matched.json | jq '.[] | select((.file_rules // [] | length) > 0 or ([.raw_rules, .func_rules, .struct_rules, .call_rules, .directive_rules, .decl_rules, .lit_rules] | any((. // {}) | length > 0))) | .module_path'
 ```
 
 If instrumentation is not applied, `otelc` prints a warning to stderr:

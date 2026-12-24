@@ -307,6 +307,44 @@ func TestResolveRulePaths(t *testing.T) {
 	require.Equal(t, hooksDir, rs.FileRules[0].ResolvedPath)
 }
 
+func TestResolveRulePaths_Candidates(t *testing.T) {
+	dir := t.TempDir()
+
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "go.mod"),
+		[]byte("module example.com/test\n\ngo 1.25\n"),
+		0o644,
+	))
+
+	hooksDir := filepath.Join(dir, "hooks")
+	require.NoError(t, os.MkdirAll(hooksDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(hooksDir, "hook.go"),
+		[]byte("package hooks\n"),
+		0o644,
+	))
+
+	funcRule := &rule.InstFuncRule{Path: "example.com/test/hooks"}
+	fileRule := &rule.InstFileRule{Path: "example.com/test/hooks"}
+	rs := &rule.InstRuleSet{
+		Version: "v0.1.0",
+		Candidates: &rule.InstRuleCandidates{
+			FuncRules: []*rule.InstFuncRule{funcRule},
+			FileRules: []*rule.InstFileRule{fileRule},
+		},
+	}
+
+	err := resolveRulePaths(
+		t.Context(),
+		[]*rule.InstRuleSet{rs},
+		[]string{dir},
+	)
+	require.NoError(t, err)
+
+	require.Equal(t, hooksDir, rs.Candidates.FuncRules[0].ResolvedPath)
+	require.Equal(t, hooksDir, rs.Candidates.FileRules[0].ResolvedPath)
+}
+
 func TestResolveRulePaths_MultipleDistinctPaths(t *testing.T) {
 	dir := t.TempDir()
 
@@ -1543,4 +1581,151 @@ func TestResolveRulePaths_MissingWorkingDir(t *testing.T) {
 	}
 	err := resolveRulePaths(t.Context(), []*rule.InstRuleSet{rs}, []string{t.TempDir()}, "-overlay", "overlay.json")
 	require.Error(t, err)
+}
+
+func TestResolveRulePaths_UnresolvedCandidateDoesNotFail(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"),
+		[]byte("module example.com/test\n\ngo 1.25\n"), 0o644))
+
+	hooksDir := filepath.Join(dir, "hooks")
+	require.NoError(t, os.MkdirAll(hooksDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "hook.go"),
+		[]byte("package hooks\n"), 0o644))
+
+	matchedRule := &rule.InstFuncRule{Path: "example.com/test/hooks"}
+	candidateRule := &rule.InstFuncRule{Path: "example.com/test/unavailable"}
+
+	rs := &rule.InstRuleSet{
+		FuncRules: map[string][]*rule.InstFuncRule{
+			"foo": {matchedRule},
+		},
+		Candidates: &rule.InstRuleCandidates{
+			FuncRules: []*rule.InstFuncRule{candidateRule},
+		},
+	}
+
+	err := resolveRulePaths(t.Context(), []*rule.InstRuleSet{rs}, []string{dir})
+
+	require.NoError(t, err)
+	assert.Equal(t, hooksDir, matchedRule.ResolvedPath)
+	assert.Empty(t, candidateRule.ResolvedPath)
+}
+
+func TestResolveRulePaths_CandidateDoesNotModifyGoMod(t *testing.T) {
+	dir := t.TempDir()
+	goMod := filepath.Join(dir, "go.mod")
+	original := []byte("module example.com/test\n\ngo 1.25\n\nreplace example.com/hook => ./hook\n")
+	require.NoError(t, os.WriteFile(goMod, original, 0o644))
+
+	hookDir := filepath.Join(dir, "hook")
+	require.NoError(t, os.MkdirAll(hookDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(hookDir, "go.mod"),
+		[]byte("module example.com/hook\n\ngo 1.25\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(hookDir, "hook.go"),
+		[]byte("package hook\n"),
+		0o644,
+	))
+
+	t.Setenv("GOFLAGS", "-mod=mod")
+
+	candidate := &rule.InstFuncRule{Path: "example.com/hook"}
+	rs := &rule.InstRuleSet{
+		Candidates: &rule.InstRuleCandidates{
+			FuncRules: []*rule.InstFuncRule{candidate},
+		},
+	}
+
+	require.NoError(t, resolveRulePaths(
+		t.Context(),
+		[]*rule.InstRuleSet{rs},
+		[]string{dir},
+	))
+
+	updated, err := os.ReadFile(goMod)
+	require.NoError(t, err)
+	assert.Equal(t, original, updated)
+}
+
+func TestResolveRulePaths_CandidatePreservesModVendor(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "go.mod"),
+		[]byte("module example.com/test\n\ngo 1.25\n\nrequire example.com/hook v1.0.0\n"),
+		0o644,
+	))
+
+	vendorHookDir := filepath.Join(dir, "vendor", "example.com", "hook")
+	require.NoError(t, os.MkdirAll(vendorHookDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "vendor", "modules.txt"),
+		[]byte("# example.com/hook v1.0.0\n## explicit; go 1.25\nexample.com/hook\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(vendorHookDir, "hook.go"),
+		[]byte("package hook\n"),
+		0o644,
+	))
+
+	t.Setenv("GOPROXY", "off")
+
+	candidate := &rule.InstFuncRule{Path: "example.com/hook"}
+	rs := &rule.InstRuleSet{
+		Candidates: &rule.InstRuleCandidates{
+			FuncRules: []*rule.InstFuncRule{candidate},
+		},
+	}
+
+	require.NoError(t, resolveRulePaths(
+		t.Context(),
+		[]*rule.InstRuleSet{rs},
+		[]string{dir},
+		"-mod=vendor",
+	))
+
+	assert.Equal(t, vendorHookDir, candidate.ResolvedPath)
+}
+
+func TestResolveRulePaths_CandidateBatchSplitResolvable(t *testing.T) {
+	root := t.TempDir()
+	mustWriteFile(t, filepath.Join(root, "b", "go.mod"), "module example.com/b\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "b", "bp", "bp.go"), "package bp\n")
+	mustWriteFile(
+		t,
+		filepath.Join(root, "a", "go.mod"),
+		"module example.com/a\n\ngo 1.24\n\nrequire example.com/b v0.0.0\n",
+	)
+	mustWriteFile(t, filepath.Join(root, "a", "a.go"), "package a\n")
+
+	modM := filepath.Join(root, "m")
+	mustWriteFile(
+		t,
+		filepath.Join(modM, "go.mod"),
+		"module example.com/m\n\ngo 1.24\n\nrequire example.com/a v0.0.0\n\n"+
+			"replace example.com/a => ../a\n\nreplace example.com/b => ../b\n",
+	)
+	mustWriteFile(t, filepath.Join(modM, "m.go"), "package m\n\nimport _ \"example.com/a\"\n")
+	goodDir := filepath.Join(modM, "good")
+	mustWriteFile(t, filepath.Join(goodDir, "good.go"), "package good\n")
+	good2Dir := filepath.Join(modM, "good2")
+	mustWriteFile(t, filepath.Join(good2Dir, "good2.go"), "package good2\n")
+
+	cGood := &rule.InstFuncRule{Path: "example.com/m/good"}
+	cBad := &rule.InstFuncRule{Path: "example.com/b/bp"}
+	cGood2 := &rule.InstFuncRule{Path: "example.com/m/good2"}
+	rs := &rule.InstRuleSet{
+		Candidates: &rule.InstRuleCandidates{
+			FuncRules: []*rule.InstFuncRule{cGood, cBad, cGood2},
+		},
+	}
+
+	require.NoError(t, resolveRulePaths(t.Context(), []*rule.InstRuleSet{rs}, []string{modM}))
+	assert.Equal(t, goodDir, cGood.ResolvedPath)
+	assert.Equal(t, good2Dir, cGood2.ResolvedPath)
+	assert.Empty(t, cBad.ResolvedPath)
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,6 +17,14 @@ import (
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
+
+func writeMatchedJSONForLoad(t *testing.T, contents string) {
+	t.Helper()
+	workDir := t.TempDir()
+	t.Setenv(util.EnvOtelcWorkDir, workDir)
+	require.NoError(t, os.MkdirAll(filepath.Join(workDir, util.BuildTempDir), 0o755))
+	require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(contents), 0o644))
+}
 
 func TestLoadMissingMatchedRules(t *testing.T) {
 	// Point the work dir at an empty directory: matched.json does not exist,
@@ -150,4 +159,128 @@ func TestLoadImportNames_ReadErrorOtherThanMissing(t *testing.T) {
 	_, err := loadImportNames()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to read file")
+}
+
+func TestLoadAndMatchLegacyMatchedJSON(t *testing.T) {
+	handlerPath, err := filepath.Abs("handler.go")
+	require.NoError(t, err)
+	writeMatchedJSONForLoad(t, `[{
+		"package_name":"svc",
+		"module_path":"example.com/svc",
+		"raw_rules":{},
+		"func_rules":{
+			`+strconv.Quote(handlerPath)+`:[{
+				"name":"hook-handler",
+				"target":"example.com/svc",
+				"func":"Handler",
+				"before":"BeforeHandler",
+				"path":"example.com/hooks"
+			}]
+		},
+		"struct_rules":{},
+		"call_rules":{},
+		"directive_rules":{},
+		"decl_rules":{},
+		"file_rules":[]
+	}]`)
+
+	ip := &instrumentPhase{logger: slog.Default()}
+	sets, err := ip.load()
+	require.NoError(t, err)
+	require.Len(t, sets, 1)
+	assert.Empty(t, sets[0].Version)
+	assert.Nil(t, sets[0].Candidates)
+
+	got := ip.match(sets, []string{"compile", "-p", "example.com/svc", handlerPath})
+	require.NotNil(t, got)
+	require.Len(t, got.AllFuncRules(), 1)
+	assert.Equal(t, "hook-handler", got.AllFuncRules()[0].Name)
+	assert.Nil(t, ip.match(sets, []string{"compile", "-p", "example.com/other", "other.go"}))
+}
+
+func TestLoadAndMatchMatchedJSONWithCandidates(t *testing.T) {
+	handlerPath, err := filepath.Abs("handler.go")
+	require.NoError(t, err)
+	writeMatchedJSONForLoad(t, `[{
+		"package_name":"svc",
+		"module_path":"example.com/svc",
+		"version":"v1.4.2",
+		"candidates":{
+			"func_rules":[{
+				"name":"hook-handler",
+				"target":"example.com/svc",
+				"func":"Handler",
+				"before":"BeforeHandler",
+				"path":"example.com/hooks",
+				"resolved_path":"/mod/hooks"
+			}]
+		},
+		"raw_rules":{},
+		"func_rules":{
+			`+strconv.Quote(handlerPath)+`:[{
+				"name":"hook-handler",
+				"target":"example.com/svc",
+				"func":"Handler",
+				"before":"BeforeHandler",
+				"path":"example.com/hooks",
+				"resolved_path":"/mod/hooks"
+			}]
+		},
+		"struct_rules":{},
+		"call_rules":{},
+		"directive_rules":{},
+		"decl_rules":{},
+		"file_rules":[]
+	}]`)
+
+	ip := &instrumentPhase{logger: slog.Default()}
+	sets, err := ip.load()
+	require.NoError(t, err)
+	require.Len(t, sets, 1)
+	assert.Equal(t, "v1.4.2", sets[0].Version)
+	require.NotNil(t, sets[0].Candidates)
+	require.Len(t, sets[0].Candidates.FuncRules, 1)
+	assert.Equal(t, "/mod/hooks", sets[0].Candidates.FuncRules[0].ResolvedPath)
+
+	got := ip.match(sets, []string{"compile", "-p", "example.com/svc", handlerPath})
+	require.NotNil(t, got)
+	require.Contains(t, got.FuncRules, handlerPath)
+	assert.Equal(t, "hook-handler", got.AllFuncRules()[0].Name)
+}
+
+func TestMatch_CandidateOnlySetDoesNotShadowAppliedSet(t *testing.T) {
+	mainA, err := filepath.Abs(filepath.Join("cmd", "a", "main.go"))
+	require.NoError(t, err)
+	mainB, err := filepath.Abs(filepath.Join("cmd", "b", "main.go"))
+	require.NoError(t, err)
+
+	candidateOnly := rule.NewInstRuleSet("main")
+	candidateOnly.SetCandidates([]rule.InstRule{
+		&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "add-file", Target: rule.NewTarget("main")},
+			File:         "extra.go",
+			Path:         "example.com/hooks",
+		},
+	})
+
+	applied := rule.NewInstRuleSet("main")
+	applied.AddFileRule(&rule.InstFileRule{
+		InstBaseRule: rule.InstBaseRule{Name: "add-file", Target: rule.NewTarget("main")},
+		File:         "extra.go",
+		Path:         "example.com/hooks",
+		ResolvedPath: "/mod/hooks",
+	})
+	applied.SetCandidates([]rule.InstRule{applied.FileRules[0]})
+
+	ip := &instrumentPhase{logger: slog.Default()}
+
+	// Candidate-only set sorts first for multi-main builds, but must not shadow
+	// the later applied set or match on its own.
+	gotApplied := ip.match([]*rule.InstRuleSet{candidateOnly, applied}, []string{"compile", "-p", "main", mainA})
+	require.NotNil(t, gotApplied)
+	assert.False(t, gotApplied.IsEmpty())
+	require.Len(t, gotApplied.FileRules, 1)
+	assert.Equal(t, "/mod/hooks", gotApplied.FileRules[0].ResolvedPath)
+
+	assert.Nil(t, ip.match([]*rule.InstRuleSet{candidateOnly}, []string{"compile", "-p", "main", mainB}))
 }

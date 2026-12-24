@@ -75,7 +75,9 @@ func (ip *instrumentPhase) match(allSet []*rule.InstRuleSet, args []string) *rul
 		}
 	}
 	for _, rset := range allSet {
-		if rset.ModulePath == importPath && rset.IsTest == isTest && ip.compilesRuleFiles(rset, compiled) {
+		if (!rset.IsEmpty() || rset.Candidates == nil) &&
+			rset.ModulePath == importPath && rset.IsTest == isTest &&
+			ip.compilesRuleFiles(rset, compiled) {
 			ip.Debug("Match rule set", "set", rset)
 			return rset
 		}
