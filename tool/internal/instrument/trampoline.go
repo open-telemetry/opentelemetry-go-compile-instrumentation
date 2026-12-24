@@ -1573,7 +1573,7 @@ func (ip *instrumentPhase) resolveSiblingConstraintImports(
 		return nil
 	}
 
-	existingAliases, err := imports.Existing(ctx, ip.target)
+	existingAliases, err := imports.Existing(ctx, ip.target, ip.importNames)
 	if err != nil {
 		return ex.Wrapf(err, "inspecting target imports for %s", ruleName)
 	}
