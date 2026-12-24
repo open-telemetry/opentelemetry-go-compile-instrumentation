@@ -15,7 +15,6 @@ import (
 	"go/types"
 	"maps"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -611,7 +610,7 @@ func (sp *setupPhase) loadLinknamePackages(
 	var testHostSyntax *testHostSyntaxSet
 	if len(testTargets) > 0 {
 		var err error
-		testHostSyntax, err = sp.loadTestHostSyntax(ctx, testTargets, mainTargets)
+		testHostSyntax, err = sp.loadTestHostSyntax(ctx, testTargets)
 		if err != nil {
 			return nil, err
 		}
@@ -687,16 +686,13 @@ func collectLinknameLoadPlan(
 		switch {
 		case host.importPath == pkgload.CommandLineArgumentsPackage:
 			needCmdLine = true
+		case host.importPath == mainPackagePath:
+			needMain = true
 		case host.isTest || strings.HasSuffix(host.importPath, "_test"):
-			if host.importPath == mainPackagePath {
-				needMain = true
-			}
 			if _, ok := seenTestTargets[host]; !ok {
 				seenTestTargets[host] = struct{}{}
 				testTargets = append(testTargets, host)
 			}
-		case host.importPath == mainPackagePath:
-			needMain = true
 		case host.importPath != "":
 			patternSet[host.importPath] = struct{}{}
 		}
@@ -895,9 +891,8 @@ type testHostSyntaxSet struct {
 func (sp *setupPhase) loadTestHostSyntax(
 	ctx context.Context,
 	targets []linknameHostKey,
-	mainTargets mainPackageTargets,
 ) (*testHostSyntaxSet, error) {
-	basePatterns := collectTestBasePatterns(targets, mainTargets)
+	basePatterns := collectTestBasePatterns(targets)
 	loaded, err := pkgload.LoadPackages(ctx, linknameCmdLineSyntaxMode, sp.buildFlags, true, basePatterns...)
 	if err != nil {
 		return nil, ex.Wrapf(err, "loading test packages for //go:linkname validation")
@@ -922,48 +917,24 @@ func (sp *setupPhase) loadTestHostSyntax(
 	return res, nil
 }
 
-func collectTestBasePatterns(targets []linknameHostKey, mainTargets mainPackageTargets) []string {
+func collectTestBasePatterns(targets []linknameHostKey) []string {
 	basePatterns := make([]string, 0, len(targets))
 	seenBase := make(map[string]struct{})
-	addBasePattern := func(p string) {
-		if p == "" {
-			return
-		}
-		if _, ok := seenBase[p]; !ok {
-			seenBase[p] = struct{}{}
-			basePatterns = append(basePatterns, p)
-		}
-	}
 	for _, h := range targets {
-		if h.importPath == mainPackagePath {
-			if len(mainTargets.pkgPaths) > 0 {
-				for _, p := range mainTargets.pkgPaths {
-					addBasePattern(p)
-				}
-			} else if h.mainDir != "" {
-				addBasePattern(h.mainDir)
-			}
+		base := strings.TrimSuffix(h.importPath, "_test")
+		if base == "" {
 			continue
 		}
-		addBasePattern(strings.TrimSuffix(h.importPath, "_test"))
+		if _, ok := seenBase[base]; !ok {
+			seenBase[base] = struct{}{}
+			basePatterns = append(basePatterns, base)
+		}
 	}
 	slices.Sort(basePatterns)
 	return basePatterns
 }
 
 func matchTestHostPackage(h linknameHostKey, loaded []*packages.Package) *packages.Package {
-	if h.importPath == mainPackagePath {
-		for _, pkg := range loaded {
-			if pkg == nil || pkg.Name != mainPackagePath || !strings.HasSuffix(pkg.ID, ".test]") {
-				continue
-			}
-			if h.mainDir != "" && (len(pkg.GoFiles) == 0 || !sameDirPath(filepath.Dir(pkg.GoFiles[0]), h.mainDir)) {
-				continue
-			}
-			return pkg
-		}
-		return nil
-	}
 	isExternalTest := strings.HasSuffix(h.importPath, "_test")
 	for _, pkg := range loaded {
 		if pkg.PkgPath != h.importPath {
@@ -993,11 +964,7 @@ func mergeTestHostPatterns(
 		if pkg == nil {
 			return
 		}
-		if importPath == mainPackagePath {
-			importPath = pkg.PkgPath
-		}
-		if importPath != "" && importPath != mainPackagePath &&
-			!strings.HasSuffix(importPath, "_test") && hasNonTestGoFile(pkg) {
+		if !strings.HasSuffix(importPath, "_test") && hasNonTestGoFile(pkg) {
 			if _, ok := seen[importPath]; !ok {
 				seen[importPath] = struct{}{}
 				patterns = append(patterns, importPath)
@@ -1108,17 +1075,11 @@ func receiverBaseTypeName(recv *goast.FieldList) string {
 func sanitizeTestFileForTypeCheck(file *goast.File, localTypes map[string]bool) *goast.File {
 	decls := make([]goast.Decl, 0, len(file.Decls))
 	for _, d := range file.Decls {
-		fd, ok := d.(*goast.FuncDecl)
-		if !ok {
-			decls = append(decls, d)
+		if fd, ok := d.(*goast.FuncDecl); ok && localTypes != nil && fd.Recv != nil &&
+			!localTypes[receiverBaseTypeName(fd.Recv)] {
 			continue
 		}
-		if localTypes != nil && fd.Recv != nil && !localTypes[receiverBaseTypeName(fd.Recv)] {
-			continue
-		}
-		declCopy := *fd
-		declCopy.Body = nil
-		decls = append(decls, &declCopy)
+		decls = append(decls, d)
 	}
 	fileCopy := *file
 	fileCopy.Decls = decls

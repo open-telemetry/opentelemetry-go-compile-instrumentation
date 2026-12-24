@@ -422,6 +422,10 @@ func (sp *setupPhase) matchPackageLevelRule(
 		sp.Debug("Match file rule", "rule", rt, "dep", dep)
 		return true, nil
 	case *rule.InstVarRule:
+		if dep.ImportPath == mainPackagePath && dep.IsTest {
+			sp.Debug("Skip var rule for generated _testmain", "rule", rt, "dep", dep)
+			return true, nil
+		}
 		applies, err := packageRuleApplies(dep, rt, parseTrees)
 		if err != nil {
 			return true, err

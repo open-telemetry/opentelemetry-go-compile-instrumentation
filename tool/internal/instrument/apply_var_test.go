@@ -4,6 +4,11 @@
 package instrument
 
 import (
+	goast "go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -109,10 +114,11 @@ func TestApplyVarRules_AvoidsTypeNameImportAliasShadowing(t *testing.T) {
 
 	r := &rule.InstVarRule{
 		InstBaseRule: rule.InstBaseRule{Name: "expose_shadow"},
-		Names:        []string{"x", "mu"},
+		Names:        []string{"x", "mu", "d"},
 		ResolvedVars: []rule.ResolvedVar{
-			{Name: "x", Type: "otelcVarImp0"},
+			{Name: "x", Type: "PublicAlias"},
 			{Name: "mu", Type: "otelcVarImp1.Mutex", Imports: map[string]string{"otelcVarImp1": "sync"}},
+			{Name: "d", Type: "otelcVarImp2.Duration", Imports: map[string]string{"otelcVarImp2": "time"}},
 		},
 	}
 
@@ -123,10 +129,37 @@ func TestApplyVarRules_AvoidsTypeNameImportAliasShadowing(t *testing.T) {
 	require.NoError(t, err)
 	src := string(got)
 
-	assert.NotContains(t, src, `otelcVarImp0 "sync"`)
+	assert.NotContains(t, src, `otelcVarImp0`)
 	assert.Contains(t, src, `otelcVarImp1 "sync"`)
-	assert.Contains(t, src, "func otelcVar_x() *otelcVarImp0 { return &x }")
+	assert.Contains(t, src, `otelcVarImp2 "time"`)
+	assert.Contains(t, src, "func otelcVar_x() *PublicAlias { return &x }")
 	assert.Contains(t, src, "func otelcVar_mu() *otelcVarImp1.Mutex { return &mu }")
+	assert.Contains(t, src, "func otelcVar_d() *otelcVarImp2.Duration { return &d }")
+
+	pkgSrc := `package pkg
+
+import (
+	"sync"
+	"time"
+)
+
+type otelcVarImp0 int
+type PublicAlias = otelcVarImp0
+
+var (
+	x  PublicAlias
+	mu sync.Mutex
+	d  time.Duration
+)
+`
+	fset := token.NewFileSet()
+	f1, err := parser.ParseFile(fset, "pkg.go", pkgSrc, 0)
+	require.NoError(t, err)
+	f2, err := parser.ParseFile(fset, "otelc.vars.go", src, 0)
+	require.NoError(t, err)
+	conf := types.Config{Importer: importer.Default()}
+	_, err = conf.Check("example.com/pkg", fset, []*goast.File{f1, f2}, nil)
+	require.NoError(t, err)
 }
 
 func TestApplyVarRules_Errors(t *testing.T) {

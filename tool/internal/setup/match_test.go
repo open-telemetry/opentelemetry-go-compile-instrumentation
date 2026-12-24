@@ -3596,6 +3596,17 @@ func TestRunMatch_FileRuleWhere(t *testing.T) {
 			}
 		})
 	}
+	t.Run("skips expose_vars for generated _testmain", func(t *testing.T) {
+		varRule := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_main", Target: rule.NewTarget("main")},
+			Names:        []string{"mainCount"},
+		}
+		rules := map[string][]rule.InstRule{"main": {varRule}}
+		sp := newTestSetupPhase()
+		set, err := sp.runMatch(t.Context(), &Dependency{ImportPath: "main", IsTest: true}, rules, nil)
+		require.NoError(t, err)
+		assert.Empty(t, set.VarRules)
+	})
 }
 
 func TestRunMatch_FileRuleWhereBuildError(t *testing.T) {

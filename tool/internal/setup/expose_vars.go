@@ -164,7 +164,7 @@ func (s *exposeVarSymbols) lookup(target linknameTarget, hostTestOwner, hostMain
 		if k.target != target {
 			continue
 		}
-		if !testOwnerVisible(k.testOwner, hostTestOwner, true) {
+		if !testOwnerVisible(k.testOwner, hostTestOwner) {
 			continue
 		}
 		if hostMainDir != "" && k.mainDir != "" && k.mainDir != hostMainDir {
@@ -199,17 +199,8 @@ func (s *exposeVarSymbols) lookup(target linknameTarget, hostTestOwner, hostMain
 	return res
 }
 
-func testOwnerVisible(entryTestOwner, hostTestOwner string, isMainTarget bool) bool {
-	if entryTestOwner == "" {
-		return true
-	}
-	if hostTestOwner == "" {
-		return false
-	}
-	if entryTestOwner == hostTestOwner {
-		return true
-	}
-	return isMainTarget && entryTestOwner == mainPackagePath
+func testOwnerVisible(entryTestOwner, hostTestOwner string) bool {
+	return entryTestOwner == "" || (hostTestOwner != "" && entryTestOwner == hostTestOwner)
 }
 
 func linknameTestOwner(importPath string, isTest bool) string {
@@ -268,7 +259,12 @@ func resolveRuleSetExposeVars(
 	}
 
 	scope := targetPkg.Types.Scope()
-	avoidNames := collectExposedVarNames(rs.VarRules, scope)
+	resolver := &varSpecResolver{
+		targetPkg:   targetPkg.Types,
+		typeCtx:     typeCtx,
+		avoidNames:  collectExposedVarNames(rs.VarRules, scope),
+		aliasByPath: make(map[string]string),
+	}
 	testOwner := linknameTestOwner(rs.ModulePath, rs.IsTest)
 	var mainDir string
 	if rs.ModulePath == mainPackagePath {
@@ -293,8 +289,7 @@ func resolveRuleSetExposeVars(
 					vr.Name, varName, rs.ModulePath, getterName,
 				)
 			}
-			resolver := varSpecResolver{targetPkg: targetPkg.Types, typeCtx: typeCtx}
-			rv, err := resolver.resolveVarSpec(vr.Name, rs.ModulePath, varName, v.Type(), avoidNames)
+			rv, err := resolver.resolveVarSpec(vr.Name, rs.ModulePath, varName, v.Type())
 			if err != nil {
 				return err
 			}
@@ -620,14 +615,16 @@ func isInternalTypeInaccessible(typePkgPath, targetPkgPath string) bool {
 }
 
 type varSpecResolver struct {
-	targetPkg *types.Package
-	typeCtx   *types.Context
+	targetPkg   *types.Package
+	typeCtx     *types.Context
+	avoidNames  map[string]bool
+	aliasByPath map[string]string
+	nextIdx     int
 }
 
-func (r varSpecResolver) resolveVarSpec(
+func (r *varSpecResolver) resolveVarSpec(
 	ruleName, pkgPath, varName string,
 	varType types.Type,
-	avoidNames map[string]bool,
 ) (rule.ResolvedVar, error) {
 	norm, err := r.normalizeType(varType)
 	if err != nil {
@@ -641,26 +638,25 @@ func (r varSpecResolver) resolveVarSpec(
 		)
 	}
 
-	aliasByPath := make(map[string]string)
 	importsByAlias := make(map[string]string)
-	nextIdx := 0
 
 	qualifier := func(p *types.Package) string {
 		if p == nil || p.Path() == r.targetPkg.Path() {
 			return ""
 		}
-		if alias, ok := aliasByPath[p.Path()]; ok {
+		if alias, ok := r.aliasByPath[p.Path()]; ok {
+			importsByAlias[alias] = p.Path()
 			return alias
 		}
 		var alias string
 		for {
-			alias = fmt.Sprintf("otelcVarImp%d", nextIdx)
-			nextIdx++
-			if !avoidNames[alias] {
+			alias = fmt.Sprintf("otelcVarImp%d", r.nextIdx)
+			r.nextIdx++
+			if !r.avoidNames[alias] {
 				break
 			}
 		}
-		aliasByPath[p.Path()] = alias
+		r.aliasByPath[p.Path()] = alias
 		importsByAlias[alias] = p.Path()
 		return alias
 	}
@@ -676,7 +672,7 @@ func (r varSpecResolver) resolveVarSpec(
 	}, nil
 }
 
-func (r varSpecResolver) normalizeType(t types.Type) (types.Type, error) {
+func (r *varSpecResolver) normalizeType(t types.Type) (types.Type, error) {
 	switch typ := t.(type) {
 	case *types.Alias:
 		return r.normalizeAlias(typ)
@@ -731,7 +727,7 @@ func (r varSpecResolver) normalizeType(t types.Type) (types.Type, error) {
 	}
 }
 
-func (r varSpecResolver) normalizeAlias(typ *types.Alias) (types.Type, error) {
+func (r *varSpecResolver) normalizeAlias(typ *types.Alias) (types.Type, error) {
 	obj := typ.Obj()
 	if obj.Pkg() != nil && checkTypeNameVisible(obj, r.targetPkg) != nil {
 		return r.normalizeType(types.Unalias(typ))
@@ -751,7 +747,7 @@ func (r varSpecResolver) normalizeAlias(typ *types.Alias) (types.Type, error) {
 	return inst, nil
 }
 
-func (r varSpecResolver) normalizeNamed(typ *types.Named) (types.Type, error) {
+func (r *varSpecResolver) normalizeNamed(typ *types.Named) (types.Type, error) {
 	targs := typ.TypeArgs()
 	if targs.Len() == 0 {
 		return typ, nil
@@ -767,7 +763,7 @@ func (r varSpecResolver) normalizeNamed(typ *types.Named) (types.Type, error) {
 	return inst, nil
 }
 
-func (r varSpecResolver) normalizeTypeArgs(targs *types.TypeList) ([]types.Type, bool, error) {
+func (r *varSpecResolver) normalizeTypeArgs(targs *types.TypeList) ([]types.Type, bool, error) {
 	changed := false
 	newArgs := make([]types.Type, targs.Len())
 	for i := range targs.Len() {
@@ -784,7 +780,7 @@ func (r varSpecResolver) normalizeTypeArgs(targs *types.TypeList) ([]types.Type,
 	return newArgs, changed, nil
 }
 
-func (r varSpecResolver) normalizeTuple(tup *types.Tuple) (*types.Tuple, error) {
+func (r *varSpecResolver) normalizeTuple(tup *types.Tuple) (*types.Tuple, error) {
 	if tup == nil || tup.Len() == 0 {
 		return tup, nil
 	}
@@ -809,7 +805,7 @@ func (r varSpecResolver) normalizeTuple(tup *types.Tuple) (*types.Tuple, error) 
 	return types.NewTuple(vars...), nil
 }
 
-func (r varSpecResolver) normalizeSignature(typ *types.Signature) (*types.Signature, error) {
+func (r *varSpecResolver) normalizeSignature(typ *types.Signature) (*types.Signature, error) {
 	params, err := r.normalizeTuple(typ.Params())
 	if err != nil {
 		return nil, err
@@ -824,7 +820,7 @@ func (r varSpecResolver) normalizeSignature(typ *types.Signature) (*types.Signat
 	return types.NewSignatureType(typ.Recv(), nil, nil, params, results, typ.Variadic()), nil
 }
 
-func (r varSpecResolver) normalizeStruct(s *types.Struct) (*types.Struct, error) {
+func (r *varSpecResolver) normalizeStruct(s *types.Struct) (*types.Struct, error) {
 	changed := false
 	fields := make([]*types.Var, s.NumFields())
 	tags := make([]string, s.NumFields())
@@ -848,7 +844,7 @@ func (r varSpecResolver) normalizeStruct(s *types.Struct) (*types.Struct, error)
 	return types.NewStruct(fields, tags), nil
 }
 
-func (r varSpecResolver) normalizeInterface(iface *types.Interface) (*types.Interface, error) {
+func (r *varSpecResolver) normalizeInterface(iface *types.Interface) (*types.Interface, error) {
 	changed := false
 	methods := make([]*types.Func, iface.NumExplicitMethods())
 	for i := range iface.NumExplicitMethods() {
@@ -888,7 +884,7 @@ func (r varSpecResolver) normalizeInterface(iface *types.Interface) (*types.Inte
 	return res, nil
 }
 
-func (r varSpecResolver) normalizeUnion(u *types.Union) (*types.Union, error) {
+func (r *varSpecResolver) normalizeUnion(u *types.Union) (*types.Union, error) {
 	changed := false
 	terms := make([]*types.Term, u.Len())
 	for i := range u.Len() {

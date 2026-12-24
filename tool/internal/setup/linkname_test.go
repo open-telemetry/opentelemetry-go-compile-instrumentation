@@ -1229,7 +1229,7 @@ func callTarget(x int) string
 
 		// Cover loadTestHostSyntax cancellation, mergeTestHostPatterns, and resolveTestHostPackages fallback.
 		hostKey := linknameHostKey{importPath: "example.com/linktest/hooks", isTest: true}
-		_, err = badCmdLineSp.loadTestHostSyntax(cancelledCtx, []linknameHostKey{hostKey}, mainPackageTargets{})
+		_, err = badCmdLineSp.loadTestHostSyntax(cancelledCtx, []linknameHostKey{hostKey})
 		require.Error(t, err)
 
 		missingKey := linknameHostKey{importPath: "example.com/linktest/missing_test", isTest: true}
