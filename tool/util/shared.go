@@ -90,18 +90,25 @@ const (
 	SessionTempDir = "session"
 	BuildTempDir   = ".otelc-build"
 	BuildLockFile  = BuildTempDir + ".lock"
-	// ConfigurationSnapshotImportPath is the hook package that exposes the
-	// normalized configuration snapshot embedded into an application.
-	ConfigurationSnapshotImportPath = "go.opentelemetry.io/otelc/pkg/hook"
+	// HookImportPath is the hook package that exposes link-time embedded values
+	// (such as the normalized configuration snapshot and tool identity) to an
+	// instrumented application.
+	HookImportPath = "go.opentelemetry.io/otelc/pkg/hook"
 	// ConfigurationSnapshotLinkerVariable is populated by the linker's -X
 	// option when the build has a non-empty configuration snapshot.
-	ConfigurationSnapshotLinkerVariable = ConfigurationSnapshotImportPath + ".embeddedConfigurationSnapshot"
-	OtelcRoot                           = "go.opentelemetry.io/otelc"
-	OtelcPkgRoot                        = OtelcRoot + "/pkg"
-	OtelcInstRoot                       = OtelcRoot + "/instrumentation"
-	OtelcToolCmdRoot                    = OtelcRoot + "/tool/cmd/otelc"
-	OtelcToolExe                        = "otelc"
-	DebugLogFilename                    = "debug.log"
+	ConfigurationSnapshotLinkerVariable = HookImportPath + ".embeddedConfigurationSnapshot"
+	// ToolNameLinkerVariable and ToolVersionLinkerVariable are populated by the
+	// linker's -X option so injected hooks can report the compile-time tool
+	// identity without AST rewriting.
+	ToolNameLinkerVariable    = HookImportPath + ".embeddedToolName"
+	ToolVersionLinkerVariable = HookImportPath + ".embeddedToolVersion"
+	DefaultToolName           = "opentelemetry-go-compile-instrumentation"
+	OtelcRoot                 = "go.opentelemetry.io/otelc"
+	OtelcPkgRoot              = OtelcRoot + "/pkg"
+	OtelcInstRoot             = OtelcRoot + "/instrumentation"
+	OtelcToolCmdRoot          = OtelcRoot + "/tool/cmd/otelc"
+	OtelcToolExe              = "otelc"
+	DebugLogFilename          = "debug.log"
 	// InternalPath is a sentinel Path value for compiler-internal rules and
 	// synthetic files (e.g. runtime GLS context propagation) injected directly
 	// by otelc rather than loaded from an external Go package.
