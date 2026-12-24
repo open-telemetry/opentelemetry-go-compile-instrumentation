@@ -145,6 +145,7 @@ tag_all_exported:
 		for line := range strings.Lines(strings.TrimSpace(string(raw))) {
 			var row decisionRow
 			require.NoError(t, json.Unmarshal([]byte(line), &row))
+			require.NotContains(t, byRule, row.Rule, "duplicate decision row")
 			byRule[row.Rule] = row
 		}
 		return byRule

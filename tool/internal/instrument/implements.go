@@ -250,25 +250,7 @@ func (ft *funcTypes) filterStructsImplementing(
 		}
 		return nil, nil
 	}
-	scope := ft.info.pkg.Scope()
-	matched := make([]ast.StructDecl, 0, len(decls))
-	for _, decl := range decls {
-		obj := scope.Lookup(decl.Spec.Name.Name)
-		if obj == nil {
-			continue
-		}
-		typ := obj.Type()
-		if !isValidType(typ) {
-			continue
-		}
-		if named, ok := typ.(*types.Named); ok && named.TypeParams().Len() > 0 {
-			continue
-		}
-		if types.Implements(typ, iface) || types.Implements(types.NewPointer(typ), iface) {
-			matched = append(matched, decl)
-		}
-	}
-	return matched, nil
+	return ast.FilterStructsImplementing(ft.info.pkg.Scope(), decls, iface), nil
 }
 
 // rsetUsesImplements reports whether a rule in rset uses a *_implements

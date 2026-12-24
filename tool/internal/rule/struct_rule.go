@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"go/token"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -101,6 +102,24 @@ func (s *StructSelector) String() string {
 	return "{" + strings.Join(parts, ", ") + "}"
 }
 
+var interfaceNameRe = regexp.MustCompile(
+	`\A(?:([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)\.)?([A-Za-z_][A-Za-z0-9_]*)\z`,
+)
+
+func isValidInterfaceName(s string) bool {
+	m := interfaceNameRe.FindStringSubmatch(s)
+	if m == nil || strings.HasPrefix(m[1], ".") {
+		return false
+	}
+	if m[1] == "" {
+		switch m[2] {
+		case "interface", "struct", "map", "chan", FuncKindDecl:
+			return false
+		}
+	}
+	return true
+}
+
 // Validate rejects an empty, conflicting, or malformed struct selector.
 func (s *StructSelector) Validate() error {
 	hasName := strings.TrimSpace(s.Name) != ""
@@ -110,8 +129,8 @@ func (s *StructSelector) Validate() error {
 	if !hasName && !s.IsPattern() {
 		return ex.New("struct cannot be empty")
 	}
-	if s.HasImplements() && strings.HasPrefix(strings.TrimSpace(s.Implements), "*") {
-		return ex.Newf("struct.%s must name an interface type, got %q", structKeyImplements, s.Implements)
+	if impl := strings.TrimSpace(s.Implements); impl != "" && !isValidInterfaceName(impl) {
+		return ex.Newf("struct.%s must name an interface type as [pkg.]Name, got %q", structKeyImplements, s.Implements)
 	}
 	return nil
 }
@@ -179,7 +198,7 @@ func (s *StructSelector) decodeYAMLFilterField(key string, val *yaml.Node) error
 		if strings.TrimSpace(val.Value) == "" {
 			return ex.Newf("struct.%s cannot be empty", structKeyImplements)
 		}
-		s.Implements = val.Value
+		s.Implements = strings.TrimSpace(val.Value)
 		return nil
 	default:
 		if suggestion := suggestName(key, structSelectorKeys()); suggestion != "" {
@@ -247,7 +266,7 @@ func (s *StructSelector) decodeJSONFilterField(key string, val []byte) error {
 		if strings.TrimSpace(iface) == "" {
 			return ex.Newf("struct.%s cannot be empty", structKeyImplements)
 		}
-		s.Implements = iface
+		s.Implements = strings.TrimSpace(iface)
 		return nil
 	default:
 		if suggestion := suggestName(key, structSelectorKeys()); suggestion != "" {
