@@ -250,6 +250,10 @@ func insertToFunc(funcDecl *dst.FuncDecl, tjump *dst.IfStmt) {
 func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule, funcDecl *dst.FuncDecl) error {
 	util.Assert(funcDecl.Name.Name == t.Func, "sanity check")
 
+	if err := ip.validateHookGateVar(t); err != nil {
+		return err
+	}
+
 	// Record the target function for the whole trampoline creation process
 	ip.targetFunc = funcDecl
 
@@ -308,7 +312,10 @@ func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule
 	if err := ip.createTrampoline(ctx, t); err != nil {
 		return err
 	}
-	return ip.passRetValsToBefore(tjump, retVals)
+	if err := ip.passRetValsToBefore(tjump, retVals); err != nil {
+		return err
+	}
+	return ip.addHookGateDecl(t)
 }
 
 func (ip *instrumentPhase) addCompileArg(newArg string) {
