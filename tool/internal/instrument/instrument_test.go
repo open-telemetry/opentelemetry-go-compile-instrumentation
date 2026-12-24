@@ -225,6 +225,8 @@ func loadRulesYAML(t *testing.T, p loadRulesParams) *rule.InstRuleSet {
 			}
 		case *rule.InstDeclRule:
 			ruleSet.DeclRules[p.sourceFile] = append(ruleSet.DeclRules[p.sourceFile], r)
+		case *rule.InstVarRule:
+			ruleSet.VarRules = append(ruleSet.VarRules, r)
 		}
 	}
 

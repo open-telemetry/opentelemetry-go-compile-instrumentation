@@ -362,6 +362,39 @@ func (irs *InstRuleSet) AllRules() iter.Seq[InstRule] {
 	}
 }
 
+// SourceFiles returns every target source file path recorded on the rule set in
+// a stable order, covering non-empty VarRules targets and file-keyed rule maps.
+func (irs *InstRuleSet) SourceFiles() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if irs == nil {
+			return
+		}
+		for _, vr := range irs.VarRules {
+			if vr != nil && vr.TargetFile != "" && !yield(vr.TargetFile) {
+				return
+			}
+		}
+		if !yieldMapKeys(irs.RawRules, yield) ||
+			!yieldMapKeys(irs.FuncRules, yield) ||
+			!yieldMapKeys(irs.StructRules, yield) ||
+			!yieldMapKeys(irs.CallRules, yield) ||
+			!yieldMapKeys(irs.LitRules, yield) ||
+			!yieldMapKeys(irs.DirectiveRules, yield) ||
+			!yieldMapKeys(irs.DeclRules, yield) {
+			return
+		}
+	}
+}
+
+func yieldMapKeys[T any](rulesByFile map[string][]T, yield func(string) bool) bool {
+	for _, file := range slices.Sorted(maps.Keys(rulesByFile)) {
+		if !yield(file) {
+			return false
+		}
+	}
+	return true
+}
+
 func (irs *InstRuleSet) SetPackageName(name string) {
 	util.Assert(name != "", "package name is empty")
 	irs.PackageName = name
