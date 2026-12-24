@@ -57,7 +57,7 @@ type InstLitRule struct {
 
 // typeNamePattern matches qualified type names like "net/http.Transport",
 // mirroring funcNamePattern. Group 1 is the import path, group 2 the type name.
-var typeNamePattern = regexp.MustCompile(`^(.+)\.([^\d\W]\w*)$`)
+var typeNamePattern = regexp.MustCompile(`^(.+)\.([_\pL][_\pL\p{Nd}]*)$`)
 
 // NewInstLitRule loads and validates an InstLitRule from YAML data.
 func NewInstLitRule(data []byte, name string) (*InstLitRule, error) {

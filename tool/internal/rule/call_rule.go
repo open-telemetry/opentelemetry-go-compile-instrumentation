@@ -51,7 +51,7 @@ type InstCallRule struct {
 // funcNamePattern matches qualified function names like "net/http.Get".
 // The import path and function name must be separated by a dot.
 //
-// Pattern: ^(.+)\.([^\d\W]\w*)$
+// Pattern: ^(.+)\.([_\pL][_\pL\p{Nd}]*)$
 //   - Group 1 (required): Everything before the last dot = import path
 //   - Group 2 (required): Everything after the last dot = function name
 //
@@ -64,10 +64,10 @@ type InstCallRule struct {
 //   - "Func1" (no package path)
 //   - "123Invalid" (starts with digit)
 //   - "" (empty string)
-var funcNamePattern = regexp.MustCompile(`^(.+)\.([^\d\W]\w*)$`)
+var funcNamePattern = regexp.MustCompile(`^(.+)\.([_\pL][_\pL\p{Nd}]*)$`)
 
 // identPattern matches a single Go identifier
-var identPattern = regexp.MustCompile(`^[^\d\W]\w*$`)
+var identPattern = regexp.MustCompile(`^[_\pL][_\pL\p{Nd}]*$`)
 
 // replacePlaceholderPattern matches replacement template placeholder variants:
 // {{ . }}, {{.}}, {{- . -}}, {{ .  }}, etc.

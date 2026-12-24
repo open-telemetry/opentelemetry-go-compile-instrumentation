@@ -11,6 +11,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLiteralRuleUnicodeSelector(t *testing.T) {
+	r, err := NewInstLitRule([]byte("struct_literal: example.com/lib.Émetteur\nvalue: 'wrap({{ . }})'\n"), "unicode")
+	require.NoError(t, err)
+	assert.Equal(t, "example.com/lib", r.ImportPath)
+	assert.Equal(t, "Émetteur", r.TypeName)
+	data, err := json.Marshal(r)
+	require.NoError(t, err)
+	var decoded InstLitRule
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.Equal(t, r.TypeName, decoded.TypeName)
+}
+
 func TestNewInstLitRule(t *testing.T) {
 	tests := []struct {
 		name        string

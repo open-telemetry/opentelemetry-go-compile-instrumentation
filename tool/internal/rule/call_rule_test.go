@@ -12,6 +12,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCallRuleUnicodeSelectors(t *testing.T) {
+	for _, selector := range []string{
+		"function_call: example.com/lib.Écrire",
+		"method_call: example.com/lib.*Émetteur.写",
+	} {
+		r, err := NewInstCallRule([]byte(selector+"\nreplace: 'wrap({{ . }})'\n"), "unicode")
+		require.NoError(t, err)
+		assert.Equal(t, "example.com/lib", r.ImportPath)
+		assert.NotEmpty(t, r.FuncName)
+	}
+}
+
 func TestNewInstCallRule(t *testing.T) {
 	tests := []struct {
 		name        string
