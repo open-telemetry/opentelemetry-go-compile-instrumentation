@@ -361,6 +361,9 @@ func (ip *instrumentPhase) instrument(ctx context.Context, rset *rule.InstRuleSe
 			return ex.Wrapf(err, "applying file rule %s to package %s", rule.Name, rset.PackageName)
 		}
 	}
+	if err := ip.applyVarRules(ctx, rset.VarRules, rset.PackageName); err != nil {
+		return ex.Wrapf(err, "applying var rules to package %s", rset.PackageName)
+	}
 	file2rules, files := groupRules(ip.workDir, rset)
 	// Run the type-check once, before any file in the package is rewritten,
 	// and only when a rule needs it.

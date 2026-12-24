@@ -1378,6 +1378,13 @@ func collectRuleSetImports(
 			paths[path] = struct{}{}
 		}
 	}
+	for _, varRule := range set.VarRules {
+		for _, rv := range varRule.ResolvedVars {
+			for _, path := range rv.Imports {
+				paths[path] = struct{}{}
+			}
+		}
+	}
 }
 
 // linkedBinaryName returns the name go gives the binary a link builds: the
@@ -1402,22 +1409,10 @@ func linkedBinaryName(linkArgs []string) string {
 // and yields no name.
 func mainSetPackageDirs(set *rule.InstRuleSet) map[string]struct{} {
 	dirs := make(map[string]struct{})
-	addSourceDirs(dirs, set.RawRules)
-	addSourceDirs(dirs, set.FuncRules)
-	addSourceDirs(dirs, set.StructRules)
-	addSourceDirs(dirs, set.CallRules)
-	addSourceDirs(dirs, set.LitRules)
-	addSourceDirs(dirs, set.DirectiveRules)
-	addSourceDirs(dirs, set.DeclRules)
-	return dirs
-}
-
-// addSourceDirs adds to dirs the directory name of every file a file-keyed
-// rule map keys its rules by.
-func addSourceDirs[T any](dirs map[string]struct{}, rules map[string][]T) {
-	for file := range rules {
+	for file := range set.SourceFiles() {
 		dirs[filepath.Base(filepath.Dir(file))] = struct{}{}
 	}
+	return dirs
 }
 
 // addImportsOf adds the declared imports of every rule in a file-keyed rule

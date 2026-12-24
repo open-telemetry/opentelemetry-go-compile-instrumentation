@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	goast "go/ast"
 	gobuild "go/build"
 	"go/parser"
@@ -68,6 +69,11 @@ const (
 type linknameHostKey struct {
 	importPath string
 	isTest     bool
+	mainDir    string
+}
+
+func (k linknameHostKey) isTestHost() bool {
+	return k.isTest || strings.HasSuffix(k.importPath, "_test")
 }
 
 type linknameTarget struct {
@@ -123,9 +129,7 @@ type parsedAddFile struct {
 	deferred bool
 }
 
-// validateAddFileLinknames checks active add_file rules for bodyless
-// //go:linkname declarations against their target symbols during setup.
-func (sp *setupPhase) validateAddFileLinknames(
+func (sp *setupPhase) resolveAndValidateLinknames(
 	ctx context.Context,
 	matched []*rule.InstRuleSet,
 	allPkgs []*packages.Package,
@@ -134,22 +138,50 @@ func (sp *setupPhase) validateAddFileLinknames(
 	if err != nil {
 		return err
 	}
-	if len(bundles) == 0 {
+	varSets := collectExposeVarSets(matched)
+	if len(bundles) == 0 && len(varSets) == 0 {
 		return nil
 	}
 
+	var hookPkgPaths []string
+	if len(varSets) > 0 {
+		hookPkgPaths = collectHookPackagesForExposeVars(matched, allPkgs)
+	}
+
 	typeCtx := types.NewContext()
-	loaded, err := sp.loadLinknamePackages(ctx, bundles, allPkgs, typeCtx)
+	mainTargets := resolveMainPackageTargets(allPkgs)
+	loaded, err := sp.loadLinknamePackages(ctx, linknameLoadRequest{
+		bundles:      bundles,
+		varSets:      varSets,
+		hookPkgPaths: hookPkgPaths,
+		allPkgs:      allPkgs,
+		mainTargets:  mainTargets,
+	}, typeCtx)
+	if err != nil {
+		return err
+	}
+
+	synthetic, err := resolveExposeVars(varSets, loaded, typeCtx)
 	if err != nil {
 		return err
 	}
 
 	for _, bundle := range bundles {
-		if err = validateBundleLinknames(bundle, loaded, typeCtx); err != nil {
+		if err = validateBundleLinknames(bundle, loaded, typeCtx, synthetic); err != nil {
 			return err
 		}
 	}
-	return nil
+	return sp.validateHookPkgExposeVarLinknames(hookPkgPaths, loaded, synthetic)
+}
+
+// validateAddFileLinknames is a test helper for resolveAndValidateLinknames. It
+// validates add_file bridges and hook stubs, and fills expose_vars ResolvedVars.
+func (sp *setupPhase) validateAddFileLinknames(
+	ctx context.Context,
+	matched []*rule.InstRuleSet,
+	allPkgs []*packages.Package,
+) error {
+	return sp.resolveAndValidateLinknames(ctx, matched, allPkgs)
 }
 
 func (sp *setupPhase) collectLinknameBundles(matched []*rule.InstRuleSet) ([]*linknameHostBundle, error) {
@@ -163,7 +195,7 @@ func (sp *setupPhase) collectLinknameBundles(matched []*rule.InstRuleSet) ([]*li
 		if rs == nil || len(rs.FileRules) == 0 {
 			continue
 		}
-		host := linknameHostKey{importPath: rs.ModulePath, isTest: rs.IsTest}
+		host := ruleSetHostKey(rs)
 		for _, fr := range rs.FileRules {
 			if fr == nil || fr.Path == util.InternalPath {
 				continue
@@ -200,7 +232,7 @@ func dedupRuleFileKey(host linknameHostKey, fr *rule.InstFileRule) string {
 	if host.isTest {
 		testFlag = "1"
 	}
-	return host.importPath + "\x00" + testFlag + "\x00" + fr.ResolvedPath + "\x00" + fr.File
+	return host.importPath + "\x00" + testFlag + "\x00" + host.mainDir + "\x00" + fr.ResolvedPath + "\x00" + fr.File
 }
 
 func inspectCandidateAddFile(
@@ -545,20 +577,29 @@ func hasNoescapeDirective(doc *goast.CommentGroup) bool {
 	return false
 }
 
+type linknameLoadRequest struct {
+	bundles      []*linknameHostBundle
+	varSets      []*rule.InstRuleSet
+	hookPkgPaths []string
+	allPkgs      []*packages.Package
+	mainTargets  mainPackageTargets
+}
+
 func (sp *setupPhase) loadLinknamePackages(
 	ctx context.Context,
-	bundles []*linknameHostBundle,
-	allPkgs []*packages.Package,
+	req linknameLoadRequest,
 	typeCtx *types.Context,
 ) (*linknameLoadedPackages, error) {
-	mainTargets := resolveMainPackageTargets(allPkgs)
-	patterns, testTargets, needCmdLine := collectLinknameLoadPlan(bundles, mainTargets)
+	mainTargets := req.mainTargets
+	patterns, testTargets, needCmdLine := collectLinknameLoadPlan(
+		req.bundles, req.varSets, req.hookPkgPaths, mainTargets,
+	)
 
 	var cmdPkg *packages.Package
 	if needCmdLine {
 		var found bool
 		var err error
-		cmdPkg, found, err = sp.loadCmdLineHostSyntax(ctx, mainTargets.cmdLineFiles, allPkgs)
+		cmdPkg, found, err = sp.loadCmdLineHostSyntax(ctx, mainTargets.cmdLineFiles, req.allPkgs)
 		if err != nil {
 			return nil, err
 		}
@@ -593,7 +634,7 @@ func (sp *setupPhase) loadLinknamePackages(
 		}
 	}
 
-	hostPkgs := resolveBundleHostPackages(bundles, byPath, mainTargets)
+	hostPkgs := resolveBundleHostPackages(req.bundles, req.varSets, byPath, mainTargets)
 	if len(testTargets) > 0 {
 		resolveTestHostPackages(testTargets, testHostSyntax, byPath, hostPkgs, typeCtx)
 	}
@@ -632,12 +673,31 @@ func resolveMainPackageTargets(allPkgs []*packages.Package) mainPackageTargets {
 
 func collectLinknameLoadPlan(
 	bundles []*linknameHostBundle,
+	varSets []*rule.InstRuleSet,
+	hookPkgPaths []string,
 	mainTargets mainPackageTargets,
 ) ([]string, []linknameHostKey, bool) {
 	patternSet := make(map[string]struct{})
+	seenTestTargets := make(map[linknameHostKey]struct{})
 	var testTargets []linknameHostKey
 	needCmdLine := false
 	needMain := false
+
+	addHost := func(host linknameHostKey) {
+		switch {
+		case host.importPath == pkgload.CommandLineArgumentsPackage:
+			needCmdLine = true
+		case host.importPath == mainPackagePath:
+			needMain = true
+		case host.isTestHost():
+			if _, ok := seenTestTargets[host]; !ok {
+				seenTestTargets[host] = struct{}{}
+				testTargets = append(testTargets, host)
+			}
+		case host.importPath != "":
+			patternSet[host.importPath] = struct{}{}
+		}
+	}
 
 	for _, bundle := range bundles {
 		for _, imp := range bundle.imports {
@@ -650,16 +710,13 @@ func collectLinknameLoadPlan(
 				patternSet[ch.target.pkg] = struct{}{}
 			}
 		}
-		switch {
-		case bundle.host.importPath == pkgload.CommandLineArgumentsPackage:
-			needCmdLine = true
-		case bundle.host.importPath == mainPackagePath:
-			needMain = true
-		case bundle.host.isTest || strings.HasSuffix(bundle.host.importPath, "_test"):
-			testTargets = append(testTargets, bundle.host)
-		case bundle.host.importPath != "":
-			patternSet[bundle.host.importPath] = struct{}{}
-		}
+		addHost(bundle.host)
+	}
+	for _, rs := range varSets {
+		addHost(ruleSetHostKey(rs))
+	}
+	for _, p := range hookPkgPaths {
+		patternSet[p] = struct{}{}
 	}
 
 	if needMain {
@@ -681,6 +738,7 @@ func collectLinknameLoadPlan(
 
 func resolveBundleHostPackages(
 	bundles []*linknameHostBundle,
+	varSets []*rule.InstRuleSet,
 	byPath map[string]*packages.Package,
 	mainTargets mainPackageTargets,
 ) map[linknameHostKey]*packages.Package {
@@ -694,14 +752,26 @@ func resolveBundleHostPackages(
 		}
 	}
 
-	hostPkgs := make(map[linknameHostKey]*packages.Package, len(bundles))
+	hostPkgs := make(map[linknameHostKey]*packages.Package, len(bundles)+len(varSets))
+	recordHost := func(host linknameHostKey) {
+		if host.isTestHost() {
+			return
+		}
+		if host.importPath == mainPackagePath && host.mainDir != "" {
+			if pkg := matchMainPkgByDir(host.mainDir, byPath, mainTargets); pkg != nil {
+				hostPkgs[host] = pkg
+				return
+			}
+		}
+		if pkg, ok := byPath[host.importPath]; ok {
+			hostPkgs[host] = pkg
+		}
+	}
 	for _, bundle := range bundles {
-		if bundle.host.isTest || strings.HasSuffix(bundle.host.importPath, "_test") {
-			continue
-		}
-		if pkg, ok := byPath[bundle.host.importPath]; ok {
-			hostPkgs[bundle.host] = pkg
-		}
+		recordHost(bundle.host)
+	}
+	for _, rs := range varSets {
+		recordHost(ruleSetHostKey(rs))
 	}
 	return hostPkgs
 }
@@ -823,16 +893,7 @@ func (sp *setupPhase) loadTestHostSyntax(
 	ctx context.Context,
 	targets []linknameHostKey,
 ) (*testHostSyntaxSet, error) {
-	basePatterns := make([]string, 0, len(targets))
-	seenBase := make(map[string]struct{})
-	for _, h := range targets {
-		base := strings.TrimSuffix(h.importPath, "_test")
-		if _, ok := seenBase[base]; !ok {
-			seenBase[base] = struct{}{}
-			basePatterns = append(basePatterns, base)
-		}
-	}
-	slices.Sort(basePatterns)
+	basePatterns := collectTestBasePatterns(targets)
 	loaded, err := pkgload.LoadPackages(ctx, linknameCmdLineSyntaxMode, sp.buildFlags, true, basePatterns...)
 	if err != nil {
 		return nil, ex.Wrapf(err, "loading test packages for //go:linkname validation")
@@ -850,19 +911,42 @@ func (sp *setupPhase) loadTestHostSyntax(
 		}
 	}
 	for _, h := range targets {
-		isExternalTest := strings.HasSuffix(h.importPath, "_test")
-		for _, pkg := range loaded {
-			if pkg.PkgPath != h.importPath {
-				continue
-			}
-			if !isExternalTest && !strings.HasSuffix(pkg.ID, ".test]") {
-				continue
-			}
+		if pkg := matchTestHostPackage(h, loaded); pkg != nil {
 			res.hosts[h] = pkg
-			break
 		}
 	}
 	return res, nil
+}
+
+func collectTestBasePatterns(targets []linknameHostKey) []string {
+	basePatterns := make([]string, 0, len(targets))
+	seenBase := make(map[string]struct{})
+	for _, h := range targets {
+		base := strings.TrimSuffix(h.importPath, "_test")
+		if base == "" {
+			continue
+		}
+		if _, ok := seenBase[base]; !ok {
+			seenBase[base] = struct{}{}
+			basePatterns = append(basePatterns, base)
+		}
+	}
+	slices.Sort(basePatterns)
+	return basePatterns
+}
+
+func matchTestHostPackage(h linknameHostKey, loaded []*packages.Package) *packages.Package {
+	isExternalTest := strings.HasSuffix(h.importPath, "_test")
+	for _, pkg := range loaded {
+		if pkg.PkgPath != h.importPath {
+			continue
+		}
+		if !isExternalTest && !strings.HasSuffix(pkg.ID, ".test]") {
+			continue
+		}
+		return pkg
+	}
+	return nil
 }
 
 func mergeTestHostPatterns(
@@ -941,30 +1025,10 @@ func resolveTestHostPackages(
 		if strings.HasSuffix(h.importPath, "_test") {
 			typeCheckTestHostPackage(testPkg, nil, extByPath, typeCtx)
 		} else if testPkg.Types == nil {
-			typeCheckTestHostPackage(testPkg, byPath[h.importPath], byPath, typeCtx)
+			typeCheckTestHostPackage(testPkg, byPath[testPkg.PkgPath], byPath, typeCtx)
 		}
 		hostPkgs[h] = testPkg
 	}
-}
-
-func sanitizeTestFileForTypeCheck(file *goast.File, omitMethods bool) *goast.File {
-	decls := make([]goast.Decl, 0, len(file.Decls))
-	for _, d := range file.Decls {
-		fd, ok := d.(*goast.FuncDecl)
-		if !ok {
-			decls = append(decls, d)
-			continue
-		}
-		if omitMethods && fd.Recv != nil {
-			continue
-		}
-		declCopy := *fd
-		declCopy.Body = nil
-		decls = append(decls, &declCopy)
-	}
-	fileCopy := *file
-	fileCopy.Decls = decls
-	return &fileCopy
 }
 
 func typeCheckTestHostPackage(
@@ -987,44 +1051,46 @@ func typeCheckTestHostPackage(
 		}
 	}
 	synth := types.NewPackage(testPkg.PkgPath, pkgName)
-	populateScopeFromHostPkg(synth, basePkg)
-
-	files := make([]*goast.File, 0, len(testPkg.Syntax))
-	for _, f := range testPkg.Syntax {
-		if basePkg != nil && !strings.HasSuffix(testPkg.Fset.Position(f.Pos()).Filename, "_test.go") {
-			continue
-		}
-		files = append(files, sanitizeTestFileForTypeCheck(f, basePkg != nil))
+	var checkErrors []packages.Error
+	cfg := newLinknameTypesConfig(
+		typeCtx,
+		testPkg,
+		byPath,
+		importAliases,
+		func(err error) {
+			if typeErr, ok := errors.AsType[types.Error](err); ok {
+				checkErrors = append(checkErrors, packages.Error{
+					Pos:  testPkg.Fset.Position(typeErr.Pos).String(),
+					Msg:  typeErr.Msg,
+					Kind: packages.TypeError,
+				})
+			}
+		},
+	)
+	_ = types.NewChecker(cfg, testPkg.Fset, synth, nil).Files(testPkg.Syntax)
+	if len(testPkg.Errors) == 0 && len(checkErrors) > 0 {
+		testPkg.Errors = checkErrors
 	}
-	if len(files) > 0 {
-		var checkErrors []packages.Error
-		cfg := newLinknameTypesConfig(
-			typeCtx,
-			testPkg,
-			byPath,
-			importAliases,
-			func(err error) {
-				if typeErr, ok := errors.AsType[types.Error](err); ok {
-					checkErrors = append(checkErrors, packages.Error{
-						Pos:  testPkg.Fset.Position(typeErr.Pos).String(),
-						Msg:  typeErr.Msg,
-						Kind: packages.TypeError,
-					})
-				}
-			},
-		)
-		_ = types.NewChecker(cfg, testPkg.Fset, synth, nil).Files(files)
-		if len(testPkg.Errors) == 0 && len(checkErrors) > 0 {
-			testPkg.Errors = checkErrors
+	if basePkg != nil && basePkg.Types != nil {
+		merged := types.NewPackage(testPkg.PkgPath, pkgName)
+		populateScopeFromHostPkg(merged, basePkg)
+		for _, name := range synth.Scope().Names() {
+			if merged.Scope().Lookup(name) == nil {
+				merged.Scope().Insert(synth.Scope().Lookup(name))
+			}
 		}
+		merged.MarkComplete()
+		testPkg.Types = merged
+	} else {
+		testPkg.Types = synth
 	}
-	testPkg.Types = synth
 }
 
 func validateBundleLinknames(
 	bundle *linknameHostBundle,
 	loaded *linknameLoadedPackages,
 	typeCtx *types.Context,
+	synthetic *exposeVarSymbols,
 ) error {
 	basePkg := loaded.hostPkgs[bundle.host]
 	pkgName := resolveBundlePkgName(bundle, basePkg)
@@ -1054,6 +1120,14 @@ func validateBundleLinknames(
 		checkErrors = append(checkErrors, typeErr)
 	}
 
+	scope := linknameConsumerScope{
+		testOwner: linknameTestOwner(bundle.host),
+		mainDir:   bundle.host.mainDir,
+	}
+	if scope.mainDir == "" && basePkg != nil && basePkg.Name == mainPackagePath {
+		scope.mainDir = normalizedPkgDir(basePkg)
+	}
+
 	for _, ch := range bundle.checks {
 		bridgeObj := info.Defs[ch.declIdent]
 		if bridgeObj == nil || containsInvalidType(bridgeObj.Type(), make(map[types.Type]bool)) {
@@ -1069,7 +1143,7 @@ func validateBundleLinknames(
 				ch.ruleName, ch.sourceFile, ch.line, ch.localName,
 			)
 		}
-		if err := checkTargetMatch(ch, bridgeObj, loaded.byPath); err != nil {
+		if err := checkTargetMatch(ch, bridgeObj, loaded.byPath, synthetic, scope); err != nil {
 			return err
 		}
 	}
@@ -1245,11 +1319,30 @@ func (f importerFunc) ImportFrom(path, _ string, _ types.ImportMode) (*types.Pac
 	return f(path)
 }
 
+type linknameConsumerScope struct {
+	testOwner string
+	mainDir   string
+}
+
 func checkTargetMatch(
 	ch *linknameCheck,
 	bridgeObj types.Object,
 	byPath map[string]*packages.Package,
+	synthetic *exposeVarSymbols,
+	scope linknameConsumerScope,
 ) error {
+	if synObjs := synthetic.lookup(ch.target, scope.testOwner, scope.mainDir); len(synObjs) > 0 {
+		for _, synObj := range synObjs {
+			if err := checkObjectKindAndType(ch, bridgeObj, synObj); err != nil {
+				return err
+			}
+		}
+		if ch.hasNoescape {
+			return generatedFuncNoescapeError(fmt.Sprintf("rule %q", ch.ruleName), ch)
+		}
+		return nil
+	}
+
 	extPkg := byPath[ch.target.pkg]
 	if extPkg == nil || extPkg.Types == nil {
 		return ex.Newf(
@@ -1283,34 +1376,230 @@ func checkTargetMatch(
 	return nil
 }
 
+func generatedFuncNoescapeError(owner string, ch *linknameCheck) error {
+	return ex.Newf(
+		"%s (%s:%d): //go:noescape on //go:linkname %s targets generated Go function %s.%s "+
+			"which has a body (escape analysis is not checked across //go:linkname)",
+		owner, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
+	)
+}
+
 func checkObjectKindAndType(ch *linknameCheck, bridgeObj, targetObj types.Object) error {
+	return checkLinknameObjectMatch(fmt.Sprintf("rule %q", ch.ruleName), ch, bridgeObj, targetObj)
+}
+
+func checkLinknameObjectMatch(owner string, ch *linknameCheck, bridgeObj, targetObj types.Object) error {
 	targetKind := describeTargetKind(targetObj)
 	switch ch.kind {
 	case linknameFunc:
 		if _, ok := targetObj.(*types.Func); !ok {
 			return ex.Newf(
-				"rule %q (%s:%d): //go:linkname %s declares a func, but %s.%s is a %s",
-				ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
+				"%s (%s:%d): //go:linkname %s declares a func, but %s.%s is a %s",
+				owner, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
 			)
 		}
 	case linknameVar:
 		if _, ok := targetObj.(*types.Var); !ok {
 			return ex.Newf(
-				"rule %q (%s:%d): //go:linkname %s declares a var, but %s.%s is a %s",
-				ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
+				"%s (%s:%d): //go:linkname %s declares a var, but %s.%s is a %s",
+				owner, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym, targetKind,
 			)
 		}
 	}
 
-	if !types.Identical(bridgeObj.Type(), targetObj.Type()) {
+	if !typesIdenticalAcrossUniverses(bridgeObj.Type(), targetObj.Type()) {
 		return ex.Newf(
-			"rule %q (%s:%d): //go:linkname %s signature mismatch with %s.%s: got %s, want %s",
-			ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
+			"%s (%s:%d): //go:linkname %s signature mismatch with %s.%s: got %s, want %s",
+			owner, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
 			types.TypeString(bridgeObj.Type(), nil),
 			types.TypeString(targetObj.Type(), nil),
 		)
 	}
 	return nil
+}
+
+type typePair struct {
+	a, b types.Type
+}
+
+func typesIdenticalAcrossUniverses(a, b types.Type) bool {
+	return typesIdenticalRec(a, b, make(map[typePair]bool))
+}
+
+func typesIdenticalRec(a, b types.Type, seen map[typePair]bool) bool {
+	if types.Identical(a, b) {
+		return true
+	}
+	a = types.Unalias(a)
+	b = types.Unalias(b)
+	if types.Identical(a, b) {
+		return true
+	}
+	pair := typePair{a: a, b: b}
+	if seen[pair] {
+		return true
+	}
+	seen[pair] = true
+
+	switch ta := a.(type) {
+	case *types.Basic:
+		tb, ok := b.(*types.Basic)
+		return ok && ta.Kind() == tb.Kind()
+	case *types.Pointer:
+		tb, ok := b.(*types.Pointer)
+		return ok && typesIdenticalRec(ta.Elem(), tb.Elem(), seen)
+	case *types.Slice:
+		tb, ok := b.(*types.Slice)
+		return ok && typesIdenticalRec(ta.Elem(), tb.Elem(), seen)
+	case *types.Array:
+		tb, ok := b.(*types.Array)
+		return ok && ta.Len() == tb.Len() && typesIdenticalRec(ta.Elem(), tb.Elem(), seen)
+	case *types.Map:
+		tb, ok := b.(*types.Map)
+		return ok && typesIdenticalRec(ta.Key(), tb.Key(), seen) && typesIdenticalRec(ta.Elem(), tb.Elem(), seen)
+	case *types.Chan:
+		tb, ok := b.(*types.Chan)
+		return ok && ta.Dir() == tb.Dir() && typesIdenticalRec(ta.Elem(), tb.Elem(), seen)
+	default:
+		return compositeTypesIdenticalRec(a, b, seen)
+	}
+}
+
+func compositeTypesIdenticalRec(a, b types.Type, seen map[typePair]bool) bool {
+	switch ta := a.(type) {
+	case *types.Tuple:
+		tb, ok := b.(*types.Tuple)
+		return ok && tuplesIdenticalRec(ta, tb, seen)
+	case *types.Signature:
+		tb, ok := b.(*types.Signature)
+		return ok && signaturesIdenticalRec(ta, tb, seen)
+	case *types.Named:
+		tb, ok := b.(*types.Named)
+		return ok && namedTypesIdenticalRec(ta, tb, seen)
+	case *types.Struct:
+		tb, ok := b.(*types.Struct)
+		return ok && structsIdenticalRec(ta, tb, seen)
+	case *types.Interface:
+		tb, ok := b.(*types.Interface)
+		return ok && interfacesIdenticalRec(ta, tb, seen)
+	case *types.Union:
+		tb, ok := b.(*types.Union)
+		return ok && unionsIdenticalRec(ta, tb, seen)
+	case *types.TypeParam:
+		tb, ok := b.(*types.TypeParam)
+		return ok && ta.Index() == tb.Index() && typesIdenticalRec(ta.Constraint(), tb.Constraint(), seen)
+	default:
+		return false
+	}
+}
+
+func samePkgPath(a, b *types.Package) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Path() == b.Path()
+}
+
+func namedTypesIdenticalRec(a, b *types.Named, seen map[typePair]bool) bool {
+	if a.Obj().Name() != b.Obj().Name() || !samePkgPath(a.Obj().Pkg(), b.Obj().Pkg()) {
+		return false
+	}
+	aArgs, bArgs := a.TypeArgs(), b.TypeArgs()
+	if aArgs.Len() != bArgs.Len() {
+		return false
+	}
+	for i := range aArgs.Len() {
+		if !typesIdenticalRec(aArgs.At(i), bArgs.At(i), seen) {
+			return false
+		}
+	}
+	return true
+}
+
+func tuplesIdenticalRec(a, b *types.Tuple, seen map[typePair]bool) bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+	for i := range a.Len() {
+		if !typesIdenticalRec(a.At(i).Type(), b.At(i).Type(), seen) {
+			return false
+		}
+	}
+	return true
+}
+
+func signaturesIdenticalRec(a, b *types.Signature, seen map[typePair]bool) bool {
+	if a.Variadic() != b.Variadic() || a.TypeParams().Len() != b.TypeParams().Len() {
+		return false
+	}
+	return tuplesIdenticalRec(a.Params(), b.Params(), seen) &&
+		tuplesIdenticalRec(a.Results(), b.Results(), seen)
+}
+
+func structsIdenticalRec(a, b *types.Struct, seen map[typePair]bool) bool {
+	if a.NumFields() != b.NumFields() {
+		return false
+	}
+	for i := range a.NumFields() {
+		fa, fb := a.Field(i), b.Field(i)
+		if fa.Name() != fb.Name() || fa.Embedded() != fb.Embedded() || a.Tag(i) != b.Tag(i) {
+			return false
+		}
+		if !fa.Exported() && !samePkgPath(fa.Pkg(), fb.Pkg()) {
+			return false
+		}
+		if !typesIdenticalRec(fa.Type(), fb.Type(), seen) {
+			return false
+		}
+	}
+	return true
+}
+
+func interfacesIdenticalRec(a, b *types.Interface, seen map[typePair]bool) bool {
+	if a.NumMethods() != b.NumMethods() || a.IsComparable() != b.IsComparable() {
+		return false
+	}
+	for i := range a.NumMethods() {
+		ma, mb := a.Method(i), b.Method(i)
+		if ma.Name() != mb.Name() {
+			return false
+		}
+		if !ma.Exported() && !samePkgPath(ma.Pkg(), mb.Pkg()) {
+			return false
+		}
+		if !typesIdenticalRec(ma.Type(), mb.Type(), seen) {
+			return false
+		}
+	}
+	return interfaceTermsIdenticalRec(a, b, seen)
+}
+
+func interfaceTermsIdenticalRec(a, b *types.Interface, seen map[typePair]bool) bool {
+	if a.IsMethodSet() && b.IsMethodSet() {
+		return true
+	}
+	if a.IsMethodSet() != b.IsMethodSet() || a.NumEmbeddeds() != b.NumEmbeddeds() {
+		return false
+	}
+	for i := range a.NumEmbeddeds() {
+		if !typesIdenticalRec(a.EmbeddedType(i), b.EmbeddedType(i), seen) {
+			return false
+		}
+	}
+	return true
+}
+
+func unionsIdenticalRec(a, b *types.Union, seen map[typePair]bool) bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+	for i := range a.Len() {
+		ta, tb := a.Term(i), b.Term(i)
+		if ta.Tilde() != tb.Tilde() || !typesIdenticalRec(ta.Type(), tb.Type(), seen) {
+			return false
+		}
+	}
+	return true
 }
 
 func describeTargetKind(obj types.Object) string {

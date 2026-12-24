@@ -33,6 +33,7 @@
   - [6. File Addition Rule](#6-file-addition-rule)
   - [7. Named Declaration Rule](#7-named-declaration-rule)
   - [8. Composite Literal Rule](#8-composite-literal-rule)
+  - [9. Expose Variables Rule](#9-expose-variables-rule)
 
 This document explains the different types of instrumentation rules used by the Go compile-time instrumentation tool. These rules, defined in YAML files, allow for the injection of code into target Go packages.
 
@@ -103,7 +104,7 @@ Field notes:
   `required: true` cannot be combined with the `where.file.is_test` predicate. `is_test` limits a rule to either test builds or normal builds, so a correct rule would fail setup under `otelc go build` or `otelc go test`.
   It also cannot be combined with the `param_implements`, `result_implements` and `last_result_implements` selectors. Setup has no type information to check them, so it could not detect that the rule matches nothing. See [Matching by interface](#matching-by-interface).
 - `where` (map, optional): Non-package selectors. Flat selector keys inside `where` are an implicit `all-of`. File-level predicates live under `where.file`. See [ADR-0003](adr/0003-structured-rule-schema.md#where-semantics) for the full list of selector keys and the qualifier composition (`all-of`, `one-of`, `not`).
-- `do` (sequence, required): Ordered list of modifier entries. Each entry is a single-key map whose key names the modifier (`inject_hooks`, `inject_code`, `add_struct_fields`, `add_file`, `wrap_call`, `expand_directive`, `assign_value`). A single-modifier rule may also use map form (`do: <modifier>: …`), but the canonical form is the sequence form.
+- `do` (sequence, required): Ordered list of modifier entries. Each entry is a single-key map whose key names the modifier (`inject_hooks`, `inject_code`, `add_struct_fields`, `add_file`, `wrap_call`, `expand_directive`, `assign_value`, `set_fields`, `wrap_literal`, `expose_vars`). A single-modifier rule may also use map form (`do: <modifier>: …`), but the canonical form is the sequence form.
 - `imports` (map[string]string, optional): A map of imports to inject into the instrumented file. The key is the import alias and the value is the import path. For standard imports without an alias, use the package name as both key and value. For blank imports, use `_` as the key. Function hook rules do not require this field — their imports are detected automatically from the hook source file.
 
   ```yaml
@@ -359,7 +360,7 @@ Rules:
 
 #### Application order
 
-otelc applies the rules that match a file one at a time. `add_file` rules come first. By default, the other rules are applied by modifier kind, in this order: `inject_hooks`, `add_struct_fields`, `inject_code`, `wrap_call`, `set_fields` and `wrap_literal`, `expand_directive`, `assign_value`. Rules of the same kind keep an order that does not change between builds, but that depends on where the rules come from.
+otelc applies the rules that match a file one at a time. `add_file` and `expose_vars` rules come first. By default, the other rules are applied by modifier kind, in this order: `inject_hooks`, `add_struct_fields`, `inject_code`, `wrap_call`, `set_fields` and `wrap_literal`, `expand_directive`, `assign_value`. Rules of the same kind keep an order that does not change between builds, but that depends on where the rules come from.
 
 `expand_directive`, and `inject_code` without `pattern`, put their code above the code that is already at the start of the function, so the code of the rule applied last runs first. This is also true for two items of one `do` sequence: the code of the second item runs first. `inject_code` with `pattern` puts its code next to the matched statement. With `placement: before`, the code of the rule applied first runs first. With `placement: after`, the code of the rule applied last runs first.
 
@@ -420,6 +421,7 @@ func main() {
 | `assign_value`      | `InstDeclRule`      |
 | `set_fields`        | `InstLitRule`       |
 | `wrap_literal`      | `InstLitRule`       |
+| `expose_vars`       | `InstVarRule`       |
 
 **Planned:** rule type will be derived from the modifier key in `do`. The current implementation still infers from field presence and ignores the modifier name; see #546 for the planned migration.
 
@@ -2055,3 +2057,75 @@ The rewritten package imports `gocqltrace`, so `gocqltrace`'s `init` runs before
 - `wrap_literal` treats `&T{...}` and `&(T{...})` as the pointer form, and every other `T{...}` as the value form. It wraps positional literals too, since it adds no elements. Nested literals of the type are wrapped innermost first.
 - The `pointer` and `value` templates are not type-checked at load time. A template whose result has the wrong type surfaces as a compile error in the instrumented build.
 - Setting the same field twice in one rule is rejected at load time.
+
+### 9. Expose Variables Rule
+
+This rule generates unexported `//go:linkname` getter functions in the target package so hook packages and `add_file` bridges can read unexported package-level variables without exporting them in the package API.
+
+**Use Cases:**
+
+- Reading package-level defaults or state (such as `defaultClient`) from an instrumentation hook.
+- Acquiring a package-level synchronization primitive (such as `sync.Mutex`) before reading shared package state.
+
+**Selectors (under `where`):**
+
+- `expose_vars` does not accept point selectors (`func`, `struct`, `identifier`, etc.).
+- `where.file` predicates (such as `is_test` or `has_package`) are supported and evaluated across the target package, matching `add_file`.
+- Under `go test`, `target: main` does not match the test copy of a main package.
+
+**Modifier (`do: - expose_vars:`):**
+
+- `names` (list of strings, required): Non-empty list of package-level variable names in the target package. Each name must be a valid non-blank Go identifier with no duplicates in the list.
+
+For each listed variable `v` of type `T`, otelc emits a generated file (`otelc.vars.go`) into the target package with an unexported getter marked with a one-argument `//go:linkname` push directive:
+
+```go
+//go:linkname otelcVar_<Name>
+func otelcVar_<Name>() *<T> { return &<Name> }
+```
+
+Returning `*T` avoids copying non-copyable types such as `sync.Mutex`, `sync.Once`, or `atomic.Int64`, works for variables with inferred types (`var defaultClient = &Client{}`), and reflects later reassignments to the variable.
+
+**Example:**
+
+```yaml
+version: "v1.2.0"
+
+expose_client_vars:
+  target: example.com/lib
+  do:
+    - expose_vars:
+        names:
+          - defaultClient
+          - mu
+```
+
+A hook package declares bodyless pull stubs targeting `<symbol-prefix>.otelcVar_<Name>` (using `util.LinknameSymbolPrefix` escaping for dotted path segments, the same convention as [Field accessors for hooks](#field-accessors-for-hooks)):
+
+```go
+package hooks
+
+import (
+	"sync"
+	_ "unsafe" // for go:linkname
+
+	"example.com/lib"
+)
+
+//go:linkname getDefaultClient example.com/lib.otelcVar_defaultClient
+func getDefaultClient() **lib.Client
+
+//go:linkname getMu example.com/lib.otelcVar_mu
+func getMu() *sync.Mutex
+```
+
+**Setup Validation:**
+
+During setup, otelc type-checks the target package, plus the hook packages and bridges that reference `otelcVar_`, and fails the build before compilation when:
+
+- A listed name does not exist or is a `const`, `func`, or `type` instead of a package-level `var`.
+- The variable's type cannot be named outside the target package (for example, an unexported named type, a type from `package main`, an inaccessible `internal` or `vendor` package, or an anonymous struct/interface with unexported fields or methods).
+- The generated getter `otelcVar_<Name>` collides with an existing declaration in the target package.
+- A hook package or `add_file` bridge declares a bodyless `//go:linkname` targeting `otelcVar_<Name>` with a mismatched signature or with `//go:noescape`. Setup checks only packages that a rule names directly, not packages that hooks import.
+
+If at least one `expose_vars` rule is active and a hook package declares a bodyless `//go:linkname` targeting an `otelcVar_<Name>` symbol that no active rule exposes, setup logs a warning instead of failing so multi-version hook packages can keep dead-code stubs for other library versions.

@@ -790,6 +790,10 @@ func (l *fileLinter) lintModifierOrder(ruleName, prefix, modName string, keyNode
 }
 
 func (l *fileLinter) lintPayloadItemShapes(ruleName, fieldName string, val *yaml.Node) {
+	if fieldName == fieldNames {
+		l.lintStringListPayload(ruleName, fieldName, val)
+		return
+	}
 	var validItemKeys []string
 	switch fieldName {
 	case fieldNewField:
@@ -815,6 +819,19 @@ func (l *fileLinter) lintPayloadItemShapes(ruleName, fieldName string, val *yaml
 				msg := fmt.Sprintf("unknown field %q in %s[%d]", e.key.Value, fieldName, idx)
 				l.addNode(e.key, ruleName, msg, suggestName(e.key.Value, validItemKeys))
 			}
+		}
+	}
+}
+
+func (l *fileLinter) lintStringListPayload(ruleName, fieldName string, val *yaml.Node) {
+	if val.Kind != yaml.SequenceNode {
+		l.addNode(val, ruleName, fmt.Sprintf("%s must be a list", fieldName), "")
+		return
+	}
+	for idx, item := range val.Content {
+		itemNode := resolveAlias(item)
+		if itemNode.Kind != yaml.ScalarNode || itemNode.Tag != yamlTagStr {
+			l.addNode(itemNode, ruleName, fmt.Sprintf("%s[%d] must be a string", fieldName, idx), "")
 		}
 	}
 }
@@ -865,6 +882,7 @@ func stripLinePrefix(msg, ruleName string) string {
 		"invalid func rule ", "invalid raw rule ", "invalid call rule ",
 		"invalid lit rule ", "invalid literal rule ", "invalid decl rule ",
 		"invalid struct rule ", "invalid file rule ", "invalid directive rule ",
+		"invalid var rule ",
 	} {
 		full := fmt.Sprintf("%s%q: ", prefix, ruleName)
 		if _, after, ok := strings.Cut(msg, full); ok {
@@ -887,7 +905,7 @@ func locateErrorNode(fallback *yaml.Node, byKey map[string]yamlEntry, msg string
 	for _, key := range []string{
 		keyTarget, keyVersion, selPattern, selPlacement, selFunctionCall, selMethodCall,
 		selStructLiteral, selIdentifier, selDirective, fieldReplace, fieldWrap, fieldTemplate,
-		rawField, fieldLang, orderField, fieldBefore, fieldAfter, fieldField, fieldNewField, whereFile,
+		rawField, fieldLang, orderField, fieldBefore, fieldAfter, fieldField, fieldNewField, fieldNames, whereFile,
 	} {
 		if !strings.Contains(msg, key) {
 			continue
@@ -910,7 +928,7 @@ func locateErrorNode(fallback *yaml.Node, byKey map[string]yamlEntry, msg string
 }
 
 func locateIndexedItemNode(byKey map[string]yamlEntry, msg string) *yaml.Node {
-	for _, fieldKey := range []string{fieldNewField, fieldField} {
+	for _, fieldKey := range []string{fieldNewField, fieldField, fieldNames} {
 		_, rest, found := strings.Cut(msg, fieldKey+"[")
 		if !found {
 			continue

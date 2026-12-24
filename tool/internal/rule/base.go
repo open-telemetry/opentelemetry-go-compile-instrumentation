@@ -119,6 +119,7 @@ type InstRuleSet struct {
 	DirectiveRules map[string][]*InstDirectiveRule `json:"directive_rules"`
 	DeclRules      map[string][]*InstDeclRule      `json:"decl_rules"`
 	FileRules      []*InstFileRule                 `json:"file_rules"`
+	VarRules       []*InstVarRule                  `json:"var_rules,omitempty"`
 	// IgnoredCallFiles lists source files that hold a //otelc:ignore comment
 	// above a call, or above a function that holds a call.
 	IgnoredCallFiles []string `json:"ignored_call_files,omitempty"`
@@ -154,6 +155,9 @@ func (irs *InstRuleSet) String() string {
 		fmt.Sprintf("decl=%v", irs.DeclRules),
 		fmt.Sprintf("file=%v", irs.FileRules),
 	}
+	if len(irs.VarRules) > 0 {
+		parts = append(parts, fmt.Sprintf("var=%v", irs.VarRules))
+	}
 	return fmt.Sprintf("{%s: %s}", irs.ModulePath, strings.Join(parts, ", "))
 }
 
@@ -167,6 +171,7 @@ func (irs *InstRuleSet) IsEmpty() bool {
 			len(irs.DirectiveRules) == 0 &&
 			len(irs.DeclRules) == 0 &&
 			len(irs.FileRules) == 0 &&
+			len(irs.VarRules) == 0 &&
 			len(irs.IgnoredCallFiles) == 0)
 }
 
@@ -254,6 +259,10 @@ func (irs *InstRuleSet) AddFileRule(rule *InstFileRule) {
 	irs.FileRules = append(irs.FileRules, rule)
 }
 
+func (irs *InstRuleSet) AddVarRule(rule *InstVarRule) {
+	irs.VarRules = append(irs.VarRules, rule)
+}
+
 // Merge adds the rules of other to irs, after the rules irs already has. Both
 // sets must be for the same package compile. Merge adds a rule only once for a
 // file, so a rule that both sets have is applied once.
@@ -280,6 +289,7 @@ func (irs *InstRuleSet) Merge(other *InstRuleSet) {
 	irs.DirectiveRules = mergeRuleMap(irs.DirectiveRules, other.DirectiveRules)
 	irs.DeclRules = mergeRuleMap(irs.DeclRules, other.DeclRules)
 	irs.FileRules = appendNewRules(irs.FileRules, other.FileRules)
+	irs.VarRules = appendNewRules(irs.VarRules, other.VarRules)
 	for _, file := range other.IgnoredCallFiles {
 		if !slices.Contains(irs.IgnoredCallFiles, file) {
 			irs.IgnoredCallFiles = append(irs.IgnoredCallFiles, file)
@@ -344,7 +354,45 @@ func (irs *InstRuleSet) AllRules() iter.Seq[InstRule] {
 				return
 			}
 		}
+		for _, r := range irs.VarRules {
+			if !yield(r) {
+				return
+			}
+		}
 	}
+}
+
+// SourceFiles returns every target source file path recorded on the rule set in
+// a stable order, covering non-empty VarRules targets and file-keyed rule maps.
+func (irs *InstRuleSet) SourceFiles() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if irs == nil {
+			return
+		}
+		for _, vr := range irs.VarRules {
+			if vr != nil && vr.TargetFile != "" && !yield(vr.TargetFile) {
+				return
+			}
+		}
+		if !yieldMapKeys(irs.RawRules, yield) ||
+			!yieldMapKeys(irs.FuncRules, yield) ||
+			!yieldMapKeys(irs.StructRules, yield) ||
+			!yieldMapKeys(irs.CallRules, yield) ||
+			!yieldMapKeys(irs.LitRules, yield) ||
+			!yieldMapKeys(irs.DirectiveRules, yield) ||
+			!yieldMapKeys(irs.DeclRules, yield) {
+			return
+		}
+	}
+}
+
+func yieldMapKeys[T any](rulesByFile map[string][]T, yield func(string) bool) bool {
+	for _, file := range slices.Sorted(maps.Keys(rulesByFile)) {
+		if !yield(file) {
+			return false
+		}
+	}
+	return true
 }
 
 func (irs *InstRuleSet) SetPackageName(name string) {

@@ -734,7 +734,7 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	if err = sp.validateAddFileLinknames(ctx, matched, allPkgs); err != nil {
+	if err = sp.resolveAndValidateLinknames(ctx, matched, allPkgs); err != nil {
 		return err
 	}
 
