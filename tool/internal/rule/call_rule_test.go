@@ -22,6 +22,8 @@ func TestCallRuleUnicodeSelectors(t *testing.T) {
 		assert.Equal(t, "example.com/lib", r.ImportPath)
 		assert.NotEmpty(t, r.FuncName)
 	}
+	_, err := NewInstCallRule([]byte("function_call: example.com/lib.Name²\nreplace: 'wrap({{ . }})'\n"), "invalid")
+	require.Error(t, err)
 }
 
 func TestNewInstCallRule(t *testing.T) {

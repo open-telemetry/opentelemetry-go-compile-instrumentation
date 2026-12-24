@@ -57,7 +57,7 @@ type InstLitRule struct {
 
 // typeNamePattern matches qualified type names like "net/http.Transport",
 // mirroring funcNamePattern. Group 1 is the import path, group 2 the type name.
-var typeNamePattern = regexp.MustCompile(`^(.+)\.([_\pL][_\pL\p{Nd}]*)$`)
+var typeNamePattern = regexp.MustCompile(`^(.+)\.([_\pL][_\pL\pN]*)$`)
 
 // NewInstLitRule loads and validates an InstLitRule from YAML data.
 func NewInstLitRule(data []byte, name string) (*InstLitRule, error) {
@@ -71,7 +71,7 @@ func NewInstLitRule(data []byte, name string) (*InstLitRule, error) {
 
 	// Parse the qualified type name once at creation.
 	matches := typeNamePattern.FindStringSubmatch(r.StructLiteral)
-	if matches == nil {
+	if matches == nil || !token.IsIdentifier(matches[2]) {
 		return nil, ex.Newf("invalid struct_literal format: %q (expected 'package/path.TypeName')", r.StructLiteral)
 	}
 	r.ImportPath = matches[1]
@@ -150,7 +150,7 @@ func (r *InstLitRule) UnmarshalJSON(data []byte) error {
 
 	if r.ImportPath == "" || r.TypeName == "" {
 		matches := typeNamePattern.FindStringSubmatch(r.StructLiteral)
-		if matches == nil {
+		if matches == nil || !token.IsIdentifier(matches[2]) {
 			return ex.Newf("invalid struct_literal format: %q", r.StructLiteral)
 		}
 		r.ImportPath = matches[1]

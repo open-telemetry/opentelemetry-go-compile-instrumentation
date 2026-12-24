@@ -21,6 +21,8 @@ func TestLiteralRuleUnicodeSelector(t *testing.T) {
 	var decoded InstLitRule
 	require.NoError(t, json.Unmarshal(data, &decoded))
 	assert.Equal(t, r.TypeName, decoded.TypeName)
+	_, err = NewInstLitRule([]byte("struct_literal: example.com/lib.Name²\nvalue: 'wrap({{ . }})'\n"), "invalid")
+	require.Error(t, err)
 }
 
 func TestNewInstLitRule(t *testing.T) {
