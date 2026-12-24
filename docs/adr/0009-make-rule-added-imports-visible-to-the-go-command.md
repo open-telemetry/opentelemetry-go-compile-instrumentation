@@ -1,6 +1,7 @@
 # 9. Make rule-added imports visible to the go command
 
 Date: 2026-11-20
+Updated: 2026-12-24
 
 ## Status
 
@@ -39,49 +40,102 @@ Instrumentation rules now live in opentelemetry-go-compile-contrib
 ([ADR-0007](0007-migrate-instrumentations-to-contrib.md)), so the rules this ADR constrains are
 mostly maintained there.
 
+Requiring a manual `otelc setup` step plus `-overlay=` on drop-in builds (`go build -toolexec=...`)
+breaks existing CI scripts, Dockerfiles, and `GOFLAGS=-toolexec=...` setups
+([#2100](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/issues/2100),
+[#671](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/issues/671)).
+A `gotip` spike (`go1.28-devel_e4ef5a29`, darwin/arm64) checked what works without `-overlay`:
+
+- 1-arg push `//go:linkname` var markers (with `import _ "unsafe"`, even when `unsafe` is not in
+  `importcfg`) work in stdlib (`path`, `runtime`) and normal packages under
+  `-ldflags=-checklinkname=1` and `-race`, including typed `func` vars and cross-package writes.
+- `-checklinkname=1` does not check symbol types, and a 2-arg `//go:linkname` on a `var` defines
+  a symbol without a push marker, making build-time signature checking
+  ([#2026](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/issues/2026))
+  a prerequisite before relying on linkname bridges everywhere.
+- An untagged blank-import file (`otelc.anchor.go`) in the main package puts hook archives into
+  `importcfg.link` for package builds (`go build -toolexec=... .`), while file-list builds
+  (`go build app.go`) and non-main tests (`go test ./subpkg`) drop it and fail with missing
+  relocation targets.
+- Package initialization follows dependency order and then lexical import-path order across
+  imports of `main` (not source-file order). Linkname calls from an instrumented package bypass
+  normal import edges, so an instrumented package's `init()` can run before a hook package
+  imported by `otelc.anchor.go` finishes its own `init()`.
+- In current `opentelemetry-go-compile-contrib`, all four instrumentation `init()` functions sit
+  in `//go:build ignore` injected files and only `pkg/runtime/setup.go` runs (`slog.New` and
+  `ready.Store(true)`). Plain `go build` still links anchor-imported hook packages, increasing
+  uninstrumented binary size.
+
 ## Decision
 
-1. `otelc setup` collects every import a rule can add, per target package, and writes them to
-   `.otelc-build/overlay.json` as an `otelc.imports.go` blank-import file in the package
-   directory, merged with any `-overlay` the user passed. `otelc go build/test` passes
-   `-overlay` itself. When the build names `.go` files (`go build main.go`), the go command
-   compiles only those files and ignores a new file in the directory. For these builds setup
-   puts the imports into the generated `otelc.runtime.go` instead, which `otelc go` already
-   adds to the file list (`toolexecBuildArgs`). In drop-in mode the user adds
-   `otelc.runtime.go` to the file list.
-2. Rules must not add an import to a package in the module cache that the package does not
-   already import. Setup fails with an error naming the rule, the package and the import.
-   Rules that need code from another package reach it with `//go:linkname`, which the contrib
-   otel rules already do (`pkg/runtime` logger, signal hooks, SDK init).
-   The same applies to GOROOT packages when GOROOT lives in the module cache.
+1. `otelc go` automates setup transparently (no manual `otelc setup` step) and retains `-overlay`
+   (`.otelc-build/overlay.json`, `otelc.imports.go`, and `otelc.runtime.go`) for builds that
+   require it, including file-list builds (`go build main.go`) and non-main tests
+   (`go test ./subpkg`). When the build names `.go` files, setup puts the imports into
+   `otelc.runtime.go`, which `otelc go` adds to the file list (`toolexecBuildArgs`).
+2. Rules must not add new compile-time imports to packages in the module cache, GOROOT under
+   `GOTOOLCHAIN`, or rewritten packages targeted by overlay-free drop-in builds. Setup fails with
+   an error naming the rule, the package and the import. Rules that need code from another package
+   wire it through `//go:linkname` registration hooks, backed by build-time type checking of
+   linkname bridge signatures
+   ([#2026](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/issues/2026)).
 3. otelc follows the same rule: `//otelc:ignore` calls `runtime.SuppressHooks`,
    `UnsuppressHooks` and `HooksSuppressed` by `//go:linkname` instead of importing `runtime`.
    otelc's runtime file marks them as linkname targets for the Go 1.23+ linkname check.
-4. Drop-in mode (`go build -toolexec=...`) needs the `-overlay=` that setup prints, on build
-   commands only. It must not go into `GOFLAGS`: every go command reads it then, so
-   `go mod tidy` keeps requirements only otelc's imports need, and once `.otelc-build` is
-   cleaned up every go command fails with `go: reading overlay: ... no such file or directory`.
-5. Toolexec stops resolving packages. It only checks that every import it adds is already in
-   the importcfg, and fails with an error pointing at setup/`-overlay` when one is missing.
+4. For standard drop-in package builds (`go build -toolexec="otelc toolexec" .` or
+   `GOFLAGS=-toolexec=...`), `otelc pin` writes a committed, untagged `otelc.anchor.go` file with
+   blank imports of active hook and runtime packages so the `go` command compiles and links their
+   archives into `importcfg.link` without `-overlay=` or manual `otelc setup`. Hook packages
+   referenced by `otelc.anchor.go` must keep `init()` inert (no SDK startup, goroutines, or signal
+   handlers on plain `go build`). Each hook package must guard calls until its own initialization
+   completes, using a hook-local readiness flag or publishing registration only after
+   initialization (a shared check such as `runtime.Ready()` is not sufficient because the runtime
+   package initializes before hook packages that import it). File-list drop-in builds and non-main
+   `go test ./subpkg` still use `otelc go` or pass `-overlay=` / `otelc.runtime.go` on build
+   commands only (never in `GOFLAGS`, where `go mod tidy` and deleted `.otelc-build` directories
+   break ordinary `go` commands).
+5. Toolexec stops resolving packages via nested `go list -export`. When setup has not run before a
+   drop-in build, toolexec computes a stable tool identity before the go command's `-V=full`
+   probe returns. The identity covers rule inputs, hook source hashes, and all other inputs
+   that affect generated code, without depending on previously matched packages.
+   Toolexec then performs lazy rule matching on cache miss using the shared match cache
+   and build server. Lazy matching emits suppression checks for every instrumented hook, so
+   `//otelc:ignore` works even when a dependency compiles before its caller. At compile and link
+   time, toolexec verifies that required imports and hook
+   archives are present in `importcfg` and `importcfg.link`, failing with an actionable error
+   pointing at `otelc pin`, `otelc go`, or `-overlay=` when one is missing.
 
 ## Rollout
 
 1. The contrib otel rules add no imports to module cache packages (linkname refactor of
    `otel/init` and `otel/sdk/trace`, [opentelemetry-go-compile-contrib#56](https://github.com/open-telemetry/opentelemetry-go-compile-contrib/pull/56)). No behavior change.
-2. `//otelc:ignore` uses linkname. Setup writes the overlay and `otelc go` passes it. Toolexec
-   resolution stays as a fallback, so drop-in builds without `-overlay` keep working on
-   toolchains where the nested `go list -export` still works. On Go 1.28 that fallback
-   already fails, so drop-in builds there need `-overlay` from this step on.
-3. `fix(tool)!:` remove toolexec resolution. Drop-in builds need `-overlay`.
+2. Add build-time type checking for rule `//go:linkname` bridges
+   ([#2026](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/issues/2026))
+   and move `//otelc:ignore` to linkname. Automate setup inside `otelc go` and keep toolexec
+   resolution as a fallback on Go < 1.28.
+3. Generate untagged `otelc.anchor.go` in `otelc pin`, add pre-`-V=full` tool identity, lazy rule
+   matching with unconditional suppression checks, and the `importcfg.link` guard in `toolexec`
+   ([#2100](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/issues/2100)).
+   Cover drop-in cache invalidation (changing a rule between builds without clearing the Go build
+   cache) and cross-package `//otelc:ignore` suppression on both cold and warm caches, and measure
+   uninstrumented binary size and build cost before deciding whether an opt-in build tag is needed.
+4. `fix(tool)!:` remove legacy toolexec `go list -export` resolution. Standard drop-in package
+   builds run via `otelc.anchor.go` without `-overlay=`; file-list and non-main test builds use
+   `otelc go` or `-overlay=`.
 
 ## Consequences
 
-- Rule-added imports build in the same build as everything else, on every Go version
-  including 1.28. No nested builds, no importcfg patching, no tracking files.
-- About 4.9k lines of resolution code go away in step 3.
-- Drop-in users must add `-overlay=` to their build command (breaking, step 3).
-- Custom rules that add new imports to third-party packages stop working and must use
-  `//go:linkname` instead. Setup reports it clearly.
+- Rule-added imports and hook archives build in the same build as everything else, on every Go
+  version including 1.28. No nested builds, no importcfg patching, no tracking files.
+- About 4.9k lines of resolution code go away in step 4.
+- Standard drop-in package builds (`go build -toolexec=... .` and `GOFLAGS=-toolexec=...`) keep
+  working on Go 1.28+ without manual `otelc setup` or `-overlay=`, once `otelc.anchor.go` is
+  pinned. File-list builds and non-main `go test ./subpkg` still need `otelc go` or `-overlay=`.
+- Untagged `otelc.anchor.go` links hook and runtime packages into plain `go build` binaries
+  (increasing uninstrumented binary size) and requires every anchor-imported hook package to keep
+  `init()` inert and guard hooks until its own package initialization completes.
+- Custom rules that add new imports to rewritten packages must use `//go:linkname` bridges
+  verified by `#2026`. Setup reports violations clearly.
 - `go test`: the generated testmain takes no new imports, so rules targeting `main` must not
   add imports either (the contrib SDK init already uses linkname).
 - This amends the instrument phase described in ADR-0002.
