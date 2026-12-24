@@ -54,7 +54,7 @@ func mergeRuleSets(matched []*rule.InstRuleSet, deps []*Dependency) []*rule.Inst
 		}
 		merged = append(merged, one)
 	}
-	return merged
+	return addEmptyMainSets(merged, deps)
 }
 
 func addEmptyMainSets(sets []*rule.InstRuleSet, deps []*Dependency) []*rule.InstRuleSet {

@@ -205,7 +205,7 @@ func TestMergeRuleSetsKeepsMainImportPath(t *testing.T) {
 	second.MainImportPath = importPath
 	second.AddFileRule(&rule.InstFileRule{File: "second.go"})
 
-	sets := addEmptyMainSets(mergeRuleSets([]*rule.InstRuleSet{first, second}, deps), deps)
+	sets := mergeRuleSets([]*rule.InstRuleSet{first, second}, deps)
 
 	require.Len(t, sets, 1)
 	assert.Equal(t, importPath, sets[0].MainImportPath)
