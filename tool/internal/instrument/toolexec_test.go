@@ -1291,11 +1291,7 @@ func TestAppendConfigurationSnapshotLinkerFlagRejectsMissingState(t *testing.T) 
 }
 
 func TestAppendToolIdentityLinkerFlags(t *testing.T) {
-	origVersion := util.Version
-	t.Cleanup(func() { util.Version = origVersion })
-	util.Version = "v1.9.0"
-
-	got := appendToolIdentityLinkerFlags([]string{"/go/link", "-buildid", "id", "main.o"})
+	got := appendToolIdentityLinkerFlagsWithVersion([]string{"/go/link", "-buildid", "id", "main.o"}, "v1.9.0")
 	assert.Equal(t, []string{
 		"/go/link", "-buildid", "id",
 		"-X", util.ToolNameLinkerVariable + "=" + util.DefaultToolName,
@@ -1304,12 +1300,12 @@ func TestAppendToolIdentityLinkerFlags(t *testing.T) {
 	}, got)
 
 	// Preserves existing -X and -X= overrides for downstream distributions.
-	got = appendToolIdentityLinkerFlags([]string{
+	got = appendToolIdentityLinkerFlagsWithVersion([]string{
 		"/go/link",
 		"-X", util.ToolNameLinkerVariable + "=custom-distro",
 		"-X=" + util.ToolVersionLinkerVariable + "=v2.0.0",
 		"main.o",
-	})
+	}, "v1.9.0")
 	assert.Equal(t, []string{
 		"/go/link",
 		"-X", util.ToolNameLinkerVariable + "=custom-distro",
@@ -1317,9 +1313,8 @@ func TestAppendToolIdentityLinkerFlags(t *testing.T) {
 		"main.o",
 	}, got)
 
-	// Skips version flag when util.Version is empty.
-	util.Version = ""
-	got = appendToolIdentityLinkerFlags([]string{"/go/link", "main.o"})
+	// Skips version flag when version is empty.
+	got = appendToolIdentityLinkerFlagsWithVersion([]string{"/go/link", "main.o"}, "")
 	assert.Equal(t, []string{
 		"/go/link",
 		"-X", util.ToolNameLinkerVariable + "=" + util.DefaultToolName,

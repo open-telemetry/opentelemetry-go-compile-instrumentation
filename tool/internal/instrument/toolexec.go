@@ -891,9 +891,13 @@ func appendConfigurationSnapshotLinkerFlag(args []string) ([]string, error) {
 // version into pkg/hook via linker -X flags, preserving any explicit -X
 // overrides already present on the command line (for downstream distros).
 func appendToolIdentityLinkerFlags(args []string) []string {
+	return appendToolIdentityLinkerFlagsWithVersion(args, util.Version)
+}
+
+func appendToolIdentityLinkerFlagsWithVersion(args []string, version string) []string {
 	updated := appendLinkerVariableFlag(args, util.ToolNameLinkerVariable, util.DefaultToolName, false)
-	if util.Version != "" {
-		updated = appendLinkerVariableFlag(updated, util.ToolVersionLinkerVariable, util.Version, false)
+	if version != "" {
+		updated = appendLinkerVariableFlag(updated, util.ToolVersionLinkerVariable, version, false)
 	}
 	return updated
 }
