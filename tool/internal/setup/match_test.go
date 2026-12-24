@@ -5519,6 +5519,10 @@ func TestRuleNeedsAST_EdgeCases(t *testing.T) {
 	))
 	absentRF := ruleFilter{rule: &rule.InstFuncRule{Func: "Absent"}, where: &structFilter{Struct: "Present"}}
 	assert.Equal(t, astNotNeeded, sp.ruleNeedsAST(absentRF, mctx, src, nil))
+
+	pattern := &rule.InstStructRule{Struct: rule.StructSelector{Exported: new(true)}}
+	assert.Equal(t, astWithoutComments, sp.ruleItselfNeedsAST(pattern, []byte("package p\ntype T struct{}\n")))
+	assert.Equal(t, astNotNeeded, sp.ruleItselfNeedsAST(pattern, []byte("package p\nfunc F() {}\n")))
 }
 
 func TestMatchGeneralFile_NoASTLiteralsAndErrors(t *testing.T) {

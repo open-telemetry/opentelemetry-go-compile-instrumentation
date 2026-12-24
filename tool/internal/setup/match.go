@@ -1478,7 +1478,7 @@ func (sp *setupPhase) matchStructRule(
 	var matchedStructs []string
 	if r.Struct.IsPattern() {
 		for _, decl := range ast.FindStructTypeSpecs(tree, r.Struct.Exported) {
-			if decl.Spec.TypeParams != nil && decl.Spec.TypeParams.NumFields() > 0 {
+			if ast.IsGenericTypeSpec(decl.Spec) {
 				sp.Debug("Skip generic struct for pattern rule", "rule", r, "struct", decl.Spec.Name.Name, "dep", dep)
 				continue
 			}

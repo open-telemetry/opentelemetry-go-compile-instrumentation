@@ -28,7 +28,7 @@ func (ip *instrumentPhase) matchingStructDecls(
 	decls := ast.FindStructTypeSpecs(root, r.Struct.Exported)
 	filtered := make([]ast.StructDecl, 0, len(decls))
 	for _, decl := range decls {
-		if decl.Spec.TypeParams != nil && decl.Spec.TypeParams.NumFields() > 0 {
+		if ast.IsGenericTypeSpec(decl.Spec) {
 			ip.Debug("Skip generic struct for pattern rule", "rule", r, "struct", decl.Spec.Name.Name)
 			continue
 		}
@@ -54,10 +54,11 @@ func (ip *instrumentPhase) applyStructRule(
 		return nil, nil
 	}
 
+	declared := ast.TopLevelNames(root)
 	matchedNames := make([]string, 0, len(decls))
 	injectedNodes := make([]dst.Node, 0, len(r.NewField)*len(decls))
 	for _, decl := range decls {
-		nodes, applyErr := ip.applyStructFields(r, decl.Spec, decl.Type, root)
+		nodes, applyErr := ip.applyStructFields(r, decl.Spec, decl.Type, root, declared)
 		if applyErr != nil {
 			return nil, applyErr
 		}
@@ -79,6 +80,7 @@ func (ip *instrumentPhase) applyStructFields(
 	typeSpec *dst.TypeSpec,
 	structType *dst.StructType,
 	root *dst.File,
+	declared map[string]bool,
 ) ([]dst.Node, error) {
 	structName := typeSpec.Name.Name
 	if structType.Fields == nil {
@@ -116,7 +118,7 @@ func (ip *instrumentPhase) applyStructFields(
 		}
 	}
 
-	if err := ip.addStructFieldAccessors(r, typeSpec, root); err != nil {
+	if err := ip.addStructFieldAccessors(r, typeSpec, root, declared); err != nil {
 		return nil, err
 	}
 	return injectedNodes, nil
@@ -152,6 +154,7 @@ func (ip *instrumentPhase) addStructFieldAccessors(
 	r *rule.InstStructRule,
 	typeSpec *dst.TypeSpec,
 	root *dst.File,
+	declared map[string]bool,
 ) error {
 	ip.target = root
 	structName := typeSpec.Name.Name
@@ -163,13 +166,13 @@ func (ip *instrumentPhase) addStructFieldAccessors(
 		// A generic function has no single symbol for //go:linkname to name:
 		// the compiler only emits instantiations, so a hook could not link to
 		// an accessor on a generic struct.
-		if typeSpec.TypeParams != nil && len(typeSpec.TypeParams.List) > 0 {
+		if ast.IsGenericTypeSpec(typeSpec) {
 			return ex.Newf("struct %q is generic, so otelc cannot add accessors for field %q", structName, field.Name)
 		}
 		getter := rule.StructFieldGetterName(structName, field.Name)
 		setter := rule.StructFieldSetterName(structName, field.Name)
 		for _, name := range []string{getter, setter} {
-			if ast.FindNamedDecl(root, name, "") != nil {
+			if declared[name] {
 				return ex.Newf("cannot add accessor %s for field %q of struct %q: %s is already declared",
 					name, field.Name, structName, name)
 			}
@@ -192,6 +195,7 @@ func (ip *instrumentPhase) addStructFieldAccessors(
 			nil,
 			ast.AssignStmt(ast.SelectorExpr(ast.Ident(accessorRecv), field.Name), ast.Ident(accessorVal)),
 		))
+		declared[getter], declared[setter] = true, true
 		added = true
 	}
 	if added {

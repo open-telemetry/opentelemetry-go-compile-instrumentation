@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -422,7 +423,73 @@ new_field:
 			name:        "pointer implements rejected",
 			yaml:        "target: example.com/lib\nstruct:\n  implements: \"*io.Closer\"\n",
 			wantErr:     true,
-			errContains: `struct.implements must name an interface type, got "*io.Closer"`,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got "*io.Closer"`,
+		},
+		{
+			name:        "slice implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \"[]error\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got "[]error"`,
+		},
+		{
+			name:        "trailing dot implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \"io.\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got "io."`,
+		},
+		{
+			name:        "leading dot implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \".x.Closer\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got ".x.Closer"`,
+		},
+		{
+			name:        "bare keyword implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: interface\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got "interface"`,
+		},
+		{
+			name: "dot-containing yaml.v3 package path allowed",
+			yaml: `
+target: example.com/lib
+struct:
+  implements: gopkg.in/yaml.v3.Unmarshaler
+new_field:
+  - name: otelState
+    type: any
+`,
+			check: func(t *testing.T, r *InstStructRule) {
+				assert.Equal(t, "gopkg.in/yaml.v3.Unmarshaler", r.Struct.Implements)
+			},
+		},
+		{
+			name: "dot-containing nats.go package path allowed",
+			yaml: `
+target: example.com/lib
+struct:
+  implements: github.com/nats-io/nats.go.Msg
+new_field:
+  - name: otelState
+    type: any
+`,
+			check: func(t *testing.T, r *InstStructRule) {
+				assert.Equal(t, "github.com/nats-io/nats.go.Msg", r.Struct.Implements)
+			},
+		},
+		{
+			name: "whitespace-padded implements trimmed",
+			yaml: `
+target: example.com/lib
+struct:
+  implements: " io.Closer "
+new_field:
+  - name: otelState
+    type: any
+`,
+			check: func(t *testing.T, r *InstStructRule) {
+				assert.Equal(t, "io.Closer", r.Struct.Implements)
+			},
 		},
 		{
 			name:        "sequence struct selector rejected",
@@ -571,4 +638,34 @@ unexported_structs:
 		unmarshalErr := json.Unmarshal([]byte(`{"zeta":true,"alpha":true}`), &s)
 		require.ErrorContains(t, unmarshalErr, `unknown field "alpha"`)
 	}
+
+	t.Run("JSON whitespace-padded implements trimmed", func(t *testing.T) {
+		var s StructSelector
+		require.NoError(t, json.Unmarshal([]byte(`{"implements":" io.Closer "}`), &s))
+		assert.Equal(t, StructSelector{Implements: "io.Closer"}, s)
+	})
+
+	t.Run("YAML round-trip", func(t *testing.T) {
+		t.Run("exact name", func(t *testing.T) {
+			in := StructSelector{Name: "Conn"}
+			raw, marshalErr := yaml.Marshal(in)
+			require.NoError(t, marshalErr)
+			assert.Equal(t, "Conn\n", string(raw))
+
+			var out StructSelector
+			require.NoError(t, yaml.Unmarshal(raw, &out))
+			assert.Equal(t, in, out)
+		})
+
+		t.Run("pattern", func(t *testing.T) {
+			in := StructSelector{Exported: new(true), Implements: "io.Closer"}
+			raw, marshalErr := yaml.Marshal(in)
+			require.NoError(t, marshalErr)
+			assert.Equal(t, "exported: true\nimplements: io.Closer\n", string(raw))
+
+			var out StructSelector
+			require.NoError(t, yaml.Unmarshal(raw, &out))
+			assert.Equal(t, in, out)
+		})
+	})
 }

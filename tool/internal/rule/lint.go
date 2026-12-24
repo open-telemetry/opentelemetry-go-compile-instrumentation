@@ -619,11 +619,11 @@ func (l *fileLinter) lintStructSelectorMap(ruleName string, val *yaml.Node) {
 				l.addNode(ev, ruleName, "where.struct.implements must be a string", "")
 			case strings.TrimSpace(ev.Value) == "":
 				l.addNode(ev, ruleName, "where.struct.implements cannot be empty", "")
-			case strings.HasPrefix(strings.TrimSpace(ev.Value), "*"):
+			case !isValidInterfaceName(strings.TrimSpace(ev.Value)):
 				l.addNode(
 					ev,
 					ruleName,
-					fmt.Sprintf("where.struct.implements must name an interface type, got %q", ev.Value),
+					fmt.Sprintf("where.struct.implements must name an interface type as [pkg.]Name, got %q", ev.Value),
 					"",
 				)
 			}

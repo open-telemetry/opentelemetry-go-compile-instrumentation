@@ -969,6 +969,28 @@ combined_pattern:
           - name: otelState
             type: any
             accessors: true
+
+dot_pkg_yaml:
+  target: example.com/lib
+  where:
+    struct:
+      implements: gopkg.in/yaml.v3.Unmarshaler
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+
+dot_pkg_nats:
+  target: example.com/lib
+  where:
+    struct:
+      implements: github.com/nats-io/nats.go.Msg
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
 `
 	assert.Empty(t, rule.LintFile("otelc.yaml", []byte(valid)))
 
@@ -1038,7 +1060,31 @@ combined_pattern:
 		{
 			name:          "pointer implements",
 			whereBlock:    "    struct:\n      implements: \"*io.Closer\"",
-			wantSubstring: `where.struct.implements must name an interface type, got "*io.Closer"`,
+			wantSubstring: `where.struct.implements must name an interface type as [pkg.]Name, got "*io.Closer"`,
+			wantLine:      5,
+		},
+		{
+			name:          "slice implements",
+			whereBlock:    "    struct:\n      implements: \"[]error\"",
+			wantSubstring: `where.struct.implements must name an interface type as [pkg.]Name, got "[]error"`,
+			wantLine:      5,
+		},
+		{
+			name:          "trailing dot implements",
+			whereBlock:    "    struct:\n      implements: \"io.\"",
+			wantSubstring: `where.struct.implements must name an interface type as [pkg.]Name, got "io."`,
+			wantLine:      5,
+		},
+		{
+			name:          "leading dot implements",
+			whereBlock:    "    struct:\n      implements: \".x.Closer\"",
+			wantSubstring: `where.struct.implements must name an interface type as [pkg.]Name, got ".x.Closer"`,
+			wantLine:      5,
+		},
+		{
+			name:          "bare keyword implements",
+			whereBlock:    "    struct:\n      implements: interface",
+			wantSubstring: `where.struct.implements must name an interface type as [pkg.]Name, got "interface"`,
 			wantLine:      5,
 		},
 		{
