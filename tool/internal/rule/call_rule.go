@@ -6,6 +6,7 @@ package rule
 import (
 	"bytes"
 	"encoding/json"
+	"go/token"
 	"maps"
 	"regexp"
 	"slices"
@@ -51,7 +52,7 @@ type InstCallRule struct {
 // funcNamePattern matches qualified function names like "net/http.Get".
 // The import path and function name must be separated by a dot.
 //
-// Pattern: ^(.+)\.([^\d\W]\w*)$
+// Pattern: ^(.+)\.([_\pL][_\pL\pN]*)$
 //   - Group 1 (required): Everything before the last dot = import path
 //   - Group 2 (required): Everything after the last dot = function name
 //
@@ -64,10 +65,10 @@ type InstCallRule struct {
 //   - "Func1" (no package path)
 //   - "123Invalid" (starts with digit)
 //   - "" (empty string)
-var funcNamePattern = regexp.MustCompile(`^(.+)\.([^\d\W]\w*)$`)
+var funcNamePattern = regexp.MustCompile(`^(.+)\.([_\pL][_\pL\pN]*)$`)
 
 // identPattern matches a single Go identifier
-var identPattern = regexp.MustCompile(`^[^\d\W]\w*$`)
+var identPattern = regexp.MustCompile(`^[_\pL][_\pL\pN]*$`)
 
 // replacePlaceholderPattern matches replacement template placeholder variants:
 // {{ . }}, {{.}}, {{- . -}}, {{ .  }}, etc.
@@ -133,7 +134,7 @@ func (r *InstCallRule) parseSelector() error {
 		return ex.Newf("function_call and method_call are mutually exclusive")
 	case r.FunctionCall != "":
 		matches := funcNamePattern.FindStringSubmatch(r.FunctionCall)
-		if matches == nil {
+		if matches == nil || !token.IsIdentifier(matches[2]) {
 			return ex.Newf("invalid function_call format: %q (expected 'package/path.FunctionName')", r.FunctionCall)
 		}
 		r.ImportPath, r.FuncName = matches[1], matches[2]
@@ -160,7 +161,7 @@ func parseMethodCall(methodCall string) (string, string, string, error) {
 	}
 
 	matches := funcNamePattern.FindStringSubmatch(methodCall)
-	if matches == nil {
+	if matches == nil || !token.IsIdentifier(matches[2]) {
 		return "", "", "", invalid()
 	}
 	recvQualified, funcName := matches[1], matches[2]
@@ -174,7 +175,7 @@ func parseMethodCall(methodCall string) (string, string, string, error) {
 	typeSeg := recvQualified[dot+1:]
 
 	bareType := strings.TrimPrefix(typeSeg, "*")
-	if importPath == "" || !identPattern.MatchString(bareType) {
+	if importPath == "" || !identPattern.MatchString(bareType) || !token.IsIdentifier(bareType) {
 		return "", "", "", invalid()
 	}
 

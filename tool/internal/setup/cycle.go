@@ -275,7 +275,7 @@ func addSelectedNames(src string, names map[string]bool) {
 func callMatch(r *rule.InstCallRule, spread bool) *fileMatch {
 	return &fileMatch{
 		importPath: r.ImportPath,
-		text:       regexp.MustCompile(`\.\s*` + regexp.QuoteMeta(r.FuncName) + `\b`),
+		text:       regexp.MustCompile(`\.\s*` + regexp.QuoteMeta(r.FuncName)),
 		changes: func(tree *dst.File, aliases map[string]string) bool {
 			stmts := ast.CallEnclosingStmts(tree)
 			return containsNode(tree, func(node dst.Node) bool {
@@ -304,7 +304,7 @@ func litMatch(r *rule.InstLitRule, alias string) *fileMatch {
 	hasWrap := r.Pointer != "" || r.Value != ""
 	return &fileMatch{
 		importPath: r.ImportPath,
-		text:       regexp.MustCompile(`\.\s*` + regexp.QuoteMeta(r.TypeName) + `\b`),
+		text:       regexp.MustCompile(`\.\s*` + regexp.QuoteMeta(r.TypeName)),
 		changes: func(tree *dst.File, aliases map[string]string) bool {
 			var addressed map[*dst.CompositeLit]bool
 			if hasWrap {
