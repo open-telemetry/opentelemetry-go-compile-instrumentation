@@ -230,6 +230,407 @@ hook_answer:
 	assert.Equal(t, []string{"runtime_goexit1_reset", "goroutine_propagate"}, ruleNames(sets[0].RawRules))
 }
 
+func writeExternalRuntimeRulesModule(
+	t *testing.T,
+	modulePath string,
+	hookFunc string,
+	accessorSource string,
+	rulesYAML string,
+) string {
+	t.Helper()
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	require.NoError(t, err)
+	modDir := t.TempDir()
+	writeTestFile(t, modDir, "go.mod", fmt.Sprintf(`module %s
+
+go 1.25.0
+
+require go.opentelemetry.io/otelc/pkg v0.0.0
+
+replace go.opentelemetry.io/otelc/pkg => %s
+`, modulePath, filepath.ToSlash(filepath.Join(repoRoot, "pkg"))))
+	writeTestFile(t, modDir, filepath.Join("rules", "hooks.go"), fmt.Sprintf(`// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package rules
+
+import (
+	"fmt"
+
+	"go.opentelemetry.io/otelc/pkg/hook"
+)
+
+func %s(ctx hook.HookContext) {
+	_ = ctx
+	fmt.Println("%s")
+}
+`, hookFunc, hookFunc))
+	writeTestFile(t, modDir, filepath.Join("rules", "gls_accessors.go"), accessorSource)
+	writeTestFile(t, modDir, filepath.Join("rules", "otelc.yaml"), rulesYAML)
+	return modDir
+}
+
+// TestRuntimeMultipleExternalRuleSetsWithOtelcGLS combines two separate
+// external instrumentation rule modules that both target runtime.g, add_file,
+// and runtime functions alongside otelc's built-in runtime GLS rules.
+func TestRuntimeMultipleExternalRuleSetsWithOtelcGLS(t *testing.T) {
+	t.Parallel()
+
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	require.NoError(t, err)
+
+	const tracerMod = "example.com/ext-tracer"
+	tracerDir := writeExternalRuntimeRulesModule(
+		t,
+		tracerMod,
+		"BeforeTrace",
+		`// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build ignore
+
+package rules
+
+import _ "unsafe"
+
+//go:linkname extTracerGet __otelc_ext_tracer_get
+var extTracerGet = func() string { return getg().m.curg.__ext_trace_tag }
+
+//go:linkname extTracerSet __otelc_ext_tracer_set
+var extTracerSet = func(v string) { getg().m.curg.__ext_trace_tag = v }
+`,
+		fmt.Sprintf(`tracer_g_field:
+  target: runtime
+  where:
+    struct: g
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: __ext_trace_tag
+            type: string
+tracer_accessors:
+  target: runtime
+  do:
+    - add_file:
+        file: gls_accessors.go
+        path: %[1]s/rules
+tracer_newproc1:
+  target: runtime
+  where:
+    func: newproc1
+  do:
+    - inject_code:
+        raw: |
+          defer func() {
+            {{ .FuncReturn 0 }}.__ext_trace_tag = callergp.__ext_trace_tag
+          }()
+tracer_goexit1:
+  target: runtime
+  where:
+    func: goexit1
+  do:
+    - inject_code:
+        raw: 'getg().__ext_trace_tag = ""'
+tracer_hook:
+  target: example.com/multi-app/lib
+  where:
+    func: TraceOp
+  do:
+    - inject_hooks:
+        before: BeforeTrace
+        path: %[1]s/rules
+`, tracerMod),
+	)
+
+	const profilerMod = "example.com/ext-profiler"
+	profilerDir := writeExternalRuntimeRulesModule(
+		t,
+		profilerMod,
+		"BeforeProfile",
+		`// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build ignore
+
+package rules
+
+import _ "unsafe"
+
+//go:linkname extProfilerGet __otelc_ext_profiler_get
+var extProfilerGet = func() uint64 { return getg().m.curg.__ext_profile_id }
+
+//go:linkname extProfilerSet __otelc_ext_profiler_set
+var extProfilerSet = func(v uint64) { getg().m.curg.__ext_profile_id = v }
+`,
+		fmt.Sprintf(`profiler_g_field:
+  target: runtime
+  where:
+    struct: g
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: __ext_profile_id
+            type: uint64
+profiler_accessors:
+  target: runtime
+  do:
+    - add_file:
+        file: gls_accessors.go
+        path: %[1]s/rules
+profiler_newproc1:
+  target: runtime
+  where:
+    func: newproc1
+  do:
+    - inject_code:
+        raw: |
+          defer func() {
+            {{ .FuncReturn 0 }}.__ext_profile_id = callergp.__ext_profile_id
+          }()
+profiler_goexit1:
+  target: runtime
+  where:
+    func: goexit1
+  do:
+    - inject_code:
+        raw: "getg().__ext_profile_id = 0"
+profiler_hook:
+  target: example.com/multi-app/lib
+  where:
+    func: ProfileOp
+  do:
+    - inject_hooks:
+        before: BeforeProfile
+        path: %[1]s/rules
+`, profilerMod),
+	)
+
+	appDir := t.TempDir()
+	writeTestFile(t, appDir, "go.mod", fmt.Sprintf(`module example.com/multi-app
+
+go 1.25.0
+
+require (
+	%s v0.0.0
+	%s v0.0.0
+	go.opentelemetry.io/otelc/pkg v0.0.0
+)
+
+replace (
+	%s => %s
+	%s => %s
+	go.opentelemetry.io/otelc/pkg => %s
+)
+`,
+		tracerMod,
+		profilerMod,
+		tracerMod, filepath.ToSlash(tracerDir),
+		profilerMod, filepath.ToSlash(profilerDir),
+		filepath.ToSlash(filepath.Join(repoRoot, "pkg")),
+	))
+	writeTestFile(t, appDir, filepath.Join("lib", "lib.go"), `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package lib
+
+func TraceOp() int   { return 1 }
+func ProfileOp() int { return 2 }
+`)
+	writeTestFile(t, appDir, "otel.instrumentation.go", fmt.Sprintf(`// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build tools
+
+package main
+
+import (
+	_ "%s/rules"
+	_ "%s/rules"
+)
+`, tracerMod, profilerMod))
+	writeTestFile(t, appDir, "main.go", `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"fmt"
+	_ "unsafe"
+
+	"example.com/multi-app/lib"
+)
+
+//go:linkname extTracerGet __otelc_ext_tracer_get
+var extTracerGet func() string
+
+//go:linkname extTracerSet __otelc_ext_tracer_set
+var extTracerSet func(string)
+
+//go:linkname extProfilerGet __otelc_ext_profiler_get
+var extProfilerGet func() uint64
+
+//go:linkname extProfilerSet __otelc_ext_profiler_set
+var extProfilerSet func(uint64)
+
+func main() {
+	extTracerSet("span-123")
+	extProfilerSet(42)
+
+	done := make(chan string, 1)
+	go func() {
+		done <- fmt.Sprintf("child:%s:%d", extTracerGet(), extProfilerGet())
+	}()
+	fmt.Println(<-done)
+
+	fmt.Println("trace:", lib.TraceOp())
+	fmt.Println("profile:", lib.ProfileOp())
+	//otelc:ignore
+	ignored := lib.TraceOp()
+	fmt.Println("ignored:", ignored)
+}
+`)
+
+	output := buildAndRun(t, appDir)
+	assert.Equal(t,
+		"child:span-123:42\nBeforeTrace\ntrace: 1\nBeforeProfile\nprofile: 2\nignored: 1\n",
+		output,
+	)
+
+	sets := readMatchedRuleSets(t, appDir, "runtime")
+	require.Len(t, sets, 1, "all external and built-in runtime rules must merge into one rule set")
+	assert.ElementsMatch(
+		t,
+		[]namedRule{
+			{Name: "tracer_accessors"},
+			{Name: "profiler_accessors"},
+			{Name: "gls_linker"},
+		},
+		sets[0].FileRules,
+	)
+	assert.ElementsMatch(
+		t,
+		[]string{"tracer_g_field", "profiler_g_field", "add_gls_field"},
+		ruleNames(sets[0].StructRules),
+	)
+	assert.ElementsMatch(
+		t,
+		[]string{
+			"tracer_newproc1",
+			"tracer_goexit1",
+			"profiler_newproc1",
+			"profiler_goexit1",
+			"goroutine_propagate",
+		},
+		ruleNames(sets[0].RawRules),
+	)
+}
+
+// TestInjectCodeNosplitSafetyIntegration verifies end-to-end that otelc
+// rejects inject_code calls to non-nosplit add_file helpers from //go:nosplit
+// targets, and accepts them once marked //go:nosplit.
+func TestInjectCodeNosplitSafetyIntegration(t *testing.T) {
+	t.Parallel()
+
+	const module = "example.com/nosplit-check"
+	moduleDir := writeRulesModule(t, module)
+	writeTestFile(t, moduleDir, "otel.instrumentation.go", fmt.Sprintf(`// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build tools
+
+package main
+
+import _ "%s/rules"
+`, module))
+	writeTestFile(t, moduleDir, filepath.Join("work", "work.go"), `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package work
+
+//go:nosplit
+func Critical(x int) int {
+	return x + 1
+}
+`)
+	writeTestFile(t, moduleDir, "main.go", fmt.Sprintf(`// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"fmt"
+
+	"%s/work"
+)
+
+func main() {
+	fmt.Println("critical:", work.Critical(41))
+}
+`, module))
+	writeTestFile(t, moduleDir, filepath.Join("rules", "doc.go"), `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package rules
+`)
+	writeTestFile(t, moduleDir, filepath.Join("rules", "otelc.yaml"), fmt.Sprintf(`add_helper:
+  target: %[1]s/work
+  do:
+    - add_file:
+        file: helper.go
+        path: %[1]s/rules
+inject_into_critical:
+  target: %[1]s/work
+  where:
+    func: Critical
+  do:
+    - inject_code:
+        raw: "helperStep()"
+`, module))
+
+	otelcPath, err := testutil.OtelcPath()
+	require.NoError(t, err)
+	otelcPath, err = filepath.Abs(otelcPath)
+	require.NoError(t, err)
+
+	writeTestFile(t, moduleDir, filepath.Join("rules", "helper.go"), `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build ignore
+
+package rules
+
+func helperStep() {
+	_ = 1
+}
+`)
+	bin := filepath.Join(t.TempDir(), "app")
+	if util.IsWindows() {
+		bin += ".exe"
+	}
+	cmd := exec.CommandContext(t.Context(), otelcPath, "go", "build", "-o", bin, ".")
+	cmd.Dir = moduleDir
+	cmd.Env = os.Environ()
+	out, buildErr := cmd.CombinedOutput()
+	require.Error(t, buildErr, "expected non-nosplit call inside //go:nosplit func to fail")
+	assert.Contains(t, string(out), "not marked //go:nosplit")
+	assert.Contains(t, string(out), "helperStep")
+
+	writeTestFile(t, moduleDir, filepath.Join("rules", "helper.go"), `// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build ignore
+
+package rules
+
+//go:nosplit
+func helperStep() {
+	_ = 1
+}
+`)
+	output := buildAndRun(t, moduleDir)
+	assert.Equal(t, "critical: 42\n", output)
+}
+
 // TestIgnoreDirectiveLinknameAcrossFilesAndRuntimeAlias verifies that
 // //otelc:ignore brackets and hook suppression checks link cleanly against
 // runtime via //go:linkname without importing runtime:
