@@ -962,3 +962,53 @@ func TestResolveExportClosuresWithEnv(t *testing.T) {
 	assert.FileExists(t, closures["example.com/custom"]["example.com/custom"])
 	assert.Empty(t, os.Getenv("GOFLAGS"), "the caller environment must not change")
 }
+
+func TestOutsideModule(t *testing.T) {
+	writeGoMod := func(t *testing.T, dir string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module m\n\ngo 1.25.0\n"), 0o644))
+	}
+
+	t.Run("true outside a module", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		got, outside := OutsideModule(t.Context(), nil)
+		assert.True(t, outside)
+		assert.Equal(t, dir, got)
+	})
+	t.Run("false inside a module", func(t *testing.T) {
+		dir := t.TempDir()
+		writeGoMod(t, dir)
+		t.Chdir(dir)
+		_, outside := OutsideModule(t.Context(), nil)
+		assert.False(t, outside)
+	})
+	t.Run("false inside a workspace with no module", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.work"), []byte("go 1.25.0\n"), 0o644))
+		t.Chdir(dir)
+		_, outside := OutsideModule(t.Context(), nil)
+		assert.False(t, outside)
+	})
+	t.Run("follows -C into a module", func(t *testing.T) {
+		mod := t.TempDir()
+		writeGoMod(t, mod)
+		t.Chdir(t.TempDir())
+		_, outside := OutsideModule(t.Context(), []string{"-C", mod})
+		assert.False(t, outside)
+	})
+	t.Run("follows -C out of a module", func(t *testing.T) {
+		mod := t.TempDir()
+		writeGoMod(t, mod)
+		t.Chdir(mod)
+		dir := t.TempDir()
+		got, outside := OutsideModule(t.Context(), []string{"-C=" + dir})
+		assert.True(t, outside)
+		assert.Equal(t, dir, got)
+	})
+	t.Run("false when -C has no value", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		_, outside := OutsideModule(t.Context(), []string{"-C"})
+		assert.False(t, outside, "the caller keeps its own error")
+	})
+}

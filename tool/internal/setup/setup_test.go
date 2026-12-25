@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -3157,4 +3158,15 @@ future_hook:
 			assert.NoError(t, requiredRulesCheck(t, tt.ruleYAML))
 		})
 	}
+}
+
+func TestGetBuildPackages_OutsideModule(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	_, _, err := getBuildPackages(t.Context(), subcmdBuild, nil)
+	require.ErrorContains(t, err, "go.mod file not found")
+	// Running otelc in the wrong directory is not an otelc failure, so it is
+	// reported without a stack trace.
+	_, ok := errors.AsType[*util.UsageError](err)
+	assert.True(t, ok, "err = %v, want a *util.UsageError", err)
 }
