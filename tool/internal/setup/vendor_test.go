@@ -774,3 +774,66 @@ func TestModfileVendorSyncAndDetection(t *testing.T) {
 	assert.True(t, toolFileVendored(ctxLocalAlt, localRoot, localTool, vendorModules{}))
 	assert.False(t, toolFileVendored(t.Context(), localRoot, localTool, vendorModules{}))
 }
+
+func TestResolveBuildVendorContext_ModfileAndGoRun(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "vendor"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "vendor", "modules.txt"), []byte(""), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "internal", "hooks"), 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(root, "go.mod"),
+		[]byte("module example.com/other\n\ngo 1.25.0\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(root, "alt.mod"),
+		[]byte("module example.com/custom\n\ngo 1.25.0\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(root, toolFileCanonical),
+		[]byte("//go:build tools\n\npackage tools\n\nimport _ \"example.com/custom/internal/hooks\"\n"),
+		0o644,
+	))
+
+	t.Chdir(root)
+
+	t.Run("CLI -modfile preserves vendor mode", func(t *testing.T) {
+		ctx, vs, dir, err := resolveBuildVendorContext(t.Context(), []string{"build", "-modfile=alt.mod", "."})
+		require.NoError(t, err)
+		assert.Equal(t, "", dir)
+		assert.True(t, vs.active())
+		assert.True(t, vs.vendored)
+		assert.False(t, vs.needsModMod())
+		assert.Equal(t, filepath.Join(root, "alt.mod"), modFilePath(ctx, root))
+	})
+
+	t.Run("GOFLAGS -modfile preserves vendor mode", func(t *testing.T) {
+		ctx := ContextWithGoflagsModfile(t.Context(), "alt.mod")
+		gotCtx, vs, _, err := resolveBuildVendorContext(ctx, []string{"build", "."})
+		require.NoError(t, err)
+		assert.True(t, vs.vendored)
+		assert.False(t, vs.needsModMod())
+		assert.Equal(t, filepath.Join(root, "alt.mod"), modFilePath(gotCtx, root))
+	})
+
+	t.Run("go run ignores program-side -C argument", func(t *testing.T) {
+		gotCtx, vs, _, err := resolveBuildVendorContext(
+			t.Context(),
+			[]string{"run", "-modfile=alt.mod", ".", "-C=unrelated"},
+		)
+		require.NoError(t, err)
+		assert.True(t, vs.vendored)
+		assert.False(t, vs.needsModMod())
+		assert.Equal(t, filepath.Join(root, "alt.mod"), modFilePath(gotCtx, root))
+	})
+
+	t.Run("removed working directory returns error", func(t *testing.T) {
+		chdirRemovedDir(t)
+		_, _, _, err := resolveBuildVendorContext(
+			t.Context(),
+			[]string{"build", "-modfile=alt.mod", "."},
+		)
+		require.Error(t, err)
+	})
+}

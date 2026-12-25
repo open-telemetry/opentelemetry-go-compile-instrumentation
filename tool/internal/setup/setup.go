@@ -1397,6 +1397,19 @@ func runGoBuild(ctx context.Context, cmd *cli.Command, snapshot *setupSnapshot) 
 	return compile, ex.Join(buildErr, cleanErr)
 }
 
+func resolveBuildVendorContext(ctx context.Context, rawArgs []string) (context.Context, vendorState, string, error) {
+	subcommand, goArgs := goSubcommand(rawArgs)
+	buildArgs := WithGoflagsModfile(ctx, goArgs)
+	dir := buildDir(subcommand, buildArgs)
+	var err error
+	ctx, err = contextWithModfile(ctx, subcommand, buildArgs)
+	if err != nil {
+		return nil, vendorState{}, "", err
+	}
+	vs := getVendorState(ctx, dir)
+	return contextWithVendorState(ctx, vs), vs, dir, nil
+}
+
 func runGoBuildLocked(
 	ctx context.Context,
 	cmd *cli.Command,
@@ -1441,16 +1454,10 @@ func runGoBuildLocked(
 	// vendored instrumentation imports. forceMod is computed here too so
 	// buildWithToolexec rewrites an explicit CLI -mod=vendor only in that mode,
 	// preserving -mod=vendor when all tool-file imports are vendored.
-	subcommand := cmd.Args().First()
-	buildArgs := WithGoflagsModfile(ctx, cmd.Args().Tail())
-	dir := buildDir(subcommand, buildArgs)
-	var err error
-	ctx, err = contextWithModfile(ctx, subcommand, buildArgs)
+	ctx, vs, dir, err := resolveBuildVendorContext(ctx, cmd.Args().Slice())
 	if err != nil {
 		return nil, err
 	}
-	vs := getVendorState(ctx, dir)
-	ctx = contextWithVendorState(ctx, vs)
 	forceMod := vs.needsModMod()
 	goVersion := goVersionBeforeSetup(ctx, snapshot, dir)
 

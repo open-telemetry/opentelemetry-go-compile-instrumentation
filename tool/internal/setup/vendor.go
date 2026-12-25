@@ -419,6 +419,7 @@ func vendorSyncNeeded(ctx context.Context, moduleDir string) bool {
 	if vs.needsModMod() {
 		return true
 	}
+	//nolint:gosec // modfileFlag is derived from validated CLI/GOFLAGS -modfile
 	cmd := exec.CommandContext(ctx, "go", "list", "-mod=vendor", modfileFlag(ctx, true), "-m")
 	cmd.Dir = moduleDir
 	return cmd.Run() != nil
