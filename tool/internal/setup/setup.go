@@ -655,6 +655,11 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 
 	logger := util.LoggerFromContext(ctx)
 
+	ctx, err = contextWithModfile(ctx, subcommand, args)
+	if err != nil {
+		return err
+	}
+
 	// Force -mod=mod when vendor/ exists without pinned and vendored
 	// instrumentation imports, so otelc edits to go.mod do not trip Go's vendor
 	// consistency check and vendor/ stays untouched. When tool-file imports are
@@ -670,11 +675,6 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		}
 	} else if vs.vendored {
 		logger.InfoContext(ctx, "vendored project with pinned instrumentations detected; preserving -mod=vendor")
-	}
-
-	ctx, err = contextWithModfile(ctx, subcommand, args)
-	if err != nil {
-		return err
 	}
 
 	if isSetup() {
@@ -1441,14 +1441,21 @@ func runGoBuildLocked(
 	// vendored instrumentation imports. forceMod is computed here too so
 	// buildWithToolexec rewrites an explicit CLI -mod=vendor only in that mode,
 	// preserving -mod=vendor when all tool-file imports are vendored.
-	dir := buildDir(cmd.Args().First(), cmd.Args().Tail())
+	subcommand := cmd.Args().First()
+	buildArgs := WithGoflagsModfile(ctx, cmd.Args().Tail())
+	dir := buildDir(subcommand, buildArgs)
+	var err error
+	ctx, err = contextWithModfile(ctx, subcommand, buildArgs)
+	if err != nil {
+		return nil, err
+	}
 	vs := getVendorState(ctx, dir)
 	ctx = contextWithVendorState(ctx, vs)
 	forceMod := vs.needsModMod()
 	goVersion := goVersionBeforeSetup(ctx, snapshot, dir)
 
 	setupStart := time.Now()
-	err := Setup(ctx, cmd)
+	err = Setup(ctx, cmd)
 	if err != nil {
 		return nil, err
 	}

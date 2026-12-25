@@ -228,7 +228,7 @@ func detectVendorState(ctx context.Context, dir string) vendorState {
 	}
 
 	toolFile, err := findToolFile(root)
-	vendored := err == nil && toolFile != "" && toolFileVendored(root, toolFile, vm)
+	vendored := err == nil && toolFile != "" && toolFileVendored(ctx, root, toolFile, vm)
 	return vendorState{
 		vendored:   vendored,
 		queryDir:   queryDir,
@@ -240,7 +240,7 @@ func detectVendorState(ctx context.Context, dir string) vendorState {
 // toolFileVendored reports whether every external import declared in toolFile
 // is listed in vm. Packages belonging to root's own module are satisfied
 // without appearing in vendor/modules.txt.
-func toolFileVendored(root, toolFile string, vm vendorModules) bool {
+func toolFileVendored(ctx context.Context, root, toolFile string, vm vendorModules) bool {
 	f, parseErr := ast.NewAstParser().Parse(toolFile, parser.ImportsOnly)
 	if parseErr != nil {
 		return false
@@ -251,7 +251,7 @@ func toolFileVendored(root, toolFile string, vm vendorModules) bool {
 	}
 
 	var mainModPath string
-	if mf, modErr := parseGoMod(filepath.Join(root, goModFileName)); modErr == nil && mf.Module != nil {
+	if mf, modErr := parseGoMod(modFilePath(ctx, root)); modErr == nil && mf.Module != nil {
 		mainModPath = mf.Module.Mod.Path
 	}
 
@@ -419,7 +419,7 @@ func vendorSyncNeeded(ctx context.Context, moduleDir string) bool {
 	if vs.needsModMod() {
 		return true
 	}
-	cmd := exec.CommandContext(ctx, "go", "list", "-mod=vendor", "-m")
+	cmd := exec.CommandContext(ctx, "go", "list", "-mod=vendor", modfileFlag(ctx, true), "-m")
 	cmd.Dir = moduleDir
 	return cmd.Run() != nil
 }

@@ -674,3 +674,103 @@ func TestVendorPathResolution_MissingWorkingDir(t *testing.T) {
 	_, ok := vendorStateFromContext(ctx, "")
 	assert.False(t, ok)
 }
+
+func TestModfileVendorSyncAndDetection(t *testing.T) {
+	base := t.TempDir()
+	depDir := filepath.Join(base, "dep")
+	extraDir := filepath.Join(base, "extra")
+	appDir := filepath.Join(base, "app")
+	for _, dir := range []string{depDir, extraDir, appDir} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+	}
+
+	require.NoError(t, os.WriteFile(
+		filepath.Join(depDir, "go.mod"),
+		[]byte("module example.com/dep\n\ngo 1.25.0\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(depDir, "dep.go"),
+		[]byte("package dep\nfunc Val() int { return 1 }\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(extraDir, "go.mod"),
+		[]byte("module example.com/extra\n\ngo 1.25.0\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(extraDir, "extra.go"),
+		[]byte("package extra\nfunc Ping() int { return 2 }\n"),
+		0o644,
+	))
+
+	goModContent := "module example.com/app\n\ngo 1.25.0\n\nrequire example.com/dep v0.0.0\n" +
+		"replace example.com/dep => " + filepath.ToSlash(depDir) + "\n"
+	altModContent := "module example.com/app\n\ngo 1.25.0\n\n" +
+		"require (\n\texample.com/dep v0.0.0\n\texample.com/extra v0.0.0\n)\n" +
+		"replace (\n\texample.com/dep => " + filepath.ToSlash(depDir) + "\n" +
+		"\texample.com/extra => " + filepath.ToSlash(extraDir) + "\n)\n"
+
+	require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(goModContent), 0o644))
+	altModPath := filepath.Join(appDir, "alt.mod")
+	require.NoError(t, os.WriteFile(altModPath, []byte(altModContent), 0o644))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(appDir, "main.go"),
+		[]byte("package main\nimport \"example.com/dep\"\nfunc main() { _ = dep.Val() }\n"),
+		0o644,
+	))
+
+	// Initially vendor from go.mod only (no example.com/extra).
+	require.NoError(t, syncVendor(t.Context(), appDir))
+
+	// Add tool file referencing example.com/extra (only in alt.mod).
+	require.NoError(t, os.WriteFile(
+		filepath.Join(appDir, toolFileCanonical),
+		[]byte("//go:build tools\n\npackage main\n\nimport _ \"example.com/extra\"\n"),
+		0o644,
+	))
+
+	ctxAlt, err := contextWithModfile(t.Context(), subcmdBuild, []string{"-modfile=" + altModPath})
+	require.NoError(t, err)
+
+	// vendorSyncNeeded detects that vendor/ is out of sync with alt.mod.
+	assert.True(t, vendorSyncNeeded(ctxAlt, appDir))
+
+	// syncVendor updates vendor/ against alt.mod without modifying go.mod.
+	require.NoError(t, syncVendor(ctxAlt, appDir))
+	assert.False(t, vendorSyncNeeded(ctxAlt, appDir))
+
+	gotGoMod, err := os.ReadFile(filepath.Join(appDir, "go.mod"))
+	require.NoError(t, err)
+	assert.Equal(t, goModContent, string(gotGoMod))
+
+	modulesTxt, err := os.ReadFile(filepath.Join(appDir, "vendor", "modules.txt"))
+	require.NoError(t, err)
+	assert.Contains(t, string(modulesTxt), "example.com/extra")
+
+	// toolFileVendored reads module path from -modfile when it differs from go.mod.
+	localRoot := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(localRoot, "internal", "hooks"), 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(localRoot, "go.mod"),
+		[]byte("module example.com/other\n\ngo 1.25.0\n"),
+		0o644,
+	))
+	localAlt := filepath.Join(localRoot, "alt.mod")
+	require.NoError(t, os.WriteFile(
+		localAlt,
+		[]byte("module example.com/custom\n\ngo 1.25.0\n"),
+		0o644,
+	))
+	localTool := filepath.Join(localRoot, toolFileCanonical)
+	require.NoError(t, os.WriteFile(
+		localTool,
+		[]byte("//go:build tools\n\npackage tools\n\nimport _ \"example.com/custom/internal/hooks\"\n"),
+		0o644,
+	))
+	ctxLocalAlt, err := contextWithModfile(t.Context(), subcmdBuild, []string{"-modfile=" + localAlt})
+	require.NoError(t, err)
+	assert.True(t, toolFileVendored(ctxLocalAlt, localRoot, localTool, vendorModules{}))
+	assert.False(t, toolFileVendored(t.Context(), localRoot, localTool, vendorModules{}))
+}
