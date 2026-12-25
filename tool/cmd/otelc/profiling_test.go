@@ -4,10 +4,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -35,7 +38,7 @@ func runInitProfiling(t *testing.T, args ...string) error {
 		Before: initProfiling,
 		Action: func(context.Context, *cli.Command) error { return nil },
 	}
-	return app.Run(context.Background(), append([]string{"otelc"}, args...))
+	return app.Run(t.Context(), append([]string{"otelc"}, args...))
 }
 
 func TestInitProfiling(t *testing.T) {
@@ -133,7 +136,7 @@ func TestStopProfiling(t *testing.T) {
 			Flags:  profilingFlags(),
 			Action: stopProfiling,
 		}
-		require.NoError(t, app.Run(context.Background(), []string{"otelc"}))
+		require.NoError(t, app.Run(t.Context(), []string{"otelc"}))
 	})
 
 	t.Run("stops an active session without summary", func(t *testing.T) {
@@ -147,7 +150,7 @@ func TestStopProfiling(t *testing.T) {
 			Flags:  profilingFlags(),
 			Action: stopProfiling,
 		}
-		require.NoError(t, app.Run(context.Background(), []string{"otelc"}))
+		require.NoError(t, app.Run(t.Context(), []string{"otelc"}))
 		assert.Nil(t, activeSession, "session must be cleared after stop")
 	})
 
@@ -162,9 +165,52 @@ func TestStopProfiling(t *testing.T) {
 			Flags:  profilingFlags(),
 			Action: stopProfiling,
 		}
-		require.NoError(t, app.Run(context.Background(), []string{"otelc", "--profile-summary"}))
+		require.NoError(t, app.Run(t.Context(), []string{"otelc", "--profile-summary"}))
 		assert.Nil(t, activeSession)
 	})
+}
+
+func TestToolexecLeavesProfilesForParent(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	t.Setenv(envProfilePath, dir)
+	t.Setenv(envEnabledProfiles, "heap")
+	t.Setenv("OTELC_PROFILE_SUMMARY", "1")
+
+	// A sibling has already finished profiling.
+	sibling := filepath.Join(dir, fmt.Sprintf("otelc-heap-%d.pprof", os.Getpid()+1))
+	var heap bytes.Buffer
+	require.NoError(t, pprof.WriteHeapProfile(&heap))
+	require.NoError(t, os.WriteFile(sibling, heap.Bytes(), 0o600))
+
+	run := func(name string) {
+		t.Helper()
+		app := &cli.Command{
+			Flags:  rootFlags(),
+			Before: initProfiling,
+			After:  stopProfiling,
+			Commands: []*cli.Command{{
+				Name:   name,
+				Action: func(context.Context, *cli.Command) error { return nil },
+			}},
+		}
+		require.NoError(t, app.Run(t.Context(), []string{"otelc", name}))
+		require.Nil(t, activeSession)
+	}
+
+	run(nameToolexec)
+	own := filepath.Join(dir, fmt.Sprintf("otelc-heap-%d.pprof", os.Getpid()))
+	summary := filepath.Join(dir, "otelc-heap.pprof")
+	assertFileExists(t, own)
+	assert.NoFileExists(t, summary)
+	got, err := os.ReadFile(sibling)
+	require.NoError(t, err)
+	assert.Equal(t, heap.Bytes(), got)
+
+	run("go")
+	assertFileExists(t, summary)
+	assert.NoFileExists(t, sibling)
+	assert.NoFileExists(t, own)
 }
 
 func TestIsSubPath(t *testing.T) {

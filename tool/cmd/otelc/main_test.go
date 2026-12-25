@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,7 @@ func TestInitLogger(t *testing.T) {
 			args = append(args, "--debug")
 		}
 		args = append(args, "setup")
-		if err := app.Run(context.Background(), args); err != nil {
+		if err := app.Run(t.Context(), args); err != nil {
 			t.Fatal(err)
 		}
 
@@ -84,7 +85,7 @@ func TestInitLogger(t *testing.T) {
 		}
 
 		logger := util.LoggerFromContext(ctx)
-		if logger.Enabled(context.Background(), slog.LevelDebug) {
+		if logger.Enabled(t.Context(), slog.LevelDebug) {
 			t.Error("expected debug logging to be disabled")
 		}
 	})
@@ -100,7 +101,7 @@ func TestInitLogger(t *testing.T) {
 		}
 
 		logger := util.LoggerFromContext(ctx)
-		if !logger.Enabled(context.Background(), slog.LevelDebug) {
+		if !logger.Enabled(t.Context(), slog.LevelDebug) {
 			t.Error("expected debug logging to be enabled")
 		}
 	})
@@ -130,7 +131,7 @@ func TestInitLogger(t *testing.T) {
 		}
 
 		logger := util.LoggerFromContext(ctx)
-		if !logger.Enabled(context.Background(), slog.LevelDebug) {
+		if !logger.Enabled(t.Context(), slog.LevelDebug) {
 			t.Error("expected debug logging to be enabled via env var")
 		}
 	})
@@ -172,7 +173,7 @@ func TestInitLoggerToolexecWorkDir(t *testing.T) {
 		}
 		args := append([]string{"otelc"}, extraArgs...)
 		args = append(args, "toolexec")
-		return app.Run(context.Background(), args)
+		return app.Run(t.Context(), args)
 	}
 
 	t.Run("discovers setup work dir when flag is unset", func(t *testing.T) {
@@ -377,6 +378,9 @@ func TestInitRoot(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "--profile-path is required") {
 			t.Fatalf("err = %v, want the --profile-path error", err)
 		}
+		if _, ok := errors.AsType[*util.UsageError](err); !ok {
+			t.Fatalf("err = %v, want a *util.UsageError so it is reported without a stack trace", err)
+		}
 	})
 }
 
@@ -576,7 +580,7 @@ func TestDeadlineCauseIfExceeded(t *testing.T) {
 	})
 
 	t.Run("nil for a context canceled for an unrelated reason", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
 		if got := deadlineCauseIfExceeded(ctx); got != nil {
@@ -585,7 +589,7 @@ func TestDeadlineCauseIfExceeded(t *testing.T) {
 	})
 
 	t.Run("nil while the deadline has not actually passed yet", func(t *testing.T) {
-		ctx, err := withDeadline(context.Background(), time.Now().Add(time.Hour), "should not surface")
+		ctx, err := withDeadline(t.Context(), time.Now().Add(time.Hour), "should not surface")
 		if err != nil {
 			t.Fatalf("withDeadline() error = %v", err)
 		}
@@ -598,7 +602,7 @@ func TestDeadlineCauseIfExceeded(t *testing.T) {
 
 	t.Run("surfaces the custom cause once the deadline passes", func(t *testing.T) {
 		const message = "the --timeout build timeout (1ms) elapsed"
-		ctx, err := withDeadline(context.Background(), time.Now().Add(time.Millisecond), message)
+		ctx, err := withDeadline(t.Context(), time.Now().Add(time.Millisecond), message)
 		if err != nil {
 			t.Fatalf("withDeadline() error = %v", err)
 		}
@@ -622,7 +626,7 @@ func TestCancelDeadline(t *testing.T) {
 	})
 
 	t.Run("releases the deadline initDeadline derived", func(t *testing.T) {
-		ctx, err := withDeadline(context.Background(), time.Now().Add(time.Hour), "test")
+		ctx, err := withDeadline(t.Context(), time.Now().Add(time.Hour), "test")
 		if err != nil {
 			t.Fatalf("withDeadline() error = %v", err)
 		}
@@ -875,7 +879,7 @@ func TestCleanupSubcommand(t *testing.T) {
 		},
 	}
 	args := []string{"otelc", "--" + flagWorkDir, workDir, "cleanup"}
-	if err := app.Run(context.Background(), args); err != nil {
+	if err := app.Run(t.Context(), args); err != nil {
 		t.Fatal(err)
 	}
 
@@ -922,7 +926,7 @@ func TestRootCommandFlagNamesUnique(t *testing.T) {
 func TestRootHelpTimeoutPlaceholder(t *testing.T) {
 	var buf bytes.Buffer
 	app := &cli.Command{Name: "otelc", Writer: &buf, Flags: rootFlags()}
-	require.NoError(t, app.Run(context.Background(), []string{"otelc", "--help"}))
+	require.NoError(t, app.Run(t.Context(), []string{"otelc", "--help"}))
 	assert.Contains(t, buf.String(), "--timeout duration")
 }
 
@@ -936,7 +940,7 @@ func TestExit(t *testing.T) {
 		exit(ex.New("setup failed"))
 	case "usage":
 		goCmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: setup.GoBuild}
-		exit(goCmd.Run(context.Background(), []string{"go", "vet"}))
+		exit(goCmd.Run(t.Context(), []string{"go", "vet"}))
 	}
 	t.Setenv(envProfilePath, "")
 	t.Setenv(envEnabledProfiles, "")
@@ -1001,4 +1005,49 @@ func TestExtraRulesEmptyFlagOverridesEnv(t *testing.T) {
 	// With --extra-rules=, the explicit empty flag disables OTELC_EXTRA_RULES.
 	err = newApp().Run(t.Context(), []string{"otelc", "--" + flagWorkDir, workDir, "--extra-rules=", "setup", "."})
 	require.NoError(t, err)
+}
+
+func BenchmarkOtelcStartup(b *testing.B) {
+	ctx := b.Context()
+	bin := filepath.Join(b.TempDir(), "otelc")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+
+	if out, err := exec.CommandContext(ctx, "go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		b.Fatalf("go build otelc failed: %v\n%s", err, out)
+	}
+
+	info, err := os.Stat(bin)
+	if err != nil {
+		b.Fatalf("stat otelc binary failed: %v", err)
+	}
+
+	depsOut, err := exec.CommandContext(ctx, "go", "list", "-deps", ".").Output()
+	if err != nil {
+		b.Fatalf("go list -deps failed: %v", err)
+	}
+	depCount := 0
+	for line := range bytes.Lines(depsOut) {
+		if len(bytes.TrimSpace(line)) > 0 {
+			depCount++
+		}
+	}
+
+	const warmupRuns = 3
+	for range warmupRuns {
+		if err = exec.CommandContext(ctx, bin, "version").Run(); err != nil {
+			b.Fatalf("warmup otelc version failed: %v", err)
+		}
+	}
+
+	b.ResetTimer()
+	for b.Loop() {
+		if err = exec.CommandContext(ctx, bin, "version").Run(); err != nil {
+			b.Fatalf("otelc version failed: %v", err)
+		}
+	}
+
+	b.ReportMetric(float64(info.Size()), "binary-bytes")
+	b.ReportMetric(float64(depCount), "dep-pkgs")
 }

@@ -73,7 +73,7 @@ func addRulesToMap[T rule.InstRule](
 ) {
 	for file, rules := range source {
 		if cgoBase, ok := cgoMap[file]; ok {
-			// CGO file path is always relative to the working directory
+			// CGO or cover file path is always relative to the working directory
 			file = filepath.Join(workDir, cgoBase)
 		}
 		for _, r := range rules {
@@ -114,9 +114,10 @@ func (ip *instrumentPhase) applyOneRule(ctx context.Context, r rule.InstRule, ro
 	case *rule.InstDeclRule:
 		return ruleResult{needsGlobals: false, modified: true}, ip.applyDeclRule(ctx, rt, root)
 	case *rule.InstRawRule:
-		// applyRawRuleReporting reports whether it injected code. A rule without func
-		// can find nothing to change.
-		applied, err := ip.applyRawRuleReporting(ctx, rt, root)
+		// applyRawRule reports whether it injected code. A rule without func can
+		// find nothing to change, and a rule whose every target has
+		// //otelc:ignore above it changes nothing and needs no globals file.
+		applied, err := ip.applyRawRule(ctx, rt, root)
 		return ruleResult{needsGlobals: applied, modified: applied, noJoinpoint: err == nil && !applied}, err
 	case *rule.InstCallRule:
 		modified, err := ip.applyCallRule(ctx, rt, root)
@@ -174,7 +175,7 @@ func rsetHasMethodCallRule(rset *rule.InstRuleSet) bool {
 func callLitSymbolName(r rule.InstRule) (string, bool) {
 	switch rt := r.(type) {
 	case *rule.InstCallRule:
-		return rt.FuncName, rt.MethodCall == "" && rt.FuncName != ""
+		return rt.FuncName, rt.FuncName != ""
 	case *rule.InstLitRule:
 		return rt.TypeName, rt.TypeName != ""
 	default:
@@ -308,7 +309,8 @@ func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rule
 	if err != nil {
 		return false, ex.Wrapf(err, "applying //otelc:ignore call sites in %s", file)
 	}
-	modified := result.modified || ignoredSitesModified
+	ignoredFuncsModified := ip.applyIgnoredFuncs(root)
+	modified := result.modified || ignoredSitesModified || ignoredFuncsModified
 
 	// Leave a file no rule changed out of the compile command. A glob
 	// target attaches call and literal rules to every file of every

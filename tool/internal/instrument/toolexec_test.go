@@ -3377,7 +3377,7 @@ func TestLinkResolutionReadsResultOfLinkItWaitedFor(t *testing.T) {
 	done := make(chan *imports.ImportConfig)
 	go func() {
 		cfg := freshLinkConfig()
-		_, linkErr := resolveRuleAddedImportsWith(context.Background(), nil, cfg, resolver.resolve)
+		_, linkErr := resolveRuleAddedImportsWith(t.Context(), nil, cfg, resolver.resolve)
 		assert.NoError(t, linkErr)
 		done <- cfg
 	}()
@@ -3877,4 +3877,84 @@ func TestInterceptToolCommandCoverLeavesOtherCommandsUnchanged(t *testing.T) {
 			assert.Contains(t, logs.String(), tt.wantLog)
 		})
 	}
+}
+
+func TestGeneratedVetSourcePath(t *testing.T) {
+	tests := []struct {
+		path      string
+		generated bool
+		vetPath   string
+	}{
+		{path: "/w/b001/source.cgo1.go", generated: true, vetPath: "/w/b001/source.otelc.vet.go"},
+		{path: "/w/b001/source.cover.go", generated: true, vetPath: "/w/b001/source.cover.otelc.vet.go"},
+		{path: "/w/b001/source.cover.cgo1.go", generated: true, vetPath: "/w/b001/source.cover.otelc.vet.go"},
+		{path: "/w/b001/source.go"},
+		{path: "/w/b001/otelc.runtime.go"},
+	}
+	for _, tt := range tests {
+		t.Run(filepath.Base(tt.path), func(t *testing.T) {
+			assert.Equal(t, tt.generated, isGeneratedSource(tt.path))
+			if tt.generated {
+				assert.Equal(t, tt.vetPath, generatedVetSourcePath(tt.path))
+			}
+		})
+	}
+}
+
+func TestInterceptVetUsesPreservedCoverSource(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "vet.cfg")
+	coverPath := filepath.Join(tempDir, "source.cover.go")
+	runtimePath := filepath.Join(tempDir, otelcRuntimeCoverFile)
+	vetPath := filepath.Join(tempDir, "source.cover.otelc.vet.go")
+	require.NoError(t, os.WriteFile(vetPath, []byte("package example"), 0o600))
+	inputConfig := map[string]any{
+		"GoFiles":    []string{"covervars.go", coverPath, runtimePath},
+		"ImportPath": "example.com/cover",
+	}
+	data, err := json.Marshal(inputConfig)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, data, 0o600))
+
+	args := []string{vetToolName, "-tests", configPath}
+	got, err := interceptVet(t.Context(), args)
+	require.NoError(t, err)
+	assert.Equal(t, args, got)
+
+	data, err = os.ReadFile(configPath)
+	require.NoError(t, err)
+	var config map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &config))
+
+	var goFiles []string
+	require.NoError(t, json.Unmarshal(config["GoFiles"], &goFiles))
+	assert.Equal(t, []string{"covervars.go", vetPath, runtimePath}, goFiles)
+	assert.JSONEq(t, `"example.com/cover"`, string(config["ImportPath"]))
+}
+
+func TestInterceptVetIgnoresCoverSourceWithoutPreservedCopy(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "vet.cfg")
+	original := []byte(`{"GoFiles":["covervars.go","source.cover.go"]}`)
+	require.NoError(t, os.WriteFile(configPath, original, 0o600))
+
+	_, err := interceptVet(t.Context(), []string{vetToolName, configPath})
+	require.NoError(t, err)
+
+	data, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, original, data)
+}
+
+func TestInterceptVetReportsUnreadablePreservedSource(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "vet.cfg")
+	badPath := filepath.Join(tempDir, "bad\x00name.cover.go")
+	data, err := json.Marshal(map[string]any{"GoFiles": []string{badPath}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, data, 0o600))
+
+	_, err = interceptVet(t.Context(), []string{vetToolName, configPath})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "checking preserved generated source")
 }

@@ -4,7 +4,6 @@
 package instrument
 
 import (
-	"context"
 	"go/token"
 	"testing"
 
@@ -36,7 +35,7 @@ func TestApplyStructRule_NonStructType_ReturnsError(t *testing.T) {
 		NewField:     []*rule.InstStructField{{Name: "Traced", Type: "bool"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, file)
+	err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `can not find struct "Foo"`)
@@ -59,7 +58,7 @@ func TestApplyStructRule_CollidesWithExistingField_ReturnsError(t *testing.T) {
 		NewField:     []*rule.InstStructField{{Name: "Existing", Type: "bool"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, file)
+	err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `struct "Target" already has a field named "Existing"`)
@@ -81,7 +80,7 @@ func TestApplyStructRule_BlankFieldDoesNotCollide(t *testing.T) {
 		NewField:     []*rule.InstStructField{{Name: "_", Type: "bool"}, {Name: "_", Type: "string"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, file)
+	err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.Len(t, target.Fields.List, 3)
@@ -122,7 +121,7 @@ func TestApplyStructRule_CollidesWithEmbeddedField_ReturnsError(t *testing.T) {
 				NewField:     []*rule.InstStructField{{Name: c.newField, Type: "bool"}},
 			}
 
-			err := newTestPhase().applyStructRule(context.Background(), r, file)
+			err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), `already has a field named "`+c.newField+`"`)
@@ -169,7 +168,7 @@ func TestApplyStructRule_GroupedTypeBlock_TargetsNamedStruct(t *testing.T) {
 		NewField:     []*rule.InstStructField{{Name: "X", Type: "int"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, file)
+	err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.Len(t, target.Fields.List, 1)
@@ -191,7 +190,7 @@ type S struct{}
 		NewField:     []*rule.InstStructField{{Name: "Ctx", Type: "context.Context"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, root)
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	structType := findStructTypeInFile(t, root, "S")
@@ -216,7 +215,7 @@ func TestApplyStructRule_InvalidFieldType(t *testing.T) {
 		NewField:     []*rule.InstStructField{{Name: "Bad", Type: "func("}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, file)
+	err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `failed to parse type "func("`)
@@ -246,7 +245,7 @@ type S struct{}
 		NewField: []*rule.InstStructField{{Name: "Ctx", Type: "context.Context"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, root)
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	structType := findStructTypeInFile(t, root, "S")
@@ -286,7 +285,7 @@ type S struct{}
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	err := ip.applyStructRule(context.Background(), r, root)
+	err := ip.applyStructRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	structType := findStructTypeInFile(t, root, "S")
@@ -319,7 +318,7 @@ type S struct{}
 		NewField: []*rule.InstStructField{{Name: "X", Type: "int"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, root)
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dot-import conflict")
@@ -343,7 +342,7 @@ type S struct{}
 		NewField: []*rule.InstStructField{{Name: "Traced", Type: "bool"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, root)
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, countImportSpecs(root))
@@ -387,7 +386,7 @@ type Conn struct {
 		},
 	}
 
-	require.NoError(t, newTestPhase().applyStructRule(context.Background(), r, root))
+	require.NoError(t, newTestPhase().applyStructRule(t.Context(), r, root))
 
 	src := renderFile(t, root)
 	assert.Contains(t, src, `import _ "unsafe"`, "//go:linkname needs the file to import unsafe")
@@ -416,7 +415,7 @@ type Conn struct {
 		NewField:     []*rule.InstStructField{{Name: "otelOnce", Type: "*sync.Once", Accessors: true}},
 	}
 
-	require.NoError(t, newTestPhase().applyStructRule(context.Background(), r, root))
+	require.NoError(t, newTestPhase().applyStructRule(t.Context(), r, root))
 
 	src := renderFile(t, root)
 	assert.Contains(t, src, "func otelcGet_Conn_otelOnce(otelcRecv *Conn) *sync.Once { return otelcRecv.otelOnce }")
@@ -437,7 +436,7 @@ type Conn struct{}
 		NewField:     []*rule.InstStructField{{Name: "state", Type: "any"}},
 	}
 
-	require.NoError(t, newTestPhase().applyStructRule(context.Background(), r, root))
+	require.NoError(t, newTestPhase().applyStructRule(t.Context(), r, root))
 
 	assert.NotContains(t, renderFile(t, root), "unsafe")
 }
@@ -455,7 +454,7 @@ type Box[T any] struct {
 		NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, root)
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `struct "Box" is generic`)
@@ -474,7 +473,7 @@ func otelcGet_Conn_otelState() {}
 		NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, root)
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "otelcGet_Conn_otelState is already declared")

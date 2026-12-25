@@ -219,6 +219,10 @@ func TestFindRuleImportCycle(t *testing.T) {
 	callsOther := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\nvar X = lib.Other()\n")
 	ignoresNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\n"+
 		"func x() int {\n\t//otelc:ignore\n\tv := lib.New()\n\treturn v\n}\n")
+	funcIgnoresNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\n"+
+		"//otelc:ignore\nfunc x() int {\n\tf := func() int { return lib.New() }\n\treturn f()\n}\n")
+	funcIgnoresConfig := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\n"+
+		"//otelc:ignore\nfunc x() *lib.Config {\n\treturn &lib.Config{A: 1}\n}\n")
 	aliasesNew := writeGoFile(t, "package a\n\nimport l \"example.com/lib\"\n\nvar X = l.New()\n")
 	spreadsNew := writeGoFile(t, "package a\n\nimport \"example.com/lib\"\n\n"+
 		"func x(opts []lib.Option) { lib.New(opts...) }\n")
@@ -384,6 +388,19 @@ func TestFindRuleImportCycle(t *testing.T) {
 			matched: []*rule.InstRuleSet{withCall(ignoresNew)},
 		},
 		{
+			name: "call rule whose only call is in an ignored function",
+			graph: map[string][]string{
+				"example.com/a":      {"example.com/lib"},
+				"example.com/helper": {"example.com/a"},
+			},
+			matched: []*rule.InstRuleSet{withCall(funcIgnoresNew)},
+		},
+		{
+			name:    "literal rule whose only literal is in an ignored function",
+			graph:   litCycle,
+			matched: []*rule.InstRuleSet{withLit(funcIgnoresConfig, setsA)},
+		},
+		{
 			name: "call rule with a matching call and an unused import",
 			graph: map[string][]string{
 				"example.com/a":      {"example.com/lib"},
@@ -508,7 +525,7 @@ func TestFindRuleImportCycle(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sp := &setupPhase{logger: slog.New(slog.DiscardHandler)}
-			err := sp.findRuleImportCycle(t.Context(), tt.graph, collectRuleImports(tt.matched))
+			err := sp.findRuleImportCycle(t.Context(), tt.graph, collectRuleImports(tt.matched), nil)
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 				return
@@ -529,7 +546,7 @@ func TestFindRuleImportCycle_UnreadableCallFile(t *testing.T) {
 	}
 
 	sp := &setupPhase{logger: slog.New(slog.DiscardHandler)}
-	err := sp.findRuleImportCycle(t.Context(), graph, collectRuleImports([]*rule.InstRuleSet{set}))
+	err := sp.findRuleImportCycle(t.Context(), graph, collectRuleImports([]*rule.InstRuleSet{set}), nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "missing.go")
 }
@@ -611,6 +628,14 @@ func TestCheckRuleImportCycles_MethodCall(t *testing.T) {
 			wantTypeCheck: true,
 		},
 		{
+			name:           "parenthesized call of the method",
+			aSource:        "import \"example.com/app/lib\"\n\nvar X = ((&lib.Client{}).Do)()\n",
+			helperImportsA: true,
+			wantErr: `rule "wrap_do" adds import "example.com/app/helper" to "example.com/app/a", ` +
+				`but example.com/app/helper imports example.com/app/a`,
+			wantTypeCheck: true,
+		},
+		{
 			name: "call of the method on a value of a function result",
 			aSource: "import \"example.com/app/lib\"\n\n" +
 				"func get() *lib.Client { return &lib.Client{} }\n\nvar X = get().Do()\n",
@@ -628,6 +653,12 @@ func TestCheckRuleImportCycles_MethodCall(t *testing.T) {
 			name: "ignored call of the method",
 			aSource: "import \"example.com/app/lib\"\n\nvar X = get()\n\n" +
 				"func get() int {\n\t//otelc:ignore\n\tv := (&lib.Client{}).Do()\n\treturn v\n}\n",
+			helperImportsA: true,
+		},
+		{
+			name: "call of the method in an ignored function",
+			aSource: "import \"example.com/app/lib\"\n\nvar X = get()\n\n" +
+				"//otelc:ignore\nfunc get() int {\n\treturn (&lib.Client{}).Do()\n}\n",
 			helperImportsA: true,
 		},
 		{
@@ -725,5 +756,56 @@ func TestCheckRuleImportCycles_MethodCall(t *testing.T) {
 			}
 			assert.NotContains(t, logs.String(), "skipping", "the type check must succeed")
 		})
+	}
+}
+
+func BenchmarkCheckRuleImportCycles_MethodCall_ColdCache(b *testing.B) {
+	tmpDir := b.TempDir()
+	files := map[string]string{
+		"go.mod": "module example.com/bench\n\ngo 1.21\n",
+		"target/a.go": "package target\n\nimport \"net/http\"\n\n" +
+			"type worker struct{}\n\nfunc (*worker) Do() int { return http.StatusOK }\n\n" +
+			"func RunA() int { return (&worker{}).Do() }\n",
+		"target/b.go": "package target\n\nfunc RunB() int { return (&worker{}).Do() }\n",
+		"target/target_test.go": "package target\n\nimport \"testing\"\n\n" +
+			"func TestRun(t *testing.T) { _ = RunA() + RunB() }\n",
+		"rulepkg/rulepkg.go": "package rulepkg\n\nimport \"example.com/bench/target\"\n\n" +
+			"func Wrap(v int) int { return v + target.RunA() + target.RunB() }\n",
+	}
+	for name, content := range files {
+		path := filepath.Join(tmpDir, name)
+		require.NoError(b, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(b, os.WriteFile(path, []byte(content), 0o644))
+	}
+	b.Chdir(tmpDir)
+
+	r := &rule.InstCallRule{
+		InstBaseRule: baseRule("wrap_http_do", map[string]string{"rulepkg": "example.com/bench/rulepkg"}),
+		MethodCall:   "net/http.*Client.Do",
+		ImportPath:   "net/http",
+		FuncName:     "Do",
+		RecvType:     "*Client",
+		Replace:      "rulepkg.Wrap({{ . }})",
+	}
+	set := rule.NewInstRuleSet("example.com/bench/target")
+	set.AddCallRule(filepath.Join(tmpDir, "target", "a.go"), r)
+	set.AddCallRule(filepath.Join(tmpDir, "target", "b.go"), r)
+	matched := []*rule.InstRuleSet{set}
+	ctx := b.Context()
+
+	for b.Loop() {
+		b.StopTimer()
+		buildPkgs, allPkgs, err := getBuildPackages(ctx, subcmdTest, []string{"./..."})
+		require.NoError(b, err)
+		b.Setenv("GOCACHE", b.TempDir())
+		sp := &setupPhase{
+			logger:       slog.New(slog.DiscardHandler),
+			testMode:     true,
+			testPackages: testPackages(buildPkgs, allPkgs),
+		}
+		b.StartTimer()
+
+		err = sp.checkRuleImportCycles(ctx, matched, allPkgs)
+		require.NoError(b, err)
 	}
 }

@@ -41,10 +41,11 @@ import (
 
 type instrumentPhase struct {
 	diagnosticSource string
-	// ignoredCallSites counts the matching call sites skipped for
-	// //otelc:ignore, so diagnostics can tell an ignored call from no call.
-	ignoredCallSites int
-	logger           *slog.Logger
+	// ignoredMatches counts the matches that rules skipped for
+	// //otelc:ignore: functions, call sites, and literals. Diagnostics use it
+	// to tell an ignored match from no match.
+	ignoredMatches int
+	logger         *slog.Logger
 	// buildContext evaluates build constraints (GOOS, GOARCH, etc.) for file rules.
 	// If nil, defaults to &build.Default.
 	buildContext *build.Context
@@ -109,7 +110,8 @@ type instrumentPhase struct {
 	// use embedded interfaces in hook parameters, keyed by rule path.
 	hookPkgTypes map[string]*hookPackageTypeInfo
 	// buildUsesIgnoreDirective is true when some package in this build has a
-	// //otelc:ignore comment above a call, found during setup.
+	// //otelc:ignore comment above a call, or above a function that holds a
+	// call, found during setup.
 	buildUsesIgnoreDirective bool
 	// resolveExportFiles looks up go list -export files for type-checking;
 	// nil means pkgload.ResolveExportFilesBatch. Tests replace it.
@@ -1499,15 +1501,15 @@ func interceptVet(ctx context.Context, args []string) ([]string, error) {
 
 	var updated bool
 	for i, file := range goFiles {
-		if !strings.HasSuffix(file, ".cgo1.go") {
+		if !isGeneratedSource(file) {
 			continue
 		}
-		vetFile := cgoVetSourcePath(file)
+		vetFile := generatedVetSourcePath(file)
 		if _, statErr := os.Stat(vetFile); statErr != nil {
 			if os.IsNotExist(statErr) {
 				continue
 			}
-			return nil, ex.Wrapf(statErr, "checking preserved cgo source")
+			return nil, ex.Wrapf(statErr, "checking preserved generated source")
 		}
 		goFiles[i] = vetFile
 		updated = true
@@ -1531,7 +1533,10 @@ func interceptVet(ctx context.Context, args []string) ([]string, error) {
 	return args, nil
 }
 
-const coverToolName = "cover"
+const (
+	coverToolName         = "cover"
+	otelcRuntimeCoverFile = "otelc.runtime.cover.go"
+)
 
 func interceptCover(ctx context.Context, args []string) ([]string, error) {
 	rewritten, err := skipRuntimeFileInCover(args)
@@ -1583,7 +1588,6 @@ func skipRuntimeFileInCover(args []string) ([]string, error) {
 
 	keptInputs := make([]string, 0, len(inputs)-1)
 	keptOutputs := slices.Clone(outputs[:1])
-	runtimeOutput := strings.TrimSuffix(util.OtelcRuntimeFile, ".go") + ".cover.go"
 	for k, input := range inputs {
 		output := outputs[k+1]
 		if !isOtelcRuntimeFile(input) {
@@ -1591,7 +1595,7 @@ func skipRuntimeFileInCover(args []string) ([]string, error) {
 			keptOutputs = append(keptOutputs, output)
 			continue
 		}
-		if filepath.Base(output) != runtimeOutput {
+		if filepath.Base(output) != otelcRuntimeCoverFile {
 			return nil, ex.Newf("unexpected cover output %q for %q", output, input)
 		}
 		src, readErr := os.ReadFile(input)
@@ -1617,6 +1621,17 @@ func skipRuntimeFileInCover(args []string) ([]string, error) {
 
 func isOtelcRuntimeFile(path string) bool {
 	return filepath.Base(path) == util.OtelcRuntimeFile
+}
+
+func isGeneratedSource(path string) bool {
+	return strings.HasSuffix(path, ".cgo1.go") || strings.HasSuffix(path, ".cover.go")
+}
+
+func generatedVetSourcePath(path string) string {
+	if strings.HasSuffix(path, ".cgo1.go") {
+		return cgoVetSourcePath(path)
+	}
+	return strings.TrimSuffix(path, ".go") + ".otelc.vet.go"
 }
 
 func cgoVetSourcePath(path string) string {

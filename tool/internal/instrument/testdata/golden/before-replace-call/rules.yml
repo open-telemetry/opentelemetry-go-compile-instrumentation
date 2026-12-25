@@ -15,6 +15,14 @@ replaced_before_only:
     - inject_hooks:
         before: ReplaceBefore
         path: testdata/golden/before-replace-call
+replaced_generic:
+  target: main
+  where:
+    func: ReplacedGeneric
+  do:
+    - inject_hooks:
+        before: ReplaceGenericBefore
+        path: testdata/golden/before-replace-call
 replaced_in_helper:
   target: main
   where:

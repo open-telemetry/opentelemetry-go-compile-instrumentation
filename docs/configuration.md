@@ -304,12 +304,22 @@ code it applies to — annotate the source directly. These directives are line c
 **no space after `//`** (`//otelc:ignore`, not `// otelc:ignore`).
 
 - **Ignore a single function.** Put `//otelc:ignore` in the comment directly above a function
-  or method declaration. A rule targeting it is skipped and no trampoline is injected:
+  or method declaration. No rule changes the function:
 
   ```go
   //otelc:ignore
   func doNotInstrument() { /* ... */ }
   ```
+
+  - Rules that target the function (`inject_hooks`, `inject_code`, `expand_directive`) are
+    skipped, and no trampoline is injected.
+  - `wrap_call`, `set_fields`, and `wrap_literal` skip the calls and struct literals in the
+    function, also in its function literals.
+  - Hooks do not run while the function runs, such as the hooks of an `inject_hooks` rule on
+    a library function that it calls. This includes the functions it calls and its deferred
+    calls, and also the callbacks it runs, such as the handler that an ignored middleware calls.
+    A goroutine that it starts, with `go f()` or `go func() { ... }()`, runs with hooks
+    on, and so does a function literal that runs after the function returns.
 
 - **Ignore a whole file.** Put `//otelc:ignore` in the file's leading comment block, before
   the `package` clause. Every rule targeting that file is skipped:

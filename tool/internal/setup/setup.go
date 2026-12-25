@@ -72,8 +72,12 @@ type setupPhase struct {
 	// loadedRules holds all active rules loaded during loadRuleIndex,
 	// independent of which packages the current build target matched.
 	loadedRules []rule.InstRule
+	// candidateRules holds the rules that were a candidate for at least one
+	// package.
+	candidateRules *candidateRules
 	// graph caches the package graph loads setup shares between phases.
-	graph packageGraph
+	graph      packageGraph
+	reloadPkgs func(context.Context) ([]*packages.Package, error)
 	// vendor holds the single-module vendoring state and parsed vendor/modules.txt
 	// metadata for this build.
 	vendor vendorState
@@ -532,6 +536,8 @@ func (sp *setupPhase) matchAllDeps(
 	moduleDirs []string,
 	buildFlags []string,
 ) ([]*rule.InstRuleSet, error) {
+	sp.candidateRules = newCandidateRules()
+
 	// Prepare rules once for both the initial and injected dependencies.
 	idx, err := sp.loadRuleIndex(ctx, moduleDirs)
 	if err != nil {
@@ -563,6 +569,10 @@ func (sp *setupPhase) matchAllDeps(
 	matched = append(matched, injected...)
 
 	matched = append(matched, matchRuntimeGLS(deps)...)
+
+	if err = sp.checkRequiredRules(matched); err != nil {
+		return nil, err
+	}
 
 	// Compact Info summary for the per-(file, rule) Debug matching records:
 	// one line to gauge the setup shape without the full per-item log.
@@ -615,20 +625,26 @@ func (sp *setupPhase) buildDeps(
 	subcommand string,
 	args []string,
 	pkgs []*packages.Package,
-) ([]*Dependency, error) {
+) ([]*Dependency, bool, error) {
 	// When instrumentation imports are already pinned and vendored, skip autoPin
 	// so otelc does not edit go.mod, run go mod tidy (which fails offline), or
 	// break vendor/modules.txt consistency. Rules are still loaded read-only.
+	depsUpdated := false
 	if !sp.vendor.vendored && sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
 		pinResult, err := autoPin(ctx, moduleDirs, subcommand, args, pkgs)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if pinResult.DepsUpdated {
+			sp.reloadPkgs = buildPackagesReloader(subcommand, args)
 		}
 		if pinResult.AllDeps != nil {
-			return pinResult.AllDeps, nil
+			return pinResult.AllDeps, pinResult.DepsUpdated, nil
 		}
+		depsUpdated = pinResult.DepsUpdated
 	}
-	return findDeps(ctx, subcommand, args, len(sp.buildPackages) > 0)
+	deps, err := findDeps(ctx, subcommand, args, len(sp.buildPackages) > 0)
+	return deps, depsUpdated, err
 }
 
 func setupLocked(ctx context.Context, cmd *cli.Command) error {
@@ -686,8 +702,6 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	// Only the real packages are built. The test packages still feed the name
-	// table, because they carry imports that only _test.go files use.
 	sp.buildPackages = buildPkgs
 	sp.resolvedNames = pkgload.CollectPackageNames(allPkgs)
 	sp.pkgImports = collectPackageImports(allPkgs)
@@ -704,7 +718,7 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	// Ensure a state manager is available in the context
 	ctx = ensureStateManager(ctx)
 
-	deps, err := sp.buildDeps(ctx, moduleDirs, subcommand, args, allPkgs)
+	deps, _, err := sp.buildDeps(ctx, moduleDirs, subcommand, args, allPkgs)
 	if err != nil {
 		return err
 	}
@@ -734,6 +748,13 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	sp.warnIfNoInstrumentationMatched(matched)
 
 	return sp.storeBuildArtifacts(ctx, buildPkgs, matched, deps, moduleDirs)
+}
+
+func buildPackagesReloader(subcommand string, args []string) func(context.Context) ([]*packages.Package, error) {
+	return func(ctx context.Context) ([]*packages.Package, error) {
+		_, allPkgs, err := getBuildPackages(ctx, subcommand, args)
+		return allPkgs, err
+	}
 }
 
 func (sp *setupPhase) storeBuildArtifacts(
@@ -817,6 +838,37 @@ func ensureStateManager(ctx context.Context) context.Context {
 		return contextWithStateManager(ctx, stateManager)
 	}
 	return ctx
+}
+
+// checkRequiredRules fails setup when a required rule matched nothing although
+// its target package is in the build at a version inside the rule's range.
+func (sp *setupPhase) checkRequiredRules(matched []*rule.InstRuleSet) error {
+	seen := matchedRules(matched)
+
+	// A set, so an entry with several rules that missed is reported once.
+	missing := make(map[string]struct{})
+	for _, loadedRule := range sp.loadedRules {
+		if !loadedRule.IsRequired() || seen[loadedRule] || !sp.candidateRules.contains(loadedRule) {
+			continue
+		}
+		desc := fmt.Sprintf("%s (target %s)", loadedRule.GetName(), loadedRule.GetTarget())
+		missing[desc] = struct{}{}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return ex.Newf("required rules matched nothing in their target package: %s",
+		strings.Join(slices.Sorted(maps.Keys(missing)), ", "))
+}
+
+func matchedRules(matched []*rule.InstRuleSet) map[rule.InstRule]bool {
+	seen := make(map[rule.InstRule]bool)
+	for _, ruleSet := range matched {
+		for r := range ruleSet.AllRules() {
+			seen[r] = true
+		}
+	}
+	return seen
 }
 
 // warnIfNoInstrumentationMatched reports the combined result. An individual
@@ -1279,28 +1331,23 @@ func stripBuildServerEnv(env []string) []string {
 	})
 }
 
-// usageError reports an otelc go command line that otelc cannot run. Unlike
-// the errors ex creates, it carries no stack trace: the mistake is in the
-// command line, not in otelc, and a trace would only bury the message.
-type usageError struct {
-	msg string
-}
-
-func (e *usageError) Error() string { return e.msg }
-
 func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 	// Validate the invocation before taking the build lock: a bad command
 	// line must fail immediately, not wait behind a running build.
 	if !cmd.Args().Present() {
-		return &usageError{"no command provided. Only 'go build', 'go install', 'go run' and 'go test' are supported"}
+		return util.UsageErrorf(
+			"no command provided. Only 'go build', 'go install', 'go run' and 'go test' are supported",
+		)
 	}
 
 	switch cmd.Args().First() {
 	case subcmdBuild, subcmdInstall, subcmdRun, subcmdTest:
 		// supported
 	default:
-		return &usageError{"unsupported command: " + cmd.Args().First() +
-			". Only 'go build', 'go install', 'go run' and 'go test' are supported"}
+		return util.UsageErrorf(
+			"unsupported command: %s. Only 'go build', 'go install', 'go run' and 'go test' are supported",
+			cmd.Args().First(),
+		)
 	}
 
 	// Serialize with other otelc invocations in this module before touching

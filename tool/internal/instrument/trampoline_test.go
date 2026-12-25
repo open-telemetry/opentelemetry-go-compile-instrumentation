@@ -4,7 +4,6 @@
 package instrument
 
 import (
-	"context"
 	"errors"
 	"go/token"
 	"os"
@@ -1895,7 +1894,7 @@ func applyHookRule(t *testing.T, ip *instrumentPhase, root *dst.File, funcName s
 	if ip.parser == nil {
 		ip.parser = ast.NewAstParser()
 	}
-	_, err := ip.applyFuncRule(context.Background(), r, root, fn, true)
+	_, err := ip.applyFuncRule(t.Context(), r, root, fn, true)
 	require.NoError(t, err)
 }
 

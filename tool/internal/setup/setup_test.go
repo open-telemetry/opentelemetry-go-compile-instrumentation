@@ -44,7 +44,7 @@ func TestGoBuild_RejectsUnsupportedSubcommand(t *testing.T) {
 			require.Contains(t, err.Error(), "'go run'")
 			// A bad command line is the user's mistake, so otelc reports it
 			// without a stack trace.
-			var usageErr *usageError
+			var usageErr *util.UsageError
 			require.ErrorAs(t, err, &usageErr)
 		})
 	}
@@ -1666,7 +1666,7 @@ func TestGenerateRuntimePerPackageSkipsPackagesWithoutFiles(t *testing.T) {
 
 	// A package without Go files or a directory must be skipped without error.
 	pkgs := []*packages.Package{{PkgPath: "example.com/empty"}}
-	err := sp.generateRuntimePerPackage(context.Background(), pkgs, []*rule.InstRuleSet{})
+	err := sp.generateRuntimePerPackage(t.Context(), pkgs, []*rule.InstRuleSet{})
 	require.NoError(t, err)
 }
 
@@ -1946,7 +1946,7 @@ func TestGenerateRuntimePerPackage_AddDepsError(t *testing.T) {
 			Path:         "example.com/hook",
 		},
 	}
-	err := sp.generateRuntimePerPackage(context.Background(), pkgs, []*rule.InstRuleSet{rset})
+	err := sp.generateRuntimePerPackage(t.Context(), pkgs, []*rule.InstRuleSet{rset})
 	require.Error(t, err)
 }
 
@@ -2631,6 +2631,100 @@ mmmRule:
 	assert.Contains(t, err.Error(), "resolving injected rule paths")
 }
 
+// TestMatchAllDeps_RequiredRules drives the full matchAllDeps flow with
+// required rules. In matchAllDepsTestModule, aaa is an original dependency and
+// mmm enters the build only because aaa's hook package imports it, so mmm is
+// matched in the injected pass. A required rule must be checked in both.
+func TestMatchAllDeps_RequiredRules(t *testing.T) {
+	const aaaRule = `aaaRule:
+  target: example.com/maddeps/aaa
+  where:
+    func: AAA
+  do:
+    - inject_hooks:
+        before: OtelBeforeAAA
+        path: example.com/maddeps/hook
+`
+	tests := []struct {
+		name     string
+		ruleYAML string
+		wantErr  string
+	}{
+		{
+			name: "required rule on an original package matches nothing",
+			ruleYAML: aaaRule + `aaaMissing:
+  target: example.com/maddeps/aaa
+  required: true
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: OtelBeforeMissing
+        path: example.com/maddeps/hook
+`,
+			wantErr: "required rules matched nothing in their target package: " +
+				"aaaMissing (target example.com/maddeps/aaa)",
+		},
+		{
+			name: "required rule on a hook-injected package matches nothing",
+			ruleYAML: aaaRule + `mmmMissing:
+  target: example.com/maddeps/mmm
+  required: true
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: OtelBeforeMissing
+        path: example.com/maddeps/hook
+`,
+			wantErr: "required rules matched nothing in their target package: " +
+				"mmmMissing (target example.com/maddeps/mmm)",
+		},
+		{
+			name: "required rule on a hook-injected package matches",
+			ruleYAML: aaaRule + `mmmRule:
+  target: example.com/maddeps/mmm
+  required: true
+  where:
+    func: MMM
+  do:
+    - inject_hooks:
+        before: OtelBeforeMMM
+        path: example.com/maddeps/hook
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcRules, "")
+			fixture := matchAllDepsTestModule(t)
+			mustWriteFile(t, fixture.ruleFile, tt.ruleYAML)
+
+			sp := newTestSetupPhase()
+			sp.ruleConfig = fixture.ruleFile
+
+			matched, err := sp.matchAllDeps(
+				t.Context(),
+				fixture.deps,
+				[]string{fixture.dir},
+				[]string{"-C", fixture.dir},
+			)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Equal(t, tt.wantErr, err.Error())
+				return
+			}
+			require.NoError(t, err)
+			modules := make([]string, 0, len(matched))
+			for _, set := range matched {
+				modules = append(modules, set.ModulePath)
+			}
+			assert.Contains(t, modules, "example.com/maddeps/mmm",
+				"mmm must be matched in the injected pass")
+		})
+	}
+}
+
 func TestHookImportsError(t *testing.T) {
 	matched := []*rule.InstRuleSet{
 		{
@@ -2639,7 +2733,7 @@ func TestHookImportsError(t *testing.T) {
 	}
 	sp := newTestSetupPhase()
 	sp.buildFlags = []string{"-C"}
-	_, err := sp.hookImports(context.Background(), matched)
+	_, err := sp.hookImports(t.Context(), matched)
 	if err == nil {
 		t.Fatal("expected error for malformed build flags, got nil")
 	}
@@ -2652,7 +2746,7 @@ func TestHookImportsErrorOnBrokenHookPackage(t *testing.T) {
 		},
 	}
 	sp := newTestSetupPhase()
-	_, err := sp.hookImports(context.Background(), matched)
+	_, err := sp.hookImports(t.Context(), matched)
 	if err == nil {
 		t.Fatal("expected error for a hook package that fails to load, got nil")
 	}
@@ -2921,4 +3015,146 @@ func assertBuildServerStarted(t *testing.T, got, flags []string) *buildserver.Cl
 	require.NoError(t, err)
 	assert.Equal(t, instrument.RulesDigestFromDiskForFlags(flags), id)
 	return client
+}
+
+// requiredRulesCheck loads the rules in ruleYAML, matches them against one
+// dependency, example.com/mypkg at v1.0.0 whose only function is Target, and
+// returns the result of checkRequiredRules.
+func requiredRulesCheck(t *testing.T, ruleYAML string) error {
+	t.Helper()
+	t.Setenv(util.EnvOtelcRules, "")
+	ruleFile := filepath.Join(t.TempDir(), "rules.yaml")
+	require.NoError(t, os.WriteFile(ruleFile, []byte(ruleYAML), 0o644))
+	srcFile := writeGoSource(t, "mypkg.go", "package mypkg\n\nfunc Target() {}\n")
+
+	sp := newTestSetupPhase()
+	sp.ruleConfig = ruleFile
+	sp.candidateRules = newCandidateRules()
+	deps := []*Dependency{{
+		ImportPath: "example.com/mypkg",
+		Version:    "v1.0.0",
+		Sources:    []string{srcFile},
+		CgoFiles:   map[string]string{},
+	}}
+
+	idx, err := sp.loadRuleIndex(t.Context(), nil)
+	require.NoError(t, err)
+	matched, err := sp.matchDeps(t.Context(), deps, idx)
+	require.NoError(t, err)
+	return sp.checkRequiredRules(matched)
+}
+
+func TestCheckRequiredRules_MissingRuleFails(t *testing.T) {
+	tests := []struct {
+		name       string
+		ruleYAML   string
+		wantErr    []string
+		notInError []string
+	}{
+		{
+			name: "required rule matches nothing",
+			ruleYAML: `
+required_hook:
+  target: example.com/mypkg
+  required: true
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+matched_hook:
+  target: example.com/mypkg
+  required: true
+  where:
+    func: Target
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+optional_hook:
+  target: example.com/mypkg
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+`,
+			wantErr:    []string{"required_hook (target example.com/mypkg)"},
+			notInError: []string{"matched_hook", "optional_hook"},
+		},
+		{
+			name: "one where.one-of alternative matches nothing",
+			ruleYAML: `
+oneof_hook:
+  target: example.com/mypkg
+  required: true
+  where:
+    one-of:
+      - func: Target
+      - func: Missing
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+`,
+			wantErr: []string{"oneof_hook (target example.com/mypkg)"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := requiredRulesCheck(t, tt.ruleYAML)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "required rules matched nothing in their target package")
+			for _, want := range tt.wantErr {
+				assert.Contains(t, err.Error(), want)
+			}
+			for _, notWant := range tt.notInError {
+				assert.NotContains(t, err.Error(), notWant)
+			}
+		})
+	}
+}
+
+func TestCheckRequiredRules_IgnoresRulesThatAreNotCandidates(t *testing.T) {
+	tests := []struct {
+		name     string
+		ruleYAML string
+	}{
+		{
+			name: "target package not in the build",
+			ruleYAML: `
+absent_hook:
+  target: example.com/absent
+  required: true
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+`,
+		},
+		{
+			name: "target package version out of range",
+			ruleYAML: `
+future_hook:
+  target: example.com/mypkg
+  version: v2.0.0
+  required: true
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.NoError(t, requiredRulesCheck(t, tt.ruleYAML))
+		})
+	}
 }

@@ -6,6 +6,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"os"
 	"testing"
 )
 
@@ -38,13 +39,26 @@ func After6(p0 int, p1 int, p2 int, p3 int, p4 int, p5 int) int { return p0 + p1
 //go:noinline
 func Both6(p0 int, p1 int, p2 int, p3 int, p4 int, p5 int) int { return p0 + p1 + p2 + p3 + p4 + p5 }
 
+type benchmark struct {
+	name string
+	run  func(*testing.B)
+}
+
 func main() {
 	testing.Init()
 	flag.Parse()
-	for _, bench := range []struct {
-		name string
-		run  func(*testing.B)
-	}{
+	if *checkAllocs {
+		failures := allocsOverBudget()
+		for _, failure := range failures {
+			fmt.Println(failure)
+		}
+		if len(failures) > 0 {
+			os.Exit(1)
+		}
+		fmt.Println("allocations within budget")
+		return
+	}
+	benchmarks := []benchmark{
 		{"Before0", func(b *testing.B) {
 			for b.Loop() {
 				sink = Before0()
@@ -90,7 +104,11 @@ func main() {
 				sink = Both6(1, 2, 3, 4, 5, 6)
 			}
 		}},
-	} {
+	}
+	for _, shape := range shapes {
+		benchmarks = append(benchmarks, benchmark{shape.name, shape.run})
+	}
+	for _, bench := range benchmarks {
 		result := testing.Benchmark(bench.run)
 		fmt.Printf("Benchmark%s %s\t%s\n", bench.name, result.String(), result.MemString())
 	}

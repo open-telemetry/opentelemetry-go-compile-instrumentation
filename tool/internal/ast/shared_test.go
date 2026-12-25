@@ -1597,6 +1597,23 @@ func TestFindFuncBodiesReporting(t *testing.T) {
 	}
 }
 
+func TestFuncBodyOuterFunc(t *testing.T) {
+	bodies, err := FindFuncBodiesReporting(
+		parseSource(t, funcBodiesSource), &rule.InstRawRule{LastResult: "error"}, nil, nil)
+	require.NoError(t, err)
+
+	names := make([]string, 0, len(bodies))
+	for _, body := range bodies {
+		name := "none"
+		if outer := body.OuterFunc(); outer != nil {
+			name = outer.Name.Name
+		}
+		names = append(names, name)
+	}
+
+	assert.Equal(t, []string{"Open", "Count", "Run", "Run", "none"}, names)
+}
+
 func TestFindFuncBodiesReportingLiteralOrder(t *testing.T) {
 	file := parseSource(t, funcBodiesSource)
 	bodies, err := FindFuncBodiesReporting(

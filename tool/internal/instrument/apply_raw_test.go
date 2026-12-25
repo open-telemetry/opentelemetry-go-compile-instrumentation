@@ -4,7 +4,6 @@
 package instrument
 
 import (
-	"context"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -40,7 +39,7 @@ func TestRenameReturnValuesUsesStableBareNames(t *testing.T) {
 }
 
 func TestInsertRaw_SharedSyntheticName(t *testing.T) {
-	ctx := util.ContextWithLogger(context.Background(), slog.New(slog.DiscardHandler))
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.DiscardHandler))
 
 	ruleA, err := rule.NewInstRawRule([]byte(`
 target: main
@@ -89,7 +88,7 @@ raw: "log({{ .FuncArgument 0 }})"
 }
 
 func TestInsertRaw_TypeHelpersUseFileImports(t *testing.T) {
-	ctx := util.ContextWithLogger(context.Background(), slog.New(slog.DiscardHandler))
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.DiscardHandler))
 
 	t.Run("aliased import", func(t *testing.T) {
 		root := parseFile(t, `package main
@@ -155,7 +154,7 @@ func Handler(t *template.Template) (page *htmltemplate.Template, err error) {
 }
 
 func TestInsertRawAtPattern(t *testing.T) {
-	ctx := util.ContextWithLogger(context.Background(), slog.New(slog.DiscardHandler))
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.DiscardHandler))
 
 	tests := []struct {
 		name           string
@@ -523,7 +522,7 @@ func a() {
 }
 
 func TestInsertRawAtPatternSkipsUnrestorableStmt(t *testing.T) {
-	ctx := util.ContextWithLogger(context.Background(), slog.New(slog.DiscardHandler))
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.DiscardHandler))
 
 	src := `package main
 
@@ -577,7 +576,7 @@ func a() {
 }
 
 func TestInsertRawInvalidRegexPattern(t *testing.T) {
-	ctx := util.ContextWithLogger(context.Background(), slog.New(slog.DiscardHandler))
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.DiscardHandler))
 
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "", "package main\nfunc main() {}", parser.ParseComments)
@@ -845,7 +844,7 @@ func Run() {}
 		Raw:  `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -878,7 +877,7 @@ func Run(traced sink) {}
 		Raw:  `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -902,7 +901,7 @@ func Run(traced sink) {}
 		Raw:  `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -925,7 +924,7 @@ func Run(traced sink) {}
 		Raw:  `{{ if eq .FuncName "Other" }}traced.Println("hi"){{ else }}_ = 1{{ end }}`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -971,7 +970,7 @@ func Run() {
 		Raw:  `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -1008,7 +1007,7 @@ func Run(ok bool) {
 		Raw:     `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -1052,7 +1051,7 @@ func Run(ok bool) {
 		Raw:     `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -1087,7 +1086,7 @@ func Run(traced Sink) {}
 	}
 	aliases := rawAliasContext{}
 
-	err := insertRaw(context.Background(), r, funcDecl, root, aliases)
+	err := insertRaw(t.Context(), r, funcDecl, root, aliases)
 
 	require.NoError(t, err)
 	stmt, ok := funcDecl.Body.List[0].(*dst.ExprStmt)
@@ -1127,7 +1126,7 @@ func Run() {}
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	err := ip.applyRawRule(context.Background(), r, root)
+	_, err := ip.applyRawRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -1156,7 +1155,7 @@ func Run() {}
 		Raw:          "use({{ .FuncArgument 0 }})",
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "out of range")
@@ -1173,7 +1172,7 @@ func Run() {}
 		Raw:          "not valid go code +++",
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 }
@@ -1189,7 +1188,7 @@ func Run() {}
 		Raw:          `println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "can not find function Missing")
@@ -1218,7 +1217,7 @@ raw_with_signature:
 	raw, ok := rules[0].(*rule.InstRawRule)
 	require.True(t, ok)
 
-	err = newTestPhase().applyRawRule(context.Background(), raw, root)
+	_, err = newTestPhase().applyRawRule(t.Context(), raw, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "can not find function Process")
@@ -1238,7 +1237,7 @@ func Run() {
 		Pattern:      `^println\("nope"\)$`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no statement matches the pattern")
@@ -1259,7 +1258,7 @@ func fastPath() { println("work") }
 			Raw:          `unsafeHelper()`,
 		}
 
-		err := newTestPhase().applyRawRule(t.Context(), r, root)
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "not marked //go:nosplit")
@@ -1283,7 +1282,8 @@ func fastPath() { println("work") }
 			Raw:          `spacedHelper()`,
 		}
 
-		require.NoError(t, newTestPhase().applyRawRule(t.Context(), r, root))
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
 	})
 
 	t.Run("allows call to //go:nosplit func in same file", func(t *testing.T) {
@@ -1301,7 +1301,8 @@ func fastPath() { println("work") }
 			Raw:          `safeHelper()`,
 		}
 
-		require.NoError(t, newTestPhase().applyRawRule(t.Context(), r, root))
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
 	})
 
 	t.Run("checks other package and add_file sources in compileArgs", func(t *testing.T) {
@@ -1335,7 +1336,7 @@ func unsafeAdded() {}
 		}
 		root, parseErr := ip.parseFile(mainFile)
 		require.NoError(t, parseErr)
-		err := ip.applyRawRule(t.Context(), badRule, root)
+		_, err := ip.applyRawRule(t.Context(), badRule, root)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unsafeAdded")
 
@@ -1344,7 +1345,8 @@ func unsafeAdded() {}
 			Func:         "fastPath",
 			Raw:          `safeAdded()`,
 		}
-		require.NoError(t, ip.applyRawRule(t.Context(), okRule, root))
+		_, err = ip.applyRawRule(t.Context(), okRule, root)
+		require.NoError(t, err)
 	})
 
 	t.Run("allows bodyless intrinsics, builtins, imported calls, and local closures", func(t *testing.T) {
@@ -1379,7 +1381,8 @@ helper := func() {}
 helper()`,
 		}
 
-		require.NoError(t, newTestPhase().applyRawRule(t.Context(), r, root))
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
 	})
 
 	t.Run("rejects nested call and known receiver method without //go:nosplit", func(t *testing.T) {
@@ -1402,7 +1405,7 @@ func fastPath(gp *g) {
 			Pattern:      `^println\("step"\)$`,
 			Raw:          `defer func() { splitFunc() }()`,
 		}
-		err := newTestPhase().applyRawRule(t.Context(), nestedRule, root)
+		_, err := newTestPhase().applyRawRule(t.Context(), nestedRule, root)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "splitFunc")
 
@@ -1411,7 +1414,7 @@ func fastPath(gp *g) {
 			Func:         "fastPath",
 			Raw:          `gp.splitMethod()`,
 		}
-		err = newTestPhase().applyRawRule(t.Context(), methodRule, root)
+		_, err = newTestPhase().applyRawRule(t.Context(), methodRule, root)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "g.splitMethod")
 	})
@@ -1438,7 +1441,8 @@ func fastPath() {}
 			Raw:          `getg().m.slow()`,
 		}
 
-		require.NoError(t, ip.applyRawRule(t.Context(), r, root))
+		_, err := ip.applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
 		assert.Contains(t, logs.String(), "may lack //go:nosplit")
 	})
 }
@@ -1491,10 +1495,11 @@ func fastPath() {}
 		Func: "fastPath",
 		Raw:  `var fn = func(local func()) { local(); newWorker().fastSibling(); spacedSibling() }; fn(nil)`,
 	}
-	require.NoError(t, ip.applyRawRule(t.Context(), allowRule, root))
+	_, err := ip.applyRawRule(t.Context(), allowRule, root)
+	require.NoError(t, err)
 
 	rootCall := parseFile(t, currentSrc)
-	callMethodErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
+	_, callMethodErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
 		Func: "fastPath",
 		Raw:  `newBox[int]().step()`,
 	}, rootCall)
@@ -1503,7 +1508,7 @@ func fastPath() {}
 	assert.Contains(t, callMethodErr.Error(), `"inject_code"`)
 
 	rootPair := parseFile(t, currentSrc)
-	pairErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
+	_, pairErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
 		Func: "fastPath",
 		Raw:  `newPair().pairStep()`,
 	}, rootPair)
@@ -1511,7 +1516,7 @@ func fastPath() {}
 	assert.Contains(t, pairErr.Error(), "pair.pairStep")
 
 	rootSibling := parseFile(t, currentSrc)
-	workerErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
+	_, workerErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
 		InstBaseRule: rule.InstBaseRule{Name: "worker_call"},
 		Func:         "fastPath",
 		Raw:          `newWorker().slowSibling()`,
@@ -1593,7 +1598,8 @@ select { case helper := <-make(chan func()): helper(); default: }`,
 				Placement:    tt.placement,
 				Raw:          tt.raw,
 			}
-			require.NoError(t, newTestPhase().applyRawRule(t.Context(), r, root))
+			_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+			require.NoError(t, err)
 		})
 	}
 
@@ -1663,7 +1669,7 @@ select { case helper := <-make(chan func()): helper(); default: }`,
 				Placement:    tt.placement,
 				Raw:          tt.raw,
 			}
-			err := newTestPhase().applyRawRule(t.Context(), r, root)
+			_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantSub)
 			assert.Contains(t, err.Error(), "not marked //go:nosplit")
@@ -1679,7 +1685,8 @@ select { case helper := <-make(chan func()): helper(); default: }`,
 			Func:         "fastPath",
 			Raw:          `if atomic := makeWorker(); atomic != nil { atomic.slowMethod() }`,
 		}
-		require.NoError(t, ip.applyRawRule(t.Context(), r, root))
+		_, err := ip.applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
 		assert.Contains(t, logs.String(), "may lack //go:nosplit")
 	})
 
@@ -1705,7 +1712,8 @@ _ = fn
 makeWorker := func() *other { return nil }
 makeWorker().step()`,
 		}
-		require.NoError(t, newTestPhase().applyRawRule(t.Context(), r, root))
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
 	})
 
 	t.Run("skips nosplit check for pattern targets inside a func literal", func(t *testing.T) {
@@ -1727,7 +1735,8 @@ func fastPath() {
 			Pattern:      `^println\("inside-closure"\)$`,
 			Raw:          `splitHelper()`,
 		}
-		require.NoError(t, newTestPhase().applyRawRule(t.Context(), r, root))
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
 	})
 }
 
@@ -1747,7 +1756,7 @@ func Run() {}
 		Raw:  `println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dot-import conflict")
@@ -1777,8 +1786,8 @@ func Work() {
 	require.Equal(t, ruleA.Identity(), ruleB.Identity())
 
 	ip := newTestPhase()
-	require.NoError(t, ip.applyRawRule(context.Background(), ruleA, root))
-	require.NoError(t, ip.applyRawRule(context.Background(), ruleB, root))
+	requireRawRule(t, ip, ruleA, root)
+	requireRawRule(t, ip, ruleB, root)
 
 	fn := findFuncDeclInFile(t, root, "Work")
 	assigns := 0
@@ -1828,8 +1837,8 @@ func Work() {
 		"test setup: Identity() must collide so this exercises the omitted fields")
 
 	ip := newTestPhase()
-	require.NoError(t, ip.applyRawRule(context.Background(), before, root))
-	require.NoError(t, ip.applyRawRule(context.Background(), after, root))
+	requireRawRule(t, ip, before, root)
+	requireRawRule(t, ip, after, root)
 
 	fn := findFuncDeclInFile(t, root, "Work")
 	assert.Equal(t, []string{`"instrumented"`, `"start"`, `"end"`, `"instrumented"`},
@@ -1865,8 +1874,8 @@ func Work() {}
 		"test setup: Identity() must collide so this exercises the omitted Imports field")
 
 	ip := newTestPhase()
-	require.NoError(t, ip.applyRawRule(context.Background(), withFmt, root))
-	require.NoError(t, ip.applyRawRule(context.Background(), withLog, root))
+	requireRawRule(t, ip, withFmt, root)
+	requireRawRule(t, ip, withLog, root)
 
 	fn := findFuncDeclInFile(t, root, "Work")
 	assert.Len(t, fn.Body.List, 2, "same raw with different imports must apply twice")
@@ -1894,8 +1903,8 @@ func init() {
 	}
 
 	ip := newTestPhase()
-	require.NoError(t, ip.applyRawRule(context.Background(), r, fileA))
-	require.NoError(t, ip.applyRawRule(context.Background(), r, fileB))
+	requireRawRule(t, ip, r, fileA)
+	requireRawRule(t, ip, r, fileB)
 
 	initA := findFuncDeclInFile(t, fileA, "init")
 	initB := findFuncDeclInFile(t, fileB, "init")
@@ -1930,8 +1939,8 @@ func Work() {
 		"test setup: Identity() must collide so this exercises Placement canonicalization")
 
 	ip := newTestPhase()
-	require.NoError(t, ip.applyRawRule(context.Background(), omitted, root))
-	require.NoError(t, ip.applyRawRule(context.Background(), before, root))
+	requireRawRule(t, ip, omitted, root)
+	requireRawRule(t, ip, before, root)
 
 	fn := findFuncDeclInFile(t, root, "Work")
 	assert.Equal(t, []string{`"instrumented"`, `"work"`}, printlnFirstArgs(t, fn),
@@ -1984,7 +1993,7 @@ func Run() {}
 				Raw:  `_ = 1`,
 			}
 
-			err := newTestPhase().applyRawRule(context.Background(), r, root)
+			_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 			require.NoError(t, err)
 			assert.Equal(t, importsBefore, countImportSpecs(root))
@@ -2052,7 +2061,7 @@ func Run(traced sink) {}
 				Raw:  tt.raw,
 			}
 
-			err := newTestPhase().applyRawRule(context.Background(), r, root)
+			_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 			require.NoError(t, err)
 			assert.Zero(t, countImportSpecs(root))
@@ -2079,7 +2088,7 @@ func Run(traced sink) {}
 		Raw:  "{{ .FuncArgument 0 }}.Method()\ntraced.Println(\"hi\")",
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -2096,7 +2105,7 @@ func Run() {}
 		Raw:          "{{ .FuncName",
 	}
 
-	err := newTestPhase().applyRawRule(t.Context(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rendering template")
@@ -2147,7 +2156,7 @@ func init() { println("second") }
 		Raw:          `println("injected")`,
 	}
 
-	require.NoError(t, newTestPhase().applyRawRule(context.Background(), r, root))
+	requireRawRule(t, newTestPhase(), r, root)
 
 	assert.Equal(t, []int{2, 2}, initBodyLens(root))
 }
@@ -2166,7 +2175,7 @@ func init() { println("second") }
 		Pattern:      `^println\("second"\)$`,
 	}
 
-	require.NoError(t, newTestPhase().applyRawRule(context.Background(), r, root))
+	requireRawRule(t, newTestPhase(), r, root)
 
 	assert.Equal(t, []int{1, 2}, initBodyLens(root))
 }
@@ -2185,10 +2194,196 @@ func init() { println("second") }
 		Pattern:      `^println\("nope"\)$`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no statement matches the pattern")
+}
+
+func TestApplyRawRule_SkipsIgnoredInit(t *testing.T) {
+	root := parseFile(t, `package main
+
+//otelc:ignore
+func init() { println("ignored") }
+
+func init() { println("kept") }
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "every_init"},
+		Func:         "init",
+		Raw:          `println("injected")`,
+	}
+
+	applied, err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+	require.NoError(t, err)
+	assert.True(t, applied)
+	assert.Equal(t, []int{1, 2}, initBodyLens(root))
+}
+
+// TestApplyRawRule_PatternOnlyInIgnoredInit checks that a pattern that no
+// other init matches is not an error when an init with //otelc:ignore was
+// skipped, as when that init is the only one.
+func TestApplyRawRule_PatternOnlyInIgnoredInit(t *testing.T) {
+	root := parseFile(t, `package main
+
+//otelc:ignore
+func init() { println("target") }
+
+func init() { println("other") }
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "init_pattern"},
+		Func:         "init",
+		Pattern:      `target`,
+		Raw:          `println("injected")`,
+	}
+
+	applied, err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+	require.NoError(t, err)
+	assert.False(t, applied)
+	assert.Equal(t, []int{1, 1}, initBodyLens(root))
+}
+
+// TestApplyRawRule_PatternMatchingNoInitWithIgnoredInit checks that a
+// pattern that matches no init is still an error when one of them has
+// //otelc:ignore above it.
+func TestApplyRawRule_PatternMatchingNoInitWithIgnoredInit(t *testing.T) {
+	for name, source := range map[string]string{
+		"two inits": `package main
+
+//otelc:ignore
+func init() { println("target") }
+
+func init() { println("other") }
+`,
+		"only the ignored init": `package main
+
+//otelc:ignore
+func init() { println("target") }
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &rule.InstRawRule{
+				InstBaseRule: rule.InstBaseRule{Name: "init_pattern"},
+				Func:         "init",
+				Pattern:      `typo`,
+				Raw:          `println("injected")`,
+			}
+
+			_, err := newTestPhase().applyRawRule(t.Context(), r, parseFile(t, source))
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no statement matches the pattern")
+		})
+	}
+}
+
+func TestApplyRawRule_AllTargetsIgnoredLeavesFileUnchanged(t *testing.T) {
+	const source = `package main
+
+//otelc:ignore
+func Run() {
+	println("body")
+}
+`
+	root := parseFile(t, source)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "raw_ignored", Imports: map[string]string{"fmt": "fmt"}},
+		Func:         "Run",
+		Raw:          `fmt.Println("injected")`,
+	}
+
+	applied, err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+	require.NoError(t, err)
+	assert.False(t, applied)
+	assert.Zero(t, countImportSpecs(root), "the rule's import must not be added")
+	assert.Equal(t, renderFile(t, parseFile(t, source)), renderFile(t, root))
+}
+
+func TestApplyRawRule_IgnoredFunctionWithoutBody(t *testing.T) {
+	root := parseFile(t, `package main
+
+//otelc:ignore
+func Asm(x int) int
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "raw_asm"},
+		Func:         "Asm",
+		Raw:          `println("injected")`,
+	}
+
+	applied, err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+	require.NoError(t, err, "an ignored function is skipped before its body is checked")
+	assert.False(t, applied)
+}
+
+// TestApplyRawRule_PatternOnIgnoredFunctionErrors checks that a rule that
+// cannot be matched against an ignored function reports an error, and does not
+// treat the function as one that the rule skips.
+func TestApplyRawRule_PatternOnIgnoredFunctionErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		source  string
+		pattern string
+		wantErr string
+	}{
+		{
+			name:    "invalid pattern",
+			source:  "package main\n\n//otelc:ignore\nfunc Run() { println() }\n",
+			pattern: `[`,
+			wantErr: "invalid raw rule pattern",
+		},
+		{
+			name:    "function without a body",
+			source:  "package main\n\n//otelc:ignore\nfunc Run()\n",
+			pattern: `println`,
+			wantErr: "no statement matches the pattern",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := parseFile(t, tt.source)
+			r := &rule.InstRawRule{
+				InstBaseRule: rule.InstBaseRule{Name: "raw_pattern"},
+				Func:         "Run",
+				Pattern:      tt.pattern,
+				Raw:          `println("injected")`,
+			}
+
+			applied, err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.False(t, applied)
+		})
+	}
+}
+
+func TestApplyRawRule_AddImportErrorPropagates(t *testing.T) {
+	root := parseFile(t, "package main\n\nfunc Run() {}\n")
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "inject_missing",
+			Imports: map[string]string{"missing": "example.invalid/nonexistent/pkg"},
+		},
+		Func: "Run",
+		Raw:  `missing.Call()`,
+	}
+
+	applied, err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+	require.ErrorContains(t, err, "adding imports for inject_missing")
+	assert.False(t, applied)
+}
+
+// requireRawRule applies r to root and requires no error.
+func requireRawRule(t *testing.T, ip *instrumentPhase, r *rule.InstRawRule, root *dst.File) {
+	t.Helper()
+	_, err := ip.applyRawRule(t.Context(), r, root)
+	require.NoError(t, err)
 }
 
 func TestApplyRawRule_WithoutFuncLiteralShadowedByEnclosingLocalReportsConflict(t *testing.T) {
@@ -2212,7 +2407,7 @@ func Run() {
 		Raw:        `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict in a function literal")
@@ -2233,7 +2428,7 @@ var handler = func(traced int) error { return nil }
 		Raw:        `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict in a function literal")
@@ -2255,7 +2450,7 @@ func (t *T) Do(traced int) error { return nil }
 		Raw:        `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "func (*T).Do")
@@ -2279,7 +2474,7 @@ var outer = func(traced int) func() error {
 		Raw:        `traced.Println("hi")`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -2301,8 +2496,8 @@ var handler = func() error { return nil }
 	}
 
 	ip := newTestPhase()
-	require.NoError(t, ip.applyRawRule(context.Background(), newRule("a"), root))
-	require.NoError(t, ip.applyRawRule(context.Background(), newRule("b"), root))
+	requireRawRule(t, ip, newRule("a"), root)
+	requireRawRule(t, ip, newRule("b"), root)
 
 	lit := root.Decls[0].(*dst.GenDecl).Specs[0].(*dst.ValueSpec).Values[0].(*dst.FuncLit)
 	assert.Len(t, lit.Body.List, 2, "identical inject_code must be applied once")
@@ -2319,7 +2514,7 @@ func Run() {}
 		Raw:          `println("hi")`,
 	}
 
-	require.NoError(t, newTestPhase().applyRawRule(context.Background(), r, root))
+	requireRawRule(t, newTestPhase(), r, root)
 	assert.Empty(t, findFuncDeclInFile(t, root, "Run").Body.List)
 }
 
@@ -2334,7 +2529,7 @@ var handler = func() error { return nil }
 		Raw:          `println({{ .Receiver }})`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "a function literal has no receiver")
@@ -2351,7 +2546,7 @@ var handler = func() error { return nil }
 		Raw:          `println({{ "(" }}`,
 	}
 
-	err := newTestPhase().applyRawRule(context.Background(), r, root)
+	_, err := newTestPhase().applyRawRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "parsing code for func literal")
@@ -2377,7 +2572,7 @@ var Check = func() error { return nil }
 		Kind:         "var",
 		Wrap:         "identity({{ . }})",
 	}
-	require.NoError(t, ip.applyDeclRule(context.Background(), wrap, root))
+	require.NoError(t, ip.applyDeclRule(t.Context(), wrap, root))
 
 	r := &rule.InstRawRule{
 		InstBaseRule: rule.InstBaseRule{Name: "literals"},
@@ -2385,7 +2580,35 @@ var Check = func() error { return nil }
 		LastResult:   "error",
 		Raw:          `println("injected")`,
 	}
-	applied, err := ip.applyRawRuleReporting(context.Background(), r, root)
+	applied, err := ip.applyRawRule(t.Context(), r, root)
 	require.NoError(t, err)
 	assert.True(t, applied, "the source literal moved by the wrap must still be instrumented")
+}
+
+func TestApplyRawRule_WithoutFuncSkipsIgnoredFunctionAndItsLiterals(t *testing.T) {
+	root := parseFile(t, `package main
+
+//otelc:ignore
+func Ignored() error {
+	f := func() error { return nil }
+	return f()
+}
+
+func Kept() error { return nil }
+`)
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "wrap_errors"},
+		LastResult:   "error",
+		Raw:          `println("injected")`,
+	}
+
+	applied, err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+	require.NoError(t, err)
+	assert.True(t, applied)
+	ignored := findFuncDeclInFile(t, root, "Ignored")
+	assert.Len(t, ignored.Body.List, 2, "the ignored function must be unchanged")
+	lit := ignored.Body.List[0].(*dst.AssignStmt).Rhs[0].(*dst.FuncLit)
+	assert.Len(t, lit.Body.List, 1, "a literal in the ignored function must be unchanged")
+	assert.Len(t, findFuncDeclInFile(t, root, "Kept").Body.List, 2)
 }

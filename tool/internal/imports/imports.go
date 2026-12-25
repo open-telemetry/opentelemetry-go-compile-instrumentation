@@ -156,24 +156,34 @@ func FindNew(
 }
 
 // Existing returns a map of alias -> path for all imports in the file.
-// For imports without explicit aliases, the package name is used as the key.
-func Existing(ctx context.Context, root *dst.File, buildFlags ...string) (map[string]string, error) {
-	mapping, err := parseFile(ctx, root, nil, buildFlags...)
+// For imports without explicit aliases, the package name comes from
+// resolvedNames when present, falling back to pkgload.ResolvePackageName.
+func Existing(
+	ctx context.Context, root *dst.File, resolvedNames map[string]string, buildFlags ...string,
+) (map[string]string, error) {
+	mapping, err := parseFile(ctx, root, resolvedNames, buildFlags...)
 	if err != nil {
 		return nil, err
 	}
 	return mapping.AliasToPath, nil
 }
 
-// createSpec creates an ImportSpec with proper alias handling.
-func createSpec(ctx context.Context, alias, importPath string, buildFlags ...string) (*dst.ImportSpec, error) {
+// createSpec creates an ImportSpec with proper alias handling, checking
+// resolvedNames before falling back to pkgload.ResolvePackageName.
+func createSpec(
+	ctx context.Context, alias, importPath string, resolvedNames map[string]string, buildFlags ...string,
+) (*dst.ImportSpec, error) {
 	spec := &dst.ImportSpec{
 		Path: &dst.BasicLit{Value: strconv.Quote(importPath)},
 	}
 
-	pkgName, err := pkgload.ResolvePackageName(ctx, importPath, buildFlags...)
-	if err != nil {
-		return nil, ex.Wrapf(err, "importing %q as %s", importPath, alias)
+	pkgName, resolved := resolvedNames[importPath]
+	if !resolved || pkgName == "" {
+		var err error
+		pkgName, err = pkgload.ResolvePackageName(ctx, importPath, buildFlags...)
+		if err != nil {
+			return nil, ex.Wrapf(err, "importing %q as %s", importPath, alias)
+		}
 	}
 
 	// Set Name only if:
@@ -308,7 +318,7 @@ func AddToFile(
 			})
 			continue
 		}
-		spec, specErr := createSpec(ctx, alias, importPath, buildFlags...)
+		spec, specErr := createSpec(ctx, alias, importPath, resolvedNames, buildFlags...)
 		if specErr != nil {
 			return specErr
 		}

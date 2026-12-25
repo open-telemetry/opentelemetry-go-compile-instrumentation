@@ -229,6 +229,17 @@ type FuncBody struct {
 	Enclosing dst.Decl
 }
 
+// OuterFunc returns the function declaration that b is, or the one that holds
+// the function literal b is. It returns nil for a function literal outside
+// any function.
+func (b FuncBody) OuterFunc() *dst.FuncDecl {
+	if b.Lit == nil {
+		return b.Decl
+	}
+	funcDecl, _ := b.Enclosing.(*dst.FuncDecl)
+	return funcDecl
+}
+
 // FindFuncBodiesReporting returns every function body of root that r targets,
 // in source order, with an outer function before the literals it holds.
 //
@@ -812,6 +823,72 @@ func FileHasIgnoredCall(root *dst.File, directive string) bool {
 		}
 	}
 	return false
+}
+
+// FileHasIgnoredFunc reports whether root declares a function that carries
+// the given directive directly above it and holds a call (see FuncHasCall).
+func FileHasIgnoredFunc(root *dst.File, directive string) bool {
+	for _, decl := range root.Decls {
+		funcDecl, ok := decl.(*dst.FuncDecl)
+		if ok && FuncLeadHasDirective(funcDecl, directive) && FuncHasCall(funcDecl) {
+			return true
+		}
+	}
+	return false
+}
+
+// FuncHasCall reports whether the body of funcDecl holds a call outside the
+// function literals in it. The call of a literal, as in func() {...}(),
+// counts, and so does a deferred call and a range statement, which can call
+// an iterator function. A conversion that the syntax alone identifies (see
+// IsSyntacticConversion) and the call that a go statement starts in a new
+// goroutine do not count. The arguments of that call do, since they are
+// evaluated before the goroutine starts. A call to a builtin function counts,
+// since a local or package declaration can use the same name. A function
+// declared without a body holds none.
+func FuncHasCall(funcDecl *dst.FuncDecl) bool {
+	if funcDecl.Body == nil {
+		return false
+	}
+	found := false
+	var visit func(node dst.Node) bool
+	visit = func(node dst.Node) bool {
+		if found {
+			return false
+		}
+		switch node := node.(type) {
+		case *dst.FuncLit:
+			return false
+		case *dst.RangeStmt:
+			found = true
+		case *dst.GoStmt:
+			dst.Inspect(node.Call.Fun, visit)
+			for _, arg := range node.Call.Args {
+				dst.Inspect(arg, visit)
+			}
+			return false
+		case *dst.CallExpr:
+			found = !IsSyntacticConversion(node)
+		}
+		return !found
+	}
+	dst.Inspect(funcDecl.Body, visit)
+	return found
+}
+
+// IsSyntacticConversion reports whether call is unambiguously a type
+// conversion rather than a function call, based on syntax alone. A conversion
+// whose target type is a named identifier (for example string(b) or int(x)) is
+// indistinguishable from a call without type information and is not detected
+// here.
+func IsSyntacticConversion(call *dst.CallExpr) bool {
+	switch call.Fun.(type) {
+	case *dst.ArrayType, *dst.MapType, *dst.ChanType,
+		*dst.StructType, *dst.InterfaceType, *dst.FuncType:
+		return true
+	default:
+		return false
+	}
 }
 
 // WithoutTypeArguments returns the generic function or type that expr

@@ -1573,7 +1573,7 @@ func (ip *instrumentPhase) resolveSiblingConstraintImports(
 		return nil
 	}
 
-	existingAliases, err := imports.Existing(ctx, ip.target)
+	existingAliases, err := imports.Existing(ctx, ip.target, ip.importNames)
 	if err != nil {
 		return ex.Wrapf(err, "inspecting target imports for %s", ruleName)
 	}
@@ -1955,6 +1955,14 @@ func (ip *instrumentPhase) callHookFunc(ctx context.Context, t *rule.InstFuncRul
 		ip.callAfterHook(t)
 	}
 	// Fulfill the hook context before calling the real hook code.
+	if typedHookContext(ip.target, ip.targetFunc) {
+		if before {
+			ip.populateTypedBeforeTrampoline()
+		} else {
+			ip.populateTypedAfterTrampoline()
+		}
+		return nil
+	}
 	if !ip.populateHookContext(before) {
 		return ex.New("failed to populate hook context")
 	}
@@ -1987,18 +1995,23 @@ func (ip *instrumentPhase) passRetValsToBefore(tjump *tJump, retVals []string) e
 	params := ip.beforeTrampFunc.Type.Params
 	params.List = append(params.List, results.List...)
 
-	// hookContext.returnVals = []interface{}{arg0, arg1, ...}
-	vals := make([]dst.Expr, 0, len(retVals))
-	for _, name := range getNames(results) {
-		vals = append(vals, ast.Ident(name))
+	retNames := getNames(results)
+	if tjump.typedContext {
+		ip.passTypedRetValsToBefore(retNames)
+	} else {
+		// hookContext.returnVals = []interface{}{arg0, arg1, ...}
+		vals := make([]dst.Expr, 0, len(retVals))
+		for _, name := range retNames {
+			vals = append(vals, ast.Ident(name))
+		}
+		assign := ast.AssignStmt(
+			ast.SelectorExpr(ast.Ident(trampolineHookContextName), trampolineReturnValsIdentifier),
+			ast.CompositeLit(ast.ArrayType(ast.InterfaceType()), vals),
+		)
+		// The template starts with the panic guard and the creation of hookContext.
+		const afterContextCreation = 2
+		insertAt(ip.beforeTrampFunc, assign, afterContextCreation)
 	}
-	assign := ast.AssignStmt(
-		ast.SelectorExpr(ast.Ident(trampolineHookContextName), trampolineReturnValsIdentifier),
-		ast.CompositeLit(ast.ArrayType(ast.InterfaceType()), vals),
-	)
-	// The template starts with the panic guard and the creation of hookContext.
-	const afterContextCreation = 2
-	insertAt(ip.beforeTrampFunc, assign, afterContextCreation)
 
 	init := util.AssertType[*dst.AssignStmt](tjump.ifStmt.Init)
 	call := util.AssertType[*dst.CallExpr](init.Rhs[0])
@@ -2019,7 +2032,13 @@ func (ip *instrumentPhase) createTrampoline(ctx context.Context, t *rule.InstFun
 	ip.implementHookContext(t)
 	// Make all HookContext methods type-aware according to the target function
 	// signature.
-	ip.rewriteHookContextMethods()
+	if typedHookContext(ip.target, ip.targetFunc) {
+		if err = ip.rewriteTypedHookContextForRule(t); err != nil {
+			return err
+		}
+	} else {
+		ip.rewriteHookContextMethods()
+	}
 	// Rename template function to trampoline function
 	ip.renameTrampFunc(t)
 	// Build types of trampoline functions. The parameters of the Before trampoline

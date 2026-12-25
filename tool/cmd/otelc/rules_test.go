@@ -5,7 +5,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"go.opentelemetry.io/otelc/tool/internal/rule"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 type failingWriter struct{}
@@ -40,7 +40,7 @@ func runRulesCLI(t *testing.T, args ...string) (string, error) {
 		Writer:   &out,
 		Commands: []*cli.Command{&cmd},
 	}
-	err := app.Run(context.Background(), append([]string{"otelc", "rules"}, args...))
+	err := app.Run(t.Context(), append([]string{"otelc", "rules"}, args...))
 	return out.String(), err
 }
 
@@ -134,6 +134,8 @@ good_rule:
 
 		_, err = runRulesCLI(t, "lint", "--format", "xml", emptyDir)
 		require.ErrorContains(t, err, "unsupported --format")
+		var usageErr *util.UsageError
+		require.ErrorAs(t, err, &usageErr, "a bad flag is reported without a stack trace")
 	})
 
 	t.Run("skips ignored directories and deduplicates repeated file arguments", func(t *testing.T) {
@@ -196,7 +198,7 @@ good_rule:
 				Writer:   failingWriter{},
 				Commands: []*cli.Command{&cmd},
 			}
-			err := app.Run(context.Background(), []string{"otelc", "rules", "lint", "--format", format, rulePath})
+			err := app.Run(t.Context(), []string{"otelc", "rules", "lint", "--format", format, rulePath})
 			require.ErrorContains(t, err, "write boom")
 		}
 

@@ -15,9 +15,10 @@ import (
 
 // applyDirectiveRule finds all functions and function literals annotated with
 // the directive, renders the template for each, and prepends the resulting Go
-// statements into the function body. It reports whether any function was
-// instrumented. It logs a warning for each directive comment that annotates no
-// function.
+// statements into the function body. A function with //otelc:ignore above it,
+// and a function literal inside one, is left alone. It reports whether any
+// function was instrumented. It logs a warning for each directive comment that
+// annotates no function.
 func (ip *instrumentPhase) applyDirectiveRule(
 	ctx context.Context,
 	r *rule.InstDirectiveRule,
@@ -32,6 +33,7 @@ func (ip *instrumentPhase) applyDirectiveRule(
 		return false, ex.Wrap(err)
 	}
 	ip.warnStrayDirectives(r, root)
+	matches = ip.withoutIgnoredFuncs(r, matches)
 	if len(matches) == 0 {
 		return false, nil
 	}
@@ -78,6 +80,29 @@ func (ip *instrumentPhase) applyDirectiveRule(
 	}
 
 	return true, nil
+}
+
+// withoutIgnoredFuncs returns matches without the functions that have
+// //otelc:ignore above them and without the function literals inside such a
+// function.
+func (ip *instrumentPhase) withoutIgnoredFuncs(
+	r *rule.InstDirectiveRule,
+	matches []ast.FuncDirectiveMatch,
+) []ast.FuncDirectiveMatch {
+	kept := matches[:0]
+	for _, match := range matches {
+		funcDecl := match.Func
+		if match.Lit != nil {
+			funcDecl, _ = match.Enclosing.(*dst.FuncDecl)
+		}
+		if funcIgnored(funcDecl) {
+			ip.ignoredMatches++
+			ip.Debug("Skip directive rule due to //otelc:ignore", "rule", r.Name)
+			continue
+		}
+		kept = append(kept, match)
+	}
+	return kept
 }
 
 // directiveTarget returns the function that match annotates, and its name

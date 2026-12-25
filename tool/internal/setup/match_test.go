@@ -1833,7 +1833,7 @@ path: example.com/mypkg
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, rulesByTarget, nil)
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 
@@ -1876,13 +1876,116 @@ func Target(value string) error { return nil }
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, rulesByTarget, nil)
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 
 	matchedFuncRules := set.AllFuncRules()
 	require.Len(t, matchedFuncRules, 1)
 	assert.Equal(t, "matching", matchedFuncRules[0].Name)
+}
+
+func TestRunMatch_RecordsCandidateRules(t *testing.T) {
+	srcFile := writeGoSource(t, "mypkg.go", "package mypkg\n\nfunc Target() {}\n")
+
+	const importPath = "example.com/mypkg"
+	newRule := func(name, funcName, version string) *rule.InstFuncRule {
+		return &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    name,
+				Target:  rule.NewTarget(importPath),
+				Version: version,
+			},
+			Func:   funcName,
+			Before: "BeforeTarget",
+		}
+	}
+	matchingRule := newRule("matching", "Target", "")
+	inRangeRule := newRule("in-range", "Target", "v1.0.0,v2.0.0")
+	missingFuncRule := newRule("missing-func", "Missing", "")
+	outOfRangeRule := newRule("out-of-range", "Target", "v2.0.0")
+	otherPkgRule := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "other-pkg", Target: rule.NewTarget("example.com/other")},
+		Func:         "Target",
+		Before:       "BeforeTarget",
+	}
+
+	dep := &Dependency{
+		ImportPath: importPath,
+		Version:    "v1.2.0",
+		Sources:    []string{srcFile},
+		CgoFiles:   make(map[string]string),
+	}
+	rulesByTarget := map[string][]rule.InstRule{
+		importPath:          {matchingRule, inRangeRule, missingFuncRule, outOfRangeRule},
+		"example.com/other": {otherPkgRule},
+	}
+
+	sp := newTestSetupPhase()
+	sp.candidateRules = newCandidateRules()
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
+	require.NoError(t, err)
+
+	assert.True(t, sp.candidateRules.contains(matchingRule))
+	assert.True(t, sp.candidateRules.contains(inRangeRule))
+	assert.True(t, sp.candidateRules.contains(missingFuncRule),
+		"a rule whose package is in the build is a candidate even if it matches nothing")
+	assert.False(t, sp.candidateRules.contains(outOfRangeRule),
+		"a rule whose version range excludes the dependency is not a candidate")
+	assert.False(t, sp.candidateRules.contains(otherPkgRule),
+		"a rule that targets another package is not a candidate")
+
+	matchedNames := make([]string, 0, 2)
+	for _, r := range set.AllFuncRules() {
+		matchedNames = append(matchedNames, r.Name)
+	}
+	assert.ElementsMatch(t, []string{"matching", "in-range"}, matchedNames)
+}
+
+func TestFilterCandidateRules_TestRunnerIsNotACandidate(t *testing.T) {
+	srcFile := writeGoSource(t, "main.go", "package main\n\nfunc main() {}\n")
+	tests := []struct {
+		name string
+		dep  *Dependency
+		want bool
+	}{
+		{
+			name: "generated test runner",
+			dep:  &Dependency{ImportPath: "main", IsTest: true},
+			want: false,
+		},
+		{
+			name: "main package",
+			dep:  &Dependency{ImportPath: "main", Sources: []string{srcFile}},
+			want: true,
+		},
+		{
+			name: "test compile with sources",
+			dep:  &Dependency{ImportPath: "main", IsTest: true, Sources: []string{srcFile}},
+			want: true,
+		},
+		{
+			name: "normal compile whose sources were not resolved",
+			dep:  &Dependency{ImportPath: "main"},
+			want: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &rule.InstRawRule{
+				InstBaseRule: rule.InstBaseRule{Name: "r", Target: rule.NewTarget("main"), Required: true},
+				Func:         "main",
+				Raw:          "_ = 0",
+			}
+			sp := newTestSetupPhase()
+			sp.candidateRules = newCandidateRules()
+
+			filtered := sp.filterCandidateRules(tt.dep, []rule.InstRule{r})
+
+			assert.Equal(t, tt.want, sp.candidateRules.contains(r))
+			assert.Len(t, filtered, 1, "the rule must still be matched against the package")
+		})
+	}
 }
 
 func TestParseRuleFromYamlDeterministicOrder(t *testing.T) {
@@ -2163,7 +2266,7 @@ func TestRunMatch_EmptyRules(t *testing.T) {
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, map[string][]rule.InstRule{}, nil)
+	set, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 	assert.True(t, set.IsEmpty())
@@ -2173,7 +2276,7 @@ func TestRunMatch_RecordsTestBuild(t *testing.T) {
 	sp := newTestSetupPhase()
 	for _, isTest := range []bool{false, true} {
 		dep := &Dependency{ImportPath: "example.com/lib", CgoFiles: map[string]string{}, IsTest: isTest}
-		set, err := sp.runMatch(context.Background(), dep, map[string][]rule.InstRule{}, nil)
+		set, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{}, nil)
 		require.NoError(t, err)
 		assert.Equal(t, isTest, set.IsTest)
 	}
@@ -2206,7 +2309,7 @@ path: example.com/mypkg
 	}
 
 	sp := newTestSetupPhase()
-	_, err = sp.runMatch(context.Background(), dep, rulesByTarget, nil)
+	_, err = sp.runMatch(t.Context(), dep, rulesByTarget, nil)
 	assert.Error(t, err, "should fail when source file cannot be parsed")
 }
 
@@ -2232,7 +2335,7 @@ path: example.com/mypkg
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, rulesByTarget, nil)
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 
@@ -2267,7 +2370,7 @@ func TestRunMatch_GlobTargetMatches(t *testing.T) {
 
 	sp := newTestSetupPhase()
 	set, err := sp.runMatch(
-		context.Background(),
+		t.Context(),
 		dep,
 		map[string][]rule.InstRule{},
 		[]targetRule{{target: &globRule.Target, rule: globRule}},
@@ -2290,7 +2393,7 @@ func TestRunMatch_GlobTargetNoMatch(t *testing.T) {
 
 	sp := newTestSetupPhase()
 	set, err := sp.runMatch(
-		context.Background(),
+		t.Context(),
 		dep,
 		map[string][]rule.InstRule{},
 		[]targetRule{{target: &globRule.Target, rule: globRule}},
@@ -2312,7 +2415,7 @@ func TestRunMatch_SingleSegmentGlobDoesNotCrossBoundary(t *testing.T) {
 
 	sp := newTestSetupPhase()
 	set, err := sp.runMatch(
-		context.Background(),
+		t.Context(),
 		dep,
 		map[string][]rule.InstRule{},
 		[]targetRule{{target: &globRule.Target, rule: globRule}},
@@ -2339,7 +2442,7 @@ func TestRunMatch_ExactAndGlobCoexist(t *testing.T) {
 		"example.com/svc/users": {exactRule},
 	}
 	set, err := sp.runMatch(
-		context.Background(),
+		t.Context(),
 		dep,
 		exactRules,
 		[]targetRule{{target: &globRule.Target, rule: globRule}},
@@ -2470,9 +2573,9 @@ func TestMatchDeps_GlobTargetSplit(t *testing.T) {
 		{ImportPath: "example.com/other", Sources: []string{unrelatedSrc}, CgoFiles: map[string]string{}},
 	}
 
-	idx, err := sp.loadRuleIndex(context.Background(), nil)
+	idx, err := sp.loadRuleIndex(t.Context(), nil)
 	require.NoError(t, err)
-	matched, err := sp.matchDeps(context.Background(), deps, idx)
+	matched, err := sp.matchDeps(t.Context(), deps, idx)
 	require.NoError(t, err)
 
 	matchedPaths := make(map[string]bool)
@@ -2516,9 +2619,9 @@ func TestMatchDeps_RootTargetExpandsToRootModuleGlob(t *testing.T) {
 		{ImportPath: "example.com/appliance", Sources: []string{prefixSrc}, CgoFiles: map[string]string{}},
 	}
 
-	idx, err := sp.loadRuleIndex(context.Background(), nil)
+	idx, err := sp.loadRuleIndex(t.Context(), nil)
 	require.NoError(t, err)
-	matched, err := sp.matchDeps(context.Background(), deps, idx)
+	matched, err := sp.matchDeps(t.Context(), deps, idx)
 	require.NoError(t, err)
 
 	matchedPaths := make(map[string]bool)
@@ -2570,9 +2673,9 @@ func TestMatchDeps_TargetList(t *testing.T) {
 		{ImportPath: "example.com/other", Sources: []string{externalSrc}, CgoFiles: map[string]string{}},
 	}
 
-	idx, err := sp.loadRuleIndex(context.Background(), nil)
+	idx, err := sp.loadRuleIndex(t.Context(), nil)
 	require.NoError(t, err)
-	matched, err := sp.matchDeps(context.Background(), deps, idx)
+	matched, err := sp.matchDeps(t.Context(), deps, idx)
 	require.NoError(t, err)
 
 	rulesByPath := make(map[string]int)
@@ -2718,7 +2821,7 @@ func TestRunMatch_WarnsOnUnresolvedVersion(t *testing.T) {
 		},
 	}
 
-	set, err := sp.runMatch(context.Background(), dep, rulesByTarget, nil)
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 	assert.True(t, set.IsEmpty())
@@ -3013,7 +3116,7 @@ func TestRunMatch_CgoFiles(t *testing.T) {
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, nil, nil)
+	set, err := sp.runMatch(t.Context(), dep, nil, nil)
 	require.NoError(t, err)
 	require.True(t, set.IsEmpty())
 }
@@ -3038,7 +3141,7 @@ func TestRunMatch_VersionFilteredOut(t *testing.T) {
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, map[string][]rule.InstRule{"example.com/v": {funcRule}}, nil)
+	set, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{"example.com/v": {funcRule}}, nil)
 	require.NoError(t, err)
 	require.True(t, set.IsEmpty())
 }
@@ -3080,7 +3183,7 @@ func TestPreciseMatching_NoSources(t *testing.T) {
 
 	sp := newTestSetupPhase()
 	set := rule.NewInstRuleSet(dep.ImportPath)
-	res, err := sp.preciseMatching(context.Background(), dep, []rule.InstRule{funcRule}, set)
+	res, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{funcRule}, set)
 	require.NoError(t, err)
 	require.True(t, res.IsEmpty())
 }
@@ -3098,7 +3201,7 @@ func TestPreciseMatching_CtxCancelled(t *testing.T) {
 		Path:         "example.com/hooks",
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	sp := newTestSetupPhase()
@@ -3121,7 +3224,7 @@ func TestPreciseMatching_MatchOneRuleError(t *testing.T) {
 
 	sp := newTestSetupPhase()
 	set := rule.NewInstRuleSet(dep.ImportPath)
-	_, err := sp.preciseMatching(context.Background(), dep, []rule.InstRule{badRule}, set)
+	_, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{badRule}, set)
 	require.Error(t, err)
 }
 
@@ -3155,7 +3258,7 @@ func TestPreciseMatching_WarnsOnUnknownDirective(t *testing.T) {
 	var buf bytes.Buffer
 	sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 	set := rule.NewInstRuleSet(dep.ImportPath)
-	_, err := sp.preciseMatching(context.Background(), dep, []rule.InstRule{funcRule}, set)
+	_, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{funcRule}, set)
 	require.NoError(t, err)
 
 	out := buf.String()
@@ -3179,7 +3282,7 @@ func TestPreciseMatching_NoWarnForKnownDirective(t *testing.T) {
 	var buf bytes.Buffer
 	sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 	set := rule.NewInstRuleSet(dep.ImportPath)
-	_, err := sp.preciseMatching(context.Background(), dep, []rule.InstRule{funcRule}, set)
+	_, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{funcRule}, set)
 	require.NoError(t, err)
 
 	assert.Empty(t, buf.String())
@@ -3199,7 +3302,7 @@ func TestMarkIgnoredCallFiles_DirectiveAboveCall(t *testing.T) {
 	assert.Equal(t, []string{srcFile}, set.IgnoredCallFiles)
 }
 
-func TestMarkIgnoredCallFiles_DirectiveAboveFunctionDoesNotCount(t *testing.T) {
+func TestMarkIgnoredCallFiles_DirectiveAboveFunctionWithoutCallDoesNotCount(t *testing.T) {
 	srcFile := writeGoSource(t, "owner.go", "package owner\n\n//otelc:ignore\nfunc Foo() {}\n")
 	dep := &Dependency{Sources: []string{srcFile}}
 
@@ -3207,6 +3310,20 @@ func TestMarkIgnoredCallFiles_DirectiveAboveFunctionDoesNotCount(t *testing.T) {
 	require.NoError(t, markIgnoredCallFiles(dep, set))
 
 	assert.Empty(t, set.IgnoredCallFiles)
+}
+
+func TestMarkIgnoredCallFiles_DirectiveAboveFunctionWithCall(t *testing.T) {
+	srcFile := writeGoSource(
+		t,
+		"owner.go",
+		"package owner\n\n//otelc:ignore\nfunc Foo() {\n\tBar()\n}\n\nfunc Bar() {}\n",
+	)
+	dep := &Dependency{Sources: []string{srcFile}}
+
+	set := rule.NewInstRuleSet("example.com/owner")
+	require.NoError(t, markIgnoredCallFiles(dep, set))
+
+	assert.Equal(t, []string{srcFile}, set.IgnoredCallFiles)
 }
 
 func TestMarkIgnoredCallFiles_NoDirective(t *testing.T) {
@@ -3253,7 +3370,7 @@ func TestRunMatch_IgnoredCallFileWithNoMatchingRule(t *testing.T) {
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, map[string][]rule.InstRule{}, nil)
+	set, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set)
 	assert.False(t, set.IsEmpty())
@@ -3268,7 +3385,7 @@ func TestRunMatch_PropagatesMarkIgnoredCallFilesError(t *testing.T) {
 	}
 
 	sp := newTestSetupPhase()
-	set, err := sp.runMatch(context.Background(), dep, map[string][]rule.InstRule{}, nil)
+	set, err := sp.runMatch(t.Context(), dep, map[string][]rule.InstRule{}, nil)
 
 	require.Error(t, err)
 	assert.Nil(t, set)
@@ -3400,7 +3517,7 @@ func TestMatchDeps_NoRules(t *testing.T) {
 	t.Setenv(util.EnvOtelcRules, "")
 
 	sp := newTestSetupPhase()
-	matched, err := sp.matchDeps(context.Background(), []*Dependency{{ImportPath: "example.com/x"}}, nil)
+	matched, err := sp.matchDeps(t.Context(), []*Dependency{{ImportPath: "example.com/x"}}, nil)
 	require.NoError(t, err)
 	require.Nil(t, matched)
 }
@@ -3436,7 +3553,7 @@ func TestLoadRules_FindToolFilesError(t *testing.T) {
 	require.NoError(t, err)
 
 	sp := newTestSetupPhase()
-	_, err = sp.loadRules(context.Background(), []string{dir})
+	_, err = sp.loadRules(t.Context(), []string{dir})
 	require.Error(t, err)
 }
 
@@ -4825,6 +4942,36 @@ func TestMatchGeneralFile_Ignore(t *testing.T) {
 	assert.Equal(t, []*rule.InstCallRule{call}, env.set.CallRules[source])
 }
 
+func TestMatchGeneralFile_IgnoredFunction(t *testing.T) {
+	source := writeGoSource(
+		t,
+		"p.go",
+		"package p\nimport \"net/http\"\n//otelc:ignore\nfunc f() {\nhttp.Get(\"x\")\n}\n",
+	)
+	call := &rule.InstCallRule{ImportPath: "net/http", FuncName: "Get"}
+	env := &preciseMatchEnv{
+		dep: &Dependency{}, set: rule.NewInstRuleSet("example.com/p"),
+		ruleFilters: []ruleFilter{{rule: call}}, known: knownDirectiveNames(nil),
+	}
+	require.NoError(t, newTestSetupPhase().matchGeneralFile(env, source, nil))
+	assert.Equal(t, []string{source}, env.set.IgnoredCallFiles)
+}
+
+func TestPreciseMatching_CallLitFastPathIgnoredFunction(t *testing.T) {
+	src := writeGoSource(t, "dir.go",
+		"package p\n\nimport \"net/http\"\n\n//otelc:ignore\nfunc F() {\n\t_, _ = http.Get(\"x\")\n}\n")
+	dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+	callRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "http-get", Target: rule.NewTarget("**")},
+		FunctionCall: "net/http.Get", ImportPath: "net/http", FuncName: "Get",
+	}
+
+	sp := newTestSetupPhase()
+	got, err := sp.runMatch(t.Context(), dep, nil, []targetRule{{target: &callRule.Target, rule: callRule}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{src}, got.IgnoredCallFiles)
+}
+
 func TestMatchDeferredCallLitRules_AddFileFallback(t *testing.T) {
 	source := writeGoSource(t, "p.go", "package p\nimport \"net/http\"\nconst code = http.StatusOK\n")
 	tree, err := ast.ParseFileFast(source)
@@ -5639,6 +5786,93 @@ func TestMarkIgnoredCallFiles_DirectiveWithCarriageReturn(t *testing.T) {
 			require.NoError(t, markIgnoredCallFiles(dep, set))
 
 			assert.Equal(t, []string{srcFile}, set.IgnoredCallFiles)
+		})
+	}
+}
+
+// TestMatchOneRule_IgnoredTargets checks that an inject_code or
+// expand_directive rule is not listed for a file where every target has
+// //otelc:ignore above it, or is inside such a function. The import cycle
+// check then leaves out the imports of the rule.
+func TestMatchOneRule_IgnoredTargets(t *testing.T) {
+	tests := []struct {
+		name   string
+		rule   string
+		source string
+		want   bool
+		reason string
+	}{
+		{
+			name:   "inject_code into an ignored function",
+			rule:   "where: {func: Run}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() {}\n",
+			reason: "ignored",
+		},
+		{
+			name:   "inject_code into two inits, one ignored",
+			rule:   "where: {func: init}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc init() {}\n\nfunc init() {}\n",
+			want:   true,
+		},
+		{
+			name:   "inject_code without func, every match in an ignored function",
+			rule:   "where: {last_result: error}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() error {\n\tf := func() error { return nil }\n\treturn f()\n}\n",
+			reason: "ignored",
+		},
+		{
+			name:   "inject_code without func, a literal outside the ignored function",
+			rule:   "where: {last_result: error}\n  do:\n    - inject_code: {raw: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() error { return nil }\n\nvar f = func() error { return nil }\n",
+			want:   true,
+		},
+		{
+			name:   "directive on an ignored function",
+			rule:   "where: {directive: 'sample:trace'}\n  do:\n    - expand_directive: {template: 'println()'}",
+			source: "//otelc:ignore\n//sample:trace\nfunc Run() {}\n",
+			reason: "ignored",
+		},
+		{
+			name:   "directive on a literal in an ignored function",
+			rule:   "where: {directive: 'sample:trace'}\n  do:\n    - expand_directive: {template: 'println()'}",
+			source: "//otelc:ignore\nfunc Run() {\n\t//sample:trace\n\tf := func() {}\n\tf()\n}\n",
+			reason: "ignored",
+		},
+		{
+			name:   "directive on an ignored function and on another one",
+			rule:   "where: {directive: 'sample:trace'}\n  do:\n    - expand_directive: {template: 'println()'}",
+			source: "//otelc:ignore\n//sample:trace\nfunc Run() {}\n\n//sample:trace\nfunc Kept() {}\n",
+			want:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := filepath.Join(t.TempDir(), "sample.go")
+			dep := &Dependency{ImportPath: "example.com/sample"}
+			sp := newTestSetupPhase()
+			var reasons []string
+			sp.decision = func(_ string, _ rule.InstRule, reason string) { reasons = append(reasons, reason) }
+			set := rule.NewInstRuleSet("example.com/sample")
+
+			doc, err := rule.ParseFile([]byte("sample_rule:\n  target: example.com/sample\n  " + tt.rule + "\n"))
+			require.NoError(t, err)
+			rules, err := doc.Rules()
+			require.NoError(t, err)
+			require.Len(t, rules, 1)
+
+			src := "package sample\n\n" + tt.source
+			assert.Equal(t, astWithComments, sp.ruleItselfNeedsAST(rules[0], []byte(src)),
+				"the rule must see //otelc:ignore")
+			tree, err := ast.NewAstParser().ParseSource(src)
+			require.NoError(t, err)
+			require.NoError(t, sp.matchOneRule(tree, source, rules[0], set, dep))
+			listed := len(set.RawRules[source]) + len(set.DirectiveRules[source])
+			if tt.want {
+				assert.Equal(t, 1, listed)
+			} else {
+				assert.Zero(t, listed)
+			}
+			assert.Equal(t, []string{tt.reason}, reasons)
 		})
 	}
 }

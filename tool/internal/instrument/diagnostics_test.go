@@ -224,6 +224,63 @@ func TestInstrumentMatchDiagnosticsFunctionIgnoreAndRawRules(t *testing.T) {
 	}
 }
 
+// A rule that finds only targets in a function with //otelc:ignore above it
+// is reported as ignored, leaves the file as it was, and needs no globals file.
+func TestInstrumentMatchDiagnosticsEveryRuleSkipsIgnoredFunction(t *testing.T) {
+	const source = "package p\n\nimport \"net/http\"\n\n//otelc:ignore\n//otelc:test\n" +
+		"func F() *http.Transport {\n\thttp.Get(\"x\")\n\treturn &http.Transport{}\n}\n"
+	base := rule.InstBaseRule{Name: "candidate", Imports: map[string]string{"fmt": "fmt"}}
+	call := httpGetRule("fmt.Sprint({{ . }})")
+	call.InstBaseRule = base
+	lit := transportRule(&rule.InstLitField{Name: "Proxy", Value: "fmt.Sprint"})
+	lit.InstBaseRule = base
+	tests := []struct {
+		name string
+		r    rule.InstRule
+	}{
+		{"inject_hooks", &rule.InstFuncRule{InstBaseRule: base, Func: "F"}},
+		{"inject_code", &rule.InstRawRule{InstBaseRule: base, Func: "F", Raw: `fmt.Println()`}},
+		{"expand_directive", &rule.InstDirectiveRule{
+			InstBaseRule: base, Directive: "otelc:test", Template: `fmt.Println()`,
+		}},
+		{"wrap_call", call},
+		{"set_fields", lit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+			t.Setenv(util.EnvOtelcDebug, "true")
+			ip := newTestPhase()
+			ip.parser = ast.NewAstParser()
+			root, err := ip.parser.ParseSource(source)
+			require.NoError(t, err)
+			ip.compileArgs = []string{"-p", "example.com/p"}
+			ip.diagnosticSource = "source.go"
+
+			result, changes, err := ip.applyRulesCapturingDiffs(t.Context(), []rule.InstRule{tt.r}, root)
+
+			require.NoError(t, err)
+			require.False(t, result.needsGlobals)
+			require.Empty(t, changes)
+			require.Empty(t, ip.globalsContributors)
+			want, err := ast.NewAstParser().ParseSource(source)
+			require.NoError(t, err)
+			require.Equal(t, renderFile(t, want), renderFile(t, root))
+
+			data, err := os.ReadFile(filepath.Join(ip.debugArtifactDir(), "source.go.matches.jsonl"))
+			require.NoError(t, err)
+			require.Equal(t, 1, strings.Count(string(data), "\n"))
+			var row struct {
+				Reason  string `json:"reason"`
+				Matched bool   `json:"matched"`
+			}
+			require.NoError(t, json.Unmarshal(data, &row))
+			require.Equal(t, "ignored", row.Reason)
+			require.False(t, row.Matched)
+		})
+	}
+}
+
 // A diagnostics write failure is a warning: debug output must never fail the
 // build.
 func TestInstrumentMatchDiagnosticsWriteFailure(t *testing.T) {
