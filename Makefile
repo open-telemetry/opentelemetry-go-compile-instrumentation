@@ -478,7 +478,7 @@ test-unit/demo: ## Run unit tests for demo applications
 	@echo "Running demo unit tests..."
 	set -euo pipefail
 	rm -f ./gotest-unit-demo.log
-	DEMO_MODULES=$$(find demo -maxdepth 3 -name "go.mod" -type f -exec dirname {} \;); \
+	DEMO_MODULES=$$(find demo -name "go.mod" -type f -exec dirname {} \;); \
 	for moddir in $$DEMO_MODULES; do \
 		if ! find "$$moddir" -maxdepth 1 -name "*_test.go" -type f | grep -q .; then \
 			echo "Skipping $$moddir (no tests)..."; \
