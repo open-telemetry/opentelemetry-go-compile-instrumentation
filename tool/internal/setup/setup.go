@@ -1401,13 +1401,12 @@ func resolveBuildVendorContext(ctx context.Context, rawArgs []string) (context.C
 	subcommand, goArgs := goSubcommand(rawArgs)
 	buildArgs := WithGoflagsModfile(ctx, goArgs)
 	dir := buildDir(subcommand, buildArgs)
-	var err error
-	ctx, err = contextWithModfile(ctx, subcommand, buildArgs)
+	modCtx, err := contextWithModfile(ctx, subcommand, buildArgs)
 	if err != nil {
-		return nil, vendorState{}, "", err
+		return ctx, vendorState{}, "", err
 	}
-	vs := getVendorState(ctx, dir)
-	return contextWithVendorState(ctx, vs), vs, dir, nil
+	vs := getVendorState(modCtx, dir)
+	return contextWithVendorState(modCtx, vs), vs, dir, nil
 }
 
 func runGoBuildLocked(

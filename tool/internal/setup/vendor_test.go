@@ -4,6 +4,7 @@
 package setup
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -801,7 +802,7 @@ func TestResolveBuildVendorContext_ModfileAndGoRun(t *testing.T) {
 	t.Run("CLI -modfile preserves vendor mode", func(t *testing.T) {
 		ctx, vs, dir, err := resolveBuildVendorContext(t.Context(), []string{"build", "-modfile=alt.mod", "."})
 		require.NoError(t, err)
-		assert.Equal(t, "", dir)
+		assert.Empty(t, dir)
 		assert.True(t, vs.active())
 		assert.True(t, vs.vendored)
 		assert.False(t, vs.needsModMod())
@@ -829,11 +830,29 @@ func TestResolveBuildVendorContext_ModfileAndGoRun(t *testing.T) {
 	})
 
 	t.Run("removed working directory returns error", func(t *testing.T) {
+		workDir := t.TempDir()
+		t.Setenv(util.EnvOtelcWorkDir, workDir)
 		chdirRemovedDir(t)
 		_, _, _, err := resolveBuildVendorContext(
 			t.Context(),
 			[]string{"build", "-modfile=alt.mod", "."},
 		)
+		require.Error(t, err)
+
+		setupCmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: setupLocked}
+		err = setupCmd.Run(t.Context(), []string{"go", "build", "-modfile=alt.mod", "."})
+		require.Error(t, err)
+
+		buildCmd := &cli.Command{
+			Name:            "go",
+			SkipFlagParsing: true,
+			Action: func(ctx context.Context, cmd *cli.Command) error {
+				var cleanErr error
+				_, buildErr := runGoBuildLocked(ctx, cmd, &setupSnapshot{}, &cleanErr)
+				return buildErr
+			},
+		}
+		err = buildCmd.Run(t.Context(), []string{"go", "build", "-modfile=alt.mod", "."})
 		require.Error(t, err)
 	})
 }
