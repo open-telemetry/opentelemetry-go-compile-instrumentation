@@ -77,6 +77,28 @@ func ModuleAndWorkspace(ctx context.Context, dir string) (string, bool, error) {
 	return moduleDir, workFile != "", err
 }
 
+// OutsideModule reports whether the go command, run with buildFlags, starts in
+// a directory that belongs to no module and no go.work workspace, and returns
+// that directory. It honors -C. It reports false when this cannot be told, so
+// a caller keeps whatever error it already has.
+func OutsideModule(ctx context.Context, buildFlags []string) (string, bool) {
+	dir, _, err := loadDirFromBuildFlags(buildFlags)
+	if err != nil {
+		return "", false
+	}
+	moduleDir, workspace, err := ModuleAndWorkspace(ctx, dir)
+	if err != nil || moduleDir != "" || workspace {
+		return "", false
+	}
+	if dir == "" {
+		dir = "."
+		if wd, wdErr := os.Getwd(); wdErr == nil {
+			dir = wd
+		}
+	}
+	return dir, true
+}
+
 // ModuleAndWorkFile is ModuleAndWorkspace, but returns the path of the active
 // go.work file instead of a flag. workFile is empty when dir is not inside an
 // active workspace.

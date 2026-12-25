@@ -298,6 +298,18 @@ func loadBuildPackages(
 		return targetErr
 	})
 	if loadErr != nil {
+		// Running otelc outside a module is a mistake in where it was run, so
+		// report it without a stack trace. File targets are left alone: the go
+		// command builds those outside a module too. The check only runs once
+		// loading has failed, so a working build never pays for it.
+		if len(fileTargets) == 0 {
+			if dir, outside := pkgload.OutsideModule(ctx, buildFlags); outside {
+				return nil, nil, util.UsageErrorf(
+					"go.mod file not found in %s or any parent directory: run otelc inside a Go module",
+					dir,
+				)
+			}
+		}
 		return nil, nil, loadErr
 	}
 
