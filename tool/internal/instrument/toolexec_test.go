@@ -1172,7 +1172,12 @@ func TestAppendConfigurationSnapshotLinkerFlag(t *testing.T) {
 	wantSetting := util.ConfigurationSnapshotLinkerVariable + "=" + string(snapshot)
 	got, err := appendConfigurationSnapshotLinkerFlag([]string{"/go/link", "-buildid", "id", "main.o"})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"/go/link", "-buildid", "id", "-X", wantSetting, "main.o"}, got)
+	assert.Equal(t, []string{"/go/link", "-X", wantSetting, "-buildid", "id", "main.o"}, got)
+
+	// Trailing boolean flag before positional archive still receives -X before main.o.
+	got, err = appendConfigurationSnapshotLinkerFlag([]string{"/go/link", "-s", "main.o"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/go/link", "-X", wantSetting, "-s", "main.o"}, got)
 
 	got, err = appendConfigurationSnapshotLinkerFlag([]string{
 		"/go/link", "-X", "example.com/other.version=keep", "-X",
@@ -1289,6 +1294,60 @@ func TestAppendConfigurationSnapshotLinkerFlagRejectsMissingState(t *testing.T) 
 	require.ErrorContains(t, err, "snapshot state is missing")
 }
 
+func TestAppendToolIdentityLinkerFlags(t *testing.T) {
+	got := appendToolIdentityLinkerFlagsWithVersion([]string{"/go/link", "-buildid", "id", "main.o"}, "v1.9.0")
+	assert.Equal(t, []string{
+		"/go/link",
+		"-X", util.ToolVersionLinkerVariable + "=v1.9.0",
+		"-X", util.ToolNameLinkerVariable + "=" + util.DefaultToolName,
+		"-buildid", "id", "main.o",
+	}, got)
+
+	// Trailing boolean flag before positional archive still receives -X before main.o.
+	got = appendToolIdentityLinkerFlagsWithVersion([]string{"/go/link", "-s", "main.o"}, "v1.9.0")
+	assert.Equal(t, []string{
+		"/go/link",
+		"-X", util.ToolVersionLinkerVariable + "=v1.9.0",
+		"-X", util.ToolNameLinkerVariable + "=" + util.DefaultToolName,
+		"-s", "main.o",
+	}, got)
+
+	// Single -X= override before positional archive is overwritten and the missing flag is inserted before main.o.
+	got = appendToolIdentityLinkerFlagsWithVersion([]string{
+		"/go/link",
+		"-X=" + util.ToolNameLinkerVariable + "=custom-distro",
+		"main.o",
+	}, "v1.9.0")
+	assert.Equal(t, []string{
+		"/go/link",
+		"-X", util.ToolVersionLinkerVariable + "=v1.9.0",
+		"-X=" + util.ToolNameLinkerVariable + "=" + util.DefaultToolName,
+		"main.o",
+	}, got)
+
+	// Overwrites existing -X and -X= values so the active tool owns its identity.
+	got = appendToolIdentityLinkerFlagsWithVersion([]string{
+		"/go/link",
+		"-X", util.ToolNameLinkerVariable + "=custom-distro",
+		"-X=" + util.ToolVersionLinkerVariable + "=v2.0.0",
+		"main.o",
+	}, "v1.9.0")
+	assert.Equal(t, []string{
+		"/go/link",
+		"-X", util.ToolNameLinkerVariable + "=" + util.DefaultToolName,
+		"-X=" + util.ToolVersionLinkerVariable + "=v1.9.0",
+		"main.o",
+	}, got)
+
+	// Skips version flag when version is empty.
+	got = appendToolIdentityLinkerFlagsWithVersion([]string{"/go/link", "main.o"}, "")
+	assert.Equal(t, []string{
+		"/go/link",
+		"-X", util.ToolNameLinkerVariable + "=" + util.DefaultToolName,
+		"main.o",
+	}, got)
+}
+
 func TestInterceptLinkNoImportCfg(t *testing.T) {
 	ctx := util.ContextWithLogger(t.Context(), slog.Default())
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
@@ -1296,7 +1355,7 @@ func TestInterceptLinkNoImportCfg(t *testing.T) {
 	args := []string{"link", "-o", "exe", "-buildid", "id"}
 	result, err := interceptLink(ctx, args)
 	require.NoError(t, err)
-	assert.Equal(t, args, result)
+	assert.Equal(t, appendToolIdentityLinkerFlags(args), result)
 }
 
 func TestInterceptLinkLoadError(t *testing.T) {
@@ -1319,7 +1378,7 @@ func TestInterceptLinkLoadError(t *testing.T) {
 	args := []string{"link", "-o", "exe", "-buildid", "id", "-importcfg", cfgPath}
 	result, err := interceptLink(ctx, args)
 	require.NoError(t, err)
-	assert.Equal(t, args, result)
+	assert.Equal(t, appendToolIdentityLinkerFlags(args), result)
 }
 
 func TestInterceptLinkParseError(t *testing.T) {
@@ -1348,7 +1407,7 @@ func TestInterceptLinkUpdatesConfig(t *testing.T) {
 	args := []string{"link", "-o", "exe", "-buildid", "id", "-importcfg", linkCfg}
 	result, err := interceptLink(ctx, args)
 	require.NoError(t, err)
-	assert.Equal(t, args, result)
+	assert.Equal(t, appendToolIdentityLinkerFlags(args), result)
 
 	content, err := os.ReadFile(linkCfg)
 	require.NoError(t, err)
@@ -1368,7 +1427,7 @@ func TestInterceptLinkAllImportsPresent(t *testing.T) {
 	args := []string{"link", "-o", "exe", "-buildid", "id", "-importcfg", linkCfg}
 	result, err := interceptLink(ctx, args)
 	require.NoError(t, err)
-	assert.Equal(t, args, result)
+	assert.Equal(t, appendToolIdentityLinkerFlags(args), result)
 
 	content, err := os.ReadFile(linkCfg)
 	require.NoError(t, err)
