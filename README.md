@@ -40,13 +40,16 @@ The `otelc` binary will be built in the root directory.
 Just prefix the original `go build` command with `otelc`.
 
 ```bash
-cd demo/app/basic
-../../../otelc go build
-./basic
-[... output ...]
+(
+  cd demo/app/basic &&
+    ../../../otelc go build &&
+    ./basic
+)
 ```
 
 ### 3. Run the Tests
+
+Run the full test suite from the repository root:
 
 ```bash
 make test
