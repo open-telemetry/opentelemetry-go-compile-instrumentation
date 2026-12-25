@@ -91,8 +91,9 @@ func OutsideModule(ctx context.Context, buildFlags []string) (string, bool) {
 		return "", false
 	}
 	if dir == "" {
-		if dir, err = os.Getwd(); err != nil {
-			return "", false
+		dir = "."
+		if wd, wdErr := os.Getwd(); wdErr == nil {
+			dir = wd
 		}
 	}
 	return dir, true
