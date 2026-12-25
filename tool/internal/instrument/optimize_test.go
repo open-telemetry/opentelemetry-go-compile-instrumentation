@@ -178,10 +178,11 @@ func TestRemoveAfterTrampolineCall(t *testing.T) {
 
 func TestNewHookContextImpl(t *testing.T) {
 	tests := []struct {
-		name     string
-		funcSrc  string
-		wantErr  bool
-		validate func(*testing.T, dst.Expr)
+		name         string
+		funcSrc      string
+		typedContext bool
+		wantErr      bool
+		validate     func(*testing.T, dst.Expr)
 	}{
 		{
 			name: "creates context for function with parameters",
@@ -193,7 +194,7 @@ func TestNewHookContextImpl(t *testing.T) {
 				require.True(t, ok, "expression should be unary expression")
 				compositeLit, ok := unaryExpr.X.(*dst.CompositeLit)
 				require.True(t, ok, "expression should contain composite literal")
-				assert.Len(t, compositeLit.Elts, 2, "should have params and return values fields")
+				assert.Len(t, compositeLit.Elts, 4, "should have params, return values and both names")
 
 				// Verify params field has correct number of parameter addresses
 				paramsKV, ok := compositeLit.Elts[0].(*dst.KeyValueExpr)
@@ -259,25 +260,76 @@ func TestNewHookContextImpl(t *testing.T) {
 				assert.Len(t, returnsLit.Elts, 1, "should have 1 return value address")
 			},
 		},
+		{
+			name: "names a generic function and its package",
+			funcSrc: `package store
+			func Load[T any](key T) (result T) { return key }`,
+			validate: func(t *testing.T, expr dst.Expr) {
+				assert.Equal(t, `"Load"`, contextLitString(t, expr, trampolineFuncNameIdentifier))
+				assert.Equal(t, `"store"`, contextLitString(t, expr, trampolinePackageNameIdentifier))
+			},
+		},
+		{
+			name: "names a method of a generic type and its package",
+			funcSrc: `package store
+			func (c *Cache[T]) Get(key string) (result T) { return c.zero }`,
+			validate: func(t *testing.T, expr dst.Expr) {
+				assert.Equal(t, `"Get"`, contextLitString(t, expr, trampolineFuncNameIdentifier))
+				assert.Equal(t, `"store"`, contextLitString(t, expr, trampolinePackageNameIdentifier))
+			},
+		},
+		{
+			name: "leaves a typed context empty",
+			funcSrc: `package store
+			func Load(key string) (result string) { return key }`,
+			typedContext: true,
+			validate: func(t *testing.T, expr dst.Expr) {
+				unaryExpr, ok := expr.(*dst.UnaryExpr)
+				require.True(t, ok, "expression should be unary expression")
+				compositeLit, ok := unaryExpr.X.(*dst.CompositeLit)
+				require.True(t, ok, "expression should contain composite literal")
+				assert.Empty(t, compositeLit.Elts, "a typed context has none of these fields")
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			targetFunc := parseFunc(t, tt.funcSrc)
+			targetFile, targetFunc := parseFileFunc(t, tt.funcSrc)
 			tjump := &tJump{
 				target: targetFunc,
 				rule: &rule.InstFuncRule{
 					Func: targetFunc.Name.Name,
 				},
+				typedContext: tt.typedContext,
 			}
 
-			expr := newHookContextImpl(tjump)
+			expr := newHookContextImpl(targetFile, tjump)
 			assert.NotNil(t, expr)
 			if tt.validate != nil {
 				tt.validate(t, expr)
 			}
 		})
 	}
+}
+
+// contextLitString returns the string literal that a &HookContextImpl{...}
+// expression gives to field.
+func contextLitString(t *testing.T, expr dst.Expr, field string) string {
+	t.Helper()
+	unaryExpr, ok := expr.(*dst.UnaryExpr)
+	require.True(t, ok, "expression should be unary expression")
+	compositeLit, ok := unaryExpr.X.(*dst.CompositeLit)
+	require.True(t, ok, "expression should contain composite literal")
+	for _, elt := range compositeLit.Elts {
+		kv, isKeyValue := elt.(*dst.KeyValueExpr)
+		require.True(t, isKeyValue, "element should be KeyValueExpr")
+		if kv.Key.(*dst.Ident).Name == field {
+			return kv.Value.(*dst.BasicLit).Value
+		}
+	}
+	require.Fail(t, "field is not set", field)
+	return ""
 }
 
 func TestStripTJumpLabel(t *testing.T) {
