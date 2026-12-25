@@ -60,6 +60,14 @@ func AfterOnlyNameAfter(ctx hook.HookContext, _ string) {
 	ctx.SetReturnVal(0, ctx.GetPackageName()+"."+ctx.GetFuncName())
 }
 
+func GenericAfterOnlyNameAfter(ctx hook.HookContext, _ any, _ string) {
+	ctx.SetReturnVal(1, ctx.GetPackageName()+"."+ctx.GetFuncName())
+}
+
+func GenericAfterOnlyMethodNameAfter(ctx hook.HookContext, _ string) {
+	ctx.SetReturnVal(0, ctx.GetPackageName()+"."+ctx.GetFuncName())
+}
+
 func ConcurrentBefore(ctx hook.HookContext, n int) {
 	ctx.SetParam(0, n+1)
 }

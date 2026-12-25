@@ -81,6 +81,25 @@ hook_afteronlyname:
         after: AfterOnlyNameAfter
         path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
 
+hook_genericafteronlyname:
+  target: main
+  where:
+    func: GenericAfterOnlyName
+  do:
+    - inject_hooks:
+        after: GenericAfterOnlyNameAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_genericafteronlymethodname:
+  target: main
+  where:
+    func: AfterOnlyMethodName
+    recv: "*Box"
+  do:
+    - inject_hooks:
+        after: GenericAfterOnlyMethodNameAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
 hook_concurrent:
   target: main
   where:
