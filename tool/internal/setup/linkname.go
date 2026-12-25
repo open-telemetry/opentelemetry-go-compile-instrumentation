@@ -130,6 +130,7 @@ type parsedAddFile struct {
 	parsed   *goast.File
 	checks   []*linknameCheck
 	deferred bool
+	excluded bool
 }
 
 type linknameRuleSymbolKey struct {
@@ -283,7 +284,7 @@ func (sp *setupPhase) validateAddFileLinknames(
 	matched []*rule.InstRuleSet,
 	allPkgs []*packages.Package,
 ) error {
-	bundles, err := sp.collectLinknameBundles(matched)
+	bundles, sharedFset, cachedFiles, err := sp.collectLinknameBundlesWithCache(matched)
 	if err != nil {
 		return err
 	}
@@ -291,7 +292,7 @@ func (sp *setupPhase) validateAddFileLinknames(
 		return nil
 	}
 
-	ruleAdded, err := sp.collectRuleAddedSymbols(matched)
+	ruleAdded, err := sp.collectRuleAddedSymbolsWithCache(matched, sharedFset, cachedFiles)
 	if err != nil {
 		return err
 	}
@@ -311,6 +312,14 @@ func (sp *setupPhase) validateAddFileLinknames(
 }
 
 func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (*linknameRuleSymbols, error) {
+	return sp.collectRuleAddedSymbolsWithCache(matched, nil, nil)
+}
+
+func (sp *setupPhase) collectRuleAddedSymbolsWithCache(
+	matched []*rule.InstRuleSet,
+	fset *token.FileSet,
+	cached map[string]parsedAddFile,
+) (*linknameRuleSymbols, error) {
 	type seenRuleFileKey struct {
 		importPath   string
 		isTest       bool
@@ -319,7 +328,9 @@ func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (*lin
 		file         string
 	}
 	bctx := sp.getBuildContext()
-	fset := token.NewFileSet()
+	if fset == nil {
+		fset = token.NewFileSet()
+	}
 	seenFiles := make(map[seenRuleFileKey]struct{})
 	added := &linknameRuleSymbols{}
 
@@ -344,8 +355,13 @@ func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (*lin
 			}
 			seenFiles[key] = struct{}{}
 
-			if err := collectFileRuleSymbols(bctx, fset, rs, fr, added); err != nil {
+			parsed, active, err := parseOrReuseRuleFile(bctx, fset, rs, fr, cached)
+			if err != nil {
 				return nil, err
+			}
+			if active {
+				added.addFile(rs, parsed)
+				recordAddedFileDecls(rs, fset, parsed, added)
 			}
 		}
 	}
@@ -380,24 +396,33 @@ func collectStructAccessorSymbols(rs *rule.InstRuleSet, added *linknameRuleSymbo
 	}
 }
 
-func collectFileRuleSymbols(
+func parseOrReuseRuleFile(
 	bctx *gobuild.Context,
 	fset *token.FileSet,
 	rs *rule.InstRuleSet,
 	fr *rule.InstFileRule,
-	added *linknameRuleSymbols,
-) error {
+	cached map[string]parsedAddFile,
+) (*goast.File, bool, error) {
+	var af parsedAddFile
+	var ok bool
+	if fr.Path != util.InternalPath && cached != nil {
+		host := linknameHostKey{importPath: rs.ModulePath, isTest: rs.IsTest}
+		af, ok = cached[dedupRuleFileKey(host, fr)]
+	}
+	if ok {
+		if af.excluded {
+			return nil, false, nil
+		}
+		if af.parsed != nil {
+			return af.parsed, true, nil
+		}
+		return parseDeferredSiblingFile(bctx, fset, af)
+	}
 	srcPath, data, err := imports.ReadFileRuleSource(fr)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
-	parsed, match, err := parseDeferredSiblingFile(bctx, fset, parsedAddFile{fr: fr, srcPath: srcPath, data: data})
-	if err != nil || !match {
-		return err
-	}
-	added.addFile(rs, parsed)
-	recordAddedFileDecls(rs, fset, parsed, added)
-	return nil
+	return parseDeferredSiblingFile(bctx, fset, parsedAddFile{fr: fr, srcPath: srcPath, data: data})
 }
 
 func recordAddedFileDecls(
@@ -481,9 +506,17 @@ func recordRuleAddedDecl(
 }
 
 func (sp *setupPhase) collectLinknameBundles(matched []*rule.InstRuleSet) ([]*linknameHostBundle, error) {
+	bundles, _, _, err := sp.collectLinknameBundlesWithCache(matched)
+	return bundles, err
+}
+
+func (sp *setupPhase) collectLinknameBundlesWithCache(
+	matched []*rule.InstRuleSet,
+) ([]*linknameHostBundle, *token.FileSet, map[string]parsedAddFile, error) {
 	bctx := sp.getBuildContext()
 	sharedFset := token.NewFileSet()
 	seenRules := make(map[string]struct{})
+	cached := make(map[string]parsedAddFile)
 	var candidates []parsedAddFile
 	hostsWithChecks := make(map[linknameHostKey]bool)
 
@@ -504,23 +537,29 @@ func (sp *setupPhase) collectLinknameBundles(matched []*rule.InstRuleSet) ([]*li
 
 			af, keep, err := inspectCandidateAddFile(bctx, sharedFset, host, fr)
 			if err != nil {
-				return nil, err
+				return nil, nil, nil, err
 			}
 			if !keep {
+				cached[dedupKey] = parsedAddFile{excluded: true}
 				continue
 			}
 			af.pkgName = rs.PackageName
 			if len(af.checks) > 0 {
 				hostsWithChecks[host] = true
 			}
+			cached[dedupKey] = af
 			candidates = append(candidates, af)
 		}
 	}
 
 	if len(hostsWithChecks) == 0 {
-		return nil, nil
+		return nil, nil, nil, nil
 	}
-	return assembleHostBundles(bctx, sharedFset, candidates, hostsWithChecks)
+	bundles, err := assembleHostBundles(bctx, sharedFset, candidates, hostsWithChecks, cached)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return bundles, sharedFset, cached, nil
 }
 
 func dedupRuleFileKey(host linknameHostKey, fr *rule.InstFileRule) string {
@@ -606,6 +645,7 @@ func assembleHostBundles(
 	sharedFset *token.FileSet,
 	candidates []parsedAddFile,
 	hostsWithChecks map[linknameHostKey]bool,
+	cached map[string]parsedAddFile,
 ) ([]*linknameHostBundle, error) {
 	bundleMap := make(map[linknameHostKey]*linknameHostBundle, len(hostsWithChecks))
 	bundleOrder := make([]linknameHostKey, 0, len(hostsWithChecks))
@@ -619,9 +659,14 @@ func assembleHostBundles(
 				return nil, err
 			}
 			if !active {
+				af.excluded = true
+				af.deferred = false
+				cached[dedupRuleFileKey(af.host, af.fr)] = af
 				continue
 			}
 			af.parsed = parsed
+			af.deferred = false
+			cached[dedupRuleFileKey(af.host, af.fr)] = af
 		}
 
 		bundle, ok := bundleMap[af.host]
@@ -1433,7 +1478,9 @@ func validateBundleLinknames(
 	basePkg := loaded.hostPkgs[bundle.host]
 	pkgName := resolveBundlePkgName(bundle, basePkg)
 	for _, f := range bundle.files {
-		f.Name.Name = pkgName
+		name := *f.Name
+		name.Name = pkgName
+		f.Name = &name
 	}
 
 	synthPkg := types.NewPackage(bundle.host.importPath, pkgName)

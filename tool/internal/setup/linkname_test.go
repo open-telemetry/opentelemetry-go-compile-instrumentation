@@ -2510,4 +2510,95 @@ func getID() int
 		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, badAppRS}, nil)
 		require.ErrorContains(t, err, "signature mismatch with example.com/linktest/hooks.GetID")
 	})
+
+	t.Run("collectRuleAddedSymbols reuses files cached by collectLinknameBundles", func(t *testing.T) {
+		f := setupLinknameFixture(t)
+		pullFile := filepath.Join(f.rulesDir, "pull.go")
+		siblingFile := filepath.Join(f.rulesDir, "sibling.go")
+		deferredFile := filepath.Join(f.rulesDir, "deferred.go")
+		excludedFile := filepath.Join(f.rulesDir, "excluded.go")
+
+		writeFile(t, pullFile, `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getVal example.com/linktest/hooks.GetVal
+func getVal() int
+
+func EagerHelper() int { return 1 }
+`)
+		writeFile(t, siblingFile, `//go:build ignore
+
+package ignored
+
+func SiblingHelper() int { return 2 }
+`)
+		writeFile(t, deferredFile, `//go:build ignore
+
+package ignored
+
+func GetVal() int { return 3 }
+`)
+		writeFile(t, excludedFile, `//go:build ignore && nonexistent_tag_for_test
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname ExcludedFn
+func ExcludedFn() {}
+`)
+
+		appRS := rule.NewInstRuleSet("example.com/linktest/app")
+		appRS.PackageName = "app"
+		appRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pull", Target: rule.NewTarget("example.com/linktest/app")},
+			File:         "pull.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		appRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "sibling", Target: rule.NewTarget("example.com/linktest/app")},
+			File:         "sibling.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		appRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "excluded", Target: rule.NewTarget("example.com/linktest/app")},
+			File:         "excluded.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+
+		hooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksRS.PackageName = "hooks"
+		hooksRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "deferred", Target: rule.NewTarget("example.com/linktest/hooks")},
+			File:         "deferred.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+		matched := []*rule.InstRuleSet{appRS, hooksRS}
+		bundles, sharedFset, cached, err := sp.collectLinknameBundlesWithCache(matched)
+		require.NoError(t, err)
+		require.Len(t, bundles, 1)
+
+		for _, p := range []string{pullFile, siblingFile, deferredFile, excludedFile} {
+			require.NoError(t, os.Remove(p))
+		}
+
+		added, err := sp.collectRuleAddedSymbolsWithCache(matched, sharedFset, cached)
+		require.NoError(t, err)
+		assert.True(t, added.allows("example.com/linktest/app", "", "EagerHelper", false))
+		assert.True(t, added.allows("example.com/linktest/app", "", "SiblingHelper", false))
+		assert.True(t, added.allows("example.com/linktest/hooks", "", "GetVal", false))
+		assert.False(t, added.allows("example.com/linktest/app", "", "ExcludedFn", false))
+		decl, ok := added.lookup("example.com/linktest/app", "", "EagerHelper", false)
+		require.True(t, ok)
+		assert.Same(t, sharedFset, decl.fset)
+	})
 }
