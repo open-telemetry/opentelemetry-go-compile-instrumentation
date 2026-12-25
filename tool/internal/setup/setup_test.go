@@ -1486,6 +1486,26 @@ func TestExtractBuildFlags(t *testing.T) {
 			args:     []string{"-covermode"},
 			expected: nil,
 		},
+		{
+			name:     "buildmode with equals is forwarded",
+			args:     []string{"-buildmode=pie", "./cmd"},
+			expected: []string{"-buildmode=pie"},
+		},
+		{
+			name:     "buildmode with separate value is forwarded",
+			args:     []string{"-buildmode", "c-shared", "./cmd"},
+			expected: []string{"-buildmode", "c-shared"},
+		},
+		{
+			name:     "linkshared boolean flag is forwarded",
+			args:     []string{"-linkshared", "./cmd"},
+			expected: []string{"-linkshared"},
+		},
+		{
+			name:     "linkshared=false overrides earlier linkshared",
+			args:     []string{"-linkshared", "-linkshared=false", "./cmd"},
+			expected: []string{"-linkshared=false"},
+		},
 		// go test tail preservation tests
 		{
 			name:       "test delimiter dash-dash ignores tags in tail",

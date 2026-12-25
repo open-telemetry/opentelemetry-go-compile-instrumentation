@@ -142,7 +142,7 @@ func isTestAliasBoolFlag(name string) bool {
 // isBuildContextFlagWithValue reports whether name affects the build context and takes a value.
 func isBuildContextFlagWithValue(name string) bool {
 	switch name {
-	case "-C", flagOverlay, "-tags", flagMod, flagModfile, flagGcflags, flagCovermode, flagCoverpkg:
+	case "-C", flagOverlay, "-tags", flagMod, flagModfile, flagGcflags, flagCovermode, flagCoverpkg, "-buildmode":
 		return true
 	default:
 		return false
@@ -152,7 +152,7 @@ func isBuildContextFlagWithValue(name string) bool {
 // isBuildContextBoolFlag reports whether name is a boolean flag affecting the build context.
 func isBuildContextBoolFlag(name string) bool {
 	switch name {
-	case "-race", "-msan", "-cover", "-asan", "-trimpath":
+	case "-race", "-msan", "-cover", "-asan", "-trimpath", "-linkshared":
 		return true
 	default:
 		return false
