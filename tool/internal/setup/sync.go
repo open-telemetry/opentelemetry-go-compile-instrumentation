@@ -424,7 +424,7 @@ func syncVendor(ctx context.Context, moduleDir string) error {
 		moduleDir,
 	)
 	logger.WarnContext(ctx, "running go mod vendor; manual edits in vendor/ will be overwritten", "dir", moduleDir)
-	if err := util.RunCmdInDir(ctx, moduleDir, "go", "mod", "vendor"); err != nil {
+	if err := util.RunCmdInDir(ctx, moduleDir, "go", "mod", "vendor", modfileFlag(ctx, true)); err != nil {
 		return ex.Wrapf(err, "running go mod vendor in %s", moduleDir)
 	}
 	return nil

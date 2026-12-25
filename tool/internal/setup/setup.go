@@ -655,6 +655,11 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 
 	logger := util.LoggerFromContext(ctx)
 
+	ctx, err = contextWithModfile(ctx, subcommand, args)
+	if err != nil {
+		return err
+	}
+
 	// Force -mod=mod when vendor/ exists without pinned and vendored
 	// instrumentation imports, so otelc edits to go.mod do not trip Go's vendor
 	// consistency check and vendor/ stays untouched. When tool-file imports are
@@ -670,11 +675,6 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		}
 	} else if vs.vendored {
 		logger.InfoContext(ctx, "vendored project with pinned instrumentations detected; preserving -mod=vendor")
-	}
-
-	ctx, err = contextWithModfile(ctx, subcommand, args)
-	if err != nil {
-		return err
 	}
 
 	if isSetup() {
@@ -1397,6 +1397,18 @@ func runGoBuild(ctx context.Context, cmd *cli.Command, snapshot *setupSnapshot) 
 	return compile, ex.Join(buildErr, cleanErr)
 }
 
+func resolveBuildVendorContext(ctx context.Context, rawArgs []string) (context.Context, vendorState, string, error) {
+	subcommand, goArgs := goSubcommand(rawArgs)
+	buildArgs := WithGoflagsModfile(ctx, goArgs)
+	dir := buildDir(subcommand, buildArgs)
+	modCtx, err := contextWithModfile(ctx, subcommand, buildArgs)
+	if err != nil {
+		return ctx, vendorState{}, "", err
+	}
+	vs := getVendorState(modCtx, dir)
+	return contextWithVendorState(modCtx, vs), vs, dir, nil
+}
+
 func runGoBuildLocked(
 	ctx context.Context,
 	cmd *cli.Command,
@@ -1441,14 +1453,15 @@ func runGoBuildLocked(
 	// vendored instrumentation imports. forceMod is computed here too so
 	// buildWithToolexec rewrites an explicit CLI -mod=vendor only in that mode,
 	// preserving -mod=vendor when all tool-file imports are vendored.
-	dir := buildDir(cmd.Args().First(), cmd.Args().Tail())
-	vs := getVendorState(ctx, dir)
-	ctx = contextWithVendorState(ctx, vs)
+	ctx, vs, dir, err := resolveBuildVendorContext(ctx, cmd.Args().Slice())
+	if err != nil {
+		return nil, err
+	}
 	forceMod := vs.needsModMod()
 	goVersion := goVersionBeforeSetup(ctx, snapshot, dir)
 
 	setupStart := time.Now()
-	err := Setup(ctx, cmd)
+	err = Setup(ctx, cmd)
 	if err != nil {
 		return nil, err
 	}
