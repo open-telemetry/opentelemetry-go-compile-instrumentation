@@ -1011,4 +1011,10 @@ func TestOutsideModule(t *testing.T) {
 		_, outside := OutsideModule(t.Context(), []string{"-C"})
 		assert.False(t, outside, "the caller keeps its own error")
 	})
+	t.Run("false when go env fails", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		t.Setenv("PATH", "")
+		_, outside := OutsideModule(t.Context(), nil)
+		assert.False(t, outside, "the caller keeps its own error")
+	})
 }
