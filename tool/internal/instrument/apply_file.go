@@ -72,17 +72,19 @@ func (ip *instrumentPhase) applyFileRule(ctx context.Context, fileRule *rule.Ins
 	return nil
 }
 
-// addedFilePath returns where the file a rule adds from src is written in the
-// work dir. The name is otelc.<name>.go, numbered when that is already taken
-// by the globals file or by a file an earlier rule added to the package. Two
-// rules can add files with the same base name from different directories, and
-// writing both to one path would compile the last one twice and drop the other.
+// addedFilePath returns where the file a rule adds from src is written for
+// this compile. The name is otelc.<name>.go, numbered when that is already
+// taken by the globals file or by a file an earlier rule added to the package.
+// Two rules can add files with the same base name from different directories,
+// and writing both to one path would compile the last one twice and drop the
+// other.
 func (ip *instrumentPhase) addedFilePath(src string) string {
 	base := filepath.Base(src)
 	name := "otelc." + strings.TrimSuffix(base, filepath.Ext(base))
-	path := filepath.Join(ip.workDir, name+".go")
+	dir := ip.instrumentedDir()
+	path := filepath.Join(dir, name+".go")
 	for i := 1; filepath.Base(path) == otelcGlobalsFile || slices.Contains(ip.compileArgs, path); i++ {
-		path = filepath.Join(ip.workDir, fmt.Sprintf("%s.%d.go", name, i))
+		path = filepath.Join(dir, fmt.Sprintf("%s.%d.go", name, i))
 	}
 	return path
 }
