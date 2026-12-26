@@ -785,6 +785,7 @@ func interceptLink(ctx context.Context, args []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	args = appendToolIdentityLinkerFlags(args)
 
 	// Extract -importcfg flag for link
 	importCfgPath := util.FindFlagValue(args, "-importcfg")
@@ -885,8 +886,26 @@ func appendConfigurationSnapshotLinkerFlag(args []string) ([]string, error) {
 	if !present {
 		return args, nil
 	}
-	linkerVariable := util.ConfigurationSnapshotLinkerVariable
-	value := linkerVariable + "=" + string(snapshot)
+	return appendLinkerVariableFlag(args, util.ConfigurationSnapshotLinkerVariable, string(snapshot)), nil
+}
+
+// appendToolIdentityLinkerFlags stamps the compile-time otelc name and
+// version into pkg/hook via linker -X flags, overwriting any existing values
+// so the active otelc/distribution owns the reported tool identity.
+func appendToolIdentityLinkerFlags(args []string) []string {
+	return appendToolIdentityLinkerFlagsWithVersion(args, util.Version)
+}
+
+func appendToolIdentityLinkerFlagsWithVersion(args []string, version string) []string {
+	updated := appendLinkerVariableFlag(args, util.ToolNameLinkerVariable, util.DefaultToolName)
+	if version != "" {
+		updated = appendLinkerVariableFlag(updated, util.ToolVersionLinkerVariable, version)
+	}
+	return updated
+}
+
+func appendLinkerVariableFlag(args []string, linkerVariable, val string) []string {
+	value := linkerVariable + "=" + val
 	updated := slices.Clone(args)
 	found := false
 	for i := 1; i < len(updated); i++ {
@@ -905,17 +924,14 @@ func appendConfigurationSnapshotLinkerFlag(args []string) ([]string, error) {
 		}
 	}
 	if found {
-		return updated, nil
+		return updated
 	}
-	// The Go linker stops parsing options at the main package archive. Keep
-	// the injected -X before that positional argument rather than appending it
-	// to the end of the command.
-	insertAt := len(updated)
-	if insertAt > 1 {
-		insertAt--
-	}
-	updated = slices.Insert(updated, insertAt, "-X", value)
-	return updated, nil
+	// The Go linker stops parsing options at the first positional argument
+	// (the main package archive). Insert new -X flags immediately after the
+	// linker executable so they always precede all positional arguments and
+	// never split a trailing "-flag value" pair.
+	insertAt := min(1, len(updated))
+	return slices.Insert(updated, insertAt, "-X", value)
 }
 
 // exportClosureResolver resolves the export closures of rule-added imports;
