@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -451,4 +453,74 @@ func ShortSHA256(data []byte) string {
 // ShortSHA256Sum formats the first eight bytes of a SHA-256 sum as lowercase hex.
 func ShortSHA256Sum(sum [32]byte) string {
 	return hex.EncodeToString(sum[:8])
+}
+
+const (
+	minSHA256StreamBufSize = 512
+	sha256StreamBufSize    = 32 * 1024
+)
+
+// SHA256File streams the contents of path into a SHA-256 digest without
+// allocating a buffer for the whole file.
+func SHA256File(path string) ([32]byte, error) {
+	return sha256RegularFile(path, -1)
+}
+
+// ShortSHA256File returns the first eight bytes of the file's SHA-256 digest
+// as lowercase hex without reading the whole file into memory at once.
+func ShortSHA256File(path string) (string, error) {
+	sum, err := SHA256File(path)
+	if err != nil {
+		return "", err
+	}
+	return ShortSHA256Sum(sum), nil
+}
+
+// VerifyFileSHA256 checks that path is a regular file matching wantSize (when
+// non-negative) and want's SHA-256 digest without allocating a full-file buffer.
+func VerifyFileSHA256(path string, wantSize int64, want [32]byte) bool {
+	sum, err := sha256RegularFile(path, wantSize)
+	return err == nil && sum == want
+}
+
+func sha256RegularFile(path string, wantSize int64) ([32]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return [32]byte{}, ex.Newf("not a regular file: %s", path)
+	}
+	if wantSize >= 0 && info.Size() != wantSize {
+		return [32]byte{}, ex.Newf("size mismatch for %s", path)
+	}
+
+	bufSize := sha256StreamBufSize
+	if sz := info.Size(); sz >= 0 && sz < int64(sha256StreamBufSize) {
+		bufSize = max(int(sz), minSHA256StreamBufSize)
+	}
+	h := sha256.New()
+	buf := make([]byte, bufSize)
+	for {
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			_, _ = h.Write(buf[:n])
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return [32]byte{}, readErr
+		}
+	}
+
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum, nil
 }

@@ -461,6 +461,34 @@ func TestShortSHA256(t *testing.T) {
 	assert.Len(t, want, 16)
 }
 
+func TestStreamingSHA256FileHelpers(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "payload.json")
+	data := []byte(strings.Repeat(`{"k":"value"}`, 4096))
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+
+	wantSum := sha256.Sum256(data)
+	gotSum, err := SHA256File(path)
+	require.NoError(t, err)
+	assert.Equal(t, wantSum, gotSum)
+
+	gotShort, err := ShortSHA256File(path)
+	require.NoError(t, err)
+	assert.Equal(t, ShortSHA256(data), gotShort)
+
+	assert.True(t, VerifyFileSHA256(path, int64(len(data)), wantSum))
+	assert.True(t, VerifyFileSHA256(path, -1, wantSum))
+	assert.False(t, VerifyFileSHA256(path, int64(len(data)+1), wantSum))
+
+	sameLen := make([]byte, len(data))
+	copy(sameLen, data)
+	sameLen[len(sameLen)-1] = 'X'
+	require.NoError(t, os.WriteFile(path, sameLen, 0o600))
+	assert.False(t, VerifyFileSHA256(path, int64(len(data)), wantSum))
+	assert.False(t, VerifyFileSHA256(dir, 0, sha256.Sum256(nil)))
+	assert.False(t, VerifyFileSHA256(filepath.Join(dir, "missing"), 0, sha256.Sum256(nil)))
+}
+
 func TestIsHookSourceFile(t *testing.T) {
 	for _, name := range []string{"hook.go", "hook_linux.go"} {
 		assert.True(t, IsHookSourceFile(name, false))

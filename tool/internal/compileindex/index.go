@@ -19,7 +19,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/util"
 )
 
-const version = 2
+const version = 3
 
 // index is derived data, not a replacement for the matched rule sets. In
 // particular, candidate compiles still use the existing file/test/cgo matcher.
@@ -27,16 +27,23 @@ type index struct {
 	Version                  int      `json:"version"`
 	Packages                 []string `json:"packages"`
 	MatchedHash              [32]byte `json:"matched_sha256"`
+	MatchedSize              int64    `json:"matched_size"`
 	NamesHash                [32]byte `json:"names_sha256"`
+	NamesSize                int64    `json:"names_size"`
 	BuildUsesIgnoreDirective bool     `json:"build_uses_ignore_directive,omitzero"`
 }
 
 // shardDocument wraps a single package's sharded rule sets with its own
-// integrity digest and the matched.json digest it was derived from.
+// integrity digest, the matched.json digest it was derived from, and optional
+// per-package scoped ImportNames.
 type shardDocument struct {
-	MatchedHash [32]byte        `json:"matched_sha256"`
-	Sets        json.RawMessage `json:"sets"`
-	Digest      [32]byte        `json:"sha256"`
+	MatchedHash       [32]byte        `json:"matched_sha256"`
+	Sets              json.RawMessage `json:"sets"`
+	Digest            [32]byte        `json:"sha256"`
+	HasImportNames    bool            `json:"has_import_names,omitzero"`
+	ImportNames       json.RawMessage `json:"import_names,omitempty"`
+	NamesHash         [32]byte        `json:"names_sha256,omitzero"`
+	ImportNamesDigest [32]byte        `json:"import_names_sha256,omitzero"`
 }
 
 // document detects corruption of the routing metadata itself, including a
@@ -71,29 +78,46 @@ func Store() error {
 	if err != nil {
 		return err
 	}
-	return writeIndexAndShards(matched, names, sets)
+	return writeIndexAndShards(matched, names, sets, nil)
 }
 
 // StoreFromArtifacts publishes the index from already-marshaled setup
 // artifacts and rule sets, avoiding a redundant read and JSON decode.
 func StoreFromArtifacts(matched, names []byte, sets []*rule.InstRuleSet) error {
-	return writeIndexAndShards(matched, names, sets)
+	return writeIndexAndShards(matched, names, sets, nil)
 }
 
-func writeIndexAndShards(matched, names []byte, sets []*rule.InstRuleSet) error {
+// StoreFromArtifactsWithImports publishes the index from already-marshaled
+// setup artifacts, rule sets, and optional per-package scoped import name maps.
+func StoreFromArtifactsWithImports(
+	matched, names []byte,
+	sets []*rule.InstRuleSet,
+	packageImportNames map[string]map[string]string,
+) error {
+	return writeIndexAndShards(matched, names, sets, packageImportNames)
+}
+
+func writeIndexAndShards(
+	matched, names []byte,
+	sets []*rule.InstRuleSet,
+	packageImportNames map[string]map[string]string,
+) error {
 	packages, err := packagesFromSets(sets)
 	if err != nil {
 		return err
 	}
 	matchedHash := sha256.Sum256(matched)
-	if err = writeShards(sets, matchedHash); err != nil {
+	namesHash := sha256.Sum256(names)
+	if err = writeShards(sets, matchedHash, namesHash, packageImportNames); err != nil {
 		return err
 	}
 	data, err := json.Marshal(index{
 		Version:                  version,
 		Packages:                 packages,
 		MatchedHash:              matchedHash,
-		NamesHash:                sha256.Sum256(names),
+		MatchedSize:              int64(len(matched)),
+		NamesHash:                namesHash,
+		NamesSize:                int64(len(names)),
 		BuildUsesIgnoreDirective: rule.AnySetHasIgnoredCallFiles(sets),
 	})
 	if err != nil {
@@ -109,7 +133,11 @@ func writeIndexAndShards(matched, names []byte, sets []*rule.InstRuleSet) error 
 	return nil
 }
 
-func writeShards(sets []*rule.InstRuleSet, matchedHash [32]byte) error {
+func writeShards(
+	sets []*rule.InstRuleSet,
+	matchedHash, namesHash [32]byte,
+	packageImportNames map[string]map[string]string,
+) error {
 	dir := packagesDir()
 	if err := os.RemoveAll(dir); err != nil {
 		return ex.Wrapf(err, "cleaning compile index shard directory")
@@ -128,11 +156,22 @@ func writeShards(sets []*rule.InstRuleSet, matchedHash [32]byte) error {
 		if err != nil {
 			return ex.Wrapf(err, "encoding compile index shard for %s", modPath)
 		}
-		docBytes, err := json.Marshal(shardDocument{
+		shardDoc := shardDocument{
 			MatchedHash: matchedHash,
 			Sets:        rawSets,
 			Digest:      sha256.Sum256(rawSets),
-		})
+		}
+		if pkgNames, ok := packageImportNames[modPath]; ok && pkgNames != nil {
+			rawNames, marshalErr := json.Marshal(pkgNames)
+			if marshalErr != nil {
+				return ex.Wrapf(marshalErr, "encoding scoped import names for %s", modPath)
+			}
+			shardDoc.HasImportNames = true
+			shardDoc.ImportNames = rawNames
+			shardDoc.NamesHash = namesHash
+			shardDoc.ImportNamesDigest = sha256.Sum256(rawNames)
+		}
+		docBytes, err := json.Marshal(shardDoc)
 		if err != nil {
 			return ex.Wrapf(err, "encoding compile index shard document for %s", modPath)
 		}
@@ -177,6 +216,8 @@ func packagesFromSets(sets []*rule.InstRuleSet) ([]string, error) {
 // LookupResult is the verified compile-index outcome for one package.
 type LookupResult struct {
 	Sets                     []*rule.InstRuleSet
+	ImportNames              map[string]string
+	HasImportNames           bool
 	BuildUsesIgnoreDirective bool
 	Excluded                 bool
 }
@@ -190,13 +231,12 @@ func Excludes(importPath string) bool {
 // Lookup checks the compile index for importPath. If the index is valid and
 // excludes importPath, Excluded=true and ok=true are returned. If importPath is
 // a candidate and has a valid shard, its rule sets, BuildUsesIgnoreDirective,
-// and ok=true are returned.
+// optional scoped ImportNames, and ok=true are returned.
 //
 // Any missing, unreadable, stale, or corrupt state returns ok=false so callers
-// take the existing full loader path, preserving its diagnostics. The exclusion
-// path hashes matched.json and import_names.json. The candidate path hashes
-// matched.json and the shard. For candidates, interceptCompile loads
-// import_names.json through loadImportNames(), which preserves its diagnostics.
+// take the existing full loader path, preserving its diagnostics. Both paths
+// verify matched.json and import_names.json using size checks and streaming
+// SHA-256 without allocating whole-file buffers or JSON-decoding unrelated entries.
 func Lookup(importPath string) (LookupResult, bool) {
 	if importPath == "" {
 		return LookupResult{}, false
@@ -205,15 +245,13 @@ func Lookup(importPath string) (LookupResult, bool) {
 	if !valid {
 		return LookupResult{}, false
 	}
-	matched, err := os.ReadFile(util.GetMatchedRuleFile())
-	if err != nil || sha256.Sum256(matched) != idx.MatchedHash {
+	if !util.VerifyFileSHA256(util.GetMatchedRuleFile(), idx.MatchedSize, idx.MatchedHash) {
 		return LookupResult{}, false
 	}
-	if !slices.Contains(idx.Packages, importPath) {
-		names, namesErr := os.ReadFile(util.GetImportNamesFile())
-		if namesErr != nil || sha256.Sum256(names) != idx.NamesHash {
-			return LookupResult{}, false
-		}
+	if !util.VerifyFileSHA256(util.GetImportNamesFile(), idx.NamesSize, idx.NamesHash) {
+		return LookupResult{}, false
+	}
+	if _, found := slices.BinarySearch(idx.Packages, importPath); !found {
 		return LookupResult{Excluded: true}, true
 	}
 	shardBytes, err := os.ReadFile(shardFilename(importPath))
@@ -235,10 +273,74 @@ func Lookup(importPath string) (LookupResult, bool) {
 			return LookupResult{}, false
 		}
 	}
+	var importNames map[string]string
+	if shard.HasImportNames {
+		if shard.NamesHash != idx.NamesHash ||
+			sha256.Sum256(shard.ImportNames) != shard.ImportNamesDigest {
+			return LookupResult{}, false
+		}
+		if json.Unmarshal(shard.ImportNames, &importNames) != nil {
+			return LookupResult{}, false
+		}
+		if importNames == nil {
+			importNames = make(map[string]string)
+		}
+	}
 	return LookupResult{
 		Sets:                     sets,
+		ImportNames:              importNames,
+		HasImportNames:           shard.HasImportNames,
 		BuildUsesIgnoreDirective: idx.BuildUsesIgnoreDirective,
 	}, true
+}
+
+// LoadPackageImportNames loads verified per-package scoped ImportNames from
+// existing compile-index shards without decoding the full import_names.json.
+// Returns ok=false if the index is missing/stale or any candidate package shard
+// lacks scoped ImportNames.
+func LoadPackageImportNames(sets []*rule.InstRuleSet) (map[string]map[string]string, bool) {
+	if len(sets) == 0 {
+		return map[string]map[string]string{}, true
+	}
+	idx, valid := readVerifiedIndex()
+	if !valid {
+		return nil, false
+	}
+	if !util.VerifyFileSHA256(util.GetMatchedRuleFile(), idx.MatchedSize, idx.MatchedHash) {
+		return nil, false
+	}
+	if !util.VerifyFileSHA256(util.GetImportNamesFile(), idx.NamesSize, idx.NamesHash) {
+		return nil, false
+	}
+	packages, err := packagesFromSets(sets)
+	if err != nil || !slices.Equal(packages, idx.Packages) {
+		return nil, false
+	}
+	result := make(map[string]map[string]string, len(packages))
+	for _, pkg := range packages {
+		shardBytes, readErr := os.ReadFile(shardFilename(pkg))
+		if readErr != nil {
+			return nil, false
+		}
+		var shard shardDocument
+		if json.Unmarshal(shardBytes, &shard) != nil ||
+			!shard.HasImportNames ||
+			shard.MatchedHash != idx.MatchedHash ||
+			shard.NamesHash != idx.NamesHash ||
+			sha256.Sum256(shard.Sets) != shard.Digest ||
+			sha256.Sum256(shard.ImportNames) != shard.ImportNamesDigest {
+			return nil, false
+		}
+		var pkgNames map[string]string
+		if json.Unmarshal(shard.ImportNames, &pkgNames) != nil {
+			return nil, false
+		}
+		if pkgNames == nil {
+			pkgNames = make(map[string]string)
+		}
+		result[pkg] = pkgNames
+	}
+	return result, true
 }
 
 func readVerifiedIndex() (index, bool) {

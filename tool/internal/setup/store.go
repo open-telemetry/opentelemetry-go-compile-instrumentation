@@ -176,10 +176,126 @@ func (sp *setupPhase) store(matched []*rule.InstRuleSet) error {
 	if err = sp.storeApplicationConfiguration(); err != nil {
 		return err
 	}
-	if err = compileindex.StoreFromArtifacts(bs, namesBytes, matched); err != nil {
+	if err = compileindex.StoreFromArtifactsWithImports(
+		bs, namesBytes, matched, sp.buildScopedImportNames(matched),
+	); err != nil {
 		sp.Warn("Could not store optional compile index", "error", err)
 	}
 	return nil
+}
+
+func (sp *setupPhase) buildScopedImportNames(matched []*rule.InstRuleSet) map[string]map[string]string {
+	if len(sp.pkgImports) == 0 || len(matched) == 0 {
+		return nil
+	}
+	directByPkg := make(map[string]map[string]struct{}, len(sp.pkgImports))
+	for key, imps := range sp.pkgImports {
+		dst := directByPkg[key.importPath]
+		if dst == nil {
+			dst = make(map[string]struct{}, len(imps))
+			directByPkg[key.importPath] = dst
+		}
+		maps.Copy(dst, imps)
+	}
+
+	neededByPkg := make(map[string]map[string]struct{}, len(matched))
+	missing := make(map[string]bool)
+	for _, set := range matched {
+		if set == nil || missing[set.ModulePath] {
+			continue
+		}
+		direct, ok := directByPkg[set.ModulePath]
+		if !ok {
+			missing[set.ModulePath] = true
+			delete(neededByPkg, set.ModulePath)
+			continue
+		}
+		needed := neededByPkg[set.ModulePath]
+		if needed == nil {
+			needed = make(map[string]struct{}, len(direct)+1)
+			needed[set.ModulePath] = struct{}{}
+			maps.Copy(needed, direct)
+			neededByPkg[set.ModulePath] = needed
+		}
+		sp.addRuleSetImports(needed, set)
+	}
+
+	if len(neededByPkg) == 0 {
+		return nil
+	}
+	scoped := make(map[string]map[string]string, len(neededByPkg))
+	for modPath, needed := range neededByPkg {
+		pkgNames := make(map[string]string)
+		for imp := range needed {
+			if name, ok := sp.resolvedNames[imp]; ok {
+				pkgNames[imp] = name
+			}
+		}
+		scoped[modPath] = pkgNames
+	}
+	return scoped
+}
+
+func (sp *setupPhase) addRuleSetImports(dst map[string]struct{}, set *rule.InstRuleSet) {
+	addBaseRuleImports(dst, set.RawRules)
+	addBaseRuleImports(dst, set.FuncRules)
+	addBaseRuleImports(dst, set.StructRules)
+	addBaseRuleImports(dst, set.CallRules)
+	addBaseRuleImports(dst, set.LitRules)
+	addBaseRuleImports(dst, set.DirectiveRules)
+	addBaseRuleImports(dst, set.DeclRules)
+	for _, list := range set.CallRules {
+		for _, r := range list {
+			if r.ImportPath != "" {
+				dst[r.ImportPath] = struct{}{}
+			}
+		}
+	}
+	for _, list := range set.LitRules {
+		for _, r := range list {
+			if r.ImportPath != "" {
+				dst[r.ImportPath] = struct{}{}
+			}
+		}
+	}
+	for _, fr := range set.FileRules {
+		if fr == nil {
+			continue
+		}
+		addImportPathMap(dst, fr.Imports)
+		if paths, err := sp.fileRuleSourceImports(fr); err == nil {
+			addImportPathSlice(dst, paths)
+		}
+	}
+}
+
+func addBaseRuleImports[T interface{ Base() *rule.InstBaseRule }](
+	dst map[string]struct{},
+	rules map[string][]T,
+) {
+	for _, list := range rules {
+		for _, r := range list {
+			addImportPathMap(dst, r.Base().Imports)
+		}
+	}
+}
+
+func addImportPathMap(dst map[string]struct{}, imps map[string]string) {
+	for _, imp := range imps {
+		if imp == "" || imp == "C" || imp == unsafePackageName {
+			continue
+		}
+		dst[imp] = struct{}{}
+	}
+}
+
+func addImportPathSlice(dst map[string]struct{}, imps []string) {
+	for _, imp := range imps {
+		if imp == "" || imp == "C" || imp == unsafePackageName {
+			continue
+		}
+		dst[imp] = struct{}{}
+	}
 }
 
 func (sp *setupPhase) storeApplicationConfiguration() error {

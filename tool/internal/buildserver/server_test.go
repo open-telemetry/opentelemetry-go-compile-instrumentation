@@ -195,6 +195,30 @@ func TestServerToolIDAndCompileLookup(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, matchedLib.Matched)
 	assert.True(t, matchedLib.BuildUsesIgnoreDirective)
+
+	t.Run("PackageImportNames scopes each package response", func(t *testing.T) {
+		scopedSrv, startErr := Start(t.Context(), Config{
+			ToolID:      "scoped-id",
+			RuleSets:    testRuleSets(),
+			ImportNames: map[string]string{"example.com/fallback": "fallback"},
+			PackageImportNames: map[string]map[string]string{
+				"example.com/app": {"example.com/hook/a": "hooka"},
+			},
+		})
+		require.NoError(t, startErr)
+		t.Cleanup(func() { _ = scopedSrv.Close(context.Background()) })
+
+		scopedClient, clientErr := NewClient(scopedSrv.Addr(), scopedSrv.Token())
+		require.NoError(t, clientErr)
+
+		appResp, appErr := scopedClient.CompileLookup(t.Context(), "example.com/app")
+		require.NoError(t, appErr)
+		assert.Equal(t, map[string]string{"example.com/hook/a": "hooka"}, appResp.ImportNames)
+
+		libResp, libErr := scopedClient.CompileLookup(t.Context(), "example.com/lib")
+		require.NoError(t, libErr)
+		assert.Equal(t, map[string]string{"example.com/fallback": "fallback"}, libResp.ImportNames)
+	})
 }
 
 func TestServerResolveExportNoDeadlockOnNestedCallback(t *testing.T) {
@@ -773,6 +797,36 @@ func TestServerConfigMemoAndHelpers(t *testing.T) {
 		require.Error(t, err)
 	})
 
+	t.Run("LoadConfigFromDisk uses verified compileindex scoped import names", func(t *testing.T) {
+		workDir := t.TempDir()
+		t.Setenv(util.EnvOtelcWorkDir, workDir)
+		t.Setenv(util.EnvOtelcInvocationDir, "")
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+		sets := testRuleSets()
+		matchedBytes, err := json.Marshal(sets)
+		require.NoError(t, err)
+		fullNamesBytes := []byte(`{"example.com/hook/a":"hooka","example.com/unrelated":"unrelated"}`)
+		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), matchedBytes, 0o600))
+		require.NoError(t, os.WriteFile(util.GetImportNamesFile(), fullNamesBytes, 0o600))
+
+		scoped := map[string]map[string]string{
+			"example.com/app": {"example.com/hook/a": "hooka"},
+			"example.com/lib": {},
+		}
+		require.NoError(t, compileindex.StoreFromArtifactsWithImports(matchedBytes, fullNamesBytes, sets, scoped))
+
+		cfg, err := LoadConfigFromDisk("tid-scoped")
+		require.NoError(t, err)
+		assert.Nil(t, cfg.ImportNames)
+		assert.Equal(t, scoped, cfg.PackageImportNames)
+
+		// Corrupting import_names.json still fails via fallback decoding.
+		require.NoError(t, os.WriteFile(util.GetImportNamesFile(), []byte("not json"), 0o600))
+		_, err = LoadConfigFromDisk("tid-scoped")
+		require.Error(t, err)
+	})
+
 	t.Run("parseFileRuleImports and SetResolveEnv", func(t *testing.T) {
 		hookDir := t.TempDir()
 		require.NoError(t, os.WriteFile(
@@ -952,6 +1006,48 @@ func BenchmarkBuildServerCompileLookup(b *testing.B) {
 	b.Run("matched", func(b *testing.B) {
 		for b.Loop() {
 			resp, lookupErr := client.CompileLookup(ctx, "example.com/app")
+			if lookupErr != nil || !resp.Matched {
+				b.Fatalf("unexpected result: resp=%v err=%v", resp, lookupErr)
+			}
+		}
+	})
+
+	largeNames := make(map[string]string, 2000)
+	for i := range 2000 {
+		largeNames[fmt.Sprintf("example.com/dep/%d", i)] = fmt.Sprintf("dep%d", i)
+	}
+	b.Run("matched_large_full_import_names", func(b *testing.B) {
+		fullSrv, fullErr := Start(ctx, Config{
+			ToolID:      "bench-full",
+			RuleSets:    testRuleSets(),
+			ImportNames: largeNames,
+		})
+		require.NoError(b, fullErr)
+		b.Cleanup(func() { _ = fullSrv.Close(context.WithoutCancel(ctx)) })
+		fullClient, clientErr := NewClient(fullSrv.Addr(), fullSrv.Token())
+		require.NoError(b, clientErr)
+		for b.Loop() {
+			resp, lookupErr := fullClient.CompileLookup(ctx, "example.com/app")
+			if lookupErr != nil || !resp.Matched {
+				b.Fatalf("unexpected result: resp=%v err=%v", resp, lookupErr)
+			}
+		}
+	})
+	b.Run("matched_large_scoped_import_names", func(b *testing.B) {
+		scopedSrv, scopedErr := Start(ctx, Config{
+			ToolID:      "bench-scoped",
+			RuleSets:    testRuleSets(),
+			ImportNames: largeNames,
+			PackageImportNames: map[string]map[string]string{
+				"example.com/app": {"example.com/dep/0": "dep0"},
+			},
+		})
+		require.NoError(b, scopedErr)
+		b.Cleanup(func() { _ = scopedSrv.Close(context.WithoutCancel(ctx)) })
+		scopedClient, clientErr := NewClient(scopedSrv.Addr(), scopedSrv.Token())
+		require.NoError(b, clientErr)
+		for b.Loop() {
+			resp, lookupErr := scopedClient.CompileLookup(ctx, "example.com/app")
 			if lookupErr != nil || !resp.Matched {
 				b.Fatalf("unexpected result: resp=%v err=%v", resp, lookupErr)
 			}

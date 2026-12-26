@@ -265,6 +265,38 @@ func TestInterceptCompileShardFallback(t *testing.T) {
 	assert.Contains(t, logs.String(), "Load matched rule sets")
 }
 
+func TestIndexedCompileUsesScopedImportNames(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	t.Setenv(util.EnvOtelcInvocationDir, "")
+	t.Setenv(util.EnvOtelcBuildServer, util.OtelcBuildServerOff)
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+	libSet := rule.NewInstRuleSet("example.com/lib")
+	sets := []*rule.InstRuleSet{libSet}
+	matchedBytes, err := json.Marshal(sets)
+	require.NoError(t, err)
+	fullNamesBytes := []byte(`{"example.com/dep":"dep","example.com/unrelated":"unrelated"}`)
+	require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), matchedBytes, 0o600))
+	require.NoError(t, os.WriteFile(util.GetImportNamesFile(), fullNamesBytes, 0o600))
+
+	scoped := map[string]map[string]string{
+		"example.com/lib": {"example.com/dep": "dep"},
+	}
+	require.NoError(t, compileindex.StoreFromArtifactsWithImports(matchedBytes, fullNamesBytes, sets, scoped))
+
+	ip := &instrumentPhase{logger: slog.Default()}
+	gotSets, excluded, err := ip.loadCompileRuleSets(t.Context(), "example.com/lib")
+	require.NoError(t, err)
+	assert.False(t, excluded)
+	require.Len(t, gotSets, 1)
+	assert.Equal(t, map[string]string{"example.com/dep": "dep"}, ip.importNames)
+
+	// Tampered import_names.json still fails via fallback decoding.
+	require.NoError(t, os.WriteFile(util.GetImportNamesFile(), []byte("not json"), 0o600))
+	_, _, err = (&instrumentPhase{logger: slog.Default()}).loadCompileRuleSets(t.Context(), "example.com/lib")
+	require.ErrorContains(t, err, "unmarshal")
+}
+
 func TestPGOBuildFlags(t *testing.T) {
 	const profile = "profile with spaces.pgo"
 	const compileProfile = "-pgoprofile=compiled.pgo"
@@ -1801,6 +1833,24 @@ func BenchmarkRulesDigest(b *testing.B) {
 		b.Setenv(util.EnvOtelcBuildFlags, "")
 		require.NoError(b, os.MkdirAll(filepath.Join(workDir, util.BuildTempDir), 0o755))
 		require.NoError(b, os.WriteFile(util.GetRulesDigestFile(), []byte("0123456789abcdef"), 0o644))
+
+		for b.Loop() {
+			if d := RulesDigest(); d != "0123456789abcdef" {
+				b.Fatalf("unexpected digest %q", d)
+			}
+		}
+	})
+
+	b.Run("bound_rules_digest", func(b *testing.B) {
+		workDir := b.TempDir()
+		b.Setenv(util.EnvOtelcWorkDir, workDir)
+		b.Setenv("GOFLAGS", "")
+		b.Setenv(util.EnvOtelcBuildFlags, "")
+		require.NoError(b, os.MkdirAll(filepath.Join(workDir, util.BuildTempDir), 0o755))
+		matchedContent := []byte(strings.Repeat(`{"module_path":"example.com/pkg"},`, 2000))
+		matchedTag := util.ShortSHA256(matchedContent)
+		require.NoError(b, os.WriteFile(util.GetMatchedRuleFile(), matchedContent, 0o600))
+		require.NoError(b, os.WriteFile(util.GetRulesDigestFile(), []byte("0123456789abcdef "+matchedTag), 0o600))
 
 		for b.Loop() {
 			if d := RulesDigest(); d != "0123456789abcdef" {
@@ -3542,9 +3592,9 @@ func TestReadTrustedRulesDigestRejectsMalformedLegacyDigest(t *testing.T) {
 	for _, digest := range []string{"abc", "0123456789abcdef0", "0123456789ABCDEF", "0123456789abcdeg", "0123456789abcde\x00"} {
 		t.Run(fmt.Sprintf("%q", digest), func(t *testing.T) {
 			require.NoError(t, os.WriteFile(util.GetRulesDigestFile(), []byte(digest), 0o644))
-			assert.Empty(t, readTrustedRulesDigest(func() ([]byte, error) {
+			assert.Empty(t, readTrustedRulesDigest(func() (string, error) {
 				t.Fatal("legacy digest must not read matched.json")
-				return nil, nil
+				return "", nil
 			}))
 		})
 	}
