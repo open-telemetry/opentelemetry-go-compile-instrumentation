@@ -5,7 +5,6 @@ package instrument
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	goast "go/ast"
 	"go/parser"
@@ -147,7 +146,7 @@ func TestApplyCallRule_Success(t *testing.T) {
 	file := makeCallFile(httpGetCall())
 	r := httpGetRule("traced({{ . }})")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.True(t, modified, "the rule should have changed the file")
@@ -162,12 +161,62 @@ func TestApplyCallRule_Success(t *testing.T) {
 	require.True(t, ok, "expected inner argument to be a call expression")
 }
 
+// TestApplyCallRule_DotImportedCallMatches is the regression test for #1957:
+// a function_call rule must match an unqualified call to its target
+// function when the file dot-imports the target package, the same way a
+// dot-imported identifier resolves for the Go compiler itself.
+func TestApplyCallRule_DotImportedCallMatches(t *testing.T) {
+	file := parseFile(t, `package main
+
+import . "net/http"
+
+func f() {
+	Get("url")
+}
+`)
+	r := httpGetRule("traced({{ . }})")
+
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
+
+	require.NoError(t, err)
+	require.True(t, modified, "a dot-imported call must still match the rule")
+	stmt := file.Decls[1].(*dst.FuncDecl).Body.List[0].(*dst.ExprStmt)
+	outerCall, ok := stmt.X.(*dst.CallExpr)
+	require.True(t, ok, "expected *dst.CallExpr after wrap, got %T", stmt.X)
+	fn, ok := outerCall.Fun.(*dst.Ident)
+	require.True(t, ok)
+	assert.Equal(t, "traced", fn.Name)
+}
+
+// TestApplyCallRule_DotImportedNameShadowedByLocalDoesNotMatch guards the
+// flip side of #1957: a local declaration that shadows the dot-imported
+// name is not the target package's function, the same as a qualified call
+// through a shadowed package alias (TestMatchesCallRule_ShadowedPackageDoesNotMatch).
+func TestApplyCallRule_DotImportedNameShadowedByLocalDoesNotMatch(t *testing.T) {
+	file := parseFile(t, `package main
+
+import . "net/http"
+
+func Get(url string) {}
+
+func f() {
+	Get("url")
+}
+`)
+	r := httpGetRule("traced({{ . }})")
+
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
+
+	require.NoError(t, err)
+	assert.False(t, modified, "a call to a locally declared Get must not match net/http.Get")
+}
+
 func TestApplyCallRule_NonCallExprResult(t *testing.T) {
 	// Replace produces a selector expression, not a call expression.
 	file := makeCallFile(httpGetCall())
 	r := httpGetRule("{{ . }}.Response")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.True(t, modified, "the rule should have changed the file")
@@ -181,7 +230,7 @@ func TestApplyCallRule_InvalidTemplate(t *testing.T) {
 	file := makeCallFile(httpGetCall())
 	r := httpGetRule("wrapper({{")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
@@ -194,7 +243,7 @@ func TestApplyCallRule_AppendArgs(t *testing.T) {
 	r.AppendArgs = []string{"traced.Context()"}
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.True(t, modified, "the rule should have changed the file")
@@ -211,7 +260,7 @@ func TestApplyCallRule_InvalidAppendArgs(t *testing.T) {
 	r := httpGetRule("")
 	r.AppendArgs = []string{"func("}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `append_args entry "func("`)
@@ -231,7 +280,7 @@ func TestApplyCallRule_AppendArgsWithoutMatch(t *testing.T) {
 	r.AppendArgs = []string{"traced.Context()"}
 	r.Imports = map[string]string{"traced": "example.com/traced"}
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
@@ -251,7 +300,7 @@ func Run() {
 `)
 	r := httpGetRule("traced({{ . }})")
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -282,7 +331,7 @@ func Run() {
 	r.AppendArgs = []string{"traced.Context()"}
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	fn := findFuncDeclInFile(t, root, "Run")
@@ -303,7 +352,7 @@ func TestApplyCallRule_AppendArgsFailureIsUnmodified(t *testing.T) {
 	r.AppendArgs = []string{"traced.Context()"}
 	r.Imports = map[string]string{"traced": "example.com/traced"}
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "variadic_type")
@@ -332,7 +381,7 @@ func Run() {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -368,7 +417,7 @@ func Run() {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -397,7 +446,7 @@ func Run(traced sink) {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -431,7 +480,7 @@ func Run(ok bool) {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -465,7 +514,7 @@ func Run() {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -503,7 +552,7 @@ func Run(ok bool) {
 	r.AppendArgs = []string{"traced.Context()"}
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rule import alias conflict")
@@ -527,7 +576,8 @@ func TestApplyCallReplace_DoesNotRewriteOriginalCallArguments(t *testing.T) {
 	r := httpGetRule(`traced.Wrap({{ . }})`)
 	importAliases := map[string]string{"http": "net/http"}
 
-	modified, err := newTestPhase().applyCallReplace(t.Context(), r, root, importAliases)
+	scope := ruleMatchScope{importAliases: importAliases, dotImportedPaths: ast.DotImportedPaths(root)}
+	modified, _, err := newTestPhase().applyCallReplace(t.Context(), r, root, scope, nil)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -561,7 +611,7 @@ func Handler(name string) {
 `)
 	r := httpGetRule("traced({{ .FuncArgument 0 }}, {{ . }})")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	require.True(t, modified, "the rule should have changed the file")
@@ -593,7 +643,7 @@ func Handler(r *althttp.Request) (resp *althttp.Request, err error) {
 				"{{ . }})",
 		)
 
-		modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
@@ -633,7 +683,7 @@ func Handler(t *template.Template) (page *htmltemplate.Template, err error) {
 			Replace:      replace,
 		}
 
-		modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
@@ -678,7 +728,7 @@ func Run(ctx context.Context) {
 `)
 		r := httpGetRule(replace)
 
-		modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
 
@@ -709,7 +759,7 @@ func Run(name string) {
 `)
 		r := httpGetRule(replace)
 
-		modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
 
@@ -737,7 +787,7 @@ func Run(ctx context.Context) {
 	http.Get("url")
 }
 `)
-		modified, err := newTestPhase().applyCallRule(context.Background(), newRule(), root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), newRule(), root)
 
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
@@ -753,7 +803,7 @@ func Run(name string) {
 	http.Get("url")
 }
 `)
-		modified, err := newTestPhase().applyCallRule(context.Background(), newRule(), root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), newRule(), root)
 
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
@@ -780,7 +830,7 @@ func WithoutContext(name string) {
 	http.Get("url")
 }
 `)
-		modified, err := newTestPhase().applyCallRule(context.Background(), newRule(), root)
+		modified, err := newTestPhase().applyCallRule(t.Context(), newRule(), root)
 
 		require.NoError(t, err)
 		require.True(t, modified, "the rule should have changed the file")
@@ -844,7 +894,7 @@ var resp, _ = http.Get("url")
 `)
 	r := httpGetRule("traced({{ .FuncName }}, {{ . }})")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
@@ -923,7 +973,7 @@ func TestApplyCallRule_FuncLiteral(t *testing.T) {
 	apply := func(t *testing.T, source, replace string) (string, error) {
 		t.Helper()
 		root := parseFile(t, source)
-		_, err := newTestPhase().applyCallRule(context.Background(), newRule(replace), root)
+		_, err := newTestPhase().applyCallRule(t.Context(), newRule(replace), root)
 		return renderFile(t, root), err
 	}
 
@@ -1129,25 +1179,109 @@ func TestMatchesCallRule_QualifiedCallMatches(t *testing.T) {
 		},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.True(t, matches)
 }
 
-func TestMatchesCallRule_UnqualifiedCallDoesNotMatch(t *testing.T) {
+func TestMatchesCallRule_UnqualifiedCallWithoutDotImportDoesNotMatch(t *testing.T) {
 	r := &rule.InstCallRule{
 		ImportPath: "net/http",
 		FuncName:   "Get",
 	}
 
-	// Unqualified call: Get() instead of http.Get()
+	// Unqualified call: Get() instead of http.Get(), and no file to check for
+	// a dot import of net/http, e.g. a call built outside of a parsed file.
 	call := &dst.CallExpr{
 		Fun: &dst.Ident{Name: "Get"},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.False(t, matches)
+}
+
+func TestMatchesCallRule_UnqualifiedCallMatchesDotImport(t *testing.T) {
+	r := &rule.InstCallRule{
+		ImportPath: "net/http",
+		FuncName:   "Get",
+	}
+
+	// Unqualified call: Get() instead of http.Get(), with the file dot-importing net/http.
+	call := &dst.CallExpr{
+		Fun: &dst.Ident{Name: "Get"},
+	}
+	file := &dst.File{
+		Decls: []dst.Decl{
+			&dst.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []dst.Spec{
+					&dst.ImportSpec{
+						Name: &dst.Ident{Name: "."},
+						Path: &dst.BasicLit{Value: `"net/http"`},
+					},
+				},
+			},
+		},
+	}
+
+	assert.True(t, MatchesCallRule(call, r, nil, ast.DotImportedPaths(file)))
+}
+
+func TestMatchesCallRule_UnqualifiedCallWithoutMatchingDotImportDoesNotMatch(t *testing.T) {
+	r := &rule.InstCallRule{
+		ImportPath: "net/http",
+		FuncName:   "Get",
+	}
+
+	// The file dot-imports a different package, so Get() is some other
+	// package's exported name, not net/http.Get.
+	call := &dst.CallExpr{
+		Fun: &dst.Ident{Name: "Get"},
+	}
+	file := &dst.File{
+		Decls: []dst.Decl{
+			&dst.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []dst.Spec{
+					&dst.ImportSpec{
+						Name: &dst.Ident{Name: "."},
+						Path: &dst.BasicLit{Value: `"example.com/other"`},
+					},
+				},
+			},
+		},
+	}
+
+	assert.False(t, MatchesCallRule(call, r, nil, ast.DotImportedPaths(file)))
+}
+
+func TestMatchesCallRule_ShadowedDotImportedNameDoesNotMatch(t *testing.T) {
+	r := &rule.InstCallRule{
+		ImportPath: "net/http",
+		FuncName:   "Get",
+	}
+
+	// A local declaration of Get is in scope, so it is not net/http's Get,
+	// even though the file dot-imports net/http.
+	call := &dst.CallExpr{
+		Fun: &dst.Ident{Name: "Get", Obj: &dst.Object{Kind: dst.Var, Name: "Get"}},
+	}
+	file := &dst.File{
+		Decls: []dst.Decl{
+			&dst.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []dst.Spec{
+					&dst.ImportSpec{
+						Name: &dst.Ident{Name: "."},
+						Path: &dst.BasicLit{Value: `"net/http"`},
+					},
+				},
+			},
+		},
+	}
+
+	assert.False(t, MatchesCallRule(call, r, nil, ast.DotImportedPaths(file)))
 }
 
 func TestMatchesCallRule_ShadowedPackageDoesNotMatch(t *testing.T) {
@@ -1163,11 +1297,11 @@ func TestMatchesCallRule_ShadowedPackageDoesNotMatch(t *testing.T) {
 			Sel: &dst.Ident{Name: "Get"},
 		},
 	}
-	assert.True(t, MatchesCallRule(call, r, aliases))
+	assert.True(t, MatchesCallRule(call, r, aliases, nil))
 
 	// A local declaration of the same name is in scope, so http is not the package.
 	call.Fun.(*dst.SelectorExpr).X.(*dst.Ident).Obj = &dst.Object{Kind: dst.Var, Name: "http"}
-	assert.False(t, MatchesCallRule(call, r, aliases))
+	assert.False(t, MatchesCallRule(call, r, aliases, nil))
 }
 
 func TestMatchesCallRule_WrongPackage(t *testing.T) {
@@ -1186,7 +1320,7 @@ func TestMatchesCallRule_WrongPackage(t *testing.T) {
 		},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.False(t, matches)
 }
@@ -1207,7 +1341,7 @@ func TestMatchesCallRule_WrongFunctionName(t *testing.T) {
 		},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.False(t, matches)
 }
@@ -1230,7 +1364,7 @@ func TestMatchesCallRule_ChainedSelectorDoesNotMatch(t *testing.T) {
 		},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.False(t, matches)
 }
@@ -1246,7 +1380,7 @@ func TestMatchesCallRule_NonSelectorExpression(t *testing.T) {
 		Fun: &dst.FuncLit{},
 	}
 
-	matches := MatchesCallRule(call, r, nil)
+	matches := MatchesCallRule(call, r, nil, nil)
 
 	assert.False(t, matches)
 }
@@ -1278,7 +1412,7 @@ func TestMatchesCallRule_ImportAliasFromVersionSuffix(t *testing.T) {
 	}
 
 	importAliases := ast.ImportAliasMap(file, nil)
-	matches := MatchesCallRule(call, r, importAliases)
+	matches := MatchesCallRule(call, r, importAliases, ast.DotImportedPaths(file))
 
 	assert.True(t, matches)
 }
@@ -1414,7 +1548,7 @@ func TestAppendCallArgs_WithReplace(t *testing.T) {
 		Replace:      "wrapper({{ . }})",
 	}
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 	require.NoError(t, err)
 	require.True(t, modified, "the rule should have changed the file")
 
@@ -1510,7 +1644,7 @@ func TestMatchesCallRule_ImportAliasFromGopkgIn(t *testing.T) {
 	}
 
 	importAliases := ast.ImportAliasMap(file, nil)
-	matches := MatchesCallRule(call, r, importAliases)
+	matches := MatchesCallRule(call, r, importAliases, ast.DotImportedPaths(file))
 
 	assert.True(t, matches)
 }
@@ -1532,7 +1666,7 @@ func TestApplyCallRule_NoMatchIsNoOp(t *testing.T) {
 		Replace:      "Wrapper({{ . }})",
 	}
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.NoError(t, err, "applyCallRule must no-op when no calls match")
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
@@ -1559,7 +1693,7 @@ func TestApplyCallAppendArgs_NoMatchReturnsFalse(t *testing.T) {
 
 	ip := newTestPhase()
 	importAliases := ast.ImportAliasMap(file, nil)
-	result, err := ip.applyCallAppendArgs(t.Context(), r, file, importAliases)
+	result, _, err := ip.applyCallAppendArgs(t.Context(), r, file, importAliases, ast.DotImportedPaths(file))
 
 	require.NoError(t, err)
 	assert.False(t, result, "applyCallAppendArgs must return false when no calls match")
@@ -1570,7 +1704,7 @@ func TestApplyCallRule_WrapFailureReturnsError(t *testing.T) {
 	file := makeCallFile(httpGetCall())
 	r := httpGetRule("not a valid expression {{ . }}")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, file)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
@@ -1589,32 +1723,35 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.Contains(
 		t,
 		src,
-		"runtime.SuppressHooks()\n"+
+		"otelc_SuppressHooks()\n"+
 			"\totelcIgnoreDone0 := false\n"+
 			"\tdefer func() {\n"+
 			"\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\truntime.UnsuppressHooks()\n"+
+			"\t\t\totelc_UnsuppressHooks()\n"+
 			"\t\t}\n"+
 			"\t}()\n"+
 			"\t//otelc:ignore\n"+
 			"\thttp.Get(\"ignored\")\n"+
 			"\totelcIgnoreDone0 = true\n"+
-			"\truntime.UnsuppressHooks()",
+			"\totelc_UnsuppressHooks()",
 	)
-	assert.NotContains(t, src, "runtime.SuppressHooks()\n\thttp.Get(\"kept\")")
+	assert.NotContains(t, src, "otelc_SuppressHooks()\n\thttp.Get(\"kept\")")
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
+	assert.Contains(t, src, "//go:linkname otelc_SuppressHooks runtime.SuppressHooks")
+	assert.Contains(t, src, "//go:linkname otelc_UnsuppressHooks runtime.UnsuppressHooks")
 }
 
-func TestApplyIgnoredCallSites_RuntimeNameTakenUsesReservedAlias(t *testing.T) {
+func TestApplyIgnoredCallSites_RuntimeNameTakenUsesLinknameWithoutCollision(t *testing.T) {
 	// k8s.io/apimachinery/pkg/runtime and github.com/go-openapi/runtime are
-	// both named runtime; importing the Go runtime as "runtime" next to them
-	// would not compile.
+	// both named runtime; using //go:linkname avoids importing Go runtime at all.
 	root := parseFile(t, `package main
 
 import runtime "example.com/app/runtime"
@@ -1625,18 +1762,19 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, `otelcRuntime "runtime"`)
-	assert.Contains(t, src, "otelcRuntime.SuppressHooks()\n")
-	assert.Contains(t, src, "otelcRuntime.UnsuppressHooks()")
+	assert.NotContains(t, src, "otelcRuntime")
+	assert.Contains(t, src, "otelc_SuppressHooks()\n")
+	assert.Contains(t, src, "otelc_UnsuppressHooks()")
 	assert.Contains(t, src, "\truntime.Start()\n", "the file's own runtime package stays as written")
-	assert.NotContains(t, src, "runtime.SuppressHooks()\n\totelcIgnoreDone0")
+	assert.Contains(t, src, `runtime "example.com/app/runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
 }
 
-func TestApplyIgnoredCallSites_ReusesFileAliasForRuntime(t *testing.T) {
+func TestApplyIgnoredCallSites_LeavesExistingRuntimeImportUntouched(t *testing.T) {
 	root := parseFile(t, `package main
 
 import rt "runtime"
@@ -1647,12 +1785,12 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "rt.SuppressHooks()\n")
-	assert.Contains(t, src, "rt.UnsuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()\n")
+	assert.Contains(t, src, "otelc_UnsuppressHooks()")
 	assert.Equal(t, 1, strings.Count(src, `"runtime"`), "runtime must not be imported a second time")
 }
 
@@ -1666,12 +1804,13 @@ func Run() {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.NotContains(t, src, "SuppressHooks")
 	assert.NotContains(t, src, `"runtime"`)
+	assert.NotContains(t, src, `"unsafe"`)
 }
 
 func TestApplyIgnoredCallSites_BracketsInsideNestedBlock(t *testing.T) {
@@ -1687,24 +1826,24 @@ func Run() {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.Contains(
 		t,
 		src,
-		"runtime.SuppressHooks()\n"+
+		"otelc_SuppressHooks()\n"+
 			"\t\totelcIgnoreDone0 := false\n"+
 			"\t\tdefer func() {\n"+
 			"\t\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\t\truntime.UnsuppressHooks()\n"+
+			"\t\t\t\totelc_UnsuppressHooks()\n"+
 			"\t\t\t}\n"+
 			"\t\t}()\n"+
 			"\t\t//otelc:ignore\n"+
 			"\t\thooked()\n"+
 			"\t\totelcIgnoreDone0 = true\n"+
-			"\t\truntime.UnsuppressHooks()",
+			"\t\totelc_UnsuppressHooks()",
 	)
 }
 
@@ -1719,7 +1858,7 @@ func Run() error {
 func hooked() error { return nil }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "returns, breaks, continues, or jumps out of")
 }
@@ -1739,7 +1878,7 @@ func Run() {
 func hooked() bool { return false }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "returns, breaks, continues, or jumps out of")
 }
@@ -1757,7 +1896,7 @@ func a() int                { return 1 }
 func b() int                { return 2 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "holds more than one call")
 }
@@ -1773,11 +1912,11 @@ func Run(w io.Writer, s string) {
 }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()")
 }
 
 func TestApplyIgnoredCallSites_AllowsTypeConversionWithRealSecondCall(t *testing.T) {
@@ -1793,7 +1932,7 @@ func Run(w io.Writer, s string) {
 func id(s string) string { return s }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "holds more than one call")
 }
@@ -1812,11 +1951,11 @@ func wrap(f func() bool) {}
 func hooked() bool       { return false }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()")
 }
 
 func TestApplyIgnoredCallSites_PreservesAssignmentScope(t *testing.T) {
@@ -1832,7 +1971,7 @@ func Run() {
 func hooked() (int, error) { return 0, nil }
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
@@ -1854,7 +1993,7 @@ func Run() {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
@@ -1882,14 +2021,14 @@ func Run() {
 		FuncName:     "Sizeof",
 		Replace:      "Wrapper({{ . }})",
 	}
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
-	_, err = ip.applyIgnoredCallSites(context.Background(), root)
+	_, err = ip.applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
+	assert.Contains(t, src, "otelc_SuppressHooks()")
 	assert.NotContains(t, src, "Wrapper(")
 }
 
@@ -1907,12 +2046,13 @@ func Run() {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
-	assert.Contains(t, src, `"runtime"`)
+	assert.Contains(t, src, "otelc_SuppressHooks()")
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
 }
 
 func TestApplyIgnoredCallSites_BracketsSelectCommBody(t *testing.T) {
@@ -1929,12 +2069,13 @@ func Run(ch chan int) {
 func hooked() {}
 `)
 
-	_, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	_, err := newTestPhase().applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "runtime.SuppressHooks()")
-	assert.Contains(t, src, `"runtime"`)
+	assert.Contains(t, src, "otelc_SuppressHooks()")
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
 }
 
 func TestApplyIgnoredCallSites_SelfImportUsesUnqualifiedCalls(t *testing.T) {
@@ -1950,7 +2091,7 @@ func hooked() {}
 
 	ip := newTestPhase()
 	ip.compileArgs = []string{"-p", "runtime"}
-	_, err := ip.applyIgnoredCallSites(context.Background(), root)
+	_, err := ip.applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
@@ -1970,9 +2111,10 @@ func hooked() {}
 			"\tUnsuppressHooks()",
 	)
 	assert.NotContains(t, src, `"runtime"`)
+	assert.NotContains(t, src, `"unsafe"`)
 }
 
-func TestApplyIgnoredCallSites_PackageClauseNamedRuntimeAtOtherImportPathIsQualified(t *testing.T) {
+func TestApplyIgnoredCallSites_PackageClauseNamedRuntimeAtOtherImportPathUsesLinkname(t *testing.T) {
 	root := parseFile(t, `package runtime
 
 func Run() {
@@ -1985,26 +2127,66 @@ func hooked() {}
 
 	ip := newTestPhase()
 	ip.compileArgs = []string{"-p", "example.com/vendored/runtime"}
-	_, err := ip.applyIgnoredCallSites(context.Background(), root)
+	_, err := ip.applyIgnoredCallSites(root)
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
 	assert.Contains(
 		t,
 		src,
-		"runtime.SuppressHooks()\n"+
+		"otelc_SuppressHooks()\n"+
 			"\totelcIgnoreDone0 := false\n"+
 			"\tdefer func() {\n"+
 			"\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\truntime.UnsuppressHooks()\n"+
+			"\t\t\totelc_UnsuppressHooks()\n"+
 			"\t\t}\n"+
 			"\t}()\n"+
 			"\t//otelc:ignore\n"+
 			"\thooked()\n"+
 			"\totelcIgnoreDone0 = true\n"+
-			"\truntime.UnsuppressHooks()",
+			"\totelc_UnsuppressHooks()",
 	)
-	assert.Contains(t, src, `"runtime"`)
+	assert.NotContains(t, src, `"runtime"`)
+	assert.Contains(t, src, `_ "unsafe"`)
+	assert.Contains(t, src, "//go:linkname otelc_SuppressHooks runtime.SuppressHooks")
+}
+
+func TestApplyIgnoredCallSites_DeduplicatesLinknameDeclsAcrossFiles(t *testing.T) {
+	ip := newTestPhase()
+	ip.compileArgs = []string{"-p", "example.com/app"}
+
+	file1 := parseFile(t, `package app
+
+func First() {
+	//otelc:ignore
+	helper()
+}
+
+func helper() {}
+`)
+	changed, err := ip.applyIgnoredCallSites(file1)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	src1 := renderFile(t, file1)
+	assert.Contains(t, src1, "func otelc_SuppressHooks()")
+	assert.Contains(t, src1, "func otelc_UnsuppressHooks()")
+	assert.Contains(t, src1, `_ "unsafe"`)
+
+	file2 := parseFile(t, `package app
+
+func Second() {
+	//otelc:ignore
+	helper()
+}
+`)
+	changed, err = ip.applyIgnoredCallSites(file2)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	src2 := renderFile(t, file2)
+	assert.Contains(t, src2, "otelc_SuppressHooks()")
+	assert.NotContains(t, src2, "func otelc_SuppressHooks()")
+	assert.NotContains(t, src2, "func otelc_UnsuppressHooks()")
+	assert.NotContains(t, src2, `"unsafe"`)
 }
 
 func TestHasEscapingControlFlow(t *testing.T) {
@@ -2126,7 +2308,7 @@ func run() {
 		Replace:      "traced({{ . }})",
 	}
 
-	_, err = ip.applyCallRule(context.Background(), r, root)
+	_, err = ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2364,11 +2546,79 @@ func run() {
 `)
 	r := methodCallRule("Logger", "Info", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
 	assert.Contains(t, out, `traced(l.Info("hi"))`)
+}
+
+func TestApplyCallRule_MethodCall_ParenthesizedCallee(t *testing.T) {
+	const source = `package sample
+
+type Logger struct{}
+
+func (Logger) Info(...string) int { return 1 }
+
+func run(l Logger) {
+	_ = (l.Info)("hi")
+	_ = ((l.Info))("bye")
+	//otelc:ignore
+	_ = (l.Info)("ignored")
+}
+`
+	t.Run("wrap_call", func(t *testing.T) {
+		ip, root := setupMethodCallPhase(t, source)
+		r := methodCallRule("Logger", "Info", "traced({{ . }})")
+
+		modified, err := ip.applyCallRule(t.Context(), r, root)
+		require.NoError(t, err)
+		require.True(t, modified)
+
+		out := renderFile(t, root)
+		assert.Contains(t, out, `traced((l.Info)("hi"))`)
+		assert.Contains(t, out, `traced((l.Info)("bye"))`)
+		assert.Contains(t, out, `_ = (l.Info)("ignored")`)
+	})
+
+	t.Run("append_args", func(t *testing.T) {
+		ip, root := setupMethodCallPhase(t, source)
+		r := methodCallRule("Logger", "Info", "")
+		r.AppendArgs = []string{`"added"`}
+
+		modified, err := ip.applyCallRule(t.Context(), r, root)
+		require.NoError(t, err)
+		require.True(t, modified)
+
+		out := renderFile(t, root)
+		assert.Contains(t, out, `(l.Info)("hi", "added")`)
+		assert.Contains(t, out, `(l.Info)("bye", "added")`)
+		assert.Contains(t, out, `_ = (l.Info)("ignored")`)
+	})
+}
+
+func TestApplyCallRule_MethodCall_ParenthesizedCalleeKeepsReceiverImports(t *testing.T) {
+	ip, root := setupMethodCallPhase(t, `package sample
+
+type Logger []string
+
+func (l Logger) With(...string) Logger { return l }
+
+func run(l Logger) {
+	_ = (l.With().With)("outer")
+}
+`)
+	r := methodCallRule("Logger", "With",
+		`{{ if eq .CallArgumentCount 0 }}slices.Clone({{ . }}){{ else }}`+
+			`{{ .CallReceiver }}.With({{ .CallArguments }}){{ end }}`)
+	r.Imports = map[string]string{"slices": "slices"}
+
+	modified, err := ip.applyCallRule(t.Context(), r, root)
+	require.NoError(t, err)
+	require.True(t, modified)
+
+	assert.Contains(t, renderFile(t, root), `slices.Clone(l.With()).With("outer")`)
+	assert.True(t, fileImportsAlias(root, "slices", "slices"))
 }
 
 func TestApplyCallRule_MethodCall_PointerReceiver(t *testing.T) {
@@ -2385,7 +2635,7 @@ func run() {
 `)
 	r := methodCallRule("*DB", "QueryContext", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2407,7 +2657,7 @@ func run() {
 `)
 	r := methodCallRule("*DB", "QueryContext", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2433,7 +2683,7 @@ func run() {
 `)
 	r := methodCallRule("Logger", "Info", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2458,7 +2708,7 @@ func run() {
 `)
 	r := methodCallRule("*Client", "Do", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2483,7 +2733,7 @@ func run() {
 	ip.logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r := methodCallRule("Logger", "Info", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2508,7 +2758,7 @@ func run() {
 `)
 	r := methodCallRule("Logger", "Info", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	assert.False(t, ip.methodCallInfoLoaded,
@@ -2532,12 +2782,12 @@ func run() {
 	infoRule := methodCallRule("Logger", "Info", "tracedInfo({{ . }})")
 	warnRule := methodCallRule("Logger", "Warn", "tracedWarn({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), infoRule, root)
+	_, err := ip.applyCallRule(t.Context(), infoRule, root)
 	require.NoError(t, err)
 	info := ip.methodCallInfo
 	require.NotNil(t, info, "first method_call rule must have built package info")
 
-	_, err = ip.applyCallRule(context.Background(), warnRule, root)
+	_, err = ip.applyCallRule(t.Context(), warnRule, root)
 	require.NoError(t, err)
 	assert.Same(t, info, ip.methodCallInfo,
 		"a second method_call rule on the same package must reuse, not rebuild, the cached package info")
@@ -2562,9 +2812,9 @@ func run() {
 	firstRule := methodCallRule("Logger", "Info", "first({{ . }})")
 	secondRule := methodCallRule("Logger", "Info", "second({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), firstRule, root)
+	_, err := ip.applyCallRule(t.Context(), firstRule, root)
 	require.NoError(t, err)
-	_, err = ip.applyCallRule(context.Background(), secondRule, root)
+	_, err = ip.applyCallRule(t.Context(), secondRule, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2581,11 +2831,12 @@ func (l Logger) Info(msg string) {}
 func run() {
 	var l Logger
 	Logger.Info(l, "hi")
+	(Logger.Info)(l, "hi")
 }
 `)
 	r := methodCallRule("Logger", "Info", "traced({{ . }})")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -2985,7 +3236,7 @@ func Run() {
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -3016,7 +3267,7 @@ func Run() {
 		Replace:      "traced({{ . }})",
 	}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -3043,7 +3294,7 @@ func Run() {
 	r := httpGetRule("traced.Call({{ . }})")
 	r.Imports = map[string]string{"traced": "example.com/does/not/exist"}
 
-	_, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	_, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -3082,7 +3333,7 @@ func Run() {
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	run := findFuncDeclInFile(t, root, "Run")
@@ -3147,9 +3398,9 @@ func TestApplyCallRule_MethodCall_CallReceiverRebuildsCall(t *testing.T) {
 	info := methodCallRule("*Logger", "Info", callReceiverRebuild)
 	sync := methodCallRule("*Logger", "Sync", "flush({{ .CallReceiver }})")
 
-	_, err := ip.applyCallRule(context.Background(), info, root)
+	_, err := ip.applyCallRule(t.Context(), info, root)
 	require.NoError(t, err)
-	_, err = ip.applyCallRule(context.Background(), sync, root)
+	_, err = ip.applyCallRule(t.Context(), sync, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -3184,7 +3435,7 @@ func Handler() {
 `)
 	r := httpGetRule("traced({{ .CallReceiver }}).Get({{ .CallArguments }})")
 
-	modified, err := newTestPhase().applyCallRule(context.Background(), r, root)
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.False(t, modified)
@@ -3241,7 +3492,7 @@ func run() {
 `)
 			r := methodCallRule("*Logger", "Info", tt.replace)
 
-			modified, err := ip.applyCallRule(context.Background(), r, root)
+			modified, err := ip.applyCallRule(t.Context(), r, root)
 
 			require.Error(t, err)
 			assert.False(t, modified)
@@ -3265,7 +3516,7 @@ func run(log *Logger) {
 `)
 	r := methodCallRule("*Logger", "Info", "(func() { record({{ .CallReceiver }}); {{ . }} })()")
 
-	_, err := ip.applyCallRule(context.Background(), r, root)
+	_, err := ip.applyCallRule(t.Context(), r, root)
 	require.NoError(t, err)
 
 	out := renderFile(t, root)
@@ -3291,7 +3542,7 @@ func run(log *Logger) {
 	r := methodCallRule("*Logger", "Info",
 		"(func() error { return {{ .CallReceiver }}.Info({{ .CallArguments }}) })()")
 
-	modified, err := ip.applyCallRule(context.Background(), r, root)
+	modified, err := ip.applyCallRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	assert.True(t, modified)
@@ -3314,7 +3565,7 @@ func run(log *Logger) {
 			ip, root := setupMethodCallPhase(t, fmt.Sprintf(source, keyword))
 			r := methodCallRule("*Logger", "Info", "{{ . }} != nil")
 
-			modified, err := ip.applyCallRule(context.Background(), r, root)
+			modified, err := ip.applyCallRule(t.Context(), r, root)
 
 			require.Error(t, err)
 			assert.False(t, modified)
@@ -3353,7 +3604,7 @@ func run(l *Logger) {
 			ip, root := setupMethodCallPhase(t, source)
 
 			for _, r := range rules {
-				_, err := ip.applyCallRule(context.Background(), r, root)
+				_, err := ip.applyCallRule(t.Context(), r, root)
 				require.NoError(t, err)
 			}
 
@@ -3381,7 +3632,7 @@ func run(log *Logger) {
 			ip, root := setupMethodCallPhase(t, fmt.Sprintf(source, keyword))
 			r := methodCallRule("*Logger", "Info", replace)
 
-			modified, err := ip.applyCallRule(context.Background(), r, root)
+			modified, err := ip.applyCallRule(t.Context(), r, root)
 
 			require.Error(t, err)
 			assert.False(t, modified)
@@ -3394,7 +3645,7 @@ func run(log *Logger) {
 		ip, root := setupMethodCallPhase(t, fmt.Sprintf(source, ""))
 		r := methodCallRule("*Logger", "Info", replace)
 
-		_, err := ip.applyCallRule(context.Background(), r, root)
+		_, err := ip.applyCallRule(t.Context(), r, root)
 		require.NoError(t, err)
 
 		assert.Contains(t, renderFile(t, root), `log.Info("x")`)
@@ -3538,7 +3789,7 @@ func main() {
 	assert.Equal(t, want, strings.ReplaceAll(string(output), "\r\n", "\n"))
 }
 
-func TestApplyIgnoredCallSites_UnresolvableImportIsReported(t *testing.T) {
+func TestApplyIgnoredCallSites_SucceedsWithoutResolvingExistingImports(t *testing.T) {
 	const missing = "go.opentelemetry.io/otelc/tool/internal/instrument/doesnotexist"
 	root := parseFile(t, `package main
 
@@ -3550,9 +3801,665 @@ func Run() {
 }
 `)
 
-	changed, err := newTestPhase().applyIgnoredCallSites(context.Background(), root)
+	changed, err := newTestPhase().applyIgnoredCallSites(root)
 
-	require.Error(t, err)
-	assert.False(t, changed)
-	assert.Contains(t, err.Error(), missing)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	src := renderFile(t, root)
+	assert.Contains(t, src, "otelc_SuppressHooks()")
+	assert.NotContains(t, src, `"runtime"`)
+}
+
+func TestApplyCallRule_UnrelatedFileAliasesAndTargetNamesExcluded(t *testing.T) {
+	t.Run("unused rule alias ignored despite matching import or local in file", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import (
+	"net/http"
+	traced "strings"
+)
+
+func helper() string {
+	local := traced.TrimSpace("a")
+	return local
+}
+
+func run() {
+	_, _ = http.Get("url")
+}
+`)
+		r := httpGetRule(`wrapper({{ . }})`)
+		r.Imports = map[string]string{"traced": "fmt"}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 2, countImportSpecs(root))
+	})
+
+	t.Run("enclosing FuncArgument naming rule alias does not trigger conflict or import", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+type sink struct{}
+
+func (sink) Wrap(v any) any { return v }
+
+func Run(traced sink) {
+	_, _ = http.Get("url")
+}
+`)
+		r := httpGetRule(`{{ .FuncArgument 0 }}.Wrap({{ . }})`)
+		r.Imports = map[string]string{"traced": "fmt"}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 1, countImportSpecs(root))
+		assert.Contains(t, renderFile(t, root), `traced.Wrap(http.Get("url"))`)
+	})
+
+	t.Run("append_args variadic_type alias skipped when no ellipsis call matches", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+func run() {
+	_, _ = http.Get("url")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "append_plain",
+				Imports: map[string]string{"traced": "fmt"},
+			},
+			FunctionCall: "net/http.Get",
+			ImportPath:   "net/http",
+			FuncName:     "Get",
+			AppendArgs:   []string{"extra"},
+			VariadicType: "traced.Stringer",
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 1, countImportSpecs(root))
+	})
+
+	t.Run("append_args variadic_type alias shadow does not block non-ellipsis call", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "net/http"
+
+func run(traced string) {
+	_, _ = http.Get("url")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "append_plain_shadow",
+				Imports: map[string]string{"traced": "fmt"},
+			},
+			FunctionCall: "net/http.Get",
+			ImportPath:   "net/http",
+			FuncName:     "Get",
+			AppendArgs:   []string{"extra"},
+			VariadicType: "traced.Stringer",
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 1, countImportSpecs(root))
+	})
+
+	t.Run("append_args variadic_type alias shadow blocks ellipsis call", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import "fmt"
+
+func run(traced string) {
+	slice := []any{"hello"}
+	fmt.Println(slice...)
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "append_ellipsis_shadow",
+				Imports: map[string]string{"traced": "example.com/traced"},
+			},
+			FunctionCall: "fmt.Println",
+			ImportPath:   "fmt",
+			FuncName:     "Println",
+			AppendArgs:   []string{"extra"},
+			VariadicType: "traced.Stringer",
+		}
+
+		_, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "rule import alias conflict")
+	})
+
+	t.Run("append_args alias skipped when replace drops appended argument", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import (
+	"net/http"
+	"strings"
+)
+
+func run() {
+	_, _ = http.Get("url")
+	_ = strings.Clone("x")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "append_then_drop",
+				Imports: map[string]string{"extra": "io"},
+			},
+			FunctionCall: "net/http.Get",
+			ImportPath:   "net/http",
+			FuncName:     "Get",
+			AppendArgs:   []string{"extra.EOF"},
+			Replace:      `strings.Clone({{ .CallArgument 0 }})`,
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 2, countImportSpecs(root))
+		assert.Contains(t, renderFile(t, root), `strings.Clone("url")`)
+	})
+
+	t.Run("append_args alias kept when replace preserves call or appended argument", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			replace string
+		}{
+			{name: "full call", replace: `wrapper({{ . }})`},
+			{name: "call arguments", replace: `wrapper({{ .CallArguments }})`},
+			{name: "appended arg by index", replace: `wrapper({{ .CallArgument 1 }})`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := parseFile(t, `package main
+
+import "net/http"
+
+func wrapper(...any) (*http.Response, error) { return nil, nil }
+
+func run() {
+	_, _ = http.Get("url")
+}
+`)
+				r := &rule.InstCallRule{
+					InstBaseRule: rule.InstBaseRule{
+						Name:    "append_then_keep",
+						Imports: map[string]string{"extra": "io"},
+					},
+					FunctionCall: "net/http.Get",
+					ImportPath:   "net/http",
+					FuncName:     "Get",
+					AppendArgs:   []string{"extra.EOF"},
+					Replace:      tc.replace,
+				}
+
+				modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+				require.NoError(t, err)
+				require.True(t, modified)
+				assert.Equal(t, 2, countImportSpecs(root))
+				assert.Contains(t, renderFile(t, root), "extra.EOF")
+			})
+		}
+	})
+
+	t.Run("nested append_args alias dropped when outer replace drops inner call", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+func run() {
+	_ = fmt.Sprint("keep", fmt.Sprint("inner"))
+	_ = strings.Clone("x")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "nested_outer_drops_inner",
+				Imports: map[string]string{"extra": "io"},
+			},
+			FunctionCall: "fmt.Sprint",
+			ImportPath:   "fmt",
+			FuncName:     "Sprint",
+			AppendArgs:   []string{"extra.EOF"},
+			Replace:      `{{- if eq .CallArgumentCount 2 -}}({{ .CallArgument 0 }}){{- else -}}strings.Clone({{ .CallArgument 0 }}){{- end -}}`,
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 2, countImportSpecs(root))
+		rendered := renderFile(t, root)
+		assert.Contains(t, rendered, `strings.Clone("keep")`)
+		assert.NotContains(t, rendered, "extra.")
+	})
+
+	t.Run("collectAndPruneCallAliases drops child replacement aliases omitted by outer replace", func(t *testing.T) {
+		keptArg := &dst.BasicLit{Value: `"keep"`}
+		droppedChild := &dst.CallExpr{Fun: dst.NewIdent("innerWrap")}
+		outerCall := &dst.CallExpr{
+			Fun:  dst.NewIdent("outer"),
+			Args: []dst.Expr{keptArg, droppedChild},
+		}
+		subtreeAliases := map[dst.Node]map[string]bool{
+			droppedChild: {"extra": true},
+		}
+
+		surviving := collectAndPruneCallAliases(
+			subtreeAliases,
+			outerCall,
+			compiledCallExpr{
+				usedAliases: map[string]bool{"outerAlias": true},
+				keptArgs:    map[int]bool{0: true},
+			},
+		)
+
+		assert.Equal(t, map[string]bool{"outerAlias": true}, surviving)
+		assert.Empty(t, subtreeAliases)
+	})
+
+	t.Run("nested inner alias preserved when outer replace keeps inner call", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+func keep(v ...any) string { return "" }
+
+func run() {
+	_ = fmt.Sprint("drop", fmt.Sprint("inner"))
+	_ = strings.Clone("x")
+}
+`)
+		r := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "nested_outer_keeps_inner",
+				Imports: map[string]string{"extra": "io"},
+			},
+			FunctionCall: "fmt.Sprint",
+			ImportPath:   "fmt",
+			FuncName:     "Sprint",
+			AppendArgs:   []string{"extra.EOF"},
+			Replace:      `{{- if eq .CallArgumentCount 2 -}}extra.Wrap({{ . }}){{- else -}}keep({{ .CallArgument 1 }}){{- end -}}`,
+		}
+
+		modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+		require.NoError(t, err)
+		require.True(t, modified)
+		assert.Equal(t, 3, countImportSpecs(root))
+		rendered := renderFile(t, root)
+		assert.Contains(t, rendered, "extra.Wrap")
+		assert.Contains(t, rendered, "extra.EOF")
+		assert.Contains(t, rendered, `"io"`)
+	})
+}
+
+// dotImportCloneRule models a function_call rule matching an unqualified
+// call reachable only through a dot import.
+func dotImportCloneRule(replace string) *rule.InstCallRule {
+	return &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "clone_to_string"},
+		FunctionCall: "strings.Clone",
+		ImportPath:   "strings",
+		FuncName:     "Clone",
+		Replace:      replace,
+	}
+}
+
+func TestApplyCallRule_DotImportReplaceDroppingCallBlanksTheImport(t *testing.T) {
+	root := parseFile(t, `package main
+
+import . "strings"
+
+func main() {
+	_ = Clone("x")
+}
+`)
+
+	// A template that keeps only the call's own argument, discarding the
+	// matched call (and its "Clone" identifier) entirely.
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `import _ "strings"`)
+	assert.NotContains(t, out, "Clone")
+}
+
+func TestApplyCallRule_DotImportReplaceDroppingCallBlanksTheImportDespiteASelectorOfTheSameName(t *testing.T) {
+	root := parseFile(t, `package main
+
+import . "strings"
+
+type builder struct{}
+
+func (builder) Clone() builder { return builder{} }
+
+func main() {
+	_ = Clone("x")
+	var b builder
+	_ = b.Clone()
+}
+`)
+
+	// b.Clone() is a method selector on the local builder type, not a use
+	// of the dot-imported strings.Clone, so it must not keep the import
+	// dotted.
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `import _ "strings"`)
+}
+
+func TestApplyCallRule_DotImportReplaceDroppingCallKeepsImportWhenNameIsUsedAsAValue(t *testing.T) {
+	root := parseFile(t, `package main
+
+import . "strings"
+
+var fn = Clone
+
+func main() {
+	_ = Clone("x")
+}
+`)
+
+	// Clone is used as a bare value (not a call) in the package-level var,
+	// which the rule never touches, so the dot import is still needed even
+	// after the matched call is replaced away.
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `import . "strings"`)
+	assert.Contains(t, out, "var fn = Clone")
+}
+
+func TestApplyCallRule_DotImportReplaceDroppingCallKeepsImportWhenASiblingSymbolSurvives(t *testing.T) {
+	root := parseFile(t, `package main
+
+import . "strings"
+
+func main() {
+	_ = Clone("x")
+	_ = ToUpper("y")
+}
+`)
+
+	// Same dropping template as the blanking test above, but another
+	// function from the same dot-imported package, ToUpper, is still
+	// called unqualified elsewhere in the file. Blanking the import here
+	// would break that other call.
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `import . "strings"`)
+	assert.Contains(t, out, "ToUpper")
+}
+
+func TestApplyCallRule_DotImportReplaceDroppingCallBlanksTheImportDespiteAnUnrelatedQualifiedCall(t *testing.T) {
+	root := parseFile(t, `package main
+
+import (
+	Fmt "fmt"
+	. "strings"
+)
+
+func main() {
+	Fmt.Println(Clone("x"))
+}
+`)
+
+	// Dropping the matched call leaves Fmt.Println as the file's only other
+	// call. The resolver leaves a package qualifier with a nil Obj just
+	// like an unresolved dot-imported name, and the alias here is exported,
+	// so it must be excluded by name (as a key of importAliases) rather
+	// than merely by case, or it is mistaken for a surviving reference to
+	// the dot-imported package.
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`string({{ .CallArgument 0 }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `_ "strings"`)
+	assert.NotContains(t, out, `. "strings"`)
+}
+
+func TestApplyCallRule_DotImportReplaceKeepingCallLeavesTheImportDotted(t *testing.T) {
+	root := parseFile(t, `package main
+
+import . "strings"
+
+func main() {
+	_ = Clone("x")
+}
+`)
+
+	// A template that wraps the original call, so "Clone" still appears in
+	// the output and the dot import is still genuinely needed.
+	modified, err := newTestPhase().applyCallRule(t.Context(), dotImportCloneRule(`traced.Wrap({{ . }})`), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	out := renderFile(t, root)
+	assert.Contains(t, out, `import . "strings"`)
+	assert.Contains(t, out, "Clone")
+}
+
+const callsInIgnoredFuncSource = `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() {
+	http.Get("direct")
+	func() {
+		http.Get("literal")
+	}()
+	go func() {
+		http.Get("goroutine")
+	}()
+}
+
+func kept() {
+	//otelc:ignore
+	http.Get("statement")
+	http.Get("kept")
+}
+`
+
+func TestApplyCallRule_ReplaceSkipsCallsInIgnoredFunction(t *testing.T) {
+	root := parseFile(t, callsInIgnoredFuncSource)
+
+	modified, err := newTestPhase().applyCallRule(t.Context(), httpGetRule("traced({{ . }})"), root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	src := renderFile(t, root)
+	for _, url := range []string{"direct", "literal", "goroutine", "statement"} {
+		assert.Contains(t, src, `http.Get("`+url+`")`)
+		assert.NotContains(t, src, `traced(http.Get("`+url+`"))`)
+	}
+	assert.Contains(t, src, `traced(http.Get("kept"))`)
+}
+
+func TestApplyCallRule_AppendArgsSkipsCallsInIgnoredFunction(t *testing.T) {
+	root := parseFile(t, callsInIgnoredFuncSource)
+	r := httpGetRule("")
+	r.AppendArgs = []string{"extra"}
+
+	modified, err := newTestPhase().applyCallRule(t.Context(), r, root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	src := renderFile(t, root)
+	for _, url := range []string{"direct", "literal", "goroutine", "statement"} {
+		assert.Contains(t, src, `http.Get("`+url+`")`)
+	}
+	assert.Contains(t, src, `http.Get("kept", extra)`)
+}
+
+func TestApplyCallRule_AllCallsInIgnoredFunctionAddsNoImport(t *testing.T) {
+	const source = `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() {
+	http.Get("direct")
+}
+`
+	replace := httpGetRule("fmt.Sprint({{ . }})")
+	appendArgs := httpGetRule("")
+	appendArgs.AppendArgs = []string{"fmt.Sprint()"}
+	for name, r := range map[string]*rule.InstCallRule{"replace": replace, "append_args": appendArgs} {
+		t.Run(name, func(t *testing.T) {
+			r.Imports = map[string]string{"fmt": "fmt"}
+			root := parseFile(t, source)
+
+			ip := newTestPhase()
+			modified, err := ip.applyCallRule(t.Context(), r, root)
+
+			require.NoError(t, err)
+			assert.False(t, modified)
+			assert.Equal(t, 1, countImportSpecs(root), "the rule's import must not be added")
+			assert.Equal(t, renderFile(t, parseFile(t, source)), renderFile(t, root))
+			assert.Equal(t, 1, ip.ignoredMatches)
+		})
+	}
+}
+
+func TestApplyCallRule_WhereOneOfMethodCallWithCallMethodName(t *testing.T) {
+	const source = `package sample
+
+type Field struct{}
+type Logger struct{}
+
+func (l *Logger) With(fields ...Field) *Logger     { return l }
+func (l *Logger) Debug(msg string, fields ...Field) {}
+func (l *Logger) Info(msg string, fields ...Field)  {}
+func (l *Logger) Warn(msg string, fields ...Field)  {}
+func (l *Logger) Sync() error                       { return nil }
+
+func traceFields() []Field { return nil }
+func getLogger() *Logger   { return &Logger{} }
+func field(s string) Field { return Field{} }
+
+type base struct{ *Logger }
+
+func handle(log *Logger, b base, fields []Field) {
+	log.Debug("d", field("a"))
+	getLogger().Info("i", fields...)
+	b.Warn("w")
+	defer log.Info("deferred")
+	go log.Warn("async", fields...)
+	_ = log.Sync()
+}
+`
+	doc, err := rule.ParseFile([]byte(`wrap_logger_methods:
+  target: main
+  where:
+    one-of:
+      - method_call: ` + testMethodCallPkgPath + `.*Logger.Debug
+      - method_call: ` + testMethodCallPkgPath + `.*Logger.Info
+      - method_call: ` + testMethodCallPkgPath + `.*Logger.Warn
+  do:
+    - wrap_call:
+        replace: "{{ .CallReceiver }}.With(traceFields()...).{{ .CallMethodName }}({{ .CallArguments }})"
+`))
+	require.NoError(t, err)
+	rules, err := doc.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 3)
+
+	ip, root := setupMethodCallPhase(t, source)
+	for _, r := range rules {
+		callRule, ok := r.(*rule.InstCallRule)
+		require.True(t, ok)
+		_, applyErr := ip.applyCallRule(t.Context(), callRule, root)
+		require.NoError(t, applyErr)
+	}
+
+	out := renderFile(t, root)
+	for _, want := range []string{
+		`log.With(traceFields()...).Debug("d", field("a"))`,
+		`getLogger().With(traceFields()...).Info("i", fields...)`,
+		`b.With(traceFields()...).Warn("w")`,
+		`defer log.With(traceFields()...).Info("deferred")`,
+		`go log.With(traceFields()...).Warn("async", fields...)`,
+		`_ = log.Sync()`,
+	} {
+		assert.Contains(t, out, want)
+	}
+	requireTypeChecks(t, strings.Replace(out, "package sample", "package main", 1))
+}
+
+func TestApplyCallRule_WhereOneOfFunctionCallWithCallFuncName(t *testing.T) {
+	root := parseFile(t, `package main
+
+import "net/http"
+
+func main() {
+	_, _ = http.Get("https://example.com/a")
+	_, _ = http.Head("https://example.com/b")
+	_, _ = http.Post("https://example.com/c", "text/plain", nil)
+}
+`)
+	doc, err := rule.ParseFile([]byte(`wrap_http_reads:
+  target: main
+  where:
+    one-of:
+      - function_call: net/http.Get
+      - function_call: net/http.Head
+  do:
+    - wrap_call:
+        replace: "wrapped{{ .CallFuncName }}({{ .CallArguments }})"
+`))
+	require.NoError(t, err)
+	rules, err := doc.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+
+	ip := newTestPhase()
+	for _, r := range rules {
+		callRule, ok := r.(*rule.InstCallRule)
+		require.True(t, ok)
+		_, applyErr := ip.applyCallRule(t.Context(), callRule, root)
+		require.NoError(t, applyErr)
+	}
+
+	out := renderFile(t, root)
+	assert.Contains(t, out, `wrappedGet("https://example.com/a")`)
+	assert.Contains(t, out, `wrappedHead("https://example.com/b")`)
+	assert.Contains(t, out, `http.Post("https://example.com/c", "text/plain", nil)`)
 }

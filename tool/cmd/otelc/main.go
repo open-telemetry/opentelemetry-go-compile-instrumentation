@@ -58,6 +58,13 @@ func rootFlags() []cli.Flag {
 			Value:     "",
 		},
 		&cli.StringFlag{
+			Name:      "extra-rules",
+			Sources:   cli.EnvVars(util.EnvOtelcExtraRules),
+			Usage:     "Additional rule files or directories to layer on top of the active base rule source (comma-separated)",
+			TakesFile: true,
+			Value:     "",
+		},
+		&cli.StringFlag{
 			Name:      setup.FlagInstrumentationConfig,
 			Usage:     "The path to the application instrumentation configuration file",
 			TakesFile: true,
@@ -115,6 +122,7 @@ func main() {
 			&commandSetup,
 			&commandGo,
 			&commandCleanup,
+			&commandRules,
 			&commandToolexec,
 			&commandVersion,
 		},
@@ -243,6 +251,11 @@ func deadlineCauseIfExceeded(ctx context.Context) error {
 // plan would be empty and go list -f would fail. `otelc go` re-adds -json to
 // the build it runs, recorded in the returned context.
 //
+// A -modfile entry would reach go commands that run in another directory or
+// with modules off, where it fails. It is recorded in the returned context as
+// well, and the commands that take build flags re-add it. A toolexec process
+// keeps it, because it has no such flags to add it to.
+//
 // The go command also reads GOFLAGS from the file that `go env -w` writes when
 // the variable is not set. The rest of otelc reads the variable only, so such a
 // value is copied into it here, which keeps the flags otelc interprets, such as
@@ -251,7 +264,8 @@ func deadlineCauseIfExceeded(ctx context.Context) error {
 func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error) {
 	current := os.Getenv("GOFLAGS")
 	goflags := current
-	if goflags == "" && (cmd == nil || cmd.Args().First() != nameToolexec) {
+	toolexec := cmd != nil && cmd.Args().First() == nameToolexec
+	if goflags == "" && !toolexec {
 		goflags = util.GoEnvGoflags(ctx)
 	}
 	if goflags == "" {
@@ -260,6 +274,11 @@ func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error)
 	stripped, jsonOutput := util.StripJSONFromGoflags(util.StripToolexecFromGoflags(goflags))
 	if jsonOutput {
 		ctx = setup.ContextWithJSONOutput(ctx)
+	}
+	if !toolexec {
+		var modfile string
+		stripped, modfile = util.StripModfileFromGoflags(stripped)
+		ctx = setup.ContextWithGoflagsModfile(ctx, modfile)
 	}
 	// The go command treats an empty GOFLAGS like an unset one and falls back
 	// to the go env file, so an empty value would let child go commands read
@@ -270,7 +289,7 @@ func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error)
 	}
 	if stripped != current {
 		if err := os.Setenv("GOFLAGS", stripped); err != nil {
-			return ctx, ex.Wrapf(err, "stripping -toolexec and -json from GOFLAGS")
+			return ctx, ex.Wrapf(err, "stripping -toolexec, -json and -modfile from GOFLAGS")
 		}
 	}
 	return ctx, nil
@@ -298,10 +317,7 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 		return ctx, ex.Wrapf(setErr, "failed to set %s", util.EnvOtelcWorkDir)
 	}
 
-	// Skip filesystem setup for subcommands that don't produce artifacts or
-	// that remove .otelc-build/ (opening a file there would prevent deletion on Windows).
-	switch cmd.Args().First() {
-	case "version", "cleanup":
+	if !needsBuildTempDir(cmd.Args()) {
 		return ctx, nil
 	}
 
@@ -359,6 +375,32 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 	ctx = util.ContextWithLogWriter(ctx, logCloser)
 
 	return ctx, nil
+}
+
+// needsBuildTempDir reports whether the otelc command line in args reads or
+// writes .otelc-build/. Every other command must leave the filesystem alone:
+// a drop-in toolexec build uses the nearest .otelc-build/ (see
+// util.DiscoverWorkDir), so a stray one hides the directory `otelc setup`
+// wrote. cleanup removes the directory, and a log file open in it would
+// prevent that on Windows.
+func needsBuildTempDir(args cli.Args) bool {
+	next := args.Get(1)
+	switch args.First() {
+	case nameToolexec:
+		return true
+	case "pin", "setup":
+		return next != "help" && !isHelpArg(next)
+	case "go":
+		// The go subcommands that otelc go runs. Anything else, including
+		// help, fails or prints help without building.
+		switch next {
+		case "build", "install", "run", "test":
+			return true
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 // createBuildTempDir creates the work directory with a .gitignore that ignores

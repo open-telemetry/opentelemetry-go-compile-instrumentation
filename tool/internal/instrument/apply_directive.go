@@ -15,9 +15,10 @@ import (
 
 // applyDirectiveRule finds all functions and function literals annotated with
 // the directive, renders the template for each, and prepends the resulting Go
-// statements into the function body. It reports whether any function was
-// instrumented. It logs a warning for each directive comment that annotates no
-// function.
+// statements into the function body. A function with //otelc:ignore above it,
+// and a function literal inside one, is left alone. It reports whether any
+// function was instrumented. It logs a warning for each directive comment that
+// annotates no function.
 func (ip *instrumentPhase) applyDirectiveRule(
 	ctx context.Context,
 	r *rule.InstDirectiveRule,
@@ -32,6 +33,7 @@ func (ip *instrumentPhase) applyDirectiveRule(
 		return false, ex.Wrap(err)
 	}
 	ip.warnStrayDirectives(r, root)
+	matches = ip.withoutIgnoredFuncs(r, matches)
 	if len(matches) == 0 {
 		return false, nil
 	}
@@ -41,30 +43,29 @@ func (ip *instrumentPhase) applyDirectiveRule(
 	}
 
 	imports := ip.importAliasMap(root)
+	usedAliases := make(map[string]bool)
 
 	for _, match := range matches {
 		funcDecl, name := ip.directiveTarget(match)
 		if err = requireFuncBody(r.Name, funcDecl); err != nil {
 			return false, err
 		}
-		var (
-			snippet string
-			stmts   []dst.Stmt //nolint:prealloc // Slice allocated by `p.ParseSnippet`
-		)
 		data := newFuncTemplateData(funcDecl, match.Args, imports, r.Identity())
 		data.typeInfo = ip.fileTypes()
-		snippet, err = renderDirective(tmpl, data)
-		if err != nil {
-			return false, ex.Wrapf(err, "rendering template for func %s", name)
+		stmts, ruleAliases, renderErr := renderFuncTemplateStmts(
+			tmpl,
+			data,
+			r.Imports,
+			func(e error) error { return ex.Wrapf(e, "rendering template for func %s", name) },
+			func(e error) error { return ex.Wrapf(e, "parsing rendered template for func %s", name) },
+		)
+		if renderErr != nil {
+			return false, renderErr
 		}
-		p := ast.NewAstParser()
-		stmts, err = p.ParseSnippet(snippet)
-		if err != nil {
-			return false, ex.Wrapf(err, "parsing rendered template for func %s", name)
-		}
-		if err = checkDirectiveRuleAliases(injectedStmtsRuleAliases(r.Imports, stmts), match, funcDecl); err != nil {
+		if err = checkDirectiveRuleAliases(ruleAliases, match, funcDecl); err != nil {
 			return false, ex.Wrapf(err, "checking import aliases for func %s", name)
 		}
+		mergeNamesInto(usedAliases, ruleAliases)
 		funcDecl.Body.List = append(stmts, funcDecl.Body.List...)
 		ip.Debug("Apply directive rule", "rule", r, "func", name)
 	}
@@ -72,13 +73,36 @@ func (ip *instrumentPhase) applyDirectiveRule(
 	if importErr := ip.addRuleImports(
 		ctx,
 		root,
-		usedRuleImports(root, r.Imports),
+		selectedRuleImports(r.Imports, usedAliases),
 		r.Name,
 	); importErr != nil {
 		return false, importErr
 	}
 
 	return true, nil
+}
+
+// withoutIgnoredFuncs returns matches without the functions that have
+// //otelc:ignore above them and without the function literals inside such a
+// function.
+func (ip *instrumentPhase) withoutIgnoredFuncs(
+	r *rule.InstDirectiveRule,
+	matches []ast.FuncDirectiveMatch,
+) []ast.FuncDirectiveMatch {
+	kept := matches[:0]
+	for _, match := range matches {
+		funcDecl := match.Func
+		if match.Lit != nil {
+			funcDecl, _ = match.Enclosing.(*dst.FuncDecl)
+		}
+		if funcIgnored(funcDecl) {
+			ip.ignoredMatches++
+			ip.Debug("Skip directive rule due to //otelc:ignore", "rule", r.Name)
+			continue
+		}
+		kept = append(kept, match)
+	}
+	return kept
 }
 
 // directiveTarget returns the function that match annotates, and its name
@@ -127,24 +151,47 @@ func renderDirective(tmpl *rule.FuncTemplate, data *funcTemplateData) (string, e
 
 // checkDirectiveRuleAliases reports an error when a local at the injection
 // point of match shadows one of ruleAliases. The code is injected at the top
-// of funcDecl, the function or the literal that holds the directive. A
-// literal's body can also be shadowed by the names in scope around it.
+// of funcDecl, the function or the literal that holds the directive.
 func checkDirectiveRuleAliases(
 	ruleAliases map[string]bool,
 	match ast.FuncDirectiveMatch,
 	funcDecl *dst.FuncDecl,
 ) error {
+	return checkFuncBodyRuleAliases(ruleAliases, funcDecl, match.Lit, match.Enclosing)
+}
+
+// checkLiteralRuleAliases is checkFuncBodyRuleAliases for funcDecl, the view
+// of a function literal, with scope, the names in scope around the literal,
+// already found.
+func checkLiteralRuleAliases(ruleAliases map[string]bool, funcDecl *dst.FuncDecl, scope map[string]bool) error {
 	if err := checkRuleAliasShadowing(ruleAliases, funcDecl); err != nil {
 		return err
 	}
-	if match.Lit == nil {
+	return reportRuleAliasConflict(ruleAliases, "a function literal", scope,
+		"a parameter or local around the function literal")
+}
+
+// checkFuncBodyRuleAliases reports an error when a local shadows one of
+// ruleAliases in code injected at the top of funcDecl. When funcDecl is the
+// view of the function literal lit (see funcLitDecl), the names in scope
+// around lit in its enclosing top-level declaration can also shadow it.
+func checkFuncBodyRuleAliases(
+	ruleAliases map[string]bool,
+	funcDecl *dst.FuncDecl,
+	lit *dst.FuncLit,
+	enclosing dst.Decl,
+) error {
+	if err := checkRuleAliasShadowing(ruleAliases, funcDecl); err != nil {
+		return err
+	}
+	if lit == nil {
 		return nil
 	}
-	switch enclosing := match.Enclosing.(type) {
+	switch enclosing := enclosing.(type) {
 	case *dst.FuncDecl:
-		return checkRuleAliasShadowingAt(ruleAliases, enclosing, match.Lit)
+		return checkRuleAliasShadowingAt(ruleAliases, enclosing, lit)
 	case *dst.GenDecl:
-		return checkRuleAliasShadowingInDecl(ruleAliases, enclosing, match.Lit)
+		return checkRuleAliasShadowingInDecl(ruleAliases, enclosing, lit)
 	}
 	return nil
 }

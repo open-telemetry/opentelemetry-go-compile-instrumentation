@@ -4,12 +4,12 @@
 package rule
 
 import (
+	"go/token"
 	"strconv"
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
-	"go.yaml.in/yaml/v3"
 )
 
 // FuncSignature specifies the argument and result types used by signature
@@ -80,21 +80,27 @@ type InstFuncRule struct {
 // NewInstFuncRule loads and validates an InstFuncRule from YAML data.
 func NewInstFuncRule(data []byte, name string) (*InstFuncRule, error) {
 	var r InstFuncRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid func rule %q", name)
+		return nil, ex.Wrapf(err, "invalid func rule")
 	}
 	return &r, nil
 }
 
 func (r *InstFuncRule) validate() error {
+	if r.IsRequired() && r.HasImplementsFilters() {
+		return ex.Newf("required cannot be combined with *_implements selectors")
+	}
 	if strings.TrimSpace(r.Func) == "" {
 		return ex.Newf("func cannot be empty")
+	}
+	if err := validateFuncName(r.Func, r.Recv); err != nil {
+		return err
 	}
 	if strings.TrimSpace(r.Before) == "" && strings.TrimSpace(r.After) == "" {
 		return ex.Newf("before or after must be set")
@@ -110,6 +116,21 @@ func (r *InstFuncRule) validate() error {
 		if strings.HasPrefix(strings.TrimSpace(f.name), "*") {
 			return ex.Newf("%s must name an interface type, got %q", f.key, f.name)
 		}
+	}
+	return nil
+}
+
+// validateFuncName rejects a func or recv that no declaration can have. A
+// declaration matches only when its name equals funcName and its receiver
+// type, without type parameters, equals recv, so any other spelling would
+// load and then match nothing.
+func validateFuncName(funcName, recv string) error {
+	if !token.IsIdentifier(funcName) {
+		return ex.Newf("func %q is not a valid Go identifier", funcName)
+	}
+	if recv != "" && !token.IsIdentifier(strings.TrimPrefix(recv, "*")) {
+		return ex.Newf("recv %q must be a type name with an optional leading *, "+
+			"without package or type parameters, such as *DB", recv)
 	}
 	return nil
 }

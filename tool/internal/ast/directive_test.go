@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dave/dst"
@@ -662,6 +663,32 @@ func (T) Bar() {}
 	}
 }
 
+func TestNodeHasDirective(t *testing.T) {
+	withDecs := func(start, end []string) dst.Node {
+		ident := dst.NewIdent("x")
+		ident.Decs.Start = start
+		ident.Decs.End = end
+		return ident
+	}
+	tests := []struct {
+		name     string
+		node     dst.Node
+		expected bool
+	}{
+		{name: "before the node", node: withDecs([]string{"// doc", "//otelc:span"}, nil), expected: true},
+		{name: "after the node", node: withDecs(nil, []string{"\n", "//otelc:span"}), expected: true},
+		{name: "another directive", node: withDecs([]string{"//otelc:ignore"}, []string{"// doc"})},
+		{name: "no comments", node: withDecs(nil, nil)},
+		{name: "nil node", node: nil},
+		{name: "node that cannot hold comments", node: &dst.Package{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, NodeHasDirective(tt.node, "otelc:span"))
+		})
+	}
+}
+
 func TestFileHasLeadingDirective(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -962,6 +989,92 @@ func Foo() {
 	}
 }
 
+func TestFileHasIgnoredFunc(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		expected bool
+	}{
+		{
+			name: "directive above a function with a call",
+			src: `package p
+//otelc:ignore
+func Foo() {
+	Bar()
+}
+`,
+			expected: true,
+		},
+		{
+			name: "directive above a method whose only call is the call of a literal",
+			src: `package p
+type T struct{}
+//otelc:ignore
+func (T) Foo() {
+	func() {}()
+}
+`,
+			expected: true,
+		},
+		{
+			name: "directive above a function whose only call is inside a literal",
+			src: `package p
+//otelc:ignore
+func Foo() func() {
+	return func() { Bar() }
+}
+`,
+			expected: false,
+		},
+		{
+			name: "directive above a function without a call",
+			src: `package p
+//otelc:ignore
+func Foo() int { return 1 }
+`,
+			expected: false,
+		},
+		{
+			name: "directive above a function without a body",
+			src: `package p
+//otelc:ignore
+func Foo() int
+`,
+			expected: false,
+		},
+		{
+			name: "directive above a call, not a function",
+			src: `package p
+func Foo() {
+	//otelc:ignore
+	Bar()
+}
+`,
+			expected: false,
+		},
+		{
+			name: "directive above the package clause",
+			src: `//otelc:ignore
+
+package p
+func Foo() {
+	Bar()
+}
+`,
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeGoTempFile(t, tt.src)
+			tree, err := ParseFileFast(path)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, FileHasIgnoredFunc(tree, "otelc:ignore"))
+		})
+	}
+}
+
 func TestUnknownDirectiveNames(t *testing.T) {
 	knownIgnore := map[string]bool{"otelc:ignore": true}
 
@@ -1080,5 +1193,169 @@ func TestFileContainsDirectiveText(t *testing.T) {
 	t.Run("read error on a missing file", func(t *testing.T) {
 		_, err := FileContainsDirectiveText(filepath.Join(t.TempDir(), "missing.go"), "otelc:ignore")
 		require.Error(t, err)
+	})
+
+	t.Run("empty file and small file", func(t *testing.T) {
+		empty := writeGoTempFile(t, "")
+		found, err := FileContainsDirectiveText(empty, "otelc:ignore")
+		require.NoError(t, err)
+		assert.False(t, found)
+
+		tiny := writeGoTempFile(t, "//otelc")
+		found, err = FileContainsDirectiveText(tiny, "otelc:ignore")
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
+
+	t.Run("directive spanning chunk boundary", func(t *testing.T) {
+		const (
+			chunkPrefixPad      = 5
+			chunkStraddleOffset = 6
+		)
+		prefix := strings.Repeat("a", directiveScanBufSize-chunkPrefixPad)
+		path := writeGoTempFile(t, "package p\n//"+prefix+"\n//otelc:ignore\nfunc Foo() {}\n")
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		require.NoError(t, err)
+		assert.True(t, found)
+
+		// Place //otelc:ignore directly straddling the 16 KiB buffer boundary.
+		straddle := strings.Repeat(" ", directiveScanBufSize-chunkStraddleOffset) + "//otelc:ignore\n"
+		straddlePath := writeGoTempFile(t, straddle)
+		found, err = FileContainsDirectiveText(straddlePath, "otelc:ignore")
+		require.NoError(t, err)
+		assert.True(t, found)
+	})
+
+	t.Run("directive longer than scan buffer", func(t *testing.T) {
+		longDirective := "otelc:" + strings.Repeat("x", directiveScanBufSize)
+		presentPath := writeGoTempFile(t, "package p\n//"+longDirective+"\nfunc Foo() {}\n")
+		found, err := FileContainsDirectiveText(presentPath, longDirective)
+		require.NoError(t, err)
+		assert.True(t, found)
+
+		absentPath := writeGoTempFile(t, "package p\nfunc Foo() {}\n")
+		found, err = FileContainsDirectiveText(absentPath, longDirective)
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
+}
+
+func BenchmarkFileContainsDirectiveText(b *testing.B) {
+	const benchFuncCount = 200
+	var sb strings.Builder
+	sb.WriteString("package bench\n\nimport \"fmt\"\n\n")
+	for i := range benchFuncCount {
+		fmt.Fprintf(&sb,
+			"// Comment line %d explaining helper behavior.\n"+
+				"func fn%d(x int) int {\n\tfmt.Sprintf(\"%%d\", x)\n\treturn x + %d\n}\n\n",
+			i, i, i)
+	}
+	path := filepath.Join(b.TempDir(), "large.go")
+	if err := os.WriteFile(path, []byte(sb.String()), 0o600); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		if err != nil {
+			b.Fatal(err)
+		}
+		if found {
+			b.Fatal("unexpected directive match")
+		}
+	}
+}
+
+func TestFuncHasCall(t *testing.T) {
+	tests := []struct {
+		name     string
+		body     string
+		expected bool
+	}{
+		{name: "call", body: `Bar()`, expected: true},
+		{name: "deferred call", body: `defer Bar()`, expected: true},
+		{name: "range over a function", body: `for v := range seq { _ = v }`, expected: true},
+		{name: "builtin counts, since a declaration can shadow it", body: `_ = len(s)`, expected: true},
+		{name: "local function named like a builtin", body: `close := func() { Bar() }; close()`, expected: true},
+		{name: "conversion to a named type counts", body: `_ = string(b)`, expected: true},
+		{name: "conversion to a literal type", body: `_ = []byte(s)`, expected: false},
+		{name: "call in the argument of a conversion", body: `_ = []byte(Bar())`, expected: true},
+		{name: "conversion to a pointer type counts", body: `_ = (*T)(p)`, expected: true},
+		{name: "call started by a go statement", body: `go Bar()`, expected: false},
+		{name: "argument of a go statement", body: `go Bar(Baz())`, expected: true},
+		{name: "goroutine running a literal", body: `go func() { Bar() }()`, expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeGoTempFile(t, "package p\nfunc Foo() {\n\t"+tt.body+"\n}\n")
+			tree, err := ParseFileFast(path)
+			require.NoError(t, err)
+			funcDecl, ok := tree.Decls[0].(*dst.FuncDecl)
+			require.True(t, ok)
+			assert.Equal(t, tt.expected, FuncHasCall(funcDecl))
+		})
+	}
+}
+
+func TestContainsIgnoringCR(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		src    string
+		needle string
+		want   bool
+	}{
+		{"plain match", "package p\n//custom:trace\n", "//custom:trace", true},
+		{"plain miss", "package p\n", "//custom:trace", false},
+		{"cr inside directive", "package p\n//custom:\rtrace\n", "//custom:trace", true},
+		{"cr inside prefix", "package p\n//otel\rc:ignore\n", "otelc:", true},
+		{"crlf line endings without directive", "package p\r\nfunc f() {}\r\n", "//custom:trace", false},
+		{"cr present but directive absent", "package p\n//custom:\rother\n", "//custom:trace", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ContainsIgnoringCR([]byte(tt.src), tt.needle))
+		})
+	}
+}
+
+func TestFileContainsDirectiveText_CarriageReturn(t *testing.T) {
+	t.Run("cr inside directive", func(t *testing.T) {
+		path := writeGoTempFile(t, "package p\n\nfunc Foo() {\n\t//otelc:\rignore\n\tBar()\n}\n")
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		require.NoError(t, err)
+		assert.True(t, found)
+	})
+
+	t.Run("control without cr", func(t *testing.T) {
+		path := writeGoTempFile(t, "package p\n\nfunc Foo() {\n\t//otelc:ignore\n\tBar()\n}\n")
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		require.NoError(t, err)
+		assert.True(t, found)
+	})
+
+	t.Run("cr present but directive absent", func(t *testing.T) {
+		path := writeGoTempFile(t, "package p\r\n\r\nfunc Foo() {}\r\n")
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
+
+	t.Run("cr inside directive straddling chunk boundary", func(t *testing.T) {
+		const straddleOffset = 6
+		src := strings.Repeat(" ", directiveScanBufSize-straddleOffset) + "//otel\rc:ignore\n"
+		path := writeGoTempFile(t, src)
+		found, err := FileContainsDirectiveText(path, "otelc:ignore")
+		require.NoError(t, err)
+		assert.True(t, found)
+	})
+
+	t.Run("cr inside directive longer than scan buffer", func(t *testing.T) {
+		longDirective := "otelc:" + strings.Repeat("x", directiveScanBufSize)
+		path := writeGoTempFile(t, "package p\n//otelc:\r"+longDirective[len("otelc:"):]+"\nfunc Foo() {}\n")
+		found, err := FileContainsDirectiveText(path, longDirective)
+		require.NoError(t, err)
+		assert.True(t, found)
 	})
 }

@@ -191,7 +191,8 @@ for the supported metadata fields and shared catalog.
 `otelc` resolves rules from the following sources, in priority order (highest first):
 
 1. **`OTELC_RULES` environment variable** — path to a rule file or comma-separated list of
-   paths. When set, all other sources are ignored.
+   paths. When set, `--rules`, tool files, and manifest discovery are ignored (use
+   `--extra-rules` / `OTELC_EXTRA_RULES` to layer additional rules on top).
 2. **`--rules` flag** — same format as `OTELC_RULES`. Takes effect when `OTELC_RULES` is not
    set.
 3. **Tool files** (`otel.instrumentation.go` / `otelc.tool.go`) — when the project declares
@@ -199,8 +200,12 @@ for the supported metadata fields and shared catalog.
 4. **Manifest-based automatic discovery** — dynamically discovers rules for dependencies matching the
    instrumentation manifest when no explicit tool file or `--rules` flag is provided.
 
-Each source entirely replaces those below it. There is no merging: when `--rules` is provided,
+Each base source entirely replaces those below it. Base sources are not merged: when `--rules` is provided,
 tool files and manifest discovery are not consulted.
+
+To layer additional rule files on top of `otel.instrumentation.go` (or an active base source)
+without replacing it, use `--extra-rules` or `OTELC_EXTRA_RULES` (see
+[Loading Rules](rules.md#loading-rules)).
 
 ### Using `--rules` for development and debugging
 
@@ -240,6 +245,13 @@ OTELC_RULES=ci-rules/ otelc go build .
 > `--rules` and `OTELC_RULES` are intended for development and debugging, not for production
 > configuration. For stable, versioned instrumentation, use the `otel.instrumentation.go`
 > mechanism described in [External Configuration Sources](external-configuration.md).
+
+## Build server
+
+`otelc go` starts a local build server to share build metadata and export resolution
+between compiler processes. Set `OTELC_BUILD_SERVER=off` to use disk artifacts and
+local export resolution instead. If the server fails, `otelc` uses this fallback
+and logs the error to `debug.log` when `--debug` (`OTELC_DEBUG=1`) is set.
 
 ## Limiting the Whole Build's Duration
 
@@ -292,12 +304,22 @@ code it applies to — annotate the source directly. These directives are line c
 **no space after `//`** (`//otelc:ignore`, not `// otelc:ignore`).
 
 - **Ignore a single function.** Put `//otelc:ignore` in the comment directly above a function
-  or method declaration. A rule targeting it is skipped and no trampoline is injected:
+  or method declaration. No rule changes the function:
 
   ```go
   //otelc:ignore
   func doNotInstrument() { /* ... */ }
   ```
+
+  - Rules that target the function (`inject_hooks`, `inject_code`, `expand_directive`) are
+    skipped, and no trampoline is injected.
+  - `wrap_call`, `set_fields`, and `wrap_literal` skip the calls and struct literals in the
+    function, also in its function literals.
+  - Hooks do not run while the function runs, such as the hooks of an `inject_hooks` rule on
+    a library function that it calls. This includes the functions it calls and its deferred
+    calls, and also the callbacks it runs, such as the handler that an ignored middleware calls.
+    A goroutine that it starts, with `go f()` or `go func() { ... }()`, runs with hooks
+    on, and so does a function literal that runs after the function returns.
 
 - **Ignore a whole file.** Put `//otelc:ignore` in the file's leading comment block, before
   the `package` clause. Every rule targeting that file is skipped:

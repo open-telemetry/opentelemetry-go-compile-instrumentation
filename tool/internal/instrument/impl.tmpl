@@ -67,10 +67,12 @@ func (c *HookContextImpl) GetFuncName() string    { return c.funcName }
 func (c *HookContextImpl) GetPackageName() string { return c.packageName }
 
 // Variable Template
-var (
-	OtelGetStackImpl   func() []byte = nil
-	OtelPrintStackImpl func([]byte)  = nil
-)
+
+//go:linkname OtelGetStackImpl go.opentelemetry.io/otelc/runtime.OtelGetStackImpl
+var OtelGetStackImpl func() []byte
+
+//go:linkname OtelPrintStackImpl go.opentelemetry.io/otelc/runtime.OtelPrintStackImpl
+var OtelPrintStackImpl func([]byte)
 
 // Trampoline Template
 func OtelBeforeTrampoline() (hookContext *HookContextImpl, skipCall bool) {

@@ -202,17 +202,17 @@ func TestSetup_RunPlansEquivalentBuild(t *testing.T) {
 		{
 			name: "package",
 			args: []string{"run", "-tags", "foo", ".", "-tags", "bar", "arg"},
-			want: []string{"build", "-a", "-x", "-n", "-tags", "foo", "."},
+			want: []string{"build", "-a", "-x", "-n", "-o", os.DevNull, "-tags", "foo", "."},
 		},
 		{
 			name: "file targets and -exec",
 			args: []string{"run", "-exec", "xprog", "main.go", "extra.go", "arg.txt", "-v"},
-			want: []string{"build", "-a", "-x", "-n", "main.go", "extra.go"},
+			want: []string{"build", "-a", "-x", "-n", "-o", os.DevNull, "main.go", "extra.go"},
 		},
 		{
 			name: "change directory first",
 			args: []string{"run", "-C", ".", "-trimpath", ".", "-C", "elsewhere"},
-			want: []string{"build", "-C", ".", "-a", "-x", "-n", "-trimpath", "."},
+			want: []string{"build", "-C", ".", "-a", "-x", "-n", "-o", os.DevNull, "-trimpath", "."},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

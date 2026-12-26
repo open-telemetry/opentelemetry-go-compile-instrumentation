@@ -597,6 +597,7 @@ func TestCompileExpression_NoPlaceholderRendered(t *testing.T) {
 		{name: "only CallArgumentCount", text: `replacement({{ .CallArgumentCount }})`},
 		{name: "CallArguments in false branch", text: `{{ if false }}{{ .CallArguments }}{{ end }}replacement()`},
 		{name: "CallReceiver in false branch", text: `{{ if false }}{{ .CallReceiver }}{{ end }}replacement()`},
+		{name: "only CallFuncName", text: `replacement("{{ .CallFuncName }}")`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -616,6 +617,20 @@ func TestCompileExpression_NoPlaceholderRendered(t *testing.T) {
 				"{{ .CallArguments }} or {{ .CallArgument N }}")
 		})
 	}
+
+	t.Run("only CallMethodName", func(t *testing.T) {
+		tmpl, err := newCallTemplate(`replacement("{{ .CallMethodName }}")`)
+		require.NoError(t, err)
+
+		result, _, err := tmpl.compileExpression(
+			mustParseCall(t, `log.Info("a")`), callSite{methodCall: true}, nil, nil, nil,
+		)
+
+		require.Error(t, err)
+		assert.Nil(t, result)
+		assert.Contains(t, err.Error(), "template output did not use {{ . }}, {{ .CallReceiver }}, "+
+			"{{ .CallArguments }} or {{ .CallArgument N }}")
+	})
 }
 
 func TestCompileExpression_PerBranchDotUsage(t *testing.T) {
@@ -1826,4 +1841,267 @@ func TestCompileExpression_EvaluationCheckSkippedWithOnlyOriginalCall(t *testing
 
 	require.NoError(t, err)
 	assert.Equal(t, `pair(log.Info(a()), log.Info(a()))`, renderResult(t, result))
+}
+
+func TestCompileExpression_TargetNamesExcludedFromRuleAliases(t *testing.T) {
+	src := `package main
+
+type sink struct{}
+
+func (s sink) Method(v any) {}
+
+func (traced sink) WrapMethod() {
+	outer := func(arg sink, rcv sink) {
+		_ = http.Get("url")
+	}
+	outer(traced, traced)
+}
+
+func Run(traced sink) (res sink) {
+	_ = http.Get("url")
+	return res
+}
+`
+	root, err := toolast.NewAstParser().ParseSource(src)
+	require.NoError(t, err)
+	runDecl := findFuncDeclInFile(t, root, "Run")
+	wrapMethodDecl := findFuncDeclInFile(t, root, "WrapMethod")
+
+	var nestedLit *dst.FuncLit
+	dst.Inspect(wrapMethodDecl, func(n dst.Node) bool {
+		if fl, ok := n.(*dst.FuncLit); ok {
+			nestedLit = fl
+			return false
+		}
+		return true
+	})
+	require.NotNil(t, nestedLit)
+
+	ruleImports := map[string]string{"traced": "fmt"}
+
+	t.Run("enclosing FuncArgument does not count as rule alias", func(t *testing.T) {
+		tmpl, tmplErr := newCallTemplate(`{{ .FuncArgument 0 }}.Method({{ . }})`)
+		require.NoError(t, tmplErr)
+
+		_, aliases, compErr := tmpl.compileExpression(
+			mustParseCall(t, `http.Get("url")`),
+			callSite{},
+			runDecl,
+			nil,
+			ruleImports,
+		)
+
+		require.NoError(t, compErr)
+		assert.Empty(t, aliases)
+	})
+
+	t.Run("enclosing FuncArgumentOfType does not count as rule alias", func(t *testing.T) {
+		tmpl, tmplErr := newCallTemplate(`{{ .FuncArgumentOfType "sink" }}.Method({{ . }})`)
+		require.NoError(t, tmplErr)
+
+		_, aliases, compErr := tmpl.compileExpression(
+			mustParseCall(t, `http.Get("url")`),
+			callSite{},
+			runDecl,
+			nil,
+			ruleImports,
+		)
+
+		require.NoError(t, compErr)
+		assert.Empty(t, aliases)
+	})
+
+	t.Run("enclosing Receiver from declaring method in closure does not count as rule alias", func(t *testing.T) {
+		tmpl, tmplErr := newCallTemplate(`{{ .Receiver }}.Method({{ . }})`)
+		require.NoError(t, tmplErr)
+
+		_, aliases, compErr := tmpl.compileExpression(
+			mustParseCall(t, `http.Get("url")`),
+			callSite{lit: nestedLit},
+			wrapMethodDecl,
+			nil,
+			ruleImports,
+		)
+
+		require.NoError(t, compErr)
+		assert.Empty(t, aliases)
+	})
+
+	t.Run("rule alias written alongside target name is still reported", func(t *testing.T) {
+		tmpl, tmplErr := newCallTemplate(`traced.Sprintf("%v", {{ .FuncArgument 0 }}.Method({{ . }}))`)
+		require.NoError(t, tmplErr)
+
+		_, aliases, compErr := tmpl.compileExpression(
+			mustParseCall(t, `http.Get("url")`),
+			callSite{},
+			runDecl,
+			nil,
+			ruleImports,
+		)
+
+		require.NoError(t, compErr)
+		assert.Equal(t, map[string]bool{"traced": true}, aliases)
+	})
+}
+
+func TestCallTemplateData_CallMethodName(t *testing.T) {
+	t.Run("not a call errors", func(t *testing.T) {
+		d := &callTemplateData{}
+
+		_, err := d.CallMethodName()
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "requires the wrapped expression to be a function call")
+	})
+
+	t.Run("non-method call errors", func(t *testing.T) {
+		tmpl, err := newCallTemplate("{{ . }}")
+		require.NoError(t, err)
+		d := tmpl.newCallTemplateData(mustParseCall(t, `http.Get("url")`), callSite{}, nil, nil)
+
+		_, err = d.CallMethodName()
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "CallMethodName is only available for a call matched by method_call")
+	})
+
+	t.Run("returns method name for method_call", func(t *testing.T) {
+		tmpl, err := newCallTemplate("{{ . }}")
+		require.NoError(t, err)
+		d := tmpl.newCallTemplateData(mustParseCall(t, `getLogger().Warn("x")`), callSite{methodCall: true}, nil, nil)
+
+		name, err := d.CallMethodName()
+
+		require.NoError(t, err)
+		assert.Equal(t, "Warn", name)
+	})
+}
+
+func TestCallTemplateData_CallFuncName(t *testing.T) {
+	t.Run("not a call errors", func(t *testing.T) {
+		d := &callTemplateData{}
+
+		_, err := d.CallFuncName()
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "requires the wrapped expression to be a function call")
+	})
+
+	t.Run("method_call errors", func(t *testing.T) {
+		tmpl, err := newCallTemplate("{{ . }}")
+		require.NoError(t, err)
+		d := tmpl.newCallTemplateData(mustParseCall(t, `log.Info("x")`), callSite{methodCall: true}, nil, nil)
+
+		_, err = d.CallFuncName()
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "CallFuncName is only available for a call matched by function_call")
+	})
+
+	t.Run("anonymous func literal call errors", func(t *testing.T) {
+		tmpl, err := newCallTemplate("{{ . }}")
+		require.NoError(t, err)
+		d := tmpl.newCallTemplateData(mustParseCall(t, `func() {}()`), callSite{}, nil, nil)
+
+		_, err = d.CallFuncName()
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "CallFuncName is only available for a call to a named function")
+	})
+
+	for _, tt := range []struct {
+		name string
+		call string
+		want string
+	}{
+		{name: "qualified function call", call: `http.Get("url")`, want: "Get"},
+		{name: "generic single type arg", call: `generic.Id[int](1)`, want: "Id"},
+		{name: "generic multiple type args", call: `generic.Convert[int, string](1, fn)`, want: "Convert"},
+		{name: "parenthesized callee", call: `(http.Head)("url")`, want: "Head"},
+		{name: "unqualified identifier call", call: `Get("url")`, want: "Get"},
+		{name: "unqualified generic call", call: `Id[int](1)`, want: "Id"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpl, err := newCallTemplate("{{ . }}")
+			require.NoError(t, err)
+			d := tmpl.newCallTemplateData(mustParseCall(t, tt.call), callSite{}, nil, nil)
+
+			name, err := d.CallFuncName()
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, name)
+		})
+	}
+}
+
+func TestCompileExpression_CallMethodNameAndCallFuncName(t *testing.T) {
+	t.Run("rebuilds method call with CallMethodName", func(t *testing.T) {
+		tmpl, err := newCallTemplate("{{ .CallReceiver }}.With(trace()...).{{ .CallMethodName }}({{ .CallArguments }})")
+		require.NoError(t, err)
+
+		for _, tt := range []struct {
+			call string
+			want string
+		}{
+			{call: `log.Debug("a", 1)`, want: `log.With(trace()...).Debug("a", 1)`},
+			{call: `getLogger().Warn("b", fields...)`, want: `getLogger().With(trace()...).Warn("b", fields...)`},
+			{call: `s.log.Sync()`, want: `s.log.With(trace()...).Sync()`},
+		} {
+			result, _, compErr := tmpl.compileExpression(
+				mustParseCall(t, tt.call), callSite{methodCall: true}, nil, nil, nil,
+			)
+			require.NoError(t, compErr)
+			assert.Equal(t, tt.want, renderResult(t, result))
+		}
+	})
+
+	t.Run("rebuilds function call with CallFuncName", func(t *testing.T) {
+		tmpl, err := newCallTemplate("traced.{{ .CallFuncName }}({{ .CallArguments }})")
+		require.NoError(t, err)
+
+		for _, tt := range []struct {
+			call string
+			want string
+		}{
+			{call: `http.Get("url")`, want: `traced.Get("url")`},
+			{call: `generic.Id[int](42)`, want: `traced.Id(42)`},
+		} {
+			result, _, compErr := tmpl.compileExpression(mustParseCall(t, tt.call), callSite{}, nil, nil, nil)
+			require.NoError(t, compErr)
+			assert.Equal(t, tt.want, renderResult(t, result))
+		}
+	})
+
+	t.Run("CallMethodName fails on function_call site", func(t *testing.T) {
+		tmpl, err := newCallTemplate("traced.{{ .CallMethodName }}({{ .CallArguments }})")
+		require.NoError(t, err)
+
+		_, _, err = tmpl.compileExpression(mustParseCall(t, `http.Get("url")`), callSite{}, nil, nil, nil)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "CallMethodName is only available for a call matched by method_call")
+	})
+
+	t.Run("CallFuncName fails on method_call site", func(t *testing.T) {
+		tmpl, err := newCallTemplate("{{ .CallReceiver }}.With().{{ .CallFuncName }}({{ .CallArguments }})")
+		require.NoError(t, err)
+
+		_, _, err = tmpl.compileExpression(mustParseCall(t, `log.Info("x")`), callSite{methodCall: true}, nil, nil, nil)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "CallFuncName is only available for a call matched by function_call")
+	})
+
+	t.Run("non-call expression fails for both", func(t *testing.T) {
+		for _, replace := range []string{
+			`wrapper("{{ .CallMethodName }}", {{ . }})`,
+			`wrapper("{{ .CallFuncName }}", {{ . }})`,
+		} {
+			tmpl, err := newCallTemplate(replace)
+			require.NoError(t, err)
+			_, _, err = tmpl.compileExpression(&dst.BasicLit{Value: "5"}, callSite{}, nil, nil, nil)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "requires the wrapped expression to be a function call")
+		}
+	})
 }

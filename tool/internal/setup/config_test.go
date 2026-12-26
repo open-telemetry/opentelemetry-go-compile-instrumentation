@@ -4,7 +4,6 @@
 package setup
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -427,7 +426,7 @@ func TestResolveInstrumentationConfig(t *testing.T) {
 			dir := t.TempDir()
 			tt.setup(t, dir)
 
-			cfgs, err := resolveInstrumentationConfigs(t.Context(), dir, tt.importPaths)
+			cfgs, err := resolveInstrumentationConfigs(t.Context(), dir, true, tt.importPaths)
 			require.NoError(t, err)
 			require.Len(t, cfgs, len(tt.want))
 
@@ -874,7 +873,7 @@ func TestCollectImports_UnquoteError(t *testing.T) {
 
 func TestWalkInstrumentationParseError(t *testing.T) {
 	err := walkInstrumentation(
-		context.Background(),
+		t.Context(),
 		[]string{filepath.Join(t.TempDir(), "nope.go")},
 		func(v *instrumentationVisit) (bool, error) { return false, nil },
 	)

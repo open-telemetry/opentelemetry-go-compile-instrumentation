@@ -73,7 +73,7 @@ func addRulesToMap[T rule.InstRule](
 ) {
 	for file, rules := range source {
 		if cgoBase, ok := cgoMap[file]; ok {
-			// CGO file path is always relative to the working directory
+			// CGO or cover file path is always relative to the working directory
 			file = filepath.Join(workDir, cgoBase)
 		}
 		for _, r := range rules {
@@ -114,7 +114,11 @@ func (ip *instrumentPhase) applyOneRule(ctx context.Context, r rule.InstRule, ro
 	case *rule.InstDeclRule:
 		return ruleResult{needsGlobals: false, modified: true}, ip.applyDeclRule(ctx, rt, root)
 	case *rule.InstRawRule:
-		return ruleResult{needsGlobals: true, modified: true}, ip.applyRawRule(ctx, rt, root)
+		// applyRawRule reports whether it injected code. A rule without func can
+		// find nothing to change, and a rule whose every target has
+		// //otelc:ignore above it changes nothing and needs no globals file.
+		applied, err := ip.applyRawRule(ctx, rt, root)
+		return ruleResult{needsGlobals: applied, modified: applied, noJoinpoint: err == nil && !applied}, err
 	case *rule.InstCallRule:
 		modified, err := ip.applyCallRule(ctx, rt, root)
 		return ruleResult{needsGlobals: false, modified: modified}, err
@@ -171,7 +175,7 @@ func rsetHasMethodCallRule(rset *rule.InstRuleSet) bool {
 func callLitSymbolName(r rule.InstRule) (string, bool) {
 	switch rt := r.(type) {
 	case *rule.InstCallRule:
-		return rt.FuncName, rt.MethodCall == "" && rt.FuncName != ""
+		return rt.FuncName, rt.FuncName != ""
 	case *rule.InstLitRule:
 		return rt.TypeName, rt.TypeName != ""
 	default:
@@ -197,7 +201,7 @@ func canFastSkipCallLit(file string, rules []rule.InstRule) (bool, []byte) {
 	if err != nil {
 		return false, nil
 	}
-	if bytes.Contains(raw, []byte(util.DirectivePrefix)) {
+	if ast.ContainsIgnoringCR(raw, util.DirectivePrefix) {
 		return false, raw
 	}
 	for _, name := range names {
@@ -272,10 +276,18 @@ func (ip *instrumentPhase) parseOrFastSkip(
 // instrumentFile applies rules to a single file and reports whether any of
 // them requires a globals file.
 func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rules []rule.InstRule) (bool, error) {
+	if abs, absErr := filepath.Abs(file); absErr == nil {
+		ip.currentSourceFile = filepath.Clean(abs)
+	} else {
+		ip.currentSourceFile = filepath.Clean(file)
+	}
 	root, skipped, err := ip.parseOrFastSkip(file, rules)
 	if err != nil || skipped {
 		return false, err
 	}
+	// The keys are nodes of one file, so drop the previous file's entries
+	// instead of keeping its AST alive.
+	ip.appliedRawIdentities = nil
 	if ast.FileHasLeadingDirective(root, util.DirectiveIgnore) {
 		ip.Debug("File-level //otelc:ignore found, only //otelc:instrument functions will be instrumented",
 			"file", file)
@@ -293,11 +305,12 @@ func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rule
 		return false, err
 	}
 
-	ignoredSitesModified, err := ip.applyIgnoredCallSites(ctx, root)
+	ignoredSitesModified, err := ip.applyIgnoredCallSites(root)
 	if err != nil {
 		return false, ex.Wrapf(err, "applying //otelc:ignore call sites in %s", file)
 	}
-	modified := result.modified || ignoredSitesModified
+	ignoredFuncsModified := ip.applyIgnoredFuncs(root)
+	modified := result.modified || ignoredSitesModified || ignoredFuncsModified
 
 	// Leave a file no rule changed out of the compile command. A glob
 	// target attaches call and literal rules to every file of every

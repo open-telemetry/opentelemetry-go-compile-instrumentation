@@ -4,7 +4,6 @@
 package instrument
 
 import (
-	"context"
 	"go/token"
 	"testing"
 
@@ -36,7 +35,7 @@ func TestApplyStructRule_NonStructType_ReturnsError(t *testing.T) {
 		NewField:     []*rule.InstStructField{{Name: "Traced", Type: "bool"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, file)
+	err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `can not find struct "Foo"`)
@@ -59,7 +58,7 @@ func TestApplyStructRule_CollidesWithExistingField_ReturnsError(t *testing.T) {
 		NewField:     []*rule.InstStructField{{Name: "Existing", Type: "bool"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, file)
+	err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `struct "Target" already has a field named "Existing"`)
@@ -81,7 +80,7 @@ func TestApplyStructRule_BlankFieldDoesNotCollide(t *testing.T) {
 		NewField:     []*rule.InstStructField{{Name: "_", Type: "bool"}, {Name: "_", Type: "string"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, file)
+	err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.Len(t, target.Fields.List, 3)
@@ -122,7 +121,7 @@ func TestApplyStructRule_CollidesWithEmbeddedField_ReturnsError(t *testing.T) {
 				NewField:     []*rule.InstStructField{{Name: c.newField, Type: "bool"}},
 			}
 
-			err := newTestPhase().applyStructRule(context.Background(), r, file)
+			err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), `already has a field named "`+c.newField+`"`)
@@ -169,7 +168,7 @@ func TestApplyStructRule_GroupedTypeBlock_TargetsNamedStruct(t *testing.T) {
 		NewField:     []*rule.InstStructField{{Name: "X", Type: "int"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, file)
+	err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	require.Len(t, target.Fields.List, 1)
@@ -191,7 +190,7 @@ type S struct{}
 		NewField:     []*rule.InstStructField{{Name: "Ctx", Type: "context.Context"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, root)
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	structType := findStructTypeInFile(t, root, "S")
@@ -216,7 +215,7 @@ func TestApplyStructRule_InvalidFieldType(t *testing.T) {
 		NewField:     []*rule.InstStructField{{Name: "Bad", Type: "func("}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, file)
+	err := newTestPhase().applyStructRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `failed to parse type "func("`)
@@ -246,7 +245,7 @@ type S struct{}
 		NewField: []*rule.InstStructField{{Name: "Ctx", Type: "context.Context"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, root)
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	structType := findStructTypeInFile(t, root, "S")
@@ -286,7 +285,7 @@ type S struct{}
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	err := ip.applyStructRule(context.Background(), r, root)
+	err := ip.applyStructRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	structType := findStructTypeInFile(t, root, "S")
@@ -319,10 +318,34 @@ type S struct{}
 		NewField: []*rule.InstStructField{{Name: "X", Type: "int"}},
 	}
 
-	err := newTestPhase().applyStructRule(context.Background(), r, root)
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dot-import conflict")
+}
+
+func TestApplyStructRule_UnrelatedSelectorsDoNotSelectUnusedImport(t *testing.T) {
+	root := parseFile(t, `package main
+
+import traced "strings"
+
+var _ = traced.TrimSpace("a")
+
+type S struct{}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "add_field",
+			Imports: map[string]string{"traced": "fmt"},
+		},
+		Struct:   "S",
+		NewField: []*rule.InstStructField{{Name: "Traced", Type: "bool"}},
+	}
+
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, countImportSpecs(root))
 }
 
 // findStructTypeInFile returns the named struct type declared at file scope.
@@ -345,4 +368,113 @@ func findStructTypeInFile(t *testing.T, root *dst.File, name string) *dst.Struct
 	}
 	require.Fail(t, "struct type not found", "name: %s", name)
 	return nil
+}
+
+func TestApplyStructRule_AccessorsAddLinknamedGetterAndSetter(t *testing.T) {
+	root := parseFile(t, `package lib
+
+type Conn struct {
+	Addr string
+}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "conn_slot"},
+		Struct:       "Conn",
+		NewField: []*rule.InstStructField{
+			{Name: "otelState", Type: "any", Accessors: true},
+			{Name: "plain", Type: "int"},
+		},
+	}
+
+	require.NoError(t, newTestPhase().applyStructRule(t.Context(), r, root))
+
+	src := renderFile(t, root)
+	assert.Contains(t, src, `import _ "unsafe"`, "//go:linkname needs the file to import unsafe")
+	assert.Contains(t, src, "//go:linkname otelcGet_Conn_otelState\n"+
+		"func otelcGet_Conn_otelState(otelcRecv *Conn) any { return otelcRecv.otelState }")
+	assert.Contains(t, src, "//go:linkname otelcSet_Conn_otelState\n"+
+		"func otelcSet_Conn_otelState(otelcRecv *Conn, otelcVal any) { otelcRecv.otelState = otelcVal }")
+	assert.NotContains(t, src, "otelcGet_Conn_plain", "a field without accessors gets none")
+	requireTypeChecks(t, src)
+}
+
+// A field type from a package the file already imports needs no new import,
+// so the accessors can use it as well as a predeclared type.
+func TestApplyStructRule_AccessorsWithAlreadyImportedType(t *testing.T) {
+	root := parseFile(t, `package lib
+
+import "sync"
+
+type Conn struct {
+	mu sync.Mutex
+}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "conn_slot"},
+		Struct:       "Conn",
+		NewField:     []*rule.InstStructField{{Name: "otelOnce", Type: "*sync.Once", Accessors: true}},
+	}
+
+	require.NoError(t, newTestPhase().applyStructRule(t.Context(), r, root))
+
+	src := renderFile(t, root)
+	assert.Contains(t, src, "func otelcGet_Conn_otelOnce(otelcRecv *Conn) *sync.Once { return otelcRecv.otelOnce }")
+	assert.Contains(t, src,
+		"func otelcSet_Conn_otelOnce(otelcRecv *Conn, otelcVal *sync.Once) { otelcRecv.otelOnce = otelcVal }")
+	assert.Equal(t, 2, countImportSpecs(root), "only unsafe is added next to sync")
+	requireTypeChecks(t, src)
+}
+
+func TestApplyStructRule_NoAccessorsLeavesImportsAlone(t *testing.T) {
+	root := parseFile(t, `package lib
+
+type Conn struct{}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "conn_field"},
+		Struct:       "Conn",
+		NewField:     []*rule.InstStructField{{Name: "state", Type: "any"}},
+	}
+
+	require.NoError(t, newTestPhase().applyStructRule(t.Context(), r, root))
+
+	assert.NotContains(t, renderFile(t, root), "unsafe")
+}
+
+func TestApplyStructRule_AccessorsOnGenericStructIsAnError(t *testing.T) {
+	root := parseFile(t, `package lib
+
+type Box[T any] struct {
+	v T
+}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "box_slot"},
+		Struct:       "Box",
+		NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+	}
+
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `struct "Box" is generic`)
+}
+
+func TestApplyStructRule_AccessorNameAlreadyDeclaredIsAnError(t *testing.T) {
+	root := parseFile(t, `package lib
+
+type Conn struct{}
+
+func otelcGet_Conn_otelState() {}
+`)
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "conn_slot"},
+		Struct:       "Conn",
+		NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+	}
+
+	err := newTestPhase().applyStructRule(t.Context(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelcGet_Conn_otelState is already declared")
 }

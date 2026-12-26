@@ -57,6 +57,9 @@ func (t parsedTypeName) matches(node dst.Expr, imports map[string]string) bool {
 	if t.composite != nil {
 		return t.composite.matches(node, imports)
 	}
+	if paren, ok := node.(*dst.ParenExpr); ok {
+		return t.matches(paren.X, imports)
+	}
 	switch n := node.(type) {
 	case *dst.Ident:
 		return !t.pointer && t.importPath == n.Path && t.name == n.Name
@@ -97,7 +100,8 @@ func (t parsedTypeName) matches(node dst.Expr, imports map[string]string) bool {
 
 	case *dst.InterfaceType:
 		// Only the empty interface matches "any".
-		return len(n.Methods.List) == 0 && t.importPath == "" && t.name == nameAny
+		empty := n.Methods == nil || len(n.Methods.List) == 0
+		return !t.pointer && empty && t.importPath == "" && t.name == nameAny
 
 	case *dst.ArrayType, *dst.ChanType, *dst.MapType, *dst.FuncType, *dst.Ellipsis:
 		// A plain name cannot satisfy a composite or variadic type.
@@ -189,15 +193,21 @@ func ResolvedImportAliasMap(file *dst.File, resolvedNames map[string]string) map
 }
 
 // GoASTImportAliasMap is the go/ast counterpart of ImportAliasMap. It returns
-// the local-identifier -> import-path map and the set of all imported paths in
-// file (including blank and dot imports), avoiding DST decoration when only
-// import inspection is needed.
-func GoASTImportAliasMap(file *goast.File, resolvedNames map[string]string) (map[string]string, map[string]bool) {
+// the local-identifier -> import-path map, the set of all imported paths in
+// file (including blank and dot imports), and the set of paths file
+// dot-imports, avoiding DST decoration when only import inspection is needed.
+//
+//nolint:revive // confusing-results conflicts with nonamedreturns
+func GoASTImportAliasMap(
+	file *goast.File,
+	resolvedNames map[string]string,
+) (map[string]string, map[string]bool, map[string]bool) {
 	if file == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	aliases := make(map[string]string, len(file.Imports))
 	imported := make(map[string]bool, len(file.Imports))
+	dotImported := make(map[string]bool, len(file.Imports))
 	for _, imp := range file.Imports {
 		if imp.Path == nil {
 			continue
@@ -211,11 +221,14 @@ func GoASTImportAliasMap(file *goast.File, resolvedNames map[string]string) (map
 			continue
 		}
 		imported[entry.path] = true
+		if explicitName == "." {
+			dotImported[entry.path] = true
+		}
 		if entry.alias != "" {
 			aliases[entry.alias] = entry.path
 		}
 	}
-	return aliases, imported
+	return aliases, imported, dotImported
 }
 
 // FileImports reports whether file imports the package at path, with any
@@ -230,6 +243,35 @@ func FileImports(file *dst.File, path string) bool {
 		}
 	}
 	return false
+}
+
+// FileDotImports reports whether file dot-imports the package at path, so an
+// unqualified identifier in file can refer to one of that package's
+// exported names. A qualified import of the same path, under any alias,
+// does not bring its identifiers into file's own scope. Returns false when
+// file is nil.
+func FileDotImports(file *dst.File, path string) bool {
+	return DotImportedPaths(file)[path]
+}
+
+// DotImportedPaths returns the set of import paths that file dot-imports, so
+// an unqualified identifier in file can refer to one of that path's exported
+// names. Callers that check membership for many paths or many call sites in
+// the same file should compute this once and look up in the result, rather
+// than calling FileDotImports repeatedly, since each call re-scans file's
+// import specs. Returns an empty, non-nil map when file is nil or has no dot
+// imports.
+func DotImportedPaths(file *dst.File) map[string]bool {
+	paths := make(map[string]bool)
+	for _, imp := range importSpecs(file) {
+		if imp.Path == nil || imp.Name == nil || imp.Name.Name != "." {
+			continue
+		}
+		if importPath, err := strconv.Unquote(imp.Path.Value); err == nil {
+			paths[importPath] = true
+		}
+	}
+	return paths
 }
 
 // importSpecs returns the import specs of file. A file built in memory can

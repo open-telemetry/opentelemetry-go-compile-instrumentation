@@ -14,6 +14,8 @@
 
 package runtime
 
+import _ "unsafe"
+
 func GetTraceContextFromGLS() interface{} {
 	return getg().m.curg.otel_trace_context
 }
@@ -32,11 +34,15 @@ func SetBaggageContainerToGLS(baggageContainer interface{}) {
 
 // SuppressHooks turns off Before and After hooks on the current goroutine,
 // for calls made while the count stays above zero.
+//
+//go:linkname SuppressHooks
 func SuppressHooks() {
 	getg().m.curg.otel_ignored_call_count++
 }
 
 // UnsuppressHooks reverses one call to SuppressHooks.
+//
+//go:linkname UnsuppressHooks
 func UnsuppressHooks() {
 	getg().m.curg.otel_ignored_call_count--
 }
@@ -46,6 +52,8 @@ func UnsuppressHooks() {
 //
 // A goroutine started while the count is above zero starts at zero, so a
 // hook running on that new goroutine is not suppressed.
+//
+//go:linkname HooksSuppressed
 func HooksSuppressed() bool {
 	return getg().m.curg.otel_ignored_call_count > 0
 }
@@ -69,6 +77,12 @@ func propagateGoroutineContext(val interface{}) interface{} {
 		return nil
 	}
 	if cloner, ok := val.(OtelContextCloner); ok {
+		gp := getg()
+		// g0 has no race context, so borrow the calling goroutine's while Clone runs.
+		if raceenabled && gp.racectx == 0 {
+			gp.racectx = gp.m.curg.racectx
+			defer func() { gp.racectx = 0 }()
+		}
 		return cloner.Clone()
 	}
 	return val

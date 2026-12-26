@@ -8,13 +8,32 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
-	"go.yaml.in/yaml/v3"
 )
 
 // InstStructField represents a single field to be added to a struct.
+//
+// When Accessors is set, otelc also adds a getter and a setter for the field
+// to the target package and exports them with //go:linkname, so a hook
+// package that compiles against the uninstrumented package can still read
+// and write the field. See StructFieldGetterName and StructFieldSetterName.
 type InstStructField struct {
-	Name string `json:"name" yaml:"name"`
-	Type string `json:"type" yaml:"type"`
+	Name      string `json:"name"                yaml:"name"`
+	Type      string `json:"type"                yaml:"type"`
+	Accessors bool   `json:"accessors,omitempty" yaml:"accessors,omitempty"`
+}
+
+// StructFieldGetterName returns the name of the getter otelc adds for an
+// accessor field. See docs/rules.md and util.LinknameSymbolPrefix for the
+// symbol hooks link to.
+func StructFieldGetterName(structName, field string) string {
+	return "otelcGet_" + structName + "_" + field
+}
+
+// StructFieldSetterName returns the name of the setter otelc adds for an
+// accessor field. See docs/rules.md and util.LinknameSymbolPrefix for the
+// symbol hooks link to.
+func StructFieldSetterName(structName, field string) string {
+	return "otelcSet_" + structName + "_" + field
 }
 
 // InstStructRule represents a rule that adds new fields to a target struct.
@@ -36,14 +55,14 @@ type InstStructRule struct {
 // NewInstStructRule loads and validates an InstStructRule from YAML data.
 func NewInstStructRule(data []byte, name string) (*InstStructRule, error) {
 	var r InstStructRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid struct rule %q", name)
+		return nil, ex.Wrapf(err, "invalid struct rule")
 	}
 	return &r, nil
 }
@@ -65,6 +84,9 @@ func (r *InstStructRule) validate() error {
 		}
 		if strings.TrimSpace(f.Type) == "" {
 			return ex.Newf("new_field[%d].type cannot be empty", i)
+		}
+		if f.Accessors && f.Name == "_" {
+			return ex.Newf("new_field[%d] cannot have accessors: a blank field cannot be read or written", i)
 		}
 		// Go allows a struct to declare the blank identifier as a field name
 		// any number of times (e.g. padding fields), so "_" is exempt here.

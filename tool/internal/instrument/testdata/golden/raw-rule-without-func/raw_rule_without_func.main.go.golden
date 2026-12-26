@@ -1,0 +1,77 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+//line /golden/work/main.go:6
+type service struct{}
+
+type emptyNameError struct{}
+
+func (emptyNameError) Error() string { return "empty name" }
+
+func open(name string) (_unnamedRetVal0 error) {
+	/*line /<generated>:1*/ defer func() {
+		if _unnamedRetVal0 != nil {
+			println("open failed")
+		}
+	}()
+	/*line /golden/work/main.go:13*/ if name == "" {
+		return emptyNameError{}
+	}
+	return nil
+}
+
+//line /golden/work/main.go:19
+func (s *service) count() (_unnamedRetVal0 int, _unnamedRetVal1 error) {
+	/*line /<generated>:1*/ defer func() {
+		if _unnamedRetVal1 != nil {
+			println("count failed")
+		}
+	}()
+	/*line /golden/work/main.go:20*/ return 0, nil
+}
+
+//line /golden/work/main.go:23
+func size() (error, int) {
+	return nil, 0
+}
+
+func main() {
+	run := func() (err error) {
+		/*line /<generated>:1*/ defer func() {
+			if err != nil {
+				println(" failed")
+			}
+		}()
+		/*line /golden/work/main.go:29*/ check := func() (_unnamedRetVal0 error) {
+			/*line /<generated>:1*/ defer func() {
+				if _unnamedRetVal0 != nil {
+					println(" failed")
+				}
+			}()
+			/*line /golden/work/main.go:30*/ return nil
+		}
+		/*line /golden/work/main.go:32*/ return check()
+	}
+	_ = run()
+	_ = open("x")
+	_, _ = (&service{}).count()
+	_, _ = size()
+	_ = handler()
+	_ = noop()
+}
+
+var handler = func() (_unnamedRetVal0 error) {
+	/*line /<generated>:1*/ defer func() {
+		if _unnamedRetVal0 != nil {
+			println(" failed")
+		}
+	}()
+	/*line /golden/work/main.go:43*/ return nil
+}
+
+//line /golden/work/main.go:46
+var noop = func() int {
+	return 0
+}

@@ -896,3 +896,200 @@ func TestPackageNameFilter_MatchWithoutAST(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalWhereNoAST(t *testing.T) {
+	src := []byte("package app\n\n//my:dir\ntype S struct{}\nfunc (r *Recv) Handle() {}\n")
+	ctx := &matchContext{IsTest: false, PackageName: "app"}
+
+	tests := []struct {
+		name string
+		f    filter
+		want wherePreMatch
+	}{
+		{name: "nil filter", f: nil, want: whereTrue},
+		{name: "is_test false matches", f: &isTestFilter{ShouldMatch: false}, want: whereTrue},
+		{name: "is_test true rejects", f: &isTestFilter{ShouldMatch: true}, want: whereFalse},
+		{name: "has_package matches", f: &packageNameFilter{Name: "app"}, want: whereTrue},
+		{name: "has_package rejects", f: &packageNameFilter{Name: "other"}, want: whereFalse},
+		{name: "has_func missing", f: &funcFilter{Func: "Missing"}, want: whereFalse},
+		{name: "has_func present", f: &funcFilter{Func: "Handle"}, want: whereUnknown},
+		{name: "has_func recv missing", f: &funcFilter{Func: "Handle", Recv: "*Other"}, want: whereFalse},
+		{name: "has_func recv present", f: &funcFilter{Func: "Handle", Recv: "*Recv"}, want: whereUnknown},
+		{name: "has_struct missing", f: &structFilter{Struct: "Missing"}, want: whereFalse},
+		{name: "has_struct present", f: &structFilter{Struct: "S"}, want: whereUnknown},
+		{name: "has_directive missing", f: &directiveFilter{Directive: "my:other"}, want: whereFalse},
+		{name: "has_directive present", f: &directiveFilter{Directive: "my:dir"}, want: whereUnknown},
+		{
+			name: "allOf short-circuits false",
+			f:    allOf{&funcFilter{Func: "Handle"}, &structFilter{Struct: "Missing"}},
+			want: whereFalse,
+		},
+		{
+			name: "allOf true when all true",
+			f:    allOf{&isTestFilter{ShouldMatch: false}, &packageNameFilter{Name: "app"}},
+			want: whereTrue,
+		},
+		{
+			name: "allOf unknown when none false and one unknown",
+			f:    allOf{&isTestFilter{ShouldMatch: false}, &funcFilter{Func: "Handle"}},
+			want: whereUnknown,
+		},
+		{
+			name: "oneOf short-circuits true",
+			f:    oneOf{&structFilter{Struct: "Missing"}, &packageNameFilter{Name: "app"}},
+			want: whereTrue,
+		},
+		{
+			name: "oneOf unknown when none true and one unknown",
+			f:    oneOf{&isTestFilter{ShouldMatch: true}, &funcFilter{Func: "Handle"}},
+			want: whereUnknown,
+		},
+		{
+			name: "oneOf false when all false",
+			f:    oneOf{&structFilter{Struct: "Missing"}, &isTestFilter{ShouldMatch: true}},
+			want: whereFalse,
+		},
+		{
+			name: "not true filter is definitely false",
+			f:    &not{Inner: &isTestFilter{ShouldMatch: false}},
+			want: whereFalse,
+		},
+		{
+			name: "not missing struct is definitely true",
+			f:    &not{Inner: &structFilter{Struct: "Missing"}},
+			want: whereTrue,
+		},
+		{
+			name: "not present struct is unknown",
+			f:    &not{Inner: &structFilter{Struct: "S"}},
+			want: whereUnknown,
+		},
+		{
+			name: "unknown filter type returns unknown",
+			f:    stubFilter{result: true},
+			want: whereUnknown,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := evalWhereNoAST(tt.f, ctx, src); got != tt.want {
+				t.Fatalf("evalWhereNoAST() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFilterUsesDirectiveAndPackageName(t *testing.T) {
+	dir := &directiveFilter{Directive: "my:dir"}
+	pkg := &packageNameFilter{Name: "app"}
+	fn := &funcFilter{Func: "F"}
+
+	for _, tt := range []struct {
+		name    string
+		f       filter
+		wantDir bool
+		wantPkg bool
+	}{
+		{name: "nil"},
+		{name: "func leaf", f: fn},
+		{name: "directive leaf", f: dir, wantDir: true},
+		{name: "package leaf", f: pkg, wantPkg: true},
+		{name: "allOf", f: allOf{fn, dir, pkg}, wantDir: true, wantPkg: true},
+		{name: "oneOf", f: oneOf{fn, dir}, wantDir: true},
+		{name: "oneOf pkg", f: oneOf{fn, pkg}, wantPkg: true},
+		{name: "not dir", f: &not{Inner: dir}, wantDir: true},
+		{name: "not pkg", f: &not{Inner: pkg}, wantPkg: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := filterUsesDirective(tt.f); got != tt.wantDir {
+				t.Errorf("filterUsesDirective() = %t, want %t", got, tt.wantDir)
+			}
+			if got := filterUsesPackageName(tt.f); got != tt.wantPkg {
+				t.Errorf("filterUsesPackageName() = %t, want %t", got, tt.wantPkg)
+			}
+		})
+	}
+}
+
+func TestNeedsPackage(t *testing.T) {
+	isTest := &isTestFilter{ShouldMatch: true}
+	fn := &funcFilter{Func: "Foo"}
+	st := &structFilter{Struct: "Bar"}
+	pkg := &packageNameFilter{Name: "baz"}
+	dir := &directiveFilter{Directive: "go:generate"}
+
+	tests := []struct {
+		name string
+		f    filter
+		want bool
+	}{
+		{"is_test only", isTest, false},
+		{"has_func", fn, true},
+		{"has_struct", st, true},
+		{"has_package", pkg, true},
+		{"has_directive", dir, true},
+		{"all-of is_test+is_test", allOf{isTest, isTest}, false},
+		{"all-of is_test+has_func", allOf{isTest, fn}, true},
+		{"empty all-of", allOf{}, false},
+		{"one-of is_test", oneOf{isTest}, false},
+		{"one-of has_struct", oneOf{st}, true},
+		{"not is_test", &not{Inner: isTest}, false},
+		{"not has_func", &not{Inner: fn}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := needsPackage(tc.f); got != tc.want {
+				t.Fatalf("needsPackage(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMatchContext_AnyFileNilSafe(t *testing.T) {
+	// Both Package and AST nil: anyFile must not call pred with a nil file.
+	called := false
+	ctx := &matchContext{}
+	if ctx.anyFile(func(*dst.File) bool { called = true; return true }) {
+		t.Fatal("anyFile with no files = true, want false")
+	}
+	if called {
+		t.Fatal("anyFile invoked pred with a nil AST; want it skipped")
+	}
+
+	// AST set, Package nil: evaluates the single file.
+	ctx = &matchContext{AST: &dst.File{Name: &dst.Ident{Name: "pkg"}}}
+	if !ctx.anyFile(func(f *dst.File) bool { return f.Name.Name == "pkg" }) {
+		t.Fatal("anyFile(AST) = false, want true")
+	}
+
+	// Package set: evaluates across every file in the package.
+	ctx = &matchContext{Package: []*dst.File{
+		{Name: &dst.Ident{Name: "a"}},
+		{Name: &dst.Ident{Name: "b"}},
+	}}
+	if !ctx.anyFile(func(f *dst.File) bool { return f.Name.Name == "b" }) {
+		t.Fatal("anyFile(Package) = false, want true")
+	}
+}
+
+func TestEvalWhereNoAST_DirectiveWithCarriageReturn(t *testing.T) {
+	ctx := &matchContext{IsTest: false, PackageName: "app"}
+	f := &directiveFilter{Directive: "my:dir"}
+
+	for _, tt := range []struct {
+		name string
+		src  string
+		want wherePreMatch
+	}{
+		{"without_cr", "package app\n\n//my:dir\nfunc F() {}\n", whereUnknown},
+		{"with_cr", "package app\n\n//my:\rdir\nfunc F() {}\n", whereUnknown},
+		{"absent_with_cr", "package app\r\n\r\nfunc F() {}\r\n", whereFalse},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := evalWhereNoAST(f, ctx, []byte(tt.src)); got != tt.want {
+				t.Fatalf("evalWhereNoAST() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

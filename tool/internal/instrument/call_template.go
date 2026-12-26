@@ -103,8 +103,21 @@ type callTemplateData struct {
 	// matched as a method call, and nil otherwise.
 	callRecv dst.Expr
 
+	// callMethodName is the method name when the wrapped call was matched as a
+	// method call, and "" otherwise.
+	callMethodName string
+
+	// callFuncName is the function name when the wrapped call is not matched
+	// as a method call and calls a named function, and "" otherwise.
+	callFuncName string
+
 	// clone copies a part of the wrapped call into the template output.
 	clone func(dst.Expr) dst.Expr
+
+	// targetIdentMask, when non-empty, replaces target-derived identifier
+	// helpers (FuncArgument, FuncReturn, Receiver, ...) during a second pass
+	// that extracts rule aliases without counting matching target names.
+	targetIdentMask string
 }
 
 // callSite describes where the wrapped call sits.
@@ -132,6 +145,23 @@ func noEnclosingFuncErr() error {
 	return ex.Newf("no enclosing function is available at this position")
 }
 
+func (d *callTemplateData) maskTargetIdent(val string, err error) (string, error) {
+	if d.targetIdentMask == "" || err != nil || val == "" {
+		return val, err
+	}
+	return d.targetIdentMask, nil
+}
+
+func (d *callTemplateData) hasTargetIdentOverlap(aliases map[string]bool) bool {
+	return d.enclosing.hasOverlap(aliases) || d.declaring.hasOverlap(aliases)
+}
+
+func (d *callTemplateData) withTargetIdentMask(placeholder string) *callTemplateData {
+	masked := *d
+	masked.targetIdentMask = placeholder
+	return &masked
+}
+
 // FuncName returns the enclosing function's name, or "" when the innermost
 // function around the call is a function literal. Template usage:
 // {{.FuncName}}
@@ -149,7 +179,7 @@ func (d *callTemplateData) FuncArgument(idx int) (string, error) {
 	if d.enclosing == nil {
 		return "", noEnclosingFuncErr()
 	}
-	return d.enclosing.FuncArgument(idx)
+	return d.maskTargetIdent(d.enclosing.FuncArgument(idx))
 }
 
 // FuncReturn returns the identifier of the idx-th (0-indexed) return value of
@@ -158,7 +188,7 @@ func (d *callTemplateData) FuncReturn(idx int) (string, error) {
 	if d.enclosing == nil {
 		return "", noEnclosingFuncErr()
 	}
-	return d.enclosing.FuncReturn(idx)
+	return d.maskTargetIdent(d.enclosing.FuncReturn(idx))
 }
 
 // FuncArgumentCount returns the number of parameters of the enclosing
@@ -188,9 +218,9 @@ func (d *callTemplateData) Receiver() (string, error) {
 		return "", noEnclosingFuncErr()
 	}
 	if d.declaring != nil && d.declaring != d.enclosing && toolast.HasReceiver(d.declaring.funcDecl) {
-		return d.declaring.Receiver()
+		return d.maskTargetIdent(d.declaring.Receiver())
 	}
-	return d.enclosing.Receiver()
+	return d.maskTargetIdent(d.enclosing.Receiver())
 }
 
 // FuncArgumentOfType returns the identifier of the first parameter of the
@@ -201,7 +231,7 @@ func (d *callTemplateData) FuncArgumentOfType(typeStr string) (string, error) {
 	if d.enclosing == nil {
 		return "", nil
 	}
-	return d.enclosing.FuncArgumentOfType(typeStr)
+	return d.maskTargetIdent(d.enclosing.FuncArgumentOfType(typeStr))
 }
 
 // FuncReturnOfType returns the identifier of the first return value of the
@@ -211,7 +241,7 @@ func (d *callTemplateData) FuncReturnOfType(typeStr string) (string, error) {
 	if d.enclosing == nil {
 		return "", nil
 	}
-	return d.enclosing.FuncReturnOfType(typeStr)
+	return d.maskTargetIdent(d.enclosing.FuncReturnOfType(typeStr))
 }
 
 // FuncArgumentThatImplements returns the identifier of the first parameter of
@@ -222,7 +252,7 @@ func (d *callTemplateData) FuncArgumentThatImplements(iface string) (string, err
 	if d.enclosing == nil {
 		return "", nil
 	}
-	return d.enclosing.FuncArgumentThatImplements(iface)
+	return d.maskTargetIdent(d.enclosing.FuncArgumentThatImplements(iface))
 }
 
 // FuncReturnThatImplements returns the identifier of the first return value
@@ -233,7 +263,7 @@ func (d *callTemplateData) FuncReturnThatImplements(iface string) (string, error
 	if d.enclosing == nil {
 		return "", nil
 	}
-	return d.enclosing.FuncReturnThatImplements(iface)
+	return d.maskTargetIdent(d.enclosing.FuncReturnThatImplements(iface))
 }
 
 // renderingCallTemplateData wraps callTemplateData for use as text/template
@@ -387,6 +417,38 @@ func (d *callTemplateData) checkCallReceiver() error {
 	return nil
 }
 
+// CallMethodName returns the method name of the wrapped method call, e.g.
+// "Info" for log.Info(msg). Only available when the call was matched by
+// method_call. Template usage: {{.CallMethodName}}
+func (d *callTemplateData) CallMethodName() (string, error) {
+	if !d.isCall {
+		return "", notACallErr()
+	}
+	if d.callMethodName == "" {
+		return "", ex.Newf("CallMethodName is only available for a call matched by method_call in a call rule; " +
+			"the wrapped expression has no method name")
+	}
+	return d.callMethodName, nil
+}
+
+// CallFuncName returns the function name of the wrapped call, e.g. "Get" for
+// http.Get(url) or dot-imported Get(url). Not available for calls matched by
+// method_call or calls whose callee is not a named function (such as a function
+// literal). Template usage: {{.CallFuncName}}
+func (d *callTemplateData) CallFuncName() (string, error) {
+	if !d.isCall {
+		return "", notACallErr()
+	}
+	if d.callFuncName == "" {
+		if d.callMethodName != "" {
+			return "", ex.Newf("CallFuncName is only available for a call matched by function_call in a call rule; " +
+				"use CallMethodName for method_call")
+		}
+		return "", ex.Newf("CallFuncName is only available for a call to a named function")
+	}
+	return d.callFuncName, nil
+}
+
 // newCallTemplateData builds the template data for one call site: the
 // declaring function, the innermost function (a literal when the call sits in
 // one) and the parts of the call itself.
@@ -410,8 +472,19 @@ func (t *callTemplate) newCallTemplateData(
 		data.isCall = true
 		data.callArgs = call.Args
 		data.callEllipsis = call.Ellipsis
-		if sel, isSel := call.Fun.(*dst.SelectorExpr); isSel && site.methodCall {
-			data.callRecv = sel.X
+		callee := toolast.UnwrapExpr(toolast.WithoutTypeArguments(toolast.UnwrapExpr(call.Fun)))
+		switch fn := callee.(type) {
+		case *dst.SelectorExpr:
+			if site.methodCall {
+				data.callRecv = fn.X
+				data.callMethodName = fn.Sel.Name
+			} else {
+				data.callFuncName = fn.Sel.Name
+			}
+		case *dst.Ident:
+			if !site.methodCall {
+				data.callFuncName = fn.Name
+			}
 		}
 	}
 	return data
@@ -444,48 +517,83 @@ func (t *callTemplate) newCallTemplateData(
 //  3. Collect the rule aliases that the parsed template code uses
 //  4. Replace the placeholders with the actual AST nodes, so the target's own
 //     code is not counted in step 3
+func (t *callTemplate) renderCallExpr(renderData renderingCallTemplateData) (string, *dst.ExprStmt, error) {
+	var sb strings.Builder
+	if err := t.template.Execute(&sb, renderData); err != nil {
+		return "", nil, ex.Wrapf(err, "failed to execute template")
+	}
+	userResult := sb.String()
+
+	stmts, err := toolast.NewAstParser().ParseSnippet(userResult)
+	if err != nil {
+		return "", nil, ex.Wrapf(err, "failed to parse generated code\nGenerated code:\n%s", userResult)
+	}
+	if len(stmts) != 1 {
+		return "", nil, ex.Newf("expected single expression statement, got %d statements", len(stmts))
+	}
+
+	exprStmt, ok := stmts[0].(*dst.ExprStmt)
+	if !ok {
+		return "", nil, ex.Newf("expected expression statement, got %T", stmts[0])
+	}
+	return userResult, exprStmt, nil
+}
+
+type compiledCallExpr struct {
+	expr         dst.Expr
+	usedAliases  map[string]bool
+	keptCall     bool
+	keptReceiver bool
+	keptAllArgs  bool
+	keptArgs     map[int]bool
+}
+
 func (t *callTemplate) compileExpression(
 	node dst.Expr, site callSite, enclosing *dst.FuncDecl, imports, ruleImports map[string]string,
 ) (dst.Expr, map[string]bool, error) {
+	compiled, err := t.compileExpressionWithParts(node, site, enclosing, imports, ruleImports)
+	if err != nil {
+		return nil, nil, err
+	}
+	return compiled.expr, compiled.usedAliases, nil
+}
+
+func (t *callTemplate) compileExpressionWithParts(
+	node dst.Expr, site callSite, enclosing *dst.FuncDecl, imports, ruleImports map[string]string,
+) (compiledCallExpr, error) {
 	data := t.newCallTemplateData(node, site, enclosing, imports)
 	renderData := renderingCallTemplateData{
 		callTemplateData: data,
 		rendered:         &renderedCallParts{args: make(map[int]bool)},
 	}
-	var sb strings.Builder
-	if err := t.template.Execute(&sb, renderData); err != nil {
-		return nil, nil, ex.Wrapf(err, "failed to execute template")
+	userResult, exprStmt, err := t.renderCallExpr(renderData)
+	if err != nil {
+		return compiledCallExpr{}, err
 	}
-	userResult := sb.String()
 
 	placeholderRendered := strings.Contains(userResult, placeholderIdent)
-
-	stmts, err := toolast.NewAstParser().ParseSnippet(userResult)
-	if err != nil {
-		return nil, nil, ex.Wrapf(err, "failed to parse generated code\nGenerated code:\n%s", userResult)
-	}
-	if len(stmts) != 1 {
-		return nil, nil, ex.Newf("expected single expression statement, got %d statements", len(stmts))
-	}
-
-	exprStmt, ok := stmts[0].(*dst.ExprStmt)
-	if !ok {
-		return nil, nil, ex.Newf("expected expression statement, got %T", stmts[0])
-	}
-
 	rendered := renderData.rendered
 	if !placeholderRendered && len(rendered.args) == 0 && !rendered.receiver && !rendered.argumentList {
-		return nil, nil, ex.Newf(
+		return compiledCallExpr{}, ex.Newf(
 			"template output did not use {{ . }}, {{ .CallReceiver }}, {{ .CallArguments }} "+
 				"or {{ .CallArgument N }}\nGenerated code:\n%s", userResult,
 		)
 	}
 
 	usedAliases := injectedRuleAliases(ruleImports, exprStmt.X)
+	if data.hasTargetIdentOverlap(usedAliases) {
+		maskedRenderData := renderingCallTemplateData{
+			callTemplateData: data.withTargetIdentMask(targetPlaceholderIdent(ruleImports)),
+			rendered:         &renderedCallParts{args: make(map[int]bool)},
+		}
+		if _, maskedStmt, maskErr := t.renderCallExpr(maskedRenderData); maskErr == nil {
+			usedAliases = injectedRuleAliases(ruleImports, maskedStmt.X)
+		}
+	}
 
 	if rendered.receiver || rendered.argumentList || len(rendered.args) > 0 {
 		if err = checkCallPartsEvaluation(exprStmt.X, data, site.deferred); err != nil {
-			return nil, nil, err
+			return compiledCallExpr{}, err
 		}
 	}
 
@@ -494,25 +602,32 @@ func (t *callTemplate) compileExpression(
 	var swapped map[int]bool
 	exprStmt.X, swapped = data.replaceCallPartPlaceholders(exprStmt.X)
 	if err = checkSwappedCallParts(rendered, swapped, len(data.callArgs)); err != nil {
-		return nil, nil, err
+		return compiledCallExpr{}, err
 	}
 
 	result, replaced := replacePlaceholder(exprStmt.X, node)
 	if placeholderRendered && !replaced {
-		return nil, nil, ex.New(
+		return compiledCallExpr{}, ex.New(
 			"template output did not contain expected placeholder expression for {{ . }}",
 		)
 	}
 
 	resultExpr, ok := result.(dst.Expr)
 	if !ok {
-		return nil, nil, ex.New("placeholder replacement didn't produce an expression")
+		return compiledCallExpr{}, ex.New("placeholder replacement didn't produce an expression")
 	}
 	if name, found := findPlaceholder(resultExpr); found {
-		return nil, nil, ex.Newf("template output uses _.%s, a name reserved for otelc placeholders", name)
+		return compiledCallExpr{}, ex.Newf("template output uses _.%s, a name reserved for otelc placeholders", name)
 	}
 
-	return resultExpr, usedAliases, nil
+	return compiledCallExpr{
+		expr:         resultExpr,
+		usedAliases:  usedAliases,
+		keptCall:     replaced,
+		keptReceiver: rendered.receiver,
+		keptAllArgs:  rendered.argumentList,
+		keptArgs:     rendered.args,
+	}, nil
 }
 
 // findPlaceholder returns the selector name of a placeholder left in expr,

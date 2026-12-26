@@ -9,7 +9,8 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
-	"go.yaml.in/yaml/v3"
+	"go.opentelemetry.io/otelc/tool/util"
+	"golang.org/x/mod/module"
 )
 
 // InstFileRule represents a rule that allows adding a new file to the target
@@ -24,24 +25,37 @@ import (
 type InstFileRule struct {
 	InstBaseRule `yaml:",inline"`
 
-	File         string `json:"file"          yaml:"file"`
-	Path         string `json:"path"          yaml:"path"`
-	ResolvedPath string `json:"resolved_path" yaml:"-"` // local dir Path resolves to
+	File         string   `json:"file"           yaml:"file"`
+	Path         string   `json:"path"           yaml:"path"`
+	Links        []string `json:"links,omitzero" yaml:"links"`
+	ResolvedPath string   `json:"resolved_path"  yaml:"-"` // local dir Path resolves to
 }
 
 // NewInstFileRule loads and validates an InstFileRule from YAML data.
 func NewInstFileRule(data []byte, name string) (*InstFileRule, error) {
 	var r InstFileRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name
 	}
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid file rule %q", name)
+		return nil, ex.Wrapf(err, "invalid file rule")
 	}
 	return &r, nil
+}
+
+// LinkPaths returns the packages to initialize for this rule.
+// Older rules implicitly link the package containing the source file.
+func (r *InstFileRule) LinkPaths() []string {
+	if r.Path == util.InternalPath {
+		return nil
+	}
+	if r.Links == nil {
+		return []string{r.Path}
+	}
+	return r.Links
 }
 
 // IsDisallowedFilePath reports whether p is an absolute, volume-relative,
@@ -78,6 +92,14 @@ func hasParentTraversal(p string) bool {
 }
 
 func (r *InstFileRule) validate() error {
+	if r.Path == util.InternalPath && len(r.Links) > 0 {
+		return ex.Newf("links cannot be set for path %s", util.InternalPath)
+	}
+	for _, path := range r.Links {
+		if err := module.CheckImportPath(path); err != nil {
+			return ex.Wrapf(err, "invalid add_file link")
+		}
+	}
 	if strings.TrimSpace(r.File) == "" {
 		return ex.Newf("file cannot be empty")
 	}

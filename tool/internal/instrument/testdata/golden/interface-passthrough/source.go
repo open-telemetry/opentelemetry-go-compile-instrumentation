@@ -3,8 +3,8 @@
 
 package main
 
-// interface{}/any params and returns take the passthrough path in the
-// generated SetParam/SetReturnVal (stored directly, no pointer, no nil check).
+// interface{}/any params and returns are read and written through the stored
+// pointer in the generated accessors, like every other type.
 func InterfacePassthrough(v interface{}) (r any) {
 	return v
 }

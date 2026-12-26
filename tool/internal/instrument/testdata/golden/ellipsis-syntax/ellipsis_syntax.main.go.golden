@@ -15,12 +15,9 @@ func EllipsisFunc(p1 ...string) {
 
 //line /<generated>:1
 type HookContextImpl1782564695 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	p0       []string
+	skipCall bool
+	data     interface{}
 }
 
 func (c *HookContextImpl1782564695) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -54,7 +51,7 @@ func (c *HookContextImpl1782564695) HasKeyData(key string) bool {
 func (c *HookContextImpl1782564695) GetParam(idx int) interface{} {
 	switch idx {
 	case 0:
-		return *(c.params[0].(*[]string))
+		return c.p0
 	}
 	return nil
 }
@@ -63,9 +60,9 @@ func (c *HookContextImpl1782564695) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			*(c.params[0].(*[]string)) = *new([]string)
+			c.p0 = *new([]string)
 		} else {
-			*(c.params[0].(*[]string)) = val.([]string)
+			c.p0 = val.([]string)
 		}
 	}
 }
@@ -73,10 +70,10 @@ func (c *HookContextImpl1782564695) SetParam(idx int, val interface{}) {
 func (c *HookContextImpl1782564695) GetReturnVal(idx int) interface{} { return nil }
 
 func (c *HookContextImpl1782564695) SetReturnVal(idx int, val interface{}) {}
-func (c *HookContextImpl1782564695) GetParamCount() int                    { return len(c.params) }
+func (c *HookContextImpl1782564695) GetParamCount() int                    { return 1 }
 func (c *HookContextImpl1782564695) GetReturnValCount() int                { return 0 }
-func (c *HookContextImpl1782564695) GetFuncName() string                   { return c.funcName }
-func (c *HookContextImpl1782564695) GetPackageName() string                { return c.packageName }
+func (c *HookContextImpl1782564695) GetFuncName() string                   { return "EllipsisFunc" }
+func (c *HookContextImpl1782564695) GetPackageName() string                { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_EllipsisFunc1782564695(param0 *[]string) (hookContext *HookContextImpl1782564695, skipCall bool) {

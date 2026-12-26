@@ -4,7 +4,6 @@
 package instrument
 
 import (
-	"context"
 	"go/types"
 	"log/slog"
 	"os"
@@ -443,7 +442,7 @@ func pair() (any, any) { return 1, 2 }
 			ip.workDir = t.TempDir()
 			ip.compileArgs = []string{"compile", "-p", "example.com/p", src}
 			ip.importConfig = imports.ImportConfig{PackageFile: stdlibArchives(t, "fmt")}
-			require.NoError(t, ip.instrument(context.Background(), rset))
+			require.NoError(t, ip.instrument(t.Context(), rset))
 			assert.Equal(t, tt.want, ip.methodCallInfoLoaded)
 
 			written, err := os.ReadFile(filepath.Join(ip.workDir, "p.go"))

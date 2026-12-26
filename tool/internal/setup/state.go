@@ -104,8 +104,8 @@ func getBackupFiles(ctx context.Context, dir string, moduleDirs []string) ([]str
 	dirs := normalizeModuleDirs(moduleDirs)
 	// Find all go.mod, go.sum, and tool files
 	for _, moduleDir := range dirs {
-		goModFile := filepath.Join(moduleDir, goModFileName)
-		goSumFile := filepath.Join(moduleDir, "go.sum")
+		goModFile := modFilePath(ctx, moduleDir)
+		goSumFile := sumFilePath(ctx, moduleDir)
 		canonical := filepath.Join(moduleDir, toolFileCanonical)
 		alias := filepath.Join(moduleDir, toolFileAlias)
 

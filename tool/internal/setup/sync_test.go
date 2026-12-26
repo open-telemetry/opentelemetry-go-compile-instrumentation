@@ -282,7 +282,7 @@ func writeApp(t *testing.T, goMod, mainGo string) string {
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(appDir, name), []byte(content), 0o644))
 	}
-	require.NoError(t, ensureInstrumentationRequires(appDir,
+	require.NoError(t, ensureInstrumentationRequires(filepath.Join(appDir, goModFileName),
 		map[string]bool{"example.com/inst": true}, map[string]string{"example.com/inst": "v1.0.0"}))
 	return appDir
 }
@@ -560,7 +560,8 @@ func TestSyncDeps_PackageInSplitModule(t *testing.T) {
 	}
 }
 
-// A canceled go mod tidy is not retried, and go.mod is left as it was.
+// A go mod tidy that fails without an ambiguous import returns its error, and
+// go.mod is left as it was.
 func TestRunModTidy_OtherFailure(t *testing.T) {
 	useFileProxy(t, t.TempDir())
 	const goMod = "module example.com/app\n\ngo 1.21\n"
@@ -691,26 +692,36 @@ func TestRunModTidy_GoModErrors(t *testing.T) {
 func TestRestoreGoMod(t *testing.T) {
 	tidyErr := errors.New("tidy failed")
 
+	required := []string{"example.com/mono/rpc@v1.1.0"}
+
 	t.Run("nothing to restore", func(t *testing.T) {
+		var out bytes.Buffer
 		goModFile := filepath.Join(t.TempDir(), "go.mod")
-		require.ErrorIs(t, restoreGoMod(goModFile, nil, tidyErr), tidyErr)
+		require.ErrorIs(t, restoreGoMod(&out, goModFile, nil, nil, tidyErr), tidyErr)
 		assert.NoFileExists(t, goModFile)
+		assert.Empty(t, out.String())
 	})
 
 	t.Run("restores the original", func(t *testing.T) {
+		var out bytes.Buffer
 		goModFile := filepath.Join(t.TempDir(), "go.mod")
 		require.NoError(t, os.WriteFile(goModFile, []byte("edited\n"), 0o644))
-		require.ErrorIs(t, restoreGoMod(goModFile, []byte("original\n"), tidyErr), tidyErr)
+		require.ErrorIs(t, restoreGoMod(&out, goModFile, []byte("original\n"), required, tidyErr), tidyErr)
 		after, err := os.ReadFile(goModFile)
 		require.NoError(t, err)
 		assert.Equal(t, "original\n", string(after))
+		assert.Equal(t,
+			"go mod tidy still fails after requiring example.com/mono/rpc@v1.1.0; go.mod is restored\n",
+			out.String())
 	})
 
 	t.Run("write fails", func(t *testing.T) {
+		var out bytes.Buffer
 		goModFile := filepath.Join(t.TempDir(), "missing", "go.mod")
-		err := restoreGoMod(goModFile, []byte("original\n"), tidyErr)
+		err := restoreGoMod(&out, goModFile, []byte("original\n"), required, tidyErr)
 		require.ErrorContains(t, err, "restoring "+goModFile)
-		assert.ErrorContains(t, err, "tidy failed")
+		require.ErrorContains(t, err, "tidy failed")
+		assert.Empty(t, out.String(), "go.mod is not reported as restored")
 	})
 }
 
@@ -1104,4 +1115,48 @@ go 999.0.0
 	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "go.mod"), []byte(goMod), 0o644))
 	err := syncDeps(t.Context(), tempDir)
 	require.Error(t, err)
+}
+
+func TestContextWithModfile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir, err := os.Getwd()
+	require.NoError(t, err)
+	alt := filepath.Join(dir, "alt.mod")
+
+	tests := []struct {
+		name    string
+		goflags string
+		args    []string
+		want    string
+	}{
+		{name: "unset"},
+		{name: "flag", args: []string{"-modfile=alt.mod"}, want: alt},
+		{name: "separate value", args: []string{"--modfile", "alt.mod"}, want: alt},
+		{name: "absolute path", args: []string{"-modfile=" + alt}, want: alt},
+		{name: "empty flag resets flag", args: []string{"-modfile=alt.mod", "-modfile="}},
+		{name: "GOFLAGS", goflags: "alt.mod", want: alt},
+		{
+			name:    "GOFLAGS with -C",
+			goflags: "alt.mod",
+			args:    []string{"-C", "sub", "."},
+			want:    filepath.Join(dir, "sub", "alt.mod"),
+		},
+		{name: "flag overrides GOFLAGS", goflags: "other.mod", args: []string{"-modfile=alt.mod"}, want: alt},
+		{name: "empty flag resets GOFLAGS", goflags: "alt.mod", args: []string{"-modfile="}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := ContextWithGoflagsModfile(t.Context(), tt.goflags)
+			ctx, ctxErr := contextWithModfile(ctx, subcmdBuild, WithGoflagsModfile(ctx, tt.args))
+			require.NoError(t, ctxErr)
+			assert.Equal(t, "-modfile="+tt.want, modfileFlag(ctx, true))
+			assert.Equal(t, "-modfile=", modfileFlag(ctx, false))
+
+			want := tt.want
+			if want == "" {
+				want = filepath.Join(dir, goModFileName)
+			}
+			assert.Equal(t, want, modFilePath(ctx, dir))
+		})
+	}
 }

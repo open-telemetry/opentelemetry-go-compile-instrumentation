@@ -4,6 +4,7 @@
 package rule_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -287,6 +288,226 @@ func TestNormalize(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "where one-of with two func alternatives",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"func": "Open"},
+						map[string]any{"func": "OpenDB"},
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target": "database/sql",
+					"func":   "Open",
+					"before": "BeforeOpen",
+				},
+				{
+					"target": "database/sql",
+					"func":   "OpenDB",
+					"before": "BeforeOpen",
+				},
+			},
+		},
+		{
+			name: "where one-of with two function_call alternatives",
+			fields: map[string]any{
+				"target": "main",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"function_call": "net/http.Get"},
+						map[string]any{"function_call": "net/http.Head"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_call": map[string]any{
+						"replace": "traced({{ . }})",
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target":        "main",
+					"function_call": "net/http.Get",
+					"replace":       "traced({{ . }})",
+				},
+				{
+					"target":        "main",
+					"function_call": "net/http.Head",
+					"replace":       "traced({{ . }})",
+				},
+			},
+		},
+		{
+			name: "where one-of copies sibling selectors into every alternative",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"recv": "*DB",
+					"file": map[string]any{
+						"has_func": "init",
+					},
+					"one-of": []any{
+						map[string]any{"func": "Query"},
+						map[string]any{"func": "Exec"},
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeQuery",
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target": "database/sql",
+					"func":   "Query",
+					"recv":   "*DB",
+					"where": map[string]any{
+						"file": map[string]any{
+							"has_func": "init",
+						},
+					},
+					"before": "BeforeQuery",
+				},
+				{
+					"target": "database/sql",
+					"func":   "Exec",
+					"recv":   "*DB",
+					"where": map[string]any{
+						"file": map[string]any{
+							"has_func": "init",
+						},
+					},
+					"before": "BeforeQuery",
+				},
+			},
+		},
+		{
+			name: "where one-of times do sequence orders by alternative then modifier",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"func": "Open"},
+						map[string]any{"func": "OpenDB"},
+					},
+				},
+				"do": []any{
+					map[string]any{
+						"inject_hooks": map[string]any{
+							"before": "BeforeOpen",
+						},
+					},
+					map[string]any{
+						"inject_code": map[string]any{
+							"raw": "_ = 1",
+						},
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target": "database/sql",
+					"func":   "Open",
+					"before": "BeforeOpen",
+				},
+				{
+					"target": "database/sql",
+					"func":   "Open",
+					"raw":    "_ = 1",
+				},
+				{
+					"target": "database/sql",
+					"func":   "OpenDB",
+					"before": "BeforeOpen",
+				},
+				{
+					"target": "database/sql",
+					"func":   "OpenDB",
+					"raw":    "_ = 1",
+				},
+			},
+		},
+		{
+			name: "where one-of with method_call alternatives",
+			fields: map[string]any{
+				"target": "$root",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"method_call": "go.uber.org/zap.*Logger.Debug"},
+						map[string]any{"method_call": "go.uber.org/zap.*Logger.Info"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_call": map[string]any{
+						"replace": "{{ .CallReceiver }}.With(fields...).{{ .CallMethodName }}({{ .CallArguments }})",
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target":      "$root",
+					"method_call": "go.uber.org/zap.*Logger.Debug",
+					"replace":     "{{ .CallReceiver }}.With(fields...).{{ .CallMethodName }}({{ .CallArguments }})",
+				},
+				{
+					"target":      "$root",
+					"method_call": "go.uber.org/zap.*Logger.Info",
+					"replace":     "{{ .CallReceiver }}.With(fields...).{{ .CallMethodName }}({{ .CallArguments }})",
+				},
+			},
+		},
+		{
+			name: "where one-of with struct_literal alternatives and sibling file filter",
+			fields: map[string]any{
+				"target": "$root",
+				"where": map[string]any{
+					"file": map[string]any{
+						"is_test": false,
+					},
+					"one-of": []any{
+						map[string]any{"struct_literal": "net/http.Client"},
+						map[string]any{"struct_literal": "net/http.Transport"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_literal": map[string]any{
+						"pointer": "wrap({{ . }})",
+					},
+				},
+			},
+			want: []map[string]any{
+				{
+					"target":         "$root",
+					"struct_literal": "net/http.Client",
+					"where": map[string]any{
+						"file": map[string]any{
+							"is_test": false,
+						},
+					},
+					"pointer": "wrap({{ . }})",
+				},
+				{
+					"target":         "$root",
+					"struct_literal": "net/http.Transport",
+					"where": map[string]any{
+						"file": map[string]any{
+							"is_test": false,
+						},
+					},
+					"pointer": "wrap({{ . }})",
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -462,6 +683,168 @@ func TestNormalize_Errors(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "where one-of not a list",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": map[string]any{"func": "Open"},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where one-of empty list",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where one-of item not a map",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"func": "Open"},
+						"OpenDB",
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where one-of item with no selector",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"func": "Open"},
+						map[string]any{},
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where one-of item with more than one selector",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"func": "Open", "function_call": "net/http.Get"},
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where one-of item with unsupported selector",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"one-of": []any{
+						map[string]any{"struct": "DB"},
+					},
+				},
+				"do": map[string]any{
+					"add_struct_fields": map[string]any{
+						"fields": []any{},
+					},
+				},
+			},
+		},
+		{
+			name: "where func next to one-of",
+			fields: map[string]any{
+				"target": "database/sql",
+				"where": map[string]any{
+					"func": "Open",
+					"one-of": []any{
+						map[string]any{"func": "OpenDB"},
+					},
+				},
+				"do": map[string]any{
+					"inject_hooks": map[string]any{
+						"before": "BeforeOpen",
+					},
+				},
+			},
+		},
+		{
+			name: "where function_call next to one-of",
+			fields: map[string]any{
+				"target": "main",
+				"where": map[string]any{
+					"function_call": "net/http.Get",
+					"one-of": []any{
+						map[string]any{"function_call": "net/http.Post"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_call": map[string]any{
+						"replace": "traced({{ . }})",
+					},
+				},
+			},
+		},
+		{
+			name: "where method_call next to one-of",
+			fields: map[string]any{
+				"target": "main",
+				"where": map[string]any{
+					"method_call": "go.uber.org/zap.*Logger.Info",
+					"one-of": []any{
+						map[string]any{"method_call": "go.uber.org/zap.*Logger.Warn"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_call": map[string]any{
+						"replace": "traced({{ . }})",
+					},
+				},
+			},
+		},
+		{
+			name: "where struct_literal next to one-of",
+			fields: map[string]any{
+				"target": "main",
+				"where": map[string]any{
+					"struct_literal": "net/http.Client",
+					"one-of": []any{
+						map[string]any{"struct_literal": "net/http.Transport"},
+					},
+				},
+				"do": map[string]any{
+					"wrap_literal": map[string]any{
+						"pointer": "wrap({{ . }})",
+					},
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -470,5 +853,54 @@ func TestNormalize_Errors(t *testing.T) {
 				t.Fatalf("Normalize(%v) error = nil, want error", tt.fields)
 			}
 		})
+	}
+}
+
+func TestNormalize_ErrorsIncludeSuggestions(t *testing.T) {
+	_, err := rule.Normalize(map[string]any{
+		"target": "database/sql",
+		"where": map[string]any{
+			"fnc": "Open",
+		},
+		"do": map[string]any{
+			"inject_hooks": map[string]any{
+				"before": "BeforeOpen",
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), `unsupported where key "fnc"`) ||
+		!strings.Contains(err.Error(), `did you mean "func"`) {
+		t.Fatalf("got error %v, want suggestion for func", err)
+	}
+
+	_, err = rule.Normalize(map[string]any{
+		"target": "database/sql",
+		"where": map[string]any{
+			"func": "Open",
+		},
+		"do": map[string]any{
+			"inject_hook": map[string]any{
+				"before": "BeforeOpen",
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), `unsupported modifier "inject_hook"`) ||
+		!strings.Contains(err.Error(), `did you mean "inject_hooks"`) {
+		t.Fatalf("got error %v, want suggestion for inject_hooks", err)
+	}
+
+	_, err = rule.Normalize(map[string]any{
+		"target": "database/sql",
+		"where": map[string]any{
+			"func": "Open",
+		},
+		"do": []any{
+			map[string]any{
+				"inject_hook": map[string]any{"before": "BeforeOpen"},
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), `did you mean "inject_hooks"`) {
+		t.Fatalf("got error %v, want do[0] suggestion for inject_hooks", err)
 	}
 }

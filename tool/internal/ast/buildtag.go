@@ -6,21 +6,73 @@ package ast
 import (
 	"go/build"
 	"go/build/constraint"
+	"go/scanner"
+	"go/token"
 	"io"
 	"strings"
 )
 
-// StripBuildIgnoreTag strips the "ignore" build constraint tag from content,
-// line by line, while preserving any remaining constraints (such as OS or
-// architecture tags) and formatting them cleanly. If a build constraint line
-// contained only "ignore", it is removed entirely. Text inside string literals
-// or comment prose is left untouched. See #1069, #1095, and #1357.
+// StripBuildIgnoreTag strips the "ignore" build constraint tag from build
+// constraint comments before the package clause, while preserving any
+// remaining constraints (such as OS or architecture tags) and formatting them
+// cleanly. If a build constraint line contained only "ignore", it is removed
+// entirely. Text inside string literals, block comments, or comment prose
+// (including comments after the package clause) is left untouched. See #1069,
+// #1095, and #1357.
 func StripBuildIgnoreTag(content string) string {
-	lines := strings.Split(content, "\n")
-	for i, line := range lines {
-		lines[i] = StripDirectiveIgnore(line)
+	var (
+		fset = token.NewFileSet()
+		file = fset.AddFile("", fset.Base(), len(content))
+		s    scanner.Scanner
+		out  strings.Builder
+		last int
+	)
+	s.Init(file, []byte(content), nil, scanner.ScanComments)
+	for {
+		pos, tok, lit := s.Scan()
+		if tok != token.COMMENT {
+			break
+		}
+		if !strings.HasPrefix(lit, "//") {
+			continue
+		}
+		off := file.Offset(pos)
+		if !isOnlyWhitespaceBeforeOnLine(content, off) {
+			continue
+		}
+		stripped := StripDirectiveIgnore(lit)
+		if stripped == lit {
+			continue
+		}
+		out.WriteString(content[last:off])
+		out.WriteString(stripped)
+		last = lineCommentEnd(content, off)
 	}
-	return strings.Join(lines, "\n")
+	if last == 0 {
+		return content
+	}
+	out.WriteString(content[last:])
+	return out.String()
+}
+
+func lineCommentEnd(content string, off int) int {
+	end := len(content)
+	if nl := strings.IndexByte(content[off:], '\n'); nl >= 0 {
+		end = off + nl
+	}
+	if end > off && content[end-1] == '\r' {
+		end--
+	}
+	return end
+}
+
+func isOnlyWhitespaceBeforeOnLine(content string, off int) bool {
+	lineStart := strings.LastIndexByte(content[:off], '\n') + 1
+	prefix := content[lineStart:off]
+	if lineStart == 0 {
+		prefix = strings.TrimPrefix(prefix, "\xef\xbb\xbf")
+	}
+	return strings.TrimSpace(prefix) == ""
 }
 
 // MatchFileConstraints reports whether a file with the given content in dir satisfies

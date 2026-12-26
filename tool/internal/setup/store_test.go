@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/tools/go/packages"
 
+	"go.opentelemetry.io/otelc/tool/internal/buildserver"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
 	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/instrument"
@@ -540,6 +541,52 @@ func TestSetupPhaseInjectedHashFuncRulePath(t *testing.T) {
 	untagged := hash()
 	sp.buildFlags = []string{"-tags=otelc_hash_probe"}
 	assert.NotEqual(t, untagged, hash(), "selecting a previously ignored file must change the injected hash")
+}
+
+func TestComputeRulesDigestFileLinks(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	write := func(name, content string) {
+		t.Helper()
+		mustWriteFile(t, filepath.Join(dir, name), content)
+	}
+	write("go.mod", "module example.com/m\n\ngo 1.25.0\n")
+	write("rules/bridge.go", "//go:build ignore\n\npackage rules\n")
+	write("helper/helper.go", "package helper\nconst Tag = 1\n")
+	const hook = "package hooks\nimport \"example.com/m/helper\"\nconst Tag = helper.Tag\n"
+	write("hooks/hook.go", hook)
+	const excluded = "//go:build otelc_hash_probe\n\npackage hooks\n"
+	write("hooks/ignored.go", excluded)
+
+	fr := &rule.InstFileRule{
+		Path: "example.com/m/rules", File: "bridge.go", ResolvedPath: filepath.Join(dir, "rules"),
+		Links: []string{"example.com/m/hooks"},
+	}
+	matched := []*rule.InstRuleSet{newTestRuleSet("example.com/m", nil, []*rule.InstFileRule{fr})}
+	info := collectMatchedRuleInfo(matched)
+	assert.True(t, info.imports["example.com/m/hooks"])
+	assert.False(t, info.imports[fr.Path])
+
+	sp := newTestSetupPhase()
+	sp.loadedRules = []rule.InstRule{fr}
+	compute := func() rulesDigestResult {
+		t.Helper()
+		result, err := sp.computeRulesDigest(t.Context(), matched, []string{dir}, nil)
+		require.NoError(t, err)
+		return result
+	}
+	before := compute()
+	for _, change := range []struct{ file, content string }{
+		{"hooks/hook.go", hook + "const Extra = true\n"},
+		{"helper/helper.go", "package helper\nconst Tag = 2\n"},
+		{"hooks/ignored.go", excluded + "const Ignored = true\n"},
+	} {
+		write(change.file, change.content)
+		after := compute()
+		assert.NotEqual(t, before.injected, after.injected, change.file)
+		assert.NotEqual(t, before.digest, after.digest, change.file)
+		before = after
+	}
 }
 
 // TestStoreInjectedHashSkipsUnloadableImports covers rule imports that do not
@@ -1355,6 +1402,7 @@ func TestResolveFileRuleDirsCanceled(t *testing.T) {
 }
 
 func TestWriteRulesDigestIncompleteInjectedDeps(t *testing.T) {
+	t.Setenv(util.EnvOtelcBuildServer, "")
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 	t.Setenv(util.EnvOtelcInvocationDir, "")
 	t.Setenv(util.EnvOtelcBuildFlags, "")
@@ -1371,6 +1419,28 @@ func TestWriteRulesDigestIncompleteInjectedDeps(t *testing.T) {
 	require.NotEmpty(t, first)
 	mustWriteFile(t, util.GetMatchedRuleFile(), "[{}]")
 	assert.NotEqual(t, first, instrument.RulesDigest())
+	flags := []string{"-tags=z,a,z"}
+	want := instrument.RulesDigestFromDiskForFlags(flags)
+	require.NotEmpty(t, want)
+	execPath, err := os.Executable()
+	require.NoError(t, err)
+	env, closeServer := startBuildServerForBuild(t.Context(), os.Environ(), execPath, flags)
+	defer closeServer()
+	var addr, token string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, util.EnvOtelcBuildServer+"="); ok {
+			addr = v
+		}
+		if v, ok := strings.CutPrefix(kv, util.EnvOtelcBuildServerAuth+"="); ok {
+			token = v
+		}
+	}
+	require.NotEmpty(t, addr)
+	client, err := buildserver.NewClient(addr, token)
+	require.NoError(t, err)
+	got, err := client.ToolID(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 func TestResolveDirsInModuleReadonly(t *testing.T) {

@@ -4,7 +4,6 @@
 package instrument
 
 import (
-	"context"
 	"go/token"
 	"log/slog"
 	"testing"
@@ -162,7 +161,7 @@ func TestApplyDeclRule_WrapExpression_Success(t *testing.T) {
 		Wrap:         "double({{ . }})",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	spec := file.Decls[0].(*dst.GenDecl).Specs[0].(*dst.ValueSpec)
@@ -182,7 +181,7 @@ func TestApplyDeclRule_WrapExpression_DeclarationNotFound(t *testing.T) {
 		Wrap:         "double({{ . }})",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"X"`)
@@ -197,7 +196,7 @@ func TestApplyDeclRule_WrapExpression_NoInitializer(t *testing.T) {
 		Wrap:         "double({{ . }})",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "wrap requires an existing initializer")
@@ -217,7 +216,7 @@ func TestApplyDeclRule_WrapExpression_InvalidTemplateSkipsImports(t *testing.T) 
 		Wrap:       "func {{ . }}",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Zero(t, countImportSpecs(file))
@@ -237,7 +236,7 @@ func TestApplyDeclRule_ReplaceSuccess_AddsImports(t *testing.T) {
 		Replace:    `fmt.Sprint(99)`,
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, countImportSpecs(file), "a successful rewrite must still add the rule's imports")
@@ -263,7 +262,7 @@ func TestApplyDeclRule_EmptyKind_FunctionTarget(t *testing.T) {
 		Replace:    "CustomHandler",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "is not a var or const declaration")
@@ -288,7 +287,7 @@ func TestDeclRuleDoesNotClobberSiblingNames(t *testing.T) {
 		Replace:      "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.Contains(t, renderFile(t, file), "var alpha, beta = 99, 2")
@@ -303,7 +302,7 @@ func TestDeclRuleWrapDoesNotClobberSiblingNames(t *testing.T) {
 		Wrap:         "double({{ . }})",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.Contains(t, renderFile(t, file), "var alpha, beta = 1, double(2)")
@@ -323,7 +322,7 @@ func TestDeclRuleReplaceRejectsTupleValuedInitializer(t *testing.T) {
 		Replace:      "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "declares 2 names but has 1 initializer(s)")
@@ -339,7 +338,7 @@ func TestDeclRuleReplaceRejectsMultiNameNoInitializer(t *testing.T) {
 		Replace:      "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "declares 2 names but has 0 initializer(s)")
@@ -355,7 +354,7 @@ func TestDeclRuleWrapRejectsTupleValuedInitializer(t *testing.T) {
 		Wrap:         "double({{ . }})",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "declares 2 names but has 1 initializer(s)")
@@ -376,7 +375,7 @@ func TestDeclRuleReplaceRejectsTupleValuedInitializer_SkipsImports(t *testing.T)
 		Replace:    "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Zero(t, countImportSpecs(file))
@@ -391,7 +390,7 @@ func TestDeclRuleReplaceHandlesConstIotaImplicitRepeat(t *testing.T) {
 		Replace:      "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.Contains(t, renderFile(t, file), "B = 99")
@@ -408,7 +407,7 @@ func TestDeclRuleReplaceRejectsIotaCascadeIntoLaterSibling(t *testing.T) {
 		Replace:      "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `rewriting "B" would also change the value of C`)
@@ -426,7 +425,7 @@ func TestDeclRuleReplaceRejectsIotaCascadeWithEmptyKind(t *testing.T) {
 		Replace:      "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `rewriting "B" would also change the value of C`)
@@ -446,7 +445,7 @@ func TestDeclRuleReplaceAllowsCascadeStoppedByExplicitSibling(t *testing.T) {
 		Replace:      "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `rewriting "B" would also change the value of C`)
@@ -462,7 +461,7 @@ func TestDeclRuleWrapRejectsIotaCascadeIntoLaterSibling(t *testing.T) {
 		Wrap:         "{{ . }} * 2",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `rewriting "B" would also change the value of C`)
@@ -490,7 +489,7 @@ var Y = f.Sprint(0)
 		Replace:    `traced.Sprint(99)`,
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.Contains(t, renderFile(t, file), "var X = traced.Sprint(99)")
@@ -518,7 +517,7 @@ var Y = f.Sprint(0)
 		Wrap:       `traced.Sprint({{ . }})`,
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.Contains(t, renderFile(t, file), "var X = traced.Sprint(1)")
@@ -545,7 +544,7 @@ var X = f.Sprint(1)
 		Replace:    `traced.Sprint(2)`,
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	src := renderFile(t, file)
@@ -580,7 +579,7 @@ var Y = redis.Nil
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	err := ip.applyDeclRule(context.Background(), r, file)
+	err := ip.applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.Contains(t, renderFile(t, file), "var X = traced.NewClient()")
@@ -634,7 +633,7 @@ var X = 1
 		Replace:    "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dot-import conflict")
@@ -657,4 +656,45 @@ func TestParseValueExpr(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "expected 1 value, got 2")
 	})
+}
+
+func TestApplyDeclRule_UnrelatedSelectorsDoNotSelectUnusedImport(t *testing.T) {
+	file := parseTestFile(t, `package main
+
+import traced "strings"
+
+var X = traced.TrimSpace("a")
+`)
+	r := &rule.InstDeclRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "wrap_x",
+			Imports: map[string]string{"traced": "fmt"},
+		},
+		Kind:       "var",
+		Identifier: "X",
+		Wrap:       "wrap({{ . }})",
+	}
+
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, countImportSpecs(file))
+}
+
+func TestApplyDeclRule_InvalidReplaceReturnsError(t *testing.T) {
+	file := parseTestFile(t, `package main
+
+var X = 1
+`)
+	r := &rule.InstDeclRule{
+		InstBaseRule: rule.InstBaseRule{Name: "bad_replace"},
+		Kind:         "var",
+		Identifier:   "X",
+		Replace:      "1, 2",
+	}
+
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "expected 1 value")
 }

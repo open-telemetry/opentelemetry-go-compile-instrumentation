@@ -30,7 +30,7 @@ func TestLogWriterFromContext(t *testing.T) {
 			return nil
 		})
 
-		ctx := ContextWithLogWriter(context.Background(), writer)
+		ctx := ContextWithLogWriter(t.Context(), writer)
 		got := LogWriterFromContext(ctx)
 		if got == nil {
 			t.Fatal("expected writer from context, got nil")
@@ -47,7 +47,7 @@ func TestLogWriterFromContext(t *testing.T) {
 func TestContextLogger(t *testing.T) {
 	t.Run("round-trips a stored logger", func(t *testing.T) {
 		logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-		ctx := ContextWithLogger(context.Background(), logger)
+		ctx := ContextWithLogger(t.Context(), logger)
 		assert.Same(t, logger, LoggerFromContext(ctx))
 	})
 

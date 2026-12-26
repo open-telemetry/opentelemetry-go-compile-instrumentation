@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dave/dst"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -223,6 +224,63 @@ func TestInstrumentMatchDiagnosticsFunctionIgnoreAndRawRules(t *testing.T) {
 	}
 }
 
+// A rule that finds only targets in a function with //otelc:ignore above it
+// is reported as ignored, leaves the file as it was, and needs no globals file.
+func TestInstrumentMatchDiagnosticsEveryRuleSkipsIgnoredFunction(t *testing.T) {
+	const source = "package p\n\nimport \"net/http\"\n\n//otelc:ignore\n//otelc:test\n" +
+		"func F() *http.Transport {\n\thttp.Get(\"x\")\n\treturn &http.Transport{}\n}\n"
+	base := rule.InstBaseRule{Name: "candidate", Imports: map[string]string{"fmt": "fmt"}}
+	call := httpGetRule("fmt.Sprint({{ . }})")
+	call.InstBaseRule = base
+	lit := transportRule(&rule.InstLitField{Name: "Proxy", Value: "fmt.Sprint"})
+	lit.InstBaseRule = base
+	tests := []struct {
+		name string
+		r    rule.InstRule
+	}{
+		{"inject_hooks", &rule.InstFuncRule{InstBaseRule: base, Func: "F"}},
+		{"inject_code", &rule.InstRawRule{InstBaseRule: base, Func: "F", Raw: `fmt.Println()`}},
+		{"expand_directive", &rule.InstDirectiveRule{
+			InstBaseRule: base, Directive: "otelc:test", Template: `fmt.Println()`,
+		}},
+		{"wrap_call", call},
+		{"set_fields", lit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+			t.Setenv(util.EnvOtelcDebug, "true")
+			ip := newTestPhase()
+			ip.parser = ast.NewAstParser()
+			root, err := ip.parser.ParseSource(source)
+			require.NoError(t, err)
+			ip.compileArgs = []string{"-p", "example.com/p"}
+			ip.diagnosticSource = "source.go"
+
+			result, changes, err := ip.applyRulesCapturingDiffs(t.Context(), []rule.InstRule{tt.r}, root)
+
+			require.NoError(t, err)
+			require.False(t, result.needsGlobals)
+			require.Empty(t, changes)
+			require.Empty(t, ip.globalsContributors)
+			want, err := ast.NewAstParser().ParseSource(source)
+			require.NoError(t, err)
+			require.Equal(t, renderFile(t, want), renderFile(t, root))
+
+			data, err := os.ReadFile(filepath.Join(ip.debugArtifactDir(), "source.go.matches.jsonl"))
+			require.NoError(t, err)
+			require.Equal(t, 1, strings.Count(string(data), "\n"))
+			var row struct {
+				Reason  string `json:"reason"`
+				Matched bool   `json:"matched"`
+			}
+			require.NoError(t, json.Unmarshal(data, &row))
+			require.Equal(t, "ignored", row.Reason)
+			require.False(t, row.Matched)
+		})
+	}
+}
+
 // A diagnostics write failure is a warning: debug output must never fail the
 // build.
 func TestInstrumentMatchDiagnosticsWriteFailure(t *testing.T) {
@@ -240,4 +298,41 @@ func TestInstrumentMatchDiagnosticsWriteFailure(t *testing.T) {
 
 	ip.reportDecision(&rule.InstFuncRule{InstBaseRule: rule.InstBaseRule{Name: "candidate"}}, "ignored")
 	require.Contains(t, logs.String(), "failed to write rule diagnostics")
+}
+
+// TestInstrumentMatchDiagnosticsOnlyInjectedBodies checks that an inject_code
+// rule without func reports no_joinpoint when the only matching function body
+// was injected by another rule.
+func TestInstrumentMatchDiagnosticsOnlyInjectedBodies(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	t.Setenv(util.EnvOtelcDebug, "true")
+	ip := newTestPhase()
+	ip.parser = ast.NewAstParser()
+	root, err := ip.parser.ParseSource("package p; func F() {}")
+	require.NoError(t, err)
+	injected, err := ast.NewAstParser().ParseSnippet("_ = func() error { return nil }")
+	require.NoError(t, err)
+	fn := root.Decls[0].(*dst.FuncDecl)
+	fn.Body.List = append(fn.Body.List, injected...)
+
+	ip.compileArgs = []string{"-p", "example.com/p"}
+	ip.diagnosticSource = "source.go"
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "candidate"},
+		Kind:         rule.FuncKindLiteral,
+		LastResult:   "error",
+		Raw:          `println("injected")`,
+	}
+	_, _, applyErr := ip.applyRulesCapturingDiffs(t.Context(), []rule.InstRule{r}, root)
+	require.NoError(t, applyErr)
+
+	data, err := os.ReadFile(filepath.Join(ip.debugArtifactDir(), "source.go.matches.jsonl"))
+	require.NoError(t, err)
+	var row struct {
+		Reason  string `json:"reason"`
+		Matched bool   `json:"matched"`
+	}
+	require.NoError(t, json.Unmarshal(data, &row), "want exactly one decision, got:\n%s", data)
+	require.Equal(t, "no_joinpoint", row.Reason)
+	require.False(t, row.Matched)
 }

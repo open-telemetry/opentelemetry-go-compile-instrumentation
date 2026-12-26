@@ -400,6 +400,64 @@ import (
 	})
 }
 
+func TestFileDotImports(t *testing.T) {
+	t.Run("nil file dot-imports nothing", func(t *testing.T) {
+		assert.False(t, FileDotImports(nil, "net/http"))
+	})
+
+	t.Run("only a dot import of the exact path matches", func(t *testing.T) {
+		file, err := NewAstParser().ParseSource(`package main
+
+import (
+	"net/http"
+	tpl "text/template"
+	_ "unsafe"
+	. "fmt"
+)
+`)
+		require.NoError(t, err)
+
+		assert.True(t, FileDotImports(file, "fmt"))
+		assert.False(t, FileDotImports(file, "net/http"), "a plain import does not dot-import its path")
+		assert.False(t, FileDotImports(file, "text/template"), "an aliased import does not dot-import its path")
+		assert.False(t, FileDotImports(file, "unsafe"), "a blank import does not dot-import its path")
+		assert.False(t, FileDotImports(file, "html/template"))
+	})
+
+	t.Run("reads the import declarations of a file without file.Imports", func(t *testing.T) {
+		file := &dst.File{
+			Name: dst.NewIdent("main"),
+			Decls: []dst.Decl{
+				ImportDecl(".", "fmt"),
+			},
+		}
+		assert.True(t, FileDotImports(file, "fmt"))
+		assert.False(t, FileDotImports(file, "net/http"))
+	})
+}
+
+func TestDotImportedPaths(t *testing.T) {
+	t.Run("nil file dot-imports nothing", func(t *testing.T) {
+		assert.Empty(t, DotImportedPaths(nil))
+	})
+
+	t.Run("collects every dot-imported path, skipping plain, aliased, and blank imports", func(t *testing.T) {
+		file, err := NewAstParser().ParseSource(`package main
+
+import (
+	"net/http"
+	tpl "text/template"
+	_ "unsafe"
+	. "fmt"
+	. "io"
+)
+`)
+		require.NoError(t, err)
+
+		assert.Equal(t, map[string]bool{"fmt": true, "io": true}, DotImportedPaths(file))
+	})
+}
+
 func TestImportAliasMap(t *testing.T) {
 	t.Run("nil file returns nil", func(t *testing.T) {
 		assert.Nil(t, ImportAliasMap(nil, nil))
@@ -795,9 +853,10 @@ func TestMatchesTypeName_UnsupportedNodeDoesNotMatch(t *testing.T) {
 }
 
 func TestGoASTImportAliasMap(t *testing.T) {
-	aliases, imported := GoASTImportAliasMap(nil, nil)
+	aliases, imported, dotImported := GoASTImportAliasMap(nil, nil)
 	assert.Nil(t, aliases)
 	assert.Nil(t, imported)
+	assert.Nil(t, dotImported)
 
 	src := `package p
 
@@ -814,7 +873,7 @@ import (
 	require.NoError(t, err)
 	file.Imports = append(file.Imports, &goast.ImportSpec{})
 
-	aliases, imported = GoASTImportAliasMap(file, map[string]string{
+	aliases, imported, dotImported = GoASTImportAliasMap(file, map[string]string{
 		"example.com/custom/v2": "custom",
 	})
 	assert.Equal(t, map[string]string{
@@ -827,4 +886,101 @@ import (
 	assert.True(t, imported["database/sql"])
 	assert.True(t, imported["strings"])
 	assert.True(t, imported["example.com/custom/v2"])
+	assert.Equal(t, map[string]bool{"strings": true}, dotImported)
+}
+
+func TestMatchesTypeName_Parenthesized(t *testing.T) {
+	imports := map[string]string{"http": "net/http"}
+	tests := []struct {
+		name   string
+		filter string
+		source string
+		want   bool
+	}{
+		{
+			name:   "parenthesized builtin",
+			filter: "byte",
+			source: "(byte)",
+			want:   true,
+		},
+		{
+			name:   "parenthesized pointer",
+			filter: "*net/http.Request",
+			source: "(*http.Request)",
+			want:   true,
+		},
+		{
+			name:   "pointer to parenthesized selector",
+			filter: "*net/http.Request",
+			source: "*(http.Request)",
+			want:   true,
+		},
+		{
+			name:   "parenthesized non-pointer does not match pointer filter",
+			filter: "*net/http.Request",
+			source: "(http.Request)",
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			matched, err := MatchesTypeName(typeOf(t, tt.source), tt.filter, imports)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, matched)
+		})
+	}
+}
+
+func TestMatchesTypeName_EmptyInterfacePointer(t *testing.T) {
+	tests := []struct {
+		name   string
+		filter string
+		source string
+		want   bool
+	}{
+		{
+			name:   "pointer any filter does not match non-pointer empty interface",
+			filter: "*any",
+			source: "interface{}",
+			want:   false,
+		},
+		{
+			name:   "pointer any filter matches pointer to empty interface",
+			filter: "*any",
+			source: "*interface{}",
+			want:   true,
+		},
+		{
+			name:   "pointer any filter does not match non-pointer any",
+			filter: "*any",
+			source: "any",
+			want:   false,
+		},
+		{
+			name:   "pointer empty interface filter does not match non-pointer empty interface",
+			filter: "*interface{}",
+			source: "interface{}",
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			matched, err := MatchesTypeName(typeOf(t, tt.source), tt.filter, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, matched)
+		})
+	}
+
+	t.Run("nil interface Methods does not panic", func(t *testing.T) {
+		node := &dst.InterfaceType{}
+		matched, err := MatchesTypeName(node, "any", nil)
+		require.NoError(t, err)
+		assert.True(t, matched)
+
+		matched, err = MatchesTypeName(node, "*any", nil)
+		require.NoError(t, err)
+		assert.False(t, matched)
+	})
 }

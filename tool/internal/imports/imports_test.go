@@ -6,6 +6,7 @@ package imports
 import (
 	"go/parser"
 	"go/token"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -113,7 +114,7 @@ func TestGetExisting(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := Existing(t.Context(), tt.root)
+			result, err := Existing(t.Context(), tt.root, nil)
 			require.NoError(t, err)
 			assert.Equal(t, tt.expected, result)
 		})
@@ -171,7 +172,7 @@ func TestCreateSpec(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			spec, err := createSpec(t.Context(), tt.alias, tt.importPath)
+			spec, err := createSpec(t.Context(), tt.alias, tt.importPath, nil)
 			require.NoError(t, err)
 			require.NotNil(t, spec)
 			require.NotNil(t, spec.Path)
@@ -1241,7 +1242,7 @@ func specsOf(root *dst.File) []string {
 const missingImport = "go.opentelemetry.io/otelc/tool/internal/imports/doesnotexist"
 
 func TestCreateSpec_UnresolvablePath(t *testing.T) {
-	spec, err := createSpec(t.Context(), "ghost", missingImport)
+	spec, err := createSpec(t.Context(), "ghost", missingImport, nil)
 	require.Error(t, err)
 	assert.Nil(t, spec)
 	assert.Contains(t, err.Error(), missingImport)
@@ -1294,7 +1295,7 @@ func TestParseFile_UnresolvableExistingImport(t *testing.T) {
 		},
 	}
 
-	_, err := Existing(t.Context(), root)
+	_, err := Existing(t.Context(), root, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), missingImport)
 
@@ -1327,6 +1328,75 @@ func TestParseFile_ResolvedNamesSkipLookup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"f": "fmt"}, result.NewImports)
 	assert.Equal(t, "ghost", result.ExistingAliases[missingImport])
+}
+
+func TestExisting_ResolvedNamesSkipLookup(t *testing.T) {
+	root := &dst.File{
+		Decls: []dst.Decl{
+			&dst.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []dst.Spec{
+					&dst.ImportSpec{Path: &dst.BasicLit{Value: `"` + missingImport + `"`}},
+				},
+			},
+		},
+	}
+
+	got, err := Existing(t.Context(), root, map[string]string{missingImport: "ghost"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"ghost": missingImport}, got)
+}
+
+func TestCreateSpec_ResolvedNamesSkipLookup(t *testing.T) {
+	resolved := map[string]string{missingImport: "ghost"}
+
+	for _, tc := range []struct {
+		name     string
+		alias    string
+		wantName string
+		wantNil  bool
+	}{
+		{name: "matching package name omits alias", alias: "ghost", wantNil: true},
+		{name: "different alias is kept", alias: "g", wantName: "g"},
+		{name: "blank import keeps underscore", alias: "_", wantName: "_"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, err := createSpec(t.Context(), tc.alias, missingImport, resolved)
+			require.NoError(t, err)
+			if tc.wantNil {
+				assert.Nil(t, spec.Name)
+			} else {
+				require.NotNil(t, spec.Name)
+				assert.Equal(t, tc.wantName, spec.Name.Name)
+			}
+		})
+	}
+
+	t.Run("empty resolved name falls back to lookup", func(t *testing.T) {
+		spec, err := createSpec(t.Context(), "ghost", missingImport, map[string]string{missingImport: ""})
+		require.Error(t, err)
+		assert.Nil(t, spec)
+		assert.Contains(t, err.Error(), missingImport)
+	})
+}
+
+func TestAddToFile_ResolvedNamesSkipLookup(t *testing.T) {
+	root := &dst.File{}
+	err := AddToFile(
+		t.Context(),
+		root,
+		map[string]string{"ghost": missingImport},
+		map[string]string{missingImport: "ghost"},
+	)
+	require.NoError(t, err)
+	require.Len(t, root.Decls, 1)
+	decl, ok := root.Decls[0].(*dst.GenDecl)
+	require.True(t, ok)
+	require.Len(t, decl.Specs, 1)
+	spec, ok := decl.Specs[0].(*dst.ImportSpec)
+	require.True(t, ok)
+	assert.Nil(t, spec.Name)
+	assert.Equal(t, strconv.Quote(missingImport), spec.Path.Value)
 }
 
 func TestFindNew_RawStringImportPath(t *testing.T) {

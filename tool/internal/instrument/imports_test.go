@@ -487,101 +487,41 @@ func TestInjectedRuleAliases_NoRuleImports(t *testing.T) {
 	assert.Empty(t, injectedRuleAliases(nil, expr))
 }
 
-// --- usedRuleImports tests ---
+// --- selectedRuleImports tests ---
 
-func TestUsedRuleImports_BlankAndDotAliasesAlwaysKept(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {}
-`)
+func TestSelectedRuleImports_BlankAndDotAliasesAlwaysKept(t *testing.T) {
 	ruleImports := map[string]string{
 		"_": "example.com/sideeffect",
 		".": "example.com/dotimport",
 	}
 
-	used := usedRuleImports(root, ruleImports)
+	selected := selectedRuleImports(ruleImports, nil)
 
-	assert.Equal(t, ruleImports, used)
+	assert.Equal(t, ruleImports, selected)
 }
 
-func TestUsedRuleImports_OnlyReferencedAliasesKept(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {
-	traced.Call()
-}
-`)
+func TestSelectedRuleImports_OnlyUsedAliasesKept(t *testing.T) {
 	ruleImports := map[string]string{
 		"traced":    "fmt",
 		"unrelated": "example.com/unrelated",
 	}
 
-	used := usedRuleImports(root, ruleImports)
+	selected := selectedRuleImports(ruleImports, map[string]bool{"traced": true})
 
-	assert.Equal(t, map[string]string{"traced": "fmt"}, used)
+	assert.Equal(t, map[string]string{"traced": "fmt"}, selected)
 }
 
-func TestUsedRuleImports_EmptyRuleImports(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {}
-`)
-
-	used := usedRuleImports(root, nil)
-
-	assert.Nil(t, used)
+func TestSelectedRuleImports_EmptyRuleImports(t *testing.T) {
+	assert.Nil(t, selectedRuleImports(nil, map[string]bool{"traced": true}))
 }
 
-func TestUsedRuleImports_PlainIdentifierWithoutSelector(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {
-	use(traced)
-}
-`)
+func TestSelectedRuleImports_UnusedAliasExcluded(t *testing.T) {
 	ruleImports := map[string]string{"traced": "fmt"}
 
-	used := usedRuleImports(root, ruleImports)
-
-	assert.Empty(t, used)
+	assert.Nil(t, selectedRuleImports(ruleImports, nil))
 }
 
-func TestUsedRuleImports_ChainedSelector(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {
-	pkg.traced.Call()
-}
-`)
-	ruleImports := map[string]string{"traced": "fmt"}
-
-	used := usedRuleImports(root, ruleImports)
-
-	assert.Empty(t, used)
-}
-
-func TestUsedRuleImports_MultipleReferencesCountedOnce(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {
-	traced.Call()
-	traced.Call()
-}
-`)
-	ruleImports := map[string]string{"traced": "fmt"}
-
-	used := usedRuleImports(root, ruleImports)
-
-	assert.Equal(t, map[string]string{"traced": "fmt"}, used)
-}
-
-func TestUsedRuleImports_MixedAliasKinds(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {
-	traced.Call()
-}
-`)
+func TestSelectedRuleImports_MixedAliasKinds(t *testing.T) {
 	ruleImports := map[string]string{
 		"traced": "fmt",
 		"unused": "example.com/unused",
@@ -589,13 +529,13 @@ func f() {
 		".":      "example.com/dotimport",
 	}
 
-	used := usedRuleImports(root, ruleImports)
+	selected := selectedRuleImports(ruleImports, map[string]bool{"traced": true})
 
 	assert.Equal(t, map[string]string{
 		"traced": "fmt",
 		"_":      "example.com/sideeffect",
 		".":      "example.com/dotimport",
-	}, used)
+	}, selected)
 }
 
 func TestCheckRuleAliasShadowing_BodyLevelDeclReportsConflict(t *testing.T) {
@@ -830,6 +770,13 @@ func Other() {
 	})
 }
 
+func TestTargetPlaceholderIdent_AvoidsAliasCollision(t *testing.T) {
+	assert.Equal(t, "__otelcTargetIdent", targetPlaceholderIdent(nil))
+	assert.Equal(t, "__otelcTargetIdent0", targetPlaceholderIdent(map[string]string{
+		"__otelcTargetIdent": "example.com/pkg",
+	}))
+}
+
 // findCallInFunc returns the first Get selector call in fn.
 func findCallInFunc(t *testing.T, fn *dst.FuncDecl) *dst.CallExpr {
 	t.Helper()
@@ -910,18 +857,48 @@ func run() {}
 	assert.Contains(t, err.Error(), missing)
 }
 
-func TestSuppressHooksAlias_UnresolvableImport(t *testing.T) {
-	const missing = "go.opentelemetry.io/otelc/tool/internal/instrument/doesnotexist"
+// TestScopeNamesAtMatchesScopeNamesBetween checks that one walk records, for
+// every target, the same names that scopeNamesBetween finds for it alone.
+func TestScopeNamesAtMatchesScopeNamesBetween(t *testing.T) {
 	root := parseFile(t, `package main
 
-import "`+missing+`"
+func Run(a int) (err error) {
+	b := 1
+	f := func(c int) error {
+		if d := c; d > 0 {
+			g := func() error { e := d; _ = e; return nil }
+			return g()
+		}
+		for i, v := range []int{b} {
+			_ = func(w int) error { return nil }(i + v)
+		}
+		return nil
+	}
+	_ = f
+	return nil
+}
 
-func run() {}
+var handler = func(x int) func() error {
+	y := x
+	return func() error { _ = y; return nil }
+}
 `)
-
-	alias, err := suppressHooksAlias(t.Context(), root)
-
-	require.Error(t, err)
-	assert.Empty(t, alias)
-	assert.Contains(t, err.Error(), missing)
+	for _, decl := range root.Decls {
+		var literals []dst.Node
+		dst.Inspect(decl, func(n dst.Node) bool {
+			if lit, ok := n.(*dst.FuncLit); ok {
+				literals = append(literals, lit)
+			}
+			return true
+		})
+		targets := make(map[dst.Node]bool, len(literals))
+		for _, lit := range literals {
+			targets[lit] = true
+		}
+		got := scopeNamesAt(decl, targets)
+		require.Len(t, got, len(literals))
+		for _, lit := range literals {
+			assert.Equal(t, scopeNamesBetween(decl, lit), got[lit])
+		}
+	}
 }

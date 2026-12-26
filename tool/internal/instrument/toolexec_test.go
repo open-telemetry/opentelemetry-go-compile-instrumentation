@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/buildserver"
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
 	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/imports"
@@ -1704,7 +1705,7 @@ func TestMarkedToolVersion(t *testing.T) {
 	t.Run("no rules hash when matched.json is absent", func(t *testing.T) {
 		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 
-		got := markedToolVersion(raw, identity)
+		got := markedToolVersion(t.Context(), raw, identity)
 		assert.Equal(t, "compile version go1.26.5 otelc@"+identity, got)
 	})
 
@@ -1714,7 +1715,7 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(workDir, util.BuildTempDir), 0o755))
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
-		got := markedToolVersion(raw, identity)
+		got := markedToolVersion(t.Context(), raw, identity)
 		assert.Regexp(t, `^compile version go1\.26\.5 otelc@\S+/[0-9a-f]{16}$`, got)
 	})
 
@@ -1726,11 +1727,11 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags(nil))
-		untagged := markedToolVersion(raw, identity)
+		untagged := markedToolVersion(t.Context(), raw, identity)
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags([]string{"-tags=enterprise"}))
-		tagged := markedToolVersion(raw, identity)
+		tagged := markedToolVersion(t.Context(), raw, identity)
 		t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags([]string{"-tags=beta"}))
-		otherTag := markedToolVersion(raw, identity)
+		otherTag := markedToolVersion(t.Context(), raw, identity)
 
 		assert.NotEqual(t, untagged, tagged)
 		assert.NotEqual(t, tagged, otherTag)
@@ -1758,16 +1759,20 @@ func TestMarkedToolVersion(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(workDir, util.BuildTempDir), 0o755))
 		require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), []byte(`[{"module_path":"main"}]`), 0o644))
 
-		without := markedToolVersion(raw, identity)
+		without := markedToolVersion(t.Context(), raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), []byte("0011223344556677"), 0o644))
-		first := markedToolVersion(raw, identity)
+		first := markedToolVersion(t.Context(), raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), []byte("8899aabbccddeeff"), 0o644))
-		second := markedToolVersion(raw, identity)
+		second := markedToolVersion(t.Context(), raw, identity)
 		require.NoError(t, os.WriteFile(util.GetInjectedHashFile(), nil, 0o644))
 
 		assert.NotEqual(t, without, first)
 		assert.NotEqual(t, first, second)
-		assert.Equal(t, without, markedToolVersion(raw, identity), "an empty hash file must not change the rules hash")
+		assert.Equal(t,
+			without,
+			markedToolVersion(t.Context(), raw, identity),
+			"an empty hash file must not change the rules hash",
+		)
 	})
 
 	t.Run("prefers rules_digest file over matched.json", func(t *testing.T) {
@@ -1782,7 +1787,7 @@ func TestMarkedToolVersion(t *testing.T) {
 		assert.Equal(
 			t,
 			"compile version go1.26.5 otelc@"+util.Version+"/0123456789abcdef",
-			markedToolVersion(raw, util.Version),
+			markedToolVersion(t.Context(), raw, util.Version),
 		)
 
 		// Different matched.json must not alter RulesDigest when rules_digest is present.
@@ -3431,7 +3436,7 @@ func TestLinkResolutionReadsResultOfLinkItWaitedFor(t *testing.T) {
 	done := make(chan *imports.ImportConfig)
 	go func() {
 		cfg := freshLinkConfig()
-		_, linkErr := resolveRuleAddedImportsWith(context.Background(), nil, cfg, resolver.resolve)
+		_, linkErr := resolveRuleAddedImportsWith(t.Context(), nil, cfg, resolver.resolve)
 		assert.NoError(t, linkErr)
 		done <- cfg
 	}()
@@ -3621,4 +3626,394 @@ func TestRulesDigestCanonicalBuildTags(t *testing.T) {
 			assert.Equal(t, want, RulesDigest())
 		}
 	}
+}
+
+func TestResolveRuleAddedImportsBuildServerFallbackAndHits(t *testing.T) {
+	for _, mode := range []string{"missing archive", "closed server", "cache hit"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+			t.Setenv(util.EnvOtelcBuildServerDir, "")
+			t.Setenv(util.EnvOtelcBuildFlags, "")
+			t.Setenv(util.EnvOtelcStats, "1")
+			t.Setenv("GOFLAGS", "")
+			rset := rule.NewInstRuleSet("example.com/app")
+			rset.AddFuncRule(
+				filepath.Join(t.TempDir(), "app.go"),
+				&rule.InstFuncRule{InstBaseRule: rule.InstBaseRule{Imports: map[string]string{"f": "fmt"}}},
+			)
+			writeMatchedRules(t, []*rule.InstRuleSet{rset})
+			archive := filepath.Join(t.TempDir(), "missing.a")
+			if mode == "cache hit" {
+				archive = writeFakeArchive(t, t.TempDir(), "fmt")
+			}
+			srv, err := buildserver.Start(t.Context(), buildserver.Config{
+				ResolveSingle: func(_ context.Context, imp string, _ []string, _ ...string) (map[string]string, error) {
+					return map[string]string{imp: archive}, nil
+				},
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = srv.Close(context.Background()) })
+			t.Setenv(util.EnvOtelcBuildServer, srv.Addr())
+			t.Setenv(util.EnvOtelcBuildServerAuth, srv.Token())
+			if mode == "closed server" {
+				require.NoError(t, srv.Close(t.Context()))
+			}
+			if mode == "cache hit" {
+				client := buildserver.ClientFromEnv()
+				require.NotNil(t, client)
+				_, err = client.ResolveExports(t.Context(), buildserver.ResolveExportRequest{Imports: []string{"fmt"}})
+				require.NoError(t, err)
+			}
+			var logs bytes.Buffer
+			ctx := util.ContextWithLogger(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)))
+			cfg := imports.ImportConfig{PackageFile: map[string]string{"example.com/app": "/unused/app.a"}}
+			updated, err := resolveRuleAddedImports(ctx, nil, &cfg)
+			require.NoError(t, err)
+			assert.True(t, updated)
+			assert.FileExists(t, cfg.PackageFile["fmt"])
+			if mode == "cache hit" {
+				assert.Contains(t, logs.String(), "memo_hits=1 go_list_calls=0")
+				assert.Equal(t, archive, cfg.PackageFile["fmt"])
+			} else {
+				assert.NotEqual(t, archive, cfg.PackageFile["fmt"])
+				calls := "1"
+				if mode == "missing archive" {
+					calls = "2"
+				}
+				assert.Contains(t, logs.String(), "memo_hits=0 go_list_calls="+calls)
+			}
+		})
+	}
+}
+
+func TestValidateResolutionChainServerDepthLimit(t *testing.T) {
+	srv, err := buildserver.Start(t.Context(), buildserver.Config{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Close(context.Background()) })
+	t.Setenv(util.EnvOtelcBuildServer, srv.Addr())
+	t.Setenv(util.EnvOtelcBuildServerAuth, srv.Token())
+	chain := make([]resolution, maxResolutionChain)
+	for i := range chain {
+		chain[i] = resolution{pkg: fmt.Sprintf("example.com/p%d", i), added: fmt.Sprintf("example.com/p%d", i+1)}
+	}
+	t.Setenv(util.EnvOtelcNestedResolving, encodeResolutionChain(chain))
+	ip := &instrumentPhase{compileArgs: []string{"compile", "-p", "example.com/current"}}
+	var hits, calls int
+	_, err = ip.resolveImportsViaServer(t.Context(), []string{"example.com/next"}, false, &hits, &calls)
+	require.ErrorContains(t, err, "nested deeper than 32")
+	assert.Contains(t, err.Error(), "example.com/current adds example.com/next")
+	assert.Zero(t, calls)
+	assert.Zero(t, hits)
+}
+
+func TestValidateResolutionChainChecksEveryAddedImport(t *testing.T) {
+	t.Setenv(util.EnvOtelcNestedResolving, "example.com/cycle>example.com/current")
+	ip := &instrumentPhase{compileArgs: []string{"compile", "-p", "example.com/current"}}
+	for _, added := range [][]string{{"example.com/cycle", "example.com/ok"}, {"example.com/ok", "example.com/cycle"}} {
+		_, err := ip.validateResolutionChain(added)
+		require.ErrorContains(t, err, "import cycle")
+		assert.Contains(t, err.Error(), "example.com/current adds example.com/cycle")
+		assert.NotContains(t, err.Error(), "example.com/current adds example.com/ok")
+	}
+}
+
+type coverCommand struct {
+	args     []string
+	srcDir   string
+	objDir   string
+	listPath string
+	outputs  []string
+}
+
+func newCoverCommand(t *testing.T, tool string, files ...string) coverCommand {
+	t.Helper()
+	srcDir := t.TempDir()
+	objDir := t.TempDir()
+	cmd := coverCommand{
+		srcDir:   srcDir,
+		objDir:   objDir,
+		listPath: filepath.Join(objDir, "coveroutfiles.txt"),
+		outputs:  []string{filepath.Join(objDir, "covervars.go")},
+	}
+	pkgcfg := filepath.Join(objDir, "pkgcfg.txt")
+	cfg := `{"OutConfig":"` + filepath.ToSlash(filepath.Join(objDir, "coveragecfg")) +
+		`","PkgPath":"example.com/lib","PkgName":"lib","Granularity":"perblock","ModulePath":"example.com"}`
+	require.NoError(t, os.WriteFile(pkgcfg, []byte(cfg+"\n"), 0o600))
+	cmd.args = []string{
+		tool, "-pkgcfg", pkgcfg, "-mode", "set", "-var", "goCover_0123456789ab_",
+		"-outfilelist", cmd.listPath,
+	}
+	for _, name := range files {
+		src := filepath.Join(srcDir, name)
+		require.NoError(t, os.WriteFile(src, []byte("package lib\n\nfunc init() { _ = len(\""+name+"\") }\n"), 0o600))
+		cmd.args = append(cmd.args, src)
+		cmd.outputs = append(cmd.outputs, filepath.Join(objDir, strings.TrimSuffix(name, ".go")+".cover.go"))
+	}
+	require.NoError(t, os.WriteFile(cmd.listPath, []byte(strings.Join(cmd.outputs, "\n")+"\n"), 0o600))
+	return cmd
+}
+
+func TestInterceptToolCommandCoverSkipsRuntimeFile(t *testing.T) {
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.DiscardHandler))
+	cmd := newCoverCommand(t, goToolPath(t, "cover"), "lib.go", util.OtelcRuntimeFile)
+	originalList, err := os.ReadFile(cmd.listPath)
+	require.NoError(t, err)
+	runtimeSrc := filepath.Join(cmd.srcDir, util.OtelcRuntimeFile)
+	runtimeOut := filepath.Join(cmd.objDir, "otelc.runtime.cover.go")
+
+	got, err := interceptToolCommand(ctx, slices.Clone(cmd.args))
+	require.NoError(t, err)
+
+	newList := util.FindFlagValue(got, "-outfilelist")
+	assert.NotEqual(t, cmd.listPath, newList)
+	want := slices.Clone(cmd.args[:len(cmd.args)-1])
+	want[slices.Index(want, "-outfilelist")+1] = newList
+	assert.Equal(t, want, got)
+
+	listData, err := os.ReadFile(newList)
+	require.NoError(t, err)
+	assert.Equal(t, cmd.outputs[0]+"\n"+cmd.outputs[1]+"\n", string(listData))
+	listAfter, err := os.ReadFile(cmd.listPath)
+	require.NoError(t, err)
+	assert.Equal(t, originalList, listAfter)
+
+	src, err := os.ReadFile(runtimeSrc)
+	require.NoError(t, err)
+	passThrough, err := os.ReadFile(runtimeOut)
+	require.NoError(t, err)
+	assert.Equal(t, "//line "+runtimeSrc+":1:1\n"+string(src), string(passThrough))
+
+	out, err := exec.CommandContext(t.Context(), got[0], got[1:]...).CombinedOutput()
+	require.NoError(t, err, string(out))
+	for _, path := range cmd.outputs[:2] {
+		assert.FileExists(t, path)
+	}
+	libOut, err := os.ReadFile(cmd.outputs[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(libOut), "goCover_0123456789ab_")
+	passThroughAfter, err := os.ReadFile(runtimeOut)
+	require.NoError(t, err)
+	assert.Equal(t, passThrough, passThroughAfter)
+	assert.NotContains(t, string(passThroughAfter), "goCover_")
+}
+
+func TestInterceptToolCommandCoverLeavesOtherCommandsUnchanged(t *testing.T) {
+	tool := filepath.Join("pkg", "tool", "cover")
+	tests := []struct {
+		name    string
+		files   []string
+		modify  func(t *testing.T, cmd *coverCommand)
+		wantLog string
+	}{
+		{name: "no runtime file", files: []string{"lib.go", "util.go"}},
+		{
+			name:  "version query",
+			files: []string{"lib.go"},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				cmd.args = []string{cmd.args[0], "-V=full"}
+			},
+		},
+		{
+			name:  "testmain mode",
+			files: []string{"_testmain.go"},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				cmd.args[slices.Index(cmd.args, "-mode")+1] = "testmain"
+			},
+		},
+		{
+			name:    "runtime file is the only input",
+			files:   []string{util.OtelcRuntimeFile},
+			wantLog: "otelc runtime file is the only cover input",
+		},
+		{
+			name:  "unknown flag",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				cmd.args = slices.Insert(cmd.args, 1, "-unknown", "x")
+			},
+			wantLog: "unexpected cover flag",
+		},
+		{
+			name:  "output flag instead of list",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				i := slices.Index(cmd.args, "-outfilelist")
+				cmd.args[i] = "-o"
+			},
+			wantLog: "unexpected cover flag",
+		},
+		{
+			name:  "missing output list flag",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				i := slices.Index(cmd.args, "-outfilelist")
+				cmd.args = slices.Delete(cmd.args, i, i+2)
+			},
+			wantLog: "cover command has no -outfilelist flag",
+		},
+		{
+			name:  "flag without value",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(_ *testing.T, cmd *coverCommand) {
+				cmd.args = []string{cmd.args[0], "-pkgcfg", filepath.Join(cmd.srcDir, util.OtelcRuntimeFile), "-mode"}
+			},
+			wantLog: "has no value",
+		},
+		{
+			name:  "output list length mismatch",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				require.NoError(t, os.WriteFile(cmd.listPath, []byte(strings.Join(cmd.outputs[:2], "\n")+"\n"), 0o600))
+			},
+			wantLog: "cover output list has 2 entries for 2 inputs",
+		},
+		{
+			name:  "unexpected output name",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				outputs := slices.Clone(cmd.outputs)
+				outputs[2] = filepath.Join(cmd.objDir, "other.cover.go")
+				require.NoError(t, os.WriteFile(cmd.listPath, []byte(strings.Join(outputs, "\n")+"\n"), 0o600))
+			},
+			wantLog: "unexpected cover output",
+		},
+		{
+			name:  "unreadable output list",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				require.NoError(t, os.Remove(cmd.listPath))
+			},
+			wantLog: "reading cover output list",
+		},
+		{
+			name:  "unreadable runtime file",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				require.NoError(t, os.Remove(filepath.Join(cmd.srcDir, util.OtelcRuntimeFile)))
+			},
+			wantLog: "otelc.runtime.go: open ",
+		},
+		{
+			name:  "unwritable output",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				outputs := slices.Clone(cmd.outputs)
+				outputs[2] = filepath.Join(cmd.objDir, "missing", "otelc.runtime.cover.go")
+				require.NoError(t, os.WriteFile(cmd.listPath, []byte(strings.Join(outputs, "\n")+"\n"), 0o600))
+			},
+			wantLog: "otelc.runtime.cover.go: open ",
+		},
+		{
+			name:  "unwritable output list",
+			files: []string{"lib.go", util.OtelcRuntimeFile},
+			modify: func(t *testing.T, cmd *coverCommand) {
+				require.NoError(t, os.Mkdir(filepath.Join(cmd.objDir, "otelc.coveroutfiles.txt"), 0o700))
+			},
+			wantLog: "writing cover output list",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			ctx := util.ContextWithLogger(t.Context(), logger)
+			cmd := newCoverCommand(t, tool, tt.files...)
+			if tt.modify != nil {
+				tt.modify(t, &cmd)
+			}
+			args := slices.Clone(cmd.args)
+
+			got, err := interceptToolCommand(ctx, args)
+
+			require.NoError(t, err)
+			assert.Equal(t, cmd.args, got)
+			assert.NoFileExists(t, filepath.Join(cmd.objDir, "otelc.coveroutfiles.txt"))
+			if tt.wantLog == "" {
+				assert.NotContains(t, logs.String(), "running cover unchanged")
+				return
+			}
+			assert.Contains(t, logs.String(), "running cover unchanged")
+			assert.Contains(t, logs.String(), tt.wantLog)
+		})
+	}
+}
+
+func TestGeneratedVetSourcePath(t *testing.T) {
+	tests := []struct {
+		path      string
+		generated bool
+		vetPath   string
+	}{
+		{path: "/w/b001/source.cgo1.go", generated: true, vetPath: "/w/b001/source.otelc.vet.go"},
+		{path: "/w/b001/source.cover.go", generated: true, vetPath: "/w/b001/source.cover.otelc.vet.go"},
+		{path: "/w/b001/source.cover.cgo1.go", generated: true, vetPath: "/w/b001/source.cover.otelc.vet.go"},
+		{path: "/w/b001/source.go"},
+		{path: "/w/b001/otelc.runtime.go"},
+	}
+	for _, tt := range tests {
+		t.Run(filepath.Base(tt.path), func(t *testing.T) {
+			assert.Equal(t, tt.generated, isGeneratedSource(tt.path))
+			if tt.generated {
+				assert.Equal(t, tt.vetPath, generatedVetSourcePath(tt.path))
+			}
+		})
+	}
+}
+
+func TestInterceptVetUsesPreservedCoverSource(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "vet.cfg")
+	coverPath := filepath.Join(tempDir, "source.cover.go")
+	runtimePath := filepath.Join(tempDir, otelcRuntimeCoverFile)
+	vetPath := filepath.Join(tempDir, "source.cover.otelc.vet.go")
+	require.NoError(t, os.WriteFile(vetPath, []byte("package example"), 0o600))
+	inputConfig := map[string]any{
+		"GoFiles":    []string{"covervars.go", coverPath, runtimePath},
+		"ImportPath": "example.com/cover",
+	}
+	data, err := json.Marshal(inputConfig)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, data, 0o600))
+
+	args := []string{vetToolName, "-tests", configPath}
+	got, err := interceptVet(t.Context(), args)
+	require.NoError(t, err)
+	assert.Equal(t, args, got)
+
+	data, err = os.ReadFile(configPath)
+	require.NoError(t, err)
+	var config map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &config))
+
+	var goFiles []string
+	require.NoError(t, json.Unmarshal(config["GoFiles"], &goFiles))
+	assert.Equal(t, []string{"covervars.go", vetPath, runtimePath}, goFiles)
+	assert.JSONEq(t, `"example.com/cover"`, string(config["ImportPath"]))
+}
+
+func TestInterceptVetIgnoresCoverSourceWithoutPreservedCopy(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "vet.cfg")
+	original := []byte(`{"GoFiles":["covervars.go","source.cover.go"]}`)
+	require.NoError(t, os.WriteFile(configPath, original, 0o600))
+
+	_, err := interceptVet(t.Context(), []string{vetToolName, configPath})
+	require.NoError(t, err)
+
+	data, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, original, data)
+}
+
+func TestInterceptVetReportsUnreadablePreservedSource(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "vet.cfg")
+	badPath := filepath.Join(tempDir, "bad\x00name.cover.go")
+	data, err := json.Marshal(map[string]any{"GoFiles": []string{badPath}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, data, 0o600))
+
+	_, err = interceptVet(t.Context(), []string{vetToolName, configPath})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "checking preserved generated source")
 }

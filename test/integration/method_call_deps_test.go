@@ -201,6 +201,7 @@ func (l *Local) Do() int { return l.n }
 func main() {
 	fmt.Println("main:", p.New(12).Do())
 	fmt.Println("local:", (&Local{n: 13}).Do())
+	fmt.Println("parenthesized:", (p.New(14).Do)(), ((&Local{n: 15}).Do)())
 	fmt.Println("self:", p.Self())
 	fmt.Println("viaret:", viaret.Run(), viaret.RunG())
 	fmt.Println("promoted:", promoted.Run())
@@ -242,6 +243,7 @@ func TestMethodCallRulesFollowPackageDependencies(t *testing.T) {
 	require.NoError(t, err, "running %s:\n%s", bin, out)
 	assert.Equal(t, `main: 1012
 local: 1013
+parenthesized: 1014 1015
 self: 1001
 viaret: 1002 1003
 promoted: 1004

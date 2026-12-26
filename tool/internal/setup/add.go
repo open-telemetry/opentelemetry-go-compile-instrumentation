@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	otelcRuntimeFile     = "otelc.runtime.go"
+	otelcRuntimeFile     = util.OtelcRuntimeFile
 	otelcRuntimeTestFile = "otelc.runtime_test.go"
 )
 
@@ -54,7 +54,7 @@ var requiredImports = map[string]string{
 
 func genImportDecl(
 	funcRules []*rule.InstFuncRule,
-	fileRules []*rule.InstFileRule,
+	fileLinks []string,
 ) []dst.Decl {
 	var imports map[string]string
 	if len(funcRules) > 0 {
@@ -67,10 +67,8 @@ func genImportDecl(
 	} else {
 		imports = make(map[string]string)
 	}
-	for _, m := range fileRules {
-		if m.Path != util.InternalPath {
-			imports[m.Path] = ast.IdentIgnore
-		}
+	for _, path := range fileLinks {
+		imports[path] = ast.IdentIgnore
 	}
 	importDecls := make([]dst.Decl, 0, len(imports))
 	// Sort the keys to ensure deterministic order
@@ -80,93 +78,84 @@ func genImportDecl(
 	return importDecls
 }
 
-// genVarDecl declares the stack helper variables for each hook package and an
-// init function that assigns them.
+// genVarDecl declares the shared stack helper variables and an init function
+// that assigns them.
 //
-// The variables have no initializer, so each one is a BSS symbol. The linker
-// accepts several BSS definitions of the same symbol, so two packages of one
-// binary can both declare them. A variable with an initializer is a data
-// symbol, and two data definitions fail the link with "duplicated definition
-// of symbol".
+// Both variables use canonical linkname symbols with no initializer, so each
+// one is a BSS symbol. Every instrumented package (including main and stdlib
+// packages) links to the same helpers regardless of target package path, and
+// multiple packages of one binary can each carry otelc.runtime.go without
+// failing the link with "duplicated definition of symbol".
 func genVarDecl(matched []*rule.InstFuncRule) []dst.Decl {
-	decls := make([]dst.Decl, 0, 2*len(matched)+1)
-	var assigns []dst.Stmt
-	uniquePath := map[string]bool{}
-	for i, m := range matched {
-		if _, ok := uniquePath[m.Path]; ok {
-			continue
-		}
-		uniquePath[m.Path] = true
-		symbolPrefix := util.LinknameSymbolPrefix(m.Path)
-		// First variable declaration
-		// //go:linkname _getstack%d %s.OtelGetStackImpl
-		// var _getstack%d func() []byte
-		getStackName := fmt.Sprintf("_getstack%d", i)
-		getStackType := &dst.FuncType{
-			Params: &dst.FieldList{},
-			Results: &dst.FieldList{
-				List: []*dst.Field{{Type: ast.ArrayType(ast.Ident("byte"))}},
-			},
-		}
-		getStackVar := typedVarDecl(getStackName, getStackType)
-		getStackVar.Decs = dst.GenDeclDecorations{
-			NodeDecs: ast.LineComments(
-				fmt.Sprintf("//go:linkname %s %s.OtelGetStackImpl", getStackName, symbolPrefix)),
-		}
-		// Second variable declaration
-		// //go:linkname _printstack%d %s.OtelPrintStackImpl
-		// var _printstack%d func([]byte)
-		printStackName := fmt.Sprintf("_printstack%d", i)
-		printStackType := &dst.FuncType{
-			Params: &dst.FieldList{
-				List: []*dst.Field{{Type: ast.ArrayType(ast.Ident("byte"))}},
-			},
-		}
-		printStackVar := typedVarDecl(printStackName, printStackType)
-		printStackVar.Decs = dst.GenDeclDecorations{
-			NodeDecs: ast.LineComments(
-				fmt.Sprintf("//go:linkname %s %s.OtelPrintStackImpl", printStackName, symbolPrefix)),
-		}
-		decls = append(decls, getStackVar, printStackVar)
+	if len(matched) == 0 {
+		return nil
+	}
 
-		// build: _getstack%d = _otel_debug.Stack
-		assigns = append(assigns, ast.AssignStmt(
-			ast.Ident(getStackName),
-			ast.SelectorExpr(ast.Ident("_otel_debug"), "Stack"),
-		))
-		// build: string(bt)
-		stringCall := &dst.CallExpr{
-			Fun:  ast.Ident("string"),
-			Args: []dst.Expr{ast.Ident("bt")},
-		}
-		// build: _otel_log.Print(string(bt))
-		printCall := &dst.CallExpr{
-			Fun:  ast.SelectorExpr(ast.Ident("_otel_log"), "Print"),
-			Args: []dst.Expr{stringCall},
-		}
-		// build: func (bt []byte) { _otel_log.Print(string(bt)) }
-		printStackFunc := &dst.FuncLit{
-			Type: &dst.FuncType{
-				Params: &dst.FieldList{
-					List: []*dst.Field{
-						ast.Field("bt", ast.ArrayType(ast.Ident("byte"))),
-					},
+	const (
+		getStackName   = "OtelGetStackImpl"
+		printStackName = "OtelPrintStackImpl"
+	)
+
+	getStackType := &dst.FuncType{
+		Params: &dst.FieldList{},
+		Results: &dst.FieldList{
+			List: []*dst.Field{{Type: ast.ArrayType(ast.Ident("byte"))}},
+		},
+	}
+	getStackVar := typedVarDecl(getStackName, getStackType)
+	getStackVar.Decs = dst.GenDeclDecorations{
+		NodeDecs: ast.LineComments(
+			fmt.Sprintf("//go:linkname %s %s", getStackName, util.StackHelperGetSymbol),
+		),
+	}
+
+	printStackType := &dst.FuncType{
+		Params: &dst.FieldList{
+			List: []*dst.Field{{Type: ast.ArrayType(ast.Ident("byte"))}},
+		},
+	}
+	printStackVar := typedVarDecl(printStackName, printStackType)
+	printStackVar.Decs = dst.GenDeclDecorations{
+		NodeDecs: ast.LineComments(
+			fmt.Sprintf("//go:linkname %s %s", printStackName, util.StackHelperPrintSymbol),
+		),
+	}
+
+	// build: string(bt)
+	stringCall := &dst.CallExpr{
+		Fun:  ast.Ident("string"),
+		Args: []dst.Expr{ast.Ident("bt")},
+	}
+	// build: _otel_log.Print(string(bt))
+	printCall := &dst.CallExpr{
+		Fun:  ast.SelectorExpr(ast.Ident("_otel_log"), "Print"),
+		Args: []dst.Expr{stringCall},
+	}
+	// build: func(bt []byte) { _otel_log.Print(string(bt)) }
+	printStackFunc := &dst.FuncLit{
+		Type: &dst.FuncType{
+			Params: &dst.FieldList{
+				List: []*dst.Field{
+					ast.Field("bt", ast.ArrayType(ast.Ident("byte"))),
 				},
 			},
-			Body: ast.BlockStmts(ast.ExprStmt(printCall)),
-		}
-		// build: _printstack%d = func (bt []byte) { _otel_log.Print(string(bt)) }
-		assigns = append(assigns, ast.AssignStmt(ast.Ident(printStackName), printStackFunc))
+		},
+		Body: ast.BlockStmts(ast.ExprStmt(printCall)),
 	}
-	if len(assigns) == 0 {
-		return decls
+
+	assigns := []dst.Stmt{
+		ast.AssignStmt(
+			ast.Ident(getStackName),
+			ast.SelectorExpr(ast.Ident("_otel_debug"), "Stack"),
+		),
+		ast.AssignStmt(ast.Ident(printStackName), printStackFunc),
 	}
 	initFunc := &dst.FuncDecl{
 		Name: ast.Ident("init"),
 		Type: &dst.FuncType{Params: &dst.FieldList{}},
 		Body: ast.BlockStmts(assigns...),
 	}
-	return append(decls, initFunc)
+	return []dst.Decl{getStackVar, printStackVar, initFunc}
 }
 
 func typedVarDecl(name string, typ dst.Expr) *dst.GenDecl {
@@ -362,23 +351,28 @@ func collectFileRules(
 	matched []*rule.InstRuleSet,
 	pkg runtimePackage,
 	skippedHooks map[string]bool,
-) []*rule.InstFileRule {
-	fileRules := []*rule.InstFileRule{}
+) ([]*rule.InstFileRule, []string) {
+	var fileRules []*rule.InstFileRule
+	var links []string
 
 	for _, m := range matched {
 		for _, fileRule := range m.FileRules {
-			if fileRule.Path == util.InternalPath {
-				continue
+			// Only attribute the runtime file to rules that contribute an import.
+			start := len(links)
+			for _, path := range fileRule.LinkPaths() {
+				if skipHook(path, pkg) {
+					recordSkippedHook(skippedHooks, path, pkg)
+					continue
+				}
+				links = append(links, path)
 			}
-			if skipHook(fileRule.Path, pkg) {
-				recordSkippedHook(skippedHooks, fileRule.Path, pkg)
-				continue
+			if len(links) > start {
+				fileRules = append(fileRules, fileRule)
 			}
-			fileRules = append(fileRules, fileRule)
 		}
 	}
 
-	return fileRules
+	return fileRules, links
 }
 
 // addTestOnlyHooks adds to testHooks the hook packages of pkg.testRuleSets that
@@ -387,21 +381,19 @@ func addTestOnlyHooks(
 	testHooks map[string]bool,
 	pkg runtimePackage,
 	funcRules []*rule.InstFuncRule,
-	fileRules []*rule.InstFileRule,
+	fileLinks []string,
 ) {
 	if len(pkg.testRuleSets) == 0 {
 		return
 	}
-	imported := make(map[string]bool, len(funcRules)+len(fileRules))
+	imported := make(map[string]bool, len(funcRules)+len(fileLinks))
 	for _, r := range funcRules {
 		if r.Path != util.InternalPath {
 			imported[r.Path] = true
 		}
 	}
-	for _, r := range fileRules {
-		if r.Path != util.InternalPath {
-			imported[r.Path] = true
-		}
+	for _, path := range fileLinks {
+		imported[path] = true
 	}
 	add := func(hookPath string) {
 		if hookPath != util.InternalPath && hookPath != pkg.importPath && !imported[hookPath] {
@@ -413,7 +405,9 @@ func addTestOnlyHooks(
 			add(r.Path)
 		}
 		for _, r := range m.FileRules {
-			add(r.Path)
+			for _, path := range r.LinkPaths() {
+				add(path)
+			}
 		}
 	}
 }
@@ -432,8 +426,8 @@ func (sp *setupPhase) addDeps(
 	pkg runtimePackage,
 ) error {
 	funcRules, testHooks := collectFunctionRules(matched, pkg)
-	fileRules := collectFileRules(matched, pkg, testHooks)
-	addTestOnlyHooks(testHooks, pkg, funcRules, fileRules)
+	fileRules, fileLinks := collectFileRules(matched, pkg, testHooks)
+	addTestOnlyHooks(testHooks, pkg, funcRules, fileLinks)
 
 	// Keep the hooks that the runtime file cannot import, and the hooks that
 	// only the test binary needs, linked into the test binary through a
@@ -443,12 +437,12 @@ func (sp *setupPhase) addDeps(
 		return err
 	}
 
-	if len(funcRules) == 0 && len(fileRules) == 0 {
+	if len(funcRules) == 0 && len(fileLinks) == 0 {
 		return sp.removeRuntimeFile(ctx, pkg.dir)
 	}
 
 	// Add required imports.
-	importDecls := genImportDecl(funcRules, fileRules)
+	importDecls := genImportDecl(funcRules, fileLinks)
 
 	// Generate the variable declarations used by the runtime.
 	varDecls := genVarDecl(funcRules)

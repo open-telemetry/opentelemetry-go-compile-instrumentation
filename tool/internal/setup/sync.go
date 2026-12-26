@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	goversion "go/version"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -19,6 +20,70 @@ import (
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
 )
+
+type goflagsModfileKey struct{}
+
+// ContextWithGoflagsModfile records the -modfile value that otelc removed from
+// GOFLAGS (see util.StripModfileFromGoflags).
+func ContextWithGoflagsModfile(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, goflagsModfileKey{}, path)
+}
+
+// WithGoflagsModfile returns args with the -modfile that GOFLAGS set. It comes
+// ahead of the user's flags, so a -modfile there still wins, as it does over
+// GOFLAGS.
+func WithGoflagsModfile(ctx context.Context, args []string) []string {
+	path, _ := ctx.Value(goflagsModfileKey{}).(string)
+	if path == "" {
+		return args
+	}
+	return addBuildFlags(args, flagModfile+"="+path)
+}
+
+type modfileKey struct{}
+
+// contextWithModfile records the build's -modfile, resolved against its -C
+// directory. The last flag wins, and an empty value selects go.mod again.
+func contextWithModfile(ctx context.Context, subcommand string, args []string) (context.Context, error) {
+	path := ""
+	for _, a := range classifyArgs(subcommand, args) {
+		if a.FlagName == flagModfile && (a.HasValue || a.Kind == ArgBuildFlagValue) {
+			path = a.Value
+		}
+	}
+	if path != "" && !filepath.IsAbs(path) {
+		dir, err := buildCommandDir(args)
+		if err != nil {
+			return nil, err
+		}
+		path = filepath.Join(dir, path)
+	}
+	return context.WithValue(ctx, modfileKey{}, path), nil
+}
+
+// modfileFlag returns the -modfile flag for a go command that setup runs. The
+// value is empty, which selects go.mod, when the build sets none or the command
+// is for another module than the main one.
+func modfileFlag(ctx context.Context, mainModule bool) string {
+	path, _ := ctx.Value(modfileKey{}).(string)
+	if !mainModule {
+		path = ""
+	}
+	return flagModfile + "=" + path
+}
+
+// modFilePath returns the -modfile path when the build sets one, moduleDir/go.mod otherwise.
+func modFilePath(ctx context.Context, moduleDir string) string {
+	if path, _ := ctx.Value(modfileKey{}).(string); path != "" {
+		return path
+	}
+	return filepath.Join(moduleDir, goModFileName)
+}
+
+// sumFilePath returns the go.sum of modFilePath, named the way the go command names it.
+func sumFilePath(ctx context.Context, moduleDir string) string {
+	return strings.TrimSuffix(modFilePath(ctx, moduleDir), ".mod") + ".sum"
+}
 
 func parseGoMod(gomod string) (*modfile.File, error) {
 	data, err := os.ReadFile(gomod)
@@ -54,7 +119,7 @@ const maxTidyRetries = 5
 // Tidy runs as it does without this handling, printing to os.Stderr. Only
 // after it fails does runModTidy run it again to read its errors.
 func runModTidy(ctx context.Context, moduleDir string) error {
-	goModFile := filepath.Join(moduleDir, goModFileName)
+	goModFile := modFilePath(ctx, moduleDir)
 	// original is go.mod before the first edit, nil until then.
 	var original []byte
 	// added are the modules runModTidy required, and requiredAll the
@@ -62,14 +127,10 @@ func runModTidy(ctx context.Context, moduleDir string) error {
 	added := make(map[string]bool)
 	var requiredAll []string
 	giveUp := func(err error) error {
-		if original != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "go mod tidy still fails after requiring %s; go.mod is restored\n",
-				strings.Join(requiredAll, ", "))
-		}
-		return restoreGoMod(goModFile, original, err)
+		return restoreGoMod(os.Stderr, goModFile, original, requiredAll, err)
 	}
 	for retry := 0; ; retry++ {
-		err := util.RunCmdInDir(ctx, moduleDir, "go", "mod", "tidy")
+		err := util.RunCmdInDir(ctx, moduleDir, "go", "mod", "tidy", modfileFlag(ctx, true))
 		if err == nil {
 			return nil
 		}
@@ -120,7 +181,7 @@ func tidyErrors(ctx context.Context, moduleDir string) (string, error) {
 		_ = f.Close()
 		_ = os.Remove(f.Name())
 	}()
-	runErr := util.RunCmdInDirWithStderr(ctx, moduleDir, f, "go", "mod", "tidy")
+	runErr := util.RunCmdInDirWithStderr(ctx, moduleDir, f, "go", "mod", "tidy", modfileFlag(ctx, true))
 	output, readErr := os.ReadFile(f.Name())
 	if readErr != nil {
 		return "", ex.Join(runErr, readErr)
@@ -128,9 +189,10 @@ func tidyErrors(ctx context.Context, moduleDir string) (string, error) {
 	return string(output), runErr
 }
 
-// restoreGoMod writes original to goModFile unless original is nil, and
-// returns err.
-func restoreGoMod(goModFile string, original []byte, err error) error {
+// restoreGoMod writes original back to goModFile when runModTidy edited it,
+// and then tells w which requirements it took out. It returns err, with the
+// write error added when the write fails.
+func restoreGoMod(w io.Writer, goModFile string, original []byte, required []string, err error) error {
 	if original == nil {
 		return err
 	}
@@ -138,6 +200,8 @@ func restoreGoMod(goModFile string, original []byte, err error) error {
 	if writeErr := util.WriteFileAtomic(goModFile, original, perm); writeErr != nil {
 		return ex.Wrapf(err, "restoring %s: %v", goModFile, writeErr)
 	}
+	_, _ = fmt.Fprintf(w, "go mod tidy still fails after requiring %s; go.mod is restored\n",
+		strings.Join(required, ", "))
 	return err
 }
 
@@ -327,7 +391,7 @@ func warnVersion(ctx context.Context, goModPath string, before versionSnapshot) 
 }
 
 func syncDeps(ctx context.Context, moduleDir string) error {
-	goModFile := filepath.Join(moduleDir, goModFileName)
+	goModFile := modFilePath(ctx, moduleDir)
 	modfile, err := parseGoMod(goModFile)
 	if err != nil {
 		return err

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ const (
 	// When it is unset, these files are in the build temp directory.
 	EnvOtelcInvocationDir = "OTELC_INVOCATION_DIR"
 	EnvOtelcRules         = "OTELC_RULES"
+	EnvOtelcExtraRules    = "OTELC_EXTRA_RULES"
 	EnvOtelcBuildFlags    = "OTELC_BUILD_FLAGS"
 	// EnvOtelcStats enables per-toolexec timing stats when set to "1".
 	// Set automatically when --stats is used; propagated to child processes.
@@ -61,6 +63,18 @@ const (
 	// processes of one session run at once. A positive integer sets the
 	// bound, 0 removes it, and anything else falls back to runtime.NumCPU().
 	EnvOtelcMaxParallelLoads = "OTELC_MAX_PARALLEL_LOADS"
+	// EnvOtelcBuildServer carries the address of the in-memory build server
+	// started by `otelc go` ("unix:<path>" or "tcp:<host:port>").
+	EnvOtelcBuildServer = "OTELC_BUILD_SERVER"
+	// OtelcBuildServerOff disables the build server for this build and nested builds.
+	OtelcBuildServerOff = "off"
+	// EnvOtelcBuildServerAuth carries the bearer secret required by a TCP
+	// build server listener.
+	EnvOtelcBuildServerAuth = "OTELC_BUILD_SERVER_AUTH"
+	// EnvOtelcBuildServerDir carries the cleaned invocation directory that owns
+	// the build server, so a toolexec running against a different invocation
+	// directory ignores an inherited server.
+	EnvOtelcBuildServerDir = "OTELC_BUILD_SERVER_DIR"
 	// EnvOtelcBuildDeadline carries the absolute deadline (RFC 3339, nanosecond
 	// precision) that --timeout/OTELC_BUILD_TIMEOUT computed for the whole
 	// build, set once by the outermost `otelc go` and inherited by every
@@ -115,6 +129,18 @@ const (
 //
 //nolint:gochecknoglobals // read-only lookup table
 var BuiltinDirectives = []string{DirectiveIgnore, DirectiveInstrument}
+
+const (
+	// OtelcRuntimeFile is the generated runtime file written into selected
+	// packages during setup.
+	OtelcRuntimeFile = "otelc.runtime.go"
+	// StackHelperGetSymbol is the canonical linkname symbol for the stack
+	// capture helper shared between otelc.runtime.go and otelc.globals.go.
+	StackHelperGetSymbol = "go.opentelemetry.io/otelc/runtime.OtelGetStackImpl"
+	// StackHelperPrintSymbol is the canonical linkname symbol for the stack
+	// printing helper shared between otelc.runtime.go and otelc.globals.go.
+	StackHelperPrintSymbol = "go.opentelemetry.io/otelc/runtime.OtelPrintStackImpl"
+)
 
 // IsRuleFile reports whether name identifies an otelc rule file.
 func IsRuleFile(name string) bool {
@@ -197,6 +223,11 @@ func GetRulesDigestFile() string {
 func GetAddedImportsFileForProcess() string {
 	pid := os.Getpid()
 	return GetInvocationTemp(fmt.Sprintf("added_imports.%d.json", pid))
+}
+
+func StatsEnabled() bool {
+	stats, err := strconv.ParseBool(os.Getenv(EnvOtelcStats))
+	return err == nil && stats
 }
 
 // FormatBuildDeadline encodes deadline for EnvOtelcBuildDeadline.

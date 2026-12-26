@@ -21,6 +21,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/internal/buildserver"
 	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/instrument"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
@@ -32,12 +33,14 @@ import (
 )
 
 type setupPhase struct {
-	decisionMu    *sync.Mutex
-	decision      func(source string, r rule.InstRule, reason string)
-	logger        *slog.Logger
-	ruleConfig    string
-	buildPackages []*packages.Package
-	buildFlags    []string
+	decisionMu         *sync.Mutex
+	decision           func(source string, r rule.InstRule, reason string)
+	logger             *slog.Logger
+	ruleConfig         string
+	extraRuleConfig    string
+	extraRuleConfigSet bool
+	buildPackages      []*packages.Package
+	buildFlags         []string
 	// pgo is the build's effective -pgo value; see pgoValue.
 	pgo             string
 	rootModulePaths []string
@@ -69,8 +72,12 @@ type setupPhase struct {
 	// loadedRules holds all active rules loaded during loadRuleIndex,
 	// independent of which packages the current build target matched.
 	loadedRules []rule.InstRule
+	// candidateRules holds the rules that were a candidate for at least one
+	// package.
+	candidateRules *candidateRules
 	// graph caches the package graph loads setup shares between phases.
-	graph packageGraph
+	graph      packageGraph
+	reloadPkgs func(context.Context) ([]*packages.Package, error)
 	// vendor holds the single-module vendoring state and parsed vendor/modules.txt
 	// metadata for this build.
 	vendor vendorState
@@ -174,10 +181,11 @@ const (
 	// flagGcflags is forwarded to `go list` only with a package pattern; see
 	// forwardedValueFlag.
 	flagGcflags = "-gcflags"
-	// flagCover and flagCoverpkg select the packages a build collects
-	// coverage for; see nestedCoverFlags.
-	flagCover    = "-cover"
-	flagCoverpkg = "-coverpkg"
+	// Coverage flags affect the archives selected by nested builds; see
+	// nestedCoverFlags.
+	flagCover     = "-cover"
+	flagCovermode = "-covermode"
+	flagCoverpkg  = "-coverpkg"
 	// flagExec names the program that go run and go test run the binary with.
 	flagExec = "-exec"
 )
@@ -246,7 +254,7 @@ func getBuildPackages(
 		return nil, nil, err
 	}
 	if len(allPkgs) == 0 {
-		if _, planErr := findDeps(ctx, subcommand, args); planErr != nil {
+		if _, planErr := findDeps(ctx, subcommand, args, false); planErr != nil {
 			return nil, nil, planErr
 		}
 		return nil, nil, ex.New("no valid packages found in build targets")
@@ -528,6 +536,8 @@ func (sp *setupPhase) matchAllDeps(
 	moduleDirs []string,
 	buildFlags []string,
 ) ([]*rule.InstRuleSet, error) {
+	sp.candidateRules = newCandidateRules()
+
 	// Prepare rules once for both the initial and injected dependencies.
 	idx, err := sp.loadRuleIndex(ctx, moduleDirs)
 	if err != nil {
@@ -559,6 +569,10 @@ func (sp *setupPhase) matchAllDeps(
 	matched = append(matched, injected...)
 
 	matched = append(matched, matchRuntimeGLS(deps)...)
+
+	if err = sp.checkRequiredRules(matched); err != nil {
+		return nil, err
+	}
 
 	// Compact Info summary for the per-(file, rule) Debug matching records:
 	// one line to gauge the setup shape without the full per-item log.
@@ -610,20 +624,27 @@ func (sp *setupPhase) buildDeps(
 	moduleDirs []string,
 	subcommand string,
 	args []string,
-) ([]*Dependency, error) {
+	pkgs []*packages.Package,
+) ([]*Dependency, bool, error) {
 	// When instrumentation imports are already pinned and vendored, skip autoPin
 	// so otelc does not edit go.mod, run go mod tidy (which fails offline), or
 	// break vendor/modules.txt consistency. Rules are still loaded read-only.
+	depsUpdated := false
 	if !sp.vendor.vendored && sp.ruleConfig == "" && os.Getenv(util.EnvOtelcRules) == "" {
-		pinResult, err := autoPin(ctx, moduleDirs, subcommand, args)
+		pinResult, err := autoPin(ctx, moduleDirs, subcommand, args, pkgs)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if pinResult.DepsUpdated {
+			sp.reloadPkgs = buildPackagesReloader(subcommand, args)
 		}
 		if pinResult.AllDeps != nil {
-			return pinResult.AllDeps, nil
+			return pinResult.AllDeps, pinResult.DepsUpdated, nil
 		}
+		depsUpdated = pinResult.DepsUpdated
 	}
-	return findDeps(ctx, subcommand, args)
+	deps, err := findDeps(ctx, subcommand, args, len(sp.buildPackages) > 0)
+	return deps, depsUpdated, err
 }
 
 func setupLocked(ctx context.Context, cmd *cli.Command) error {
@@ -651,18 +672,25 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		logger.InfoContext(ctx, "vendored project with pinned instrumentations detected; preserving -mod=vendor")
 	}
 
+	ctx, err = contextWithModfile(ctx, subcommand, args)
+	if err != nil {
+		return err
+	}
+
 	if isSetup() {
 		logger.InfoContext(ctx, "Setup has already been completed, skipping setup.")
 		return nil
 	}
 
 	sp := &setupPhase{
-		logger:     logger,
-		ruleConfig: cmd.String("rules"),
-		buildFlags: extractBuildFlags(subcommand, args),
-		pgo:        pgoValue(subcommand, args),
-		testMode:   subcommand == subcmdTest,
-		vendor:     vs,
+		logger:             logger,
+		ruleConfig:         cmd.String("rules"),
+		extraRuleConfig:    cmd.String("extra-rules"),
+		extraRuleConfigSet: cmd.IsSet("extra-rules"),
+		buildFlags:         extractBuildFlags(subcommand, args),
+		pgo:                pgoValue(subcommand, args),
+		testMode:           subcommand == subcmdTest,
+		vendor:             vs,
 	}
 	if err = sp.loadConfiguredApplication(cmd.String(FlagInstrumentationConfig)); err != nil {
 		return err
@@ -674,8 +702,6 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	// Only the real packages are built. The test packages still feed the name
-	// table, because they carry imports that only _test.go files use.
 	sp.buildPackages = buildPkgs
 	sp.resolvedNames = pkgload.CollectPackageNames(allPkgs)
 	sp.pkgImports = collectPackageImports(allPkgs)
@@ -692,7 +718,7 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	// Ensure a state manager is available in the context
 	ctx = ensureStateManager(ctx)
 
-	deps, err := sp.buildDeps(ctx, moduleDirs, subcommand, args)
+	deps, _, err := sp.buildDeps(ctx, moduleDirs, subcommand, args, allPkgs)
 	if err != nil {
 		return err
 	}
@@ -708,6 +734,10 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
+	if err = sp.validateAddFileLinknames(ctx, matched, allPkgs); err != nil {
+		return err
+	}
+
 	if err = sp.validateAndStoreSelectedConfigurationMetadata(matched); err != nil {
 		return err
 	}
@@ -718,6 +748,13 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	sp.warnIfNoInstrumentationMatched(matched)
 
 	return sp.storeBuildArtifacts(ctx, buildPkgs, matched, deps, moduleDirs)
+}
+
+func buildPackagesReloader(subcommand string, args []string) func(context.Context) ([]*packages.Package, error) {
+	return func(ctx context.Context) ([]*packages.Package, error) {
+		_, allPkgs, err := getBuildPackages(ctx, subcommand, args)
+		return allPkgs, err
+	}
 }
 
 func (sp *setupPhase) storeBuildArtifacts(
@@ -753,7 +790,7 @@ func setupCommandArgs(ctx context.Context, cmd *cli.Command) (string, []string, 
 	args := cmd.Args().Slice()
 	if cmd.Name == "go" {
 		goSubcommandName, goArgs := goSubcommand(args)
-		return goSubcommandName, goArgs, nil
+		return goSubcommandName, WithGoflagsModfile(ctx, goArgs), nil
 	}
 	if err := truncateDebugLog(ctx); err != nil {
 		util.LoggerFromContext(ctx).WarnContext(ctx, "failed to truncate debug log", "error", err)
@@ -766,7 +803,7 @@ func setupCommandArgs(ctx context.Context, cmd *cli.Command) (string, []string, 
 		// as it prepares the environment for a subsequent toolexec build.
 		return "", nil, ex.Wrapf(err, "cleaning debug artifacts")
 	}
-	return subcmdBuild, args, nil
+	return subcmdBuild, WithGoflagsModfile(ctx, args), nil
 }
 
 // recordResolutionScope writes the export memo's resolution scope. The memo
@@ -801,6 +838,37 @@ func ensureStateManager(ctx context.Context) context.Context {
 		return contextWithStateManager(ctx, stateManager)
 	}
 	return ctx
+}
+
+// checkRequiredRules fails setup when a required rule matched nothing although
+// its target package is in the build at a version inside the rule's range.
+func (sp *setupPhase) checkRequiredRules(matched []*rule.InstRuleSet) error {
+	seen := matchedRules(matched)
+
+	// A set, so an entry with several rules that missed is reported once.
+	missing := make(map[string]struct{})
+	for _, loadedRule := range sp.loadedRules {
+		if !loadedRule.IsRequired() || seen[loadedRule] || !sp.candidateRules.contains(loadedRule) {
+			continue
+		}
+		desc := fmt.Sprintf("%s (target %s)", loadedRule.GetName(), loadedRule.GetTarget())
+		missing[desc] = struct{}{}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return ex.Newf("required rules matched nothing in their target package: %s",
+		strings.Join(slices.Sorted(maps.Keys(missing)), ", "))
+}
+
+func matchedRules(matched []*rule.InstRuleSet) map[rule.InstRule]bool {
+	seen := make(map[rule.InstRule]bool)
+	for _, ruleSet := range matched {
+		for r := range ruleSet.AllRules() {
+			seen[r] = true
+		}
+	}
+	return seen
 }
 
 // warnIfNoInstrumentationMatched reports the combined result. An individual
@@ -847,7 +915,13 @@ func extractBuildFlags(subcommand string, args []string) []string {
 		}
 
 		if isBuildContextFlagWithValue(a.FlagName) {
-			valueFlags = append(valueFlags, forwardedValueFlag(classified, i)...)
+			tokens := forwardedValueFlag(classified, i)
+			valueFlags = append(valueFlags, tokens...)
+			// cmd/go sets -cover when it parses either flag. Preserve that
+			// ordering before moving boolean flags after value flags.
+			if len(tokens) > 0 && (a.FlagName == flagCovermode || a.FlagName == flagCoverpkg) {
+				boolFlagState[flagCover] = boolFlagValue{set: true, value: true}
+			}
 			continue
 		}
 
@@ -914,17 +988,29 @@ const coverPkgWork = "-coverpkg=work"
 // extractBuildFlags returned; a forwarded flag overrides GOFLAGS.
 func nestedCoverFlags(goflags, forwarded []string) []string {
 	cover, coverPkg := false, false
-	for _, tok := range slices.Concat(goflags, forwarded) {
-		name, value, hasValue := strings.Cut(util.UnquoteGoflagsToken(tok), "=")
-		switch flagName(name) {
+	applyFlag := func(name, value string, hasValue bool) {
+		switch name {
 		case flagCover:
 			cover = !hasValue
 			if hasValue {
 				cover, _ = strconv.ParseBool(value)
 			}
+		case flagCovermode:
+			// GOFLAGS or CLI can enable coverage without an explicit -cover.
+			cover = true
 		case flagCoverpkg:
 			coverPkg = true
 		}
+	}
+	for _, tok := range goflags {
+		name, value, hasValue := strings.Cut(util.UnquoteGoflagsToken(tok), "=")
+		applyFlag(flagName(name), value, hasValue)
+	}
+	for _, arg := range classifyArgs(subcmdBuild, forwarded) {
+		if arg.Kind != ArgBuildFlag {
+			continue
+		}
+		applyFlag(arg.FlagName, arg.Value, arg.HasValue)
 	}
 	if !cover || coverPkg {
 		return nil
@@ -1096,6 +1182,7 @@ func JSONOutputFromContext(ctx context.Context) bool {
 // args and forwarded flags below.
 func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, extraFlags ...string) error {
 	args := cmd.Args().Slice()
+	args = append(args[:1:1], WithGoflagsModfile(ctx, args[1:])...)
 	logger := util.LoggerFromContext(ctx)
 
 	// Add -toolexec=otelc to the original build command and run it
@@ -1144,6 +1231,10 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 	}
 	buildFlags = append(buildFlags, nestedCoverFlags(util.SplitGoflags(os.Getenv("GOFLAGS")), buildFlags)...)
 	buildFlags = append(buildFlags, extraFlags...)
+	buildFlagsPrefix := util.EnvOtelcBuildFlags + "="
+	env = slices.DeleteFunc(env, func(kv string) bool {
+		return strings.HasPrefix(kv, buildFlagsPrefix)
+	})
 	if len(buildFlags) > 0 {
 		encoded := util.EncodeBuildFlags(buildFlags)
 		env = append(env, fmt.Sprintf("%s=%s", util.EnvOtelcBuildFlags, encoded))
@@ -1153,25 +1244,110 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 	// The build uses the go command's own GOCACHE. The otelc marker in every
 	// tool ID (see instrument.markedToolVersion) keeps instrumented artifacts
 	// apart from plain ones and from other otelc configurations in that cache.
+	// Programs started by go run and go test inherit the build server environment.
+	env, closeBuildServer := startBuildServerForBuild(ctx, env, execPath, buildFlags)
+	defer closeBuildServer()
+
 	if subcommand == subcmdRun {
 		return runProgram(ctx, env, newArgs)
 	}
-	return wrapExitCode(runBuildCmd(ctx, env, newArgs...))
+	return util.WrapExitCode(runBuildCmd(ctx, env, newArgs...))
+}
+
+// startBuildServerForBuild starts a per-build in-memory server serving this
+// invocation's setup artifacts and coalescing `go list -export` calls. Always
+// starts a fresh server so nested `otelc go` invocations with their own
+// work-dir never query an outer build's server. Logs errors at debug level.
+func startBuildServerForBuild(
+	ctx context.Context,
+	env []string,
+	execPath string,
+	buildFlags []string,
+) ([]string, func()) {
+	logger := util.LoggerFromContext(ctx)
+	if slices.Contains(env, util.EnvOtelcBuildServer+"="+util.OtelcBuildServerOff) {
+		return append(stripBuildServerEnv(env), util.EnvOtelcBuildServer+"="+util.OtelcBuildServerOff), func() {}
+	}
+	env = stripBuildServerEnv(env)
+
+	cfg, err := buildserver.LoadConfigFromDisk(instrument.RulesDigestFromDiskForFlags(buildFlags))
+	if err != nil {
+		logger.DebugContext(ctx, "skipping build server startup", "error", err)
+		return env, func() {}
+	}
+	cfg.InvocationDir = filepath.Clean(util.GetInvocationDir())
+	cfg.BaseBuildFlags = buildFlags
+	srv, err := buildserver.Start(ctx, cfg)
+	if err != nil {
+		logger.DebugContext(ctx, "failed to start build server; falling back to disk", "error", err)
+		return env, func() {}
+	}
+
+	serverEnv := append(slices.Clone(env), srv.Env()...)
+	resolveEnv, err := nestedResolveEnv(serverEnv, execPath)
+	if err != nil {
+		logger.DebugContext(ctx, "failed to configure build server nested env; falling back to disk", "error", err)
+		if closeErr := srv.Close(ctx); closeErr != nil {
+			logger.DebugContext(ctx, "failed to close build server", "error", closeErr)
+		}
+		return env, func() {}
+	}
+	srv.SetResolveEnv(resolveEnv)
+	logger.DebugContext(ctx, "started build server", "addr", srv.Addr())
+	return serverEnv, func() {
+		if closeErr := srv.Close(ctx); closeErr != nil {
+			logger.DebugContext(ctx, "failed to close build server", "error", closeErr)
+		}
+	}
+}
+
+// nestedResolveEnv constructs the environment for `go list -export` spawned by
+// the build server: the build's env plus -toolexec in GOFLAGS and
+// OTELC_NESTED_TOOLEXEC=1, matching EnableNestedToolexec.
+func nestedResolveEnv(buildEnv []string, execPath string) ([]string, error) {
+	resolveEnv := slices.Clone(buildEnv)
+	var currentGoflags string
+	for _, kv := range resolveEnv {
+		if v, ok := strings.CutPrefix(kv, "GOFLAGS="); ok {
+			currentGoflags = v
+		}
+	}
+	goflags, err := instrument.NestedToolexecGoflags(execPath, currentGoflags)
+	if err != nil {
+		return nil, err
+	}
+	resolveEnv = slices.DeleteFunc(resolveEnv, func(kv string) bool {
+		return strings.HasPrefix(kv, "GOFLAGS=") || strings.HasPrefix(kv, util.EnvOtelcNestedToolexec+"=")
+	})
+	resolveEnv = append(resolveEnv, "GOFLAGS="+goflags, util.EnvOtelcNestedToolexec+"=1")
+	return resolveEnv, nil
+}
+
+func stripBuildServerEnv(env []string) []string {
+	return slices.DeleteFunc(env, func(kv string) bool {
+		return strings.HasPrefix(kv, util.EnvOtelcBuildServer+"=") ||
+			strings.HasPrefix(kv, util.EnvOtelcBuildServerAuth+"=") ||
+			strings.HasPrefix(kv, util.EnvOtelcBuildServerDir+"=")
+	})
 }
 
 func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 	// Validate the invocation before taking the build lock: a bad command
 	// line must fail immediately, not wait behind a running build.
 	if !cmd.Args().Present() {
-		return ex.Newf("no command provided. Only 'go build', 'go install', 'go run' and 'go test' are supported")
+		return util.UsageErrorf(
+			"no command provided. Only 'go build', 'go install', 'go run' and 'go test' are supported",
+		)
 	}
 
 	switch cmd.Args().First() {
 	case subcmdBuild, subcmdInstall, subcmdRun, subcmdTest:
 		// supported
 	default:
-		return ex.Newf("unsupported command: %s. Only 'go build', 'go install', 'go run' and 'go test' are supported",
-			cmd.Args().First())
+		return util.UsageErrorf(
+			"unsupported command: %s. Only 'go build', 'go install', 'go run' and 'go test' are supported",
+			cmd.Args().First(),
+		)
 	}
 
 	// Serialize with other otelc invocations in this module before touching
@@ -1259,7 +1435,7 @@ func runGoBuildLocked(
 		}
 	}()
 
-	statsEnabled := os.Getenv(util.EnvOtelcStats) != ""
+	statsEnabled := util.StatsEnabled()
 
 	// Setup forces GOFLAGS=-mod=mod when vendor/ exists without pinned and
 	// vendored instrumentation imports. forceMod is computed here too so

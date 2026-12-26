@@ -7,7 +7,10 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"sort"
+	"strconv"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/module"
@@ -27,6 +30,7 @@ type Entry struct {
 
 // File is a parsed rule file with entries sorted by name.
 type File struct {
+	Path           string
 	MinimumVersion string
 	Legacy         bool
 	Entries        []Entry
@@ -85,36 +89,113 @@ func ParseFile(data []byte) (File, error) {
 func (f File) Rules() ([]InstRule, error) {
 	rules := make([]InstRule, 0)
 	for _, entry := range f.Entries {
-		var fields map[string]any
-		if err := entry.Node.Decode(&fields); err != nil {
-			return nil, ex.Wrapf(err, "parsing rule %q", entry.Name)
-		}
-		flatRules, err := Normalize(fields)
+		entryRules, err := entry.rules()
 		if err != nil {
-			return nil, err
+			return nil, f.locateError(entry, err)
 		}
-		for _, flatFields := range flatRules {
-			raw, marshalErr := yaml.Marshal(flatFields)
-			if marshalErr != nil {
-				return nil, ex.Wrap(marshalErr)
-			}
-			r, ruleErr := newRule(raw, entry.Name, flatFields)
-			if ruleErr != nil {
-				return nil, ruleErr
-			}
-			if r.GetTarget().IsZero() {
-				return nil, ex.Newf("rule %q has an empty target; target is required", entry.Name)
-			}
-			if validateErr := r.GetTarget().Validate(); validateErr != nil {
-				return nil, ex.Wrapf(validateErr, "rule %q", entry.Name)
-			}
-			if validateErr := util.ValidateVersionRange(r.GetVersion()); validateErr != nil {
-				return nil, ex.Wrapf(validateErr, "rule %q", entry.Name)
-			}
-			rules = append(rules, r)
-		}
+		rules = append(rules, entryRules...)
 	}
 	return rules, nil
+}
+
+func (f File) locateError(entry Entry, err error) error {
+	decodeErr, ok := errors.AsType[*decodeError](err)
+	if !ok {
+		if f.Path == "" {
+			return err
+		}
+		return ex.Wrapf(err, "rule %q in %s", entry.Name, f.Path)
+	}
+
+	located := make([]string, len(decodeErr.messages))
+	for i, msg := range decodeErr.messages {
+		msg = decodeLinePattern.ReplaceAllString(msg, "")
+		diag := Diagnostic{
+			File:    f.Path,
+			Line:    entry.Node.Line,
+			Rule:    entry.Name,
+			Message: annotateUnknownField(msg),
+		}
+		if m := unknownFieldPattern.FindStringSubmatch(msg); m != nil {
+			pos := entry.locateField(m[2])
+			diag.Line, diag.Column = pos.Line, pos.Column
+		}
+		located[i] = diag.String()
+	}
+	return ex.New(strings.Join(located, "\n"))
+}
+
+func (e Entry) locateField(field string) Diagnostic {
+	node := resolveAlias(&e.Node)
+	entries := mappingEntries(node)
+	l := &fileLinter{}
+	l.lintStructuredRule(e.Name, node, entries, indexEntries(entries))
+	for _, d := range l.diags {
+		if strings.Contains(d.Message, strconv.Quote(field)) {
+			return d
+		}
+	}
+	if key := findNestedKeyNode(node, field); key != nil {
+		return Diagnostic{Line: key.Line, Column: key.Column}
+	}
+	return Diagnostic{Line: e.Node.Line}
+}
+
+func (e Entry) rules() ([]InstRule, error) {
+	var fields map[string]any
+	if err := e.Node.Decode(&fields); err != nil {
+		return nil, wrapEntryLine(ex.Wrapf(err, "parsing rule"), e.Node.Line)
+	}
+	flatRules, err := Normalize(fields)
+	if err != nil {
+		return nil, wrapEntryLine(err, e.Node.Line)
+	}
+	rules := make([]InstRule, 0, len(flatRules))
+	for _, flatFields := range flatRules {
+		raw, marshalErr := yaml.Marshal(flatFields)
+		if marshalErr != nil {
+			return nil, wrapEntryLine(ex.Wrap(marshalErr), e.Node.Line)
+		}
+		r, ruleErr := newRule(raw, e.Name, flatFields)
+		if ruleErr != nil {
+			return nil, wrapEntryLine(ruleErr, e.Node.Line)
+		}
+		if r.GetTarget().IsZero() {
+			return nil, wrapEntryLine(ex.New("rule has an empty target; target is required"), e.Node.Line)
+		}
+		if validateErr := r.GetTarget().Validate(); validateErr != nil {
+			return nil, wrapEntryLine(validateErr, e.Node.Line)
+		}
+		if validateErr := util.ValidateVersionRange(r.GetVersion()); validateErr != nil {
+			return nil, wrapEntryLine(validateErr, e.Node.Line)
+		}
+		if where := r.GetWhere(); r.IsRequired() && where != nil && usesIsTest(where.File) {
+			return nil, wrapEntryLine(
+				ex.Newf("required cannot be combined with where.file.is_test"), e.Node.Line)
+		}
+		rules = append(rules, r)
+	}
+	return rules, nil
+}
+
+// usesIsTest reports whether def sets is_test, on the node itself or inside a
+// combinator. A required rule cannot use it: is_test excludes the rule from
+// either every normal compile or every test compile, so a correct rule would
+// fail setup under go build or go test.
+func usesIsTest(def *FilterDef) bool {
+	if def == nil {
+		return false
+	}
+	nested := func(child FilterDef) bool { return usesIsTest(&child) }
+	return def.IsTest != nil || usesIsTest(def.Not) ||
+		slices.ContainsFunc(def.AllOf, nested) || slices.ContainsFunc(def.OneOf, nested)
+}
+
+func wrapEntryLine(err error, line int) error {
+	if line <= 0 || strings.Contains(err.Error(), "line ") {
+		return err
+	}
+	return ex.Wrapf(err, "line %d", line)
 }
 
 func newRule(raw []byte, name string, fields map[string]any) (InstRule, error) {
@@ -136,7 +217,7 @@ func newRule(raw []byte, name string, fields map[string]any) (InstRule, error) {
 	case fields[selIdentifier] != nil:
 		return NewInstDeclRule(raw, name)
 	default:
-		return nil, ex.Newf("rule %q has no recognised selector", name)
+		return nil, ex.New("rule has no recognised selector")
 	}
 }
 

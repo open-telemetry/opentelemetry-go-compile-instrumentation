@@ -46,7 +46,7 @@ func TestRegisterWaitWarnsWithoutWaitFile(t *testing.T) {
 
 	var logs bytes.Buffer
 	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)))
-	self, unregister := registerWait(ctx, lockPathIn(dir), []string{lockPathIn(t.TempDir())})
+	self, unregister := registerWait(ctx, waitRecord{lock: lockPathIn(dir), holds: []string{lockPathIn(t.TempDir())}})
 	unregister()
 
 	assert.Empty(t, self.file)

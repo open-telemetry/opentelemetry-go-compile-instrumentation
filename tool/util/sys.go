@@ -5,6 +5,8 @@ package util
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
@@ -92,6 +94,40 @@ func RunCmdInDirWithStderr(ctx context.Context, dir string, stderr *os.File, arg
 		stderr = os.Stderr
 	}
 	return runCmd(ctx, dir, nil, stderr, args...)
+}
+
+// ExitCodeError reports that a command run by otelc exited with the non-zero
+// status Code. The command has already reported why, so otelc exits with Code
+// and adds nothing.
+type ExitCodeError struct {
+	Code int
+}
+
+func (e *ExitCodeError) Error() string {
+	return "exit status " + strconv.Itoa(e.Code)
+}
+
+// UsageError reports a command line that otelc cannot run. Unlike the errors
+// ex creates, it carries no stack trace: the mistake is in the command line,
+// not in otelc, and a trace would only bury the message.
+type UsageError struct {
+	Msg string
+}
+
+func (e *UsageError) Error() string { return e.Msg }
+
+// UsageErrorf returns a UsageError with a message formatted as fmt.Sprintf does.
+func UsageErrorf(format string, args ...any) error {
+	return &UsageError{Msg: fmt.Sprintf(format, args...)}
+}
+
+// WrapExitCode maps a positive process exit status from a command to
+// ExitCodeError so otelc exits with that status without adding a stack trace.
+func WrapExitCode(err error) error {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() > 0 {
+		return &ExitCodeError{Code: exitErr.ExitCode()}
+	}
+	return err
 }
 
 func IsWindows() bool {
