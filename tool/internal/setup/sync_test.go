@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1103,6 +1105,84 @@ go 1.25.0
 	require.NoError(t, warnVersion(ctx, gomodPath, before))
 
 	assert.Empty(t, buf.String())
+}
+
+// defaultGODEBUG returns the DefaultGODEBUG the go command computes for the
+// main package in dir.
+func defaultGODEBUG(t *testing.T, dir string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-f", "{{.DefaultGODEBUG}}", ".")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	require.NoError(t, err)
+	return strings.TrimSpace(string(out))
+}
+
+// writeGoLineModule writes a main module in dir with the given go line and
+// extra go.mod lines. With imports, main imports example.com/dep.
+func writeGoLineModule(t *testing.T, dir, goLine, extra string, imports bool) {
+	t.Helper()
+	gomod := "module example.com/app\n\ngo " + goLine + "\n\n" + extra
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0o644))
+	src := "package main\n\nfunc main() {}\n"
+	if imports {
+		src = "package main\n\nimport _ \"example.com/dep\"\n\nfunc main() {}\n"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0o644))
+}
+
+func TestSyncDeps_GoLineRaisedKeepsGodebugDefaults(t *testing.T) {
+	root := t.TempDir()
+	depDir := filepath.Join(root, "dep")
+	require.NoError(t, os.MkdirAll(depDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(depDir, "go.mod"),
+		[]byte("module example.com/dep\n\ngo 1.26.0\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(depDir, "dep.go"), []byte("package dep\n"), 0o644))
+	dep := "require example.com/dep v0.0.0\n\nreplace example.com/dep => ../dep\n"
+
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOTOOLCHAIN", "local")
+
+	tests := []struct {
+		name  string
+		extra string
+		want  string
+	}{
+		{name: "no godebug", extra: dep, want: "default=go1.22"},
+		{name: "own default kept", extra: "godebug default=go1.24\n\n" + dep, want: "default=go1.24"},
+	}
+	for i, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// The behaviour of the program as the user wrote it.
+			plainDir := filepath.Join(root, fmt.Sprintf("plain%d", i))
+			require.NoError(t, os.MkdirAll(plainDir, 0o755))
+			plainGodebug := ""
+			if strings.HasPrefix(test.extra, "godebug") {
+				plainGodebug = "godebug default=go1.24\n"
+			}
+			writeGoLineModule(t, plainDir, "1.22", plainGodebug, false)
+			plain := defaultGODEBUG(t, plainDir)
+
+			appDir := filepath.Join(root, fmt.Sprintf("app%d", i))
+			require.NoError(t, os.MkdirAll(appDir, 0o755))
+			writeGoLineModule(t, appDir, "1.22", test.extra, true)
+
+			_ = captureStderr(t)
+			require.NoError(t, syncDeps(t.Context(), appDir))
+
+			mf, err := parseGoMod(filepath.Join(appDir, "go.mod"))
+			require.NoError(t, err)
+			require.Equal(t, "1.26.0", mf.Go.Version, "tidy raises the go line to the dependency's")
+			var defaults []string
+			for _, g := range mf.Godebug {
+				if g.Key == "default" {
+					defaults = append(defaults, "default="+g.Value)
+				}
+			}
+			assert.Equal(t, []string{test.want}, defaults)
+			assert.Equal(t, plain, defaultGODEBUG(t, appDir))
+		})
+	}
 }
 
 func TestSyncDeps_ModTidyFails(t *testing.T) {
