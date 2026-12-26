@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/internal/compileindex"
 	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -52,17 +53,18 @@ type SingleResolverFunc func(
 
 // Config configures a build Server.
 type Config struct {
-	ToolID         string
-	InvocationDir  string
-	RuleSets       []*rule.InstRuleSet
-	ImportNames    map[string]string
-	BaseBuildFlags []string
-	PGOProfile     string
-	ResolveBatch   BatchResolverFunc
-	ResolveSingle  SingleResolverFunc
-	UseTCP         bool
-	SocketPath     string
-	UseSessionMemo bool
+	ToolID             string
+	InvocationDir      string
+	RuleSets           []*rule.InstRuleSet
+	ImportNames        map[string]string
+	PackageImportNames map[string]map[string]string
+	BaseBuildFlags     []string
+	PGOProfile         string
+	ResolveBatch       BatchResolverFunc
+	ResolveSingle      SingleResolverFunc
+	UseTCP             bool
+	SocketPath         string
+	UseSessionMemo     bool
 }
 
 // ToolIDResponse is the JSON payload for GET /v1/tool-id.
@@ -166,13 +168,17 @@ func LoadConfigFromDisk(toolID string) (Config, error) {
 		return Config{}, ex.Wrapf(err, "unmarshaling matched rules for build server")
 	}
 
-	importNames := make(map[string]string)
-	if namesBytes, readErr := os.ReadFile(util.GetImportNamesFile()); readErr == nil {
-		if unmarshalErr := json.Unmarshal(namesBytes, &importNames); unmarshalErr != nil {
-			return Config{}, ex.Wrapf(unmarshalErr, "unmarshaling import names for build server")
+	var importNames map[string]string
+	packageImportNames, indexedOK := compileindex.LoadPackageImportNames(sets)
+	if !indexedOK {
+		importNames = make(map[string]string)
+		if namesBytes, readErr := os.ReadFile(util.GetImportNamesFile()); readErr == nil {
+			if unmarshalErr := json.Unmarshal(namesBytes, &importNames); unmarshalErr != nil {
+				return Config{}, ex.Wrapf(unmarshalErr, "unmarshaling import names for build server")
+			}
+		} else if !errors.Is(readErr, fs.ErrNotExist) {
+			return Config{}, ex.Wrapf(readErr, "reading import names for build server")
 		}
-	} else if !errors.Is(readErr, fs.ErrNotExist) {
-		return Config{}, ex.Wrapf(readErr, "reading import names for build server")
 	}
 
 	var pgoProfile string
@@ -183,11 +189,12 @@ func LoadConfigFromDisk(toolID string) (Config, error) {
 	}
 
 	return Config{
-		ToolID:         toolID,
-		RuleSets:       sets,
-		ImportNames:    importNames,
-		PGOProfile:     pgoProfile,
-		UseSessionMemo: true,
+		ToolID:             toolID,
+		RuleSets:           sets,
+		ImportNames:        importNames,
+		PackageImportNames: packageImportNames,
+		PGOProfile:         pgoProfile,
+		UseSessionMemo:     true,
 	}, nil
 }
 
@@ -268,10 +275,14 @@ func newServer(cfg Config) (*Server, error) {
 
 	compileByPkg := make(map[string][]byte, len(grouped))
 	for pkg, sets := range grouped {
+		importNames := cfg.ImportNames
+		if names, ok := cfg.PackageImportNames[pkg]; ok && names != nil {
+			importNames = names
+		}
 		body, marshalErr := json.Marshal(CompileResponse{
 			Matched:                  true,
 			RuleSets:                 sets,
-			ImportNames:              cfg.ImportNames,
+			ImportNames:              importNames,
 			BuildUsesIgnoreDirective: buildUsesIgnore,
 			PGOProfile:               cfg.PGOProfile,
 		})

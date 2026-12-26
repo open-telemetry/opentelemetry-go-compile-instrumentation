@@ -276,6 +276,10 @@ func (ip *instrumentPhase) loadCompileRuleSets(
 		ip.Debug("Load package rule shard", "package", pkgPath)
 		allSet = res.Sets
 		ip.buildUsesIgnoreDirective = res.BuildUsesIgnoreDirective
+		if res.HasImportNames {
+			ip.importNames = res.ImportNames
+			return allSet, false, nil
+		}
 	} else {
 		allSet, err = ip.load()
 		if err != nil {
@@ -1689,7 +1693,7 @@ func markedToolVersion(ctx context.Context, rawOutput, identity string) string {
 
 // readTrustedRulesDigest validates the stored digest and its optional matched.json binding.
 // Paired with setup.writeRulesDigest: "<digest> <matched-sha256-prefix>".
-func readTrustedRulesDigest(readMatched func() ([]byte, error)) string {
+func readTrustedRulesDigest(matchedShortDigest func() (string, error)) string {
 	raw, err := os.ReadFile(util.GetRulesDigestFile())
 	if err != nil {
 		return ""
@@ -1702,11 +1706,14 @@ func readTrustedRulesDigest(readMatched func() ([]byte, error)) string {
 			return fields[0]
 		}
 	case boundDigestFields:
-		mBytes, mErr := readMatched()
-		if mErr != nil {
+		if len(fields[0]) != 16 || !isLowerHex(fields[0]) {
 			return ""
 		}
-		if len(fields[0]) == 16 && isLowerHex(fields[0]) && util.ShortSHA256(mBytes) == fields[1] {
+		digest, digestErr := matchedShortDigest()
+		if digestErr != nil {
+			return ""
+		}
+		if digest == fields[1] {
 			return fields[0]
 		}
 	}
@@ -1749,24 +1756,15 @@ func RulesDigestFromDiskForFlags(buildFlags []string) string {
 	tags := slices.Clone(util.UserBuildTags(util.SplitGoflags(os.Getenv("GOFLAGS")), buildFlags))
 	slices.Sort(tags)
 	tags = slices.Compact(tags)
-	var content []byte
-	var matchedErr error
-	matchedLoaded := false
-	readMatched := func() ([]byte, error) {
-		if !matchedLoaded {
-			content, matchedErr = os.ReadFile(util.GetMatchedRuleFile())
-			matchedLoaded = true
-		}
-		return content, matchedErr
-	}
-
-	if trusted := readTrustedRulesDigest(readMatched); trusted != "" {
+	if trusted := readTrustedRulesDigest(func() (string, error) {
+		return util.ShortSHA256File(util.GetMatchedRuleFile())
+	}); trusted != "" {
 		if len(tags) > 0 {
 			return util.ShortSHA256([]byte(trusted + "\ntags=" + strings.Join(tags, ",")))
 		}
 		return trusted
 	}
-	mBytes, mErr := readMatched()
+	mBytes, mErr := os.ReadFile(util.GetMatchedRuleFile())
 	if mErr != nil {
 		return ""
 	}

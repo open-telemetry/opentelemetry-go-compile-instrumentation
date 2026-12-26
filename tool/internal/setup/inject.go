@@ -61,7 +61,7 @@ func (sp *setupPhase) fileRuleSourceImports(r *rule.InstFileRule) ([]string, err
 	paths := make([]string, 0, len(f.Imports))
 	for _, imp := range f.Imports {
 		unquoted, _ := strconv.Unquote(imp.Path.Value)
-		if unquoted == "" || unquoted == "C" || unquoted == "unsafe" {
+		if unquoted == "" || unquoted == "C" || unquoted == unsafePackageName {
 			continue
 		}
 		paths = append(paths, unquoted)
@@ -322,6 +322,17 @@ func (sp *setupPhase) injectedGraphLoader(
 				sp.resolvedNames = make(map[string]string)
 			}
 			maps.Copy(sp.resolvedNames, pkgload.CollectPackageNames(pkgs))
+			if sp.pkgImports == nil {
+				sp.pkgImports = make(map[pkgImportKey]map[string]struct{})
+			}
+			for key, imps := range collectPackageImports(pkgs) {
+				dst := sp.pkgImports[key]
+				if dst == nil {
+					dst = make(map[string]struct{}, len(imps))
+					sp.pkgImports[key] = dst
+				}
+				maps.Copy(dst, imps)
+			}
 		}
 		return pkgs, err
 	}

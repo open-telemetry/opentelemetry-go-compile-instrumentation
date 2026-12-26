@@ -1544,3 +1544,72 @@ func TestResolveRulePaths_MissingWorkingDir(t *testing.T) {
 	err := resolveRulePaths(t.Context(), []*rule.InstRuleSet{rs}, []string{t.TempDir()}, "-overlay", "overlay.json")
 	require.Error(t, err)
 }
+
+func TestStoreBuildsScopedImportNames(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	t.Setenv(util.EnvOtelcInvocationDir, "")
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+	ruleDir := t.TempDir()
+	mustWriteFile(t, filepath.Join(ruleDir, "added.go"), "package target\n\nimport _ \"example.com/filedep\"\n")
+
+	sp := newTestSetupPhase()
+	sp.resolvedNames = map[string]string{
+		"example.com/target":    "targetv2",
+		"example.com/directdep": "directdep",
+		"example.com/ruledep":   "ruledep",
+		"example.com/callpkg":   "callpkg",
+		"example.com/litpkg":    "litpkg",
+		"example.com/filedep":   "filedep",
+		"example.com/unrelated": "unrelated",
+		"example.com/missing":   "missing",
+	}
+	sp.pkgImports = map[pkgImportKey]map[string]struct{}{
+		{importPath: "example.com/target", dir: "/src/target"}: {
+			"example.com/directdep": {},
+			"C":                     {},
+			"unsafe":                {},
+		},
+	}
+
+	srcFile := filepath.Join(ruleDir, "a.go")
+	targetSet := rule.NewInstRuleSet("example.com/target")
+	targetSet.AddFuncRule(srcFile, &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "fn", Imports: map[string]string{"ruledep": "example.com/ruledep"}},
+		Func:         "Fn",
+	})
+	targetSet.AddCallRule(srcFile, &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "call"},
+		FunctionCall: "example.com/callpkg.Call",
+		ImportPath:   "example.com/callpkg",
+	})
+	targetSet.AddLitRule(srcFile, &rule.InstLitRule{
+		InstBaseRule:  rule.InstBaseRule{Name: "lit"},
+		StructLiteral: "example.com/litpkg.Lit",
+		ImportPath:    "example.com/litpkg",
+	})
+	targetSet.AddFileRule(&rule.InstFileRule{
+		InstBaseRule: rule.InstBaseRule{Name: "addfile"},
+		ResolvedPath: ruleDir,
+		File:         "added.go",
+	})
+	uncoveredSet := rule.NewInstRuleSet("example.com/uncovered")
+
+	require.NoError(t, sp.store([]*rule.InstRuleSet{targetSet, uncoveredSet}))
+
+	gotTarget, ok := compileindex.Lookup("example.com/target")
+	require.True(t, ok)
+	assert.True(t, gotTarget.HasImportNames)
+	assert.Equal(t, map[string]string{
+		"example.com/target":    "targetv2",
+		"example.com/directdep": "directdep",
+		"example.com/ruledep":   "ruledep",
+		"example.com/callpkg":   "callpkg",
+		"example.com/litpkg":    "litpkg",
+		"example.com/filedep":   "filedep",
+	}, gotTarget.ImportNames)
+
+	gotUncovered, ok := compileindex.Lookup("example.com/uncovered")
+	require.True(t, ok)
+	assert.False(t, gotUncovered.HasImportNames)
+}
