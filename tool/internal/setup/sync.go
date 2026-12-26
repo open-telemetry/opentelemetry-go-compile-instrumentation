@@ -390,6 +390,31 @@ func warnVersion(ctx context.Context, goModPath string, before versionSnapshot) 
 	return nil
 }
 
+// keepGodebugDefault adds "godebug default=go<old>" to goModPath when go mod
+// tidy raised the go line. The go command computes the default GODEBUG
+// settings of a program from its main module's go line, so without it a raised
+// line silently changes runtime behaviour, such as GOMAXPROCS and HTTP/TLS
+// defaults. A godebug default the user set is left alone.
+func keepGodebugDefault(goModPath string, before versionSnapshot) error {
+	mf, err := parseGoMod(goModPath)
+	if err != nil {
+		return err
+	}
+	if mf.Go == nil || before.goVersion == "" ||
+		goversion.Compare("go"+mf.Go.Version, "go"+before.goVersion) <= 0 {
+		return nil
+	}
+	for _, g := range mf.Godebug {
+		if g.Key == "default" {
+			return nil
+		}
+	}
+	if err = mf.AddGodebug("default", "go"+before.goVersion); err != nil {
+		return ex.Wrapf(err, "adding godebug default to %s", goModPath)
+	}
+	return writeGoMod(goModPath, mf)
+}
+
 func syncDeps(ctx context.Context, moduleDir string) error {
 	goModFile := modFilePath(ctx, moduleDir)
 	modfile, err := parseGoMod(goModFile)
@@ -407,6 +432,9 @@ func syncDeps(ctx context.Context, moduleDir string) error {
 
 	// Compare after tidy because MVS may raise existing consumer versions.
 	if err = warnVersion(ctx, goModFile, before); err != nil {
+		return err
+	}
+	if err = keepGodebugDefault(goModFile, before); err != nil {
 		return err
 	}
 
