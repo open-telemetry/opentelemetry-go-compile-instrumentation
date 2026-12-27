@@ -75,12 +75,59 @@ func (ip *instrumentPhase) match(allSet []*rule.InstRuleSet, args []string) *rul
 		}
 	}
 	for _, rset := range allSet {
-		if rset.ModulePath == importPath && rset.IsTest == isTest && ip.compilesRuleFiles(rset, compiled) {
-			ip.Debug("Match rule set", "set", rset)
-			return rset
+		if rset.ModulePath != importPath || rset.IsTest != isTest {
+			continue
+		}
+		resolved := ip.resolveGeneratedSources(rset, args)
+		if ip.compilesRuleFiles(resolved, compiled) {
+			ip.Debug("Match rule set", "set", resolved)
+			return resolved
 		}
 	}
 	return nil
+}
+
+// resolveGeneratedSources returns a copy of rset whose generated-source
+// mapping points at the generated files of this compile command, relative to
+// workDir. Up to Go 1.27 a generated file is in workDir itself. Go 1.28 runs
+// cgo as a separate action with its own -objdir, so its *.cgo1.go lives in a
+// sibling directory and is addressed from workDir (for example
+// ../b046/native.cgo1.go). groupRules joins workDir with these values.
+func (ip *instrumentPhase) resolveGeneratedSources(rset *rule.InstRuleSet, args []string) *rule.InstRuleSet {
+	if len(rset.CgoFileMap) == 0 {
+		return rset
+	}
+	copySet := *rset
+	copySet.CgoFileMap = make(map[string]string, len(rset.CgoFileMap))
+	for source, base := range rset.CgoFileMap {
+		copySet.CgoFileMap[source] = ip.generatedSourcePath(base, args)
+	}
+	return &copySet
+}
+
+// generatedSourcePath returns the path of the generated source file base,
+// relative to workDir, as named in this compile command. When the command
+// does not list the file, base is returned unchanged, the Go 1.27 layout.
+func (ip *instrumentPhase) generatedSourcePath(base string, args []string) string {
+	workDir, err := filepath.Abs(ip.workDir)
+	if err != nil {
+		return base
+	}
+	for _, arg := range args {
+		if !util.IsGoFile(arg) || filepath.Base(arg) != base {
+			continue
+		}
+		abs, err := filepath.Abs(arg)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(workDir, abs)
+		if err != nil {
+			continue
+		}
+		return rel
+	}
+	return base
 }
 
 // compilesRuleFiles reports whether every file rset has rules for is in
