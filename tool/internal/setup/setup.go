@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -660,7 +661,8 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	// consistency check and vendor/ stays untouched. When tool-file imports are
 	// all vendored, preserve -mod=vendor for offline builds. Must run before
 	// isSetup() and getBuildPackages().
-	vs := getVendorState(ctx, buildDir(subcommand, args))
+	dir := buildDir(subcommand, args)
+	vs := getVendorState(ctx, dir)
 	ctx = contextWithVendorState(ctx, vs)
 	if vs.needsModMod() {
 		var modErr error
@@ -674,6 +676,10 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 
 	ctx, err = contextWithModfile(ctx, subcommand, args)
 	if err != nil {
+		return err
+	}
+
+	if err = checkGoToolchainVersion(ctx, dir, runtime.Version(), selectedGoVersion); err != nil {
 		return err
 	}
 
