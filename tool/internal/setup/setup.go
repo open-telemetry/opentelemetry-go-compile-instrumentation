@@ -526,7 +526,11 @@ func resolveImportPath(ctx context.Context, buildFlags []string, pkgDir string) 
 // under the build lock; when invoked from GoBuild the surrounding lock is
 // reused via the context marker instead of re-acquired.
 func Setup(ctx context.Context, cmd *cli.Command) error {
-	return withBuildLock(ctx, commandBuildDir(cmd), func(ctx context.Context) error {
+	dir := commandBuildDir(cmd)
+	return withBuildLock(ctx, dir, func(ctx context.Context) error {
+		if err := checkGoToolchainVersion(ctx, dir, runtime.Version(), selectedGoVersion); err != nil {
+			return err
+		}
 		return setupLocked(ctx, cmd)
 	})
 }
@@ -661,8 +665,7 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 	// consistency check and vendor/ stays untouched. When tool-file imports are
 	// all vendored, preserve -mod=vendor for offline builds. Must run before
 	// isSetup() and getBuildPackages().
-	dir := buildDir(subcommand, args)
-	vs := getVendorState(ctx, dir)
+	vs := getVendorState(ctx, buildDir(subcommand, args))
 	ctx = contextWithVendorState(ctx, vs)
 	if vs.needsModMod() {
 		var modErr error
@@ -676,10 +679,6 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 
 	ctx, err = contextWithModfile(ctx, subcommand, args)
 	if err != nil {
-		return err
-	}
-
-	if err = checkGoToolchainVersion(ctx, dir, runtime.Version(), selectedGoVersion); err != nil {
 		return err
 	}
 

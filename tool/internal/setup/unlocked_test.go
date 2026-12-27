@@ -385,12 +385,12 @@ func TestCheckGoToolchainVersion(t *testing.T) {
 			wantErr:  "otelc was built with go1.27.5 and cannot parse go1.28.0 sources; rebuild or reinstall otelc with go1.28 or newer",
 		},
 		{
-			name:     "unparseable built version skipped",
+			name:     "unparsable built version skipped",
 			built:    "devel go1.26-abc",
 			selected: "go1.28.0",
 		},
 		{
-			name:     "unparseable selected version skipped",
+			name:     "unparsable selected version skipped",
 			built:    "go1.26.10",
 			selected: "devel go1.28-abc",
 		},
