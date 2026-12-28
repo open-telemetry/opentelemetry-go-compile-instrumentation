@@ -173,12 +173,12 @@ func ParseInterfaceName(name string) (string, string, error) {
 // authoritative names (explicit aliases or non-empty resolvedNames entries)
 // take precedence over guessed default names. If two imports at the same
 // confidence level map different paths to the same identifier, that identifier
-// is ambiguous and omitted from the returned map. Duplicate imports of the
-// same path are preserved.
+// is ambiguous and omitted from the returned map, so a rule that names it
+// matches nothing. Duplicate imports of the same path are preserved.
 //
-// resolvedNames maps an import path to a package name. Pass nil, or
-// leave a path out, to use a guess instead. A live package lookup here
-// would be too costly.
+// resolvedNames maps an import path to a package name. Pass nil, leave a
+// path out, or map it to an empty string to use a guess instead. A live
+// package lookup here would be too costly.
 // Best to be used when matching existing code.
 //
 // Returns nil when file is nil.
@@ -303,9 +303,12 @@ func importSpecs(file *dst.File) []*dst.ImportSpec {
 type importEntry struct {
 	path     string
 	alias    string
-	resolved bool // True for an explicit alias or a non-empty resolved package name.
+	resolved bool // true for an explicit alias or a non-empty resolved package name.
 }
 
+// aliasState tracks one local identifier through map construction.
+// aliasResolvedConflict is terminal. aliasGuessedConflict accepts a later
+// resolved entry, but no further guessed entry.
 type aliasState uint8
 
 const (
