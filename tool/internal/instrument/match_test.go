@@ -250,5 +250,5 @@ func TestMatchResolvesCgoSourceFromCompileArgs(t *testing.T) {
 	matched := ip.match([]*rule.InstRuleSet{rset}, args)
 
 	require.NotNil(t, matched)
-	assert.Equal(t, filepath.Join("..", filepath.Base(cgoDir), "native.cgo.go"), matched.CgoFileMap[source])
+	assert.Equal(t, filepath.Join("..", filepath.Base(cgoDir), "native.cgo1.go"), matched.CgoFileMap[source])
 }
