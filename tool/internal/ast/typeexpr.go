@@ -133,7 +133,7 @@ func isWordByte(c byte) bool {
 	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
 		return true
 	default:
-		return c == '_' || c == '.' || c == '-' || c == '/'
+		return c == '_' || c == '.' || c == '-' || c == '/' || c == '~' || c == '+'
 	}
 }
 
