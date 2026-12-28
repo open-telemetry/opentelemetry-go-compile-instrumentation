@@ -347,7 +347,7 @@ func (sp *setupPhase) resolveAndValidateLinknames(
 		return err
 	}
 
-	synthetic, err := resolveExposeVars(varSets, loaded, typeCtx)
+	synthetic, err := resolveExposeVars(varSets, bundles, hookPkgPaths, loaded, typeCtx)
 	if err != nil {
 		return err
 	}
@@ -362,16 +362,6 @@ func (sp *setupPhase) resolveAndValidateLinknames(
 		}
 	}
 	return sp.validateHookPkgExposeVarLinknames(hookPkgPaths, loaded, synthetic)
-}
-
-// validateAddFileLinknames is a test helper for resolveAndValidateLinknames. It
-// validates add_file bridges and hook stubs, and fills expose_vars ResolvedVars.
-func (sp *setupPhase) validateAddFileLinknames(
-	ctx context.Context,
-	matched []*rule.InstRuleSet,
-	allPkgs []*packages.Package,
-) error {
-	return sp.resolveAndValidateLinknames(ctx, matched, allPkgs)
 }
 
 func (sp *setupPhase) collectRuleAddedSymbols(matched []*rule.InstRuleSet) (*linknameRuleSymbols, error) {
@@ -2049,7 +2039,7 @@ func validateBundleLinknames(
 			ruleAdded:     ruleAdded,
 			synthetic:     synthetic,
 			scope:         scope,
-			hostTestOwner: linknameTestOwner(bundle.host.importPath, bundle.host.isTest),
+			hostTestOwner: scope.testOwner,
 		}
 		if err := checkTargetMatch(ch, bridgeObj, targetEnv); err != nil {
 			return err
@@ -2669,6 +2659,11 @@ func tuplesIdenticalRec(a, b *types.Tuple, seen map[typePair]bool) bool {
 func signaturesIdenticalRec(a, b *types.Signature, seen map[typePair]bool) bool {
 	if a.Variadic() != b.Variadic() || a.TypeParams().Len() != b.TypeParams().Len() {
 		return false
+	}
+	for i := range a.TypeParams().Len() {
+		if !typesIdenticalRec(a.TypeParams().At(i).Constraint(), b.TypeParams().At(i).Constraint(), seen) {
+			return false
+		}
 	}
 	return tuplesIdenticalRec(a.Params(), b.Params(), seen) &&
 		tuplesIdenticalRec(a.Results(), b.Results(), seen)

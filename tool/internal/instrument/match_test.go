@@ -151,3 +151,47 @@ func TestLoadImportNames_ReadErrorOtherThanMissing(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to read file")
 }
+
+func TestCompilesRuleFiles_VarRules(t *testing.T) {
+	t.Parallel()
+
+	workDir := t.TempDir()
+	ip := &instrumentPhase{logger: slog.Default(), workDir: workDir}
+	srcA := filepath.Join(workDir, "a", "pkg.go")
+	srcB := filepath.Join(workDir, "b", "pkg.go")
+	cgoSrc := filepath.Join(workDir, "cgo", "pkg.go")
+	cgoRemapped := filepath.Join(workDir, "pkg.cgo1.go")
+
+	t.Run("matches when TargetFile is compiled and rejects other package", func(t *testing.T) {
+		t.Parallel()
+		rset := rule.NewInstRuleSet("main")
+		rset.AddVarRule(&rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_a"},
+			TargetFile:   srcA,
+		})
+		assert.True(t, ip.compilesRuleFiles(rset, map[string]bool{srcA: true}))
+		assert.False(t, ip.compilesRuleFiles(rset, map[string]bool{srcB: true}))
+	})
+
+	t.Run("remaps TargetFile through CgoFileMap", func(t *testing.T) {
+		t.Parallel()
+		rset := rule.NewInstRuleSet("example.com/cgo")
+		rset.CgoFileMap[cgoSrc] = "pkg.cgo1.go"
+		rset.AddVarRule(&rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_cgo"},
+			TargetFile:   cgoSrc,
+		})
+		assert.True(t, ip.compilesRuleFiles(rset, map[string]bool{cgoRemapped: true}))
+		assert.False(t, ip.compilesRuleFiles(rset, map[string]bool{cgoSrc: true}))
+	})
+
+	t.Run("skips nil entries and empty TargetFile", func(t *testing.T) {
+		t.Parallel()
+		rset := rule.NewInstRuleSet("main")
+		rset.VarRules = []*rule.InstVarRule{
+			nil,
+			{InstBaseRule: rule.InstBaseRule{Name: "empty_target"}},
+		}
+		assert.True(t, ip.compilesRuleFiles(rset, map[string]bool{srcB: true}))
+	})
+}

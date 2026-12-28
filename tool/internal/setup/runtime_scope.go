@@ -127,6 +127,12 @@ func (sp *setupPhase) ruleSetAdditions(rs *rule.InstRuleSet) []ruleImport {
 	for _, r := range rs.FileRules {
 		add(r.Imports, "")
 	}
+	for _, r := range rs.VarRules {
+		add(r.Imports, "")
+		for _, rv := range r.ResolvedVars {
+			add(rv.Imports, "")
+		}
+	}
 	slices.SortFunc(imports, func(a, b ruleImport) int {
 		if c := strings.Compare(a.path, b.path); c != 0 {
 			return c

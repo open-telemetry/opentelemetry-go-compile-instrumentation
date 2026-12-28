@@ -119,7 +119,7 @@ type InstRuleSet struct {
 	DirectiveRules map[string][]*InstDirectiveRule `json:"directive_rules"`
 	DeclRules      map[string][]*InstDeclRule      `json:"decl_rules"`
 	FileRules      []*InstFileRule                 `json:"file_rules"`
-	VarRules       []*InstVarRule                  `json:"var_rules,omitempty"`
+	VarRules       []*InstVarRule                  `json:"var_rules"`
 	// IgnoredCallFiles lists source files that hold a //otelc:ignore comment
 	// above a call, or above a function that holds a call.
 	IgnoredCallFiles []string `json:"ignored_call_files,omitempty"`
@@ -141,6 +141,7 @@ func NewInstRuleSet(importPath string) *InstRuleSet {
 		DirectiveRules: make(map[string][]*InstDirectiveRule),
 		DeclRules:      make(map[string][]*InstDeclRule),
 		FileRules:      make([]*InstFileRule, 0),
+		VarRules:       make([]*InstVarRule, 0),
 	}
 }
 

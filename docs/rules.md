@@ -100,7 +100,7 @@ Field notes:
 - `target` (pattern or list, required): The import path of the Go package to be instrumented. For example, `golang.org/x/time/rate` or `main` for the main package. May also be a glob to match a package family — see [Glob targets](#glob-targets). It can also be a list of patterns, including entries that exclude packages. See [Target lists](#target-lists).
 - `version` (string, optional): Specifies a version range for the target package using the format `start_inclusive,end_exclusive`. For example, `v0.11.0,v0.12.0` matches versions ≥ `v0.11.0` and < `v0.12.0`. Omit to match all versions.
 - `required` (bool, optional): When `true`, setup fails if the rule's target package is in the build, at a version inside `version`, but the rule matches nothing in it. Defaults to `false`.
-  Only the modifiers that look up a declaration of the target package accept `required`: `inject_hooks`, `inject_code`, `add_struct_fields` and `assign_value`.
+  Only modifiers that accept `required`: `inject_hooks`, `inject_code`, `add_struct_fields`, `assign_value`. `expose_vars` rejects the key because setup already fails on a missing name.
   `required: true` cannot be combined with the `where.file.is_test` predicate. `is_test` limits a rule to either test builds or normal builds, so a correct rule would fail setup under `otelc go build` or `otelc go test`.
   It also cannot be combined with the `param_implements`, `result_implements`, `last_result_implements`, or `struct.implements` selectors. The setup-phase match does not check them against type information, so it could not detect that the rule matches nothing. See [Matching by interface](#matching-by-interface).
 - `where` (map, optional): Non-package selectors. Flat selector keys inside `where` are an implicit `all-of`. File-level predicates live under `where.file`. See [ADR-0003](adr/0003-structured-rule-schema.md#where-semantics) for the full list of selector keys and the qualifier composition (`all-of`, `one-of`, `not`).
@@ -2090,7 +2090,7 @@ The rewritten package imports `gocqltrace`, so `gocqltrace`'s `init` runs before
 
 ### 9. Expose Variables Rule
 
-This rule generates unexported `//go:linkname` getter functions in the target package so hook packages and `add_file` bridges can read unexported package-level variables without exporting them in the package API.
+This rule generates unexported `//go:linkname` getter functions in the target package so hook packages and `add_file` bridges can read unexported package-level variables without exporting them in the package API. The returned `*T` points at the variable itself, so a hook can also write through it.
 
 **Use Cases:**
 
@@ -2099,7 +2099,7 @@ This rule generates unexported `//go:linkname` getter functions in the target pa
 
 **Selectors (under `where`):**
 
-- `expose_vars` does not accept point selectors (`func`, `struct`, `identifier`, etc.).
+- `expose_vars` does not accept point selectors (`func`, `struct`, `identifier`, etc.) or `required` (setup already fails when a listed variable name is missing).
 - `where.file` predicates (such as `is_test` or `has_package`) are supported and evaluated across the target package, matching `add_file`.
 - Under `go test`, `target: main` does not match the test copy of a main package.
 

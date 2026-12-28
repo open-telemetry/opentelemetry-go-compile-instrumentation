@@ -5,6 +5,8 @@ package setup
 
 import (
 	"bytes"
+	"go/token"
+	"go/types"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -93,6 +95,15 @@ var (
 	anonBadIface     interface{ close() }
 	anonGoodStruct   struct{ A int }
 	existingColl     int
+	sliceAliased     []myIntAlias
+	arrayAliased     [4]myIntAlias
+	chanAliased      chan myIntAlias
+	mapAliased       map[myIntAlias]*Client
+	sliceHidden      []secret
+	arrayHidden      [2]secret
+	chanHidden       chan secret
+	mapHiddenKey     map[secret]int
+	mapHiddenVal     map[string]secret
 )
 
 func otelcVar_existingColl() {}
@@ -132,6 +143,7 @@ func main() {}
 }
 
 func TestValidateExposeVars(t *testing.T) {
+	t.Parallel()
 	modDir := setupExposeVarsFixture(t)
 
 	tests := []struct {
@@ -149,9 +161,10 @@ func TestValidateExposeVars(t *testing.T) {
 				"defaultClient", "mu", "counter", "ptr",
 				"aliasedInt", "exportedAlias", "anonGoodStruct",
 				"localAliasAtomic", "foreignAtomic", "foreignStruct", "foreignIface",
+				"sliceAliased", "arrayAliased", "chanAliased", "mapAliased",
 			},
 			checkVars: func(t *testing.T, resolved []rule.ResolvedVar) {
-				require.Len(t, resolved, 11)
+				require.Len(t, resolved, 15)
 
 				assert.Equal(t, "defaultClient", resolved[0].Name)
 				assert.Equal(t, "*Client", resolved[0].Type)
@@ -192,16 +205,55 @@ func TestValidateExposeVars(t *testing.T) {
 				assert.Equal(t, "foreignIface", resolved[10].Name)
 				assert.Equal(t, "interface{Get() int}", resolved[10].Type)
 				assert.Empty(t, resolved[10].Imports)
+
+				assert.Equal(t, "sliceAliased", resolved[11].Name)
+				assert.Equal(t, "[]int", resolved[11].Type)
+
+				assert.Equal(t, "arrayAliased", resolved[12].Name)
+				assert.Equal(t, "[4]int", resolved[12].Type)
+
+				assert.Equal(t, "chanAliased", resolved[13].Name)
+				assert.Equal(t, "chan int", resolved[13].Type)
+
+				assert.Equal(t, "mapAliased", resolved[14].Name)
+				assert.Equal(t, "map[int]*Client", resolved[14].Type)
 			},
 		},
 		{
-			name:     "internal target exposing its own exported type is allowed",
+			name:     "internal target exposing its own exported type without hook fails",
 			pkgPath:  "example.com/exptest/internal/svc",
 			varNames: []string{"defaultState"},
-			checkVars: func(t *testing.T, resolved []rule.ResolvedVar) {
-				require.Len(t, resolved, 1)
-				assert.Equal(t, "State", resolved[0].Type)
-			},
+			wantErr:  `internal package`,
+		},
+		{
+			name:     "slice of unexported type fails",
+			pkgPath:  "example.com/exptest/lib",
+			varNames: []string{"sliceHidden"},
+			wantErr:  `is unexported`,
+		},
+		{
+			name:     "array of unexported type fails",
+			pkgPath:  "example.com/exptest/lib",
+			varNames: []string{"arrayHidden"},
+			wantErr:  `is unexported`,
+		},
+		{
+			name:     "chan of unexported type fails",
+			pkgPath:  "example.com/exptest/lib",
+			varNames: []string{"chanHidden"},
+			wantErr:  `is unexported`,
+		},
+		{
+			name:     "map with unexported key fails",
+			pkgPath:  "example.com/exptest/lib",
+			varNames: []string{"mapHiddenKey"},
+			wantErr:  `is unexported`,
+		},
+		{
+			name:     "map with unexported value fails",
+			pkgPath:  "example.com/exptest/lib",
+			varNames: []string{"mapHiddenVal"},
+			wantErr:  `is unexported`,
 		},
 		{
 			name:     "missing variable fails",
@@ -298,6 +350,7 @@ func TestValidateExposeVars(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			rs := rule.NewInstRuleSet(tt.pkgPath)
 			vr := &rule.InstVarRule{
 				InstBaseRule: rule.InstBaseRule{Name: "expose_test", Target: rule.NewTarget(tt.pkgPath)},
@@ -324,6 +377,7 @@ func TestValidateExposeVars(t *testing.T) {
 }
 
 func TestValidateExposeVars_MultipleMainPackages(t *testing.T) {
+	t.Parallel()
 	modDir := setupExposeVarsFixture(t)
 	mainA := filepath.Join(modDir, "cmd", "a", "main.go")
 	mainB := filepath.Join(modDir, "cmd", "b", "main.go")
@@ -363,6 +417,7 @@ func TestValidateExposeVars_MultipleMainPackages(t *testing.T) {
 }
 
 func TestValidateExposeVars_SkipsHookPackagesWithoutMarker(t *testing.T) {
+	t.Parallel()
 	modDir := setupExposeVarsFixture(t)
 	unrelatedDir := filepath.Join(modDir, "unrelatedhooks")
 	writeFile(t, filepath.Join(unrelatedDir, "hooks.go"), `package unrelatedhooks
@@ -397,6 +452,7 @@ func BeforeUse() {
 }
 
 func TestValidateExposeVars_LinknamePullValidation(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		hookSrc   string
@@ -524,6 +580,7 @@ func bridgeMu() *int
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			modDir := setupExposeVarsFixture(t)
 			rulesDir := filepath.Join(modDir, "rules")
 			writeFile(t, filepath.Join(rulesDir, "doc.go"), "package rules\n")
@@ -591,6 +648,7 @@ func bridgeMu() *int
 }
 
 func TestValidateExposeVars_MultipleMainBridges(t *testing.T) {
+	t.Parallel()
 	modDir := setupExposeVarsFixture(t)
 	rulesDir := filepath.Join(modDir, "rules")
 	writeFile(t, filepath.Join(rulesDir, "doc.go"), "package rules\n")
@@ -656,12 +714,14 @@ func getMainCount() *string
 	}
 
 	t.Run("matching per-main bridges succeed", func(t *testing.T) {
+		t.Parallel()
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
 		sets := makeMainSets("bridge_int.go", "bridge_str.go")
 		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), sets, allPkgs))
 	})
 
 	t.Run("mismatched bridge in cmd/a fails", func(t *testing.T) {
+		t.Parallel()
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
 		err := sp.resolveAndValidateLinknames(t.Context(), makeMainSets("bridge_str.go", "bridge_str.go"), allPkgs)
 		require.Error(t, err)
@@ -669,6 +729,7 @@ func getMainCount() *string
 	})
 
 	t.Run("mismatched bridge in cmd/b fails", func(t *testing.T) {
+		t.Parallel()
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
 		err := sp.resolveAndValidateLinknames(t.Context(), makeMainSets("bridge_int.go", "bridge_int.go"), allPkgs)
 		require.Error(t, err)
@@ -676,6 +737,7 @@ func getMainCount() *string
 	})
 
 	t.Run("shared non-main library pulling incompatible main var fails", func(t *testing.T) {
+		t.Parallel()
 		sets := makeMainSets("", "")
 		libRS := rule.NewInstRuleSet("example.com/exptest/lib")
 		libRS.PackageName = "lib"
@@ -695,6 +757,7 @@ func getMainCount() *string
 }
 
 func TestValidateExposeVars_TestBinaryIsolation(t *testing.T) {
+	t.Parallel()
 	modDir := t.TempDir()
 	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/testiso\n\ngo 1.25.0\n")
 	writeFile(t, filepath.Join(modDir, "svc", "svc.go"), "package svc\n\nvar prodVar int\n")
@@ -740,6 +803,7 @@ func getTestOnly() *int
 	}
 
 	t.Run("non-test pull of test-only exposed var is rejected", func(t *testing.T) {
+		t.Parallel()
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
 		sets := []*rule.InstRuleSet{
 			newTestExposeSet(),
@@ -751,6 +815,7 @@ func getTestOnly() *int
 	})
 
 	t.Run("other package test pull of test-only exposed var is rejected", func(t *testing.T) {
+		t.Parallel()
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
 		sets := []*rule.InstRuleSet{
 			newTestExposeSet(),
@@ -762,6 +827,7 @@ func getTestOnly() *int
 	})
 
 	t.Run("same package internal test pull is allowed", func(t *testing.T) {
+		t.Parallel()
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
 		sets := []*rule.InstRuleSet{
 			newTestExposeSet(),
@@ -771,6 +837,7 @@ func getTestOnly() *int
 	})
 
 	t.Run("same package external _test pull is allowed", func(t *testing.T) {
+		t.Parallel()
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
 		sets := []*rule.InstRuleSet{
 			newTestExposeSet(),
@@ -781,6 +848,7 @@ func getTestOnly() *int
 }
 
 func TestValidateExposeVars_MainTestPackage(t *testing.T) {
+	t.Parallel()
 	modDir := t.TempDir()
 	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/maintest\n\ngo 1.25.0\n")
 	mainFile := filepath.Join(modDir, "cmd", "a", "main.go")
@@ -808,6 +876,7 @@ func otelcVar_collVal() {}
 	}}
 
 	t.Run("finds variable declared in main_test.go", func(t *testing.T) {
+		t.Parallel()
 		rs := rule.NewInstRuleSet("example.com/maintest/cmd/a")
 		rs.PackageName = "main"
 		rs.IsTest = true
@@ -828,6 +897,7 @@ func otelcVar_collVal() {}
 	})
 
 	t.Run("catches collision with otelcVar_ declared in main_test.go", func(t *testing.T) {
+		t.Parallel()
 		rs := rule.NewInstRuleSet("example.com/maintest/cmd/a")
 		rs.PackageName = "main"
 		rs.IsTest = true
@@ -848,6 +918,7 @@ func otelcVar_collVal() {}
 }
 
 func TestValidateExposeVars_TestLocalTypesWithMethods(t *testing.T) {
+	t.Parallel()
 	modDir := t.TempDir()
 	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/testmethods\n\ngo 1.25.0\n")
 	writeFile(t, filepath.Join(modDir, "svc", "svc.go"), `package svc
@@ -891,6 +962,7 @@ var _ helperIface = (*Service)(nil)
 `)
 
 	t.Run("exposes prod var under go test with _test.go methods on prod types", func(t *testing.T) {
+		t.Parallel()
 		rs := rule.NewInstRuleSet("example.com/testmethods/svc")
 		rs.PackageName = "svc"
 		rs.IsTest = true
@@ -908,6 +980,7 @@ var _ helperIface = (*Service)(nil)
 }
 
 func TestValidateExposeVars_AvoidsPackageScopeImportAliasShadowing(t *testing.T) {
+	t.Parallel()
 	modDir := t.TempDir()
 	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/aliasshadow\n\ngo 1.25.0\n")
 	writeFile(t, filepath.Join(modDir, "pkg", "pkg.go"), `package pkg
@@ -928,6 +1001,7 @@ var (
 `)
 
 	t.Run("skips otelcVarImp0 and allocates unique aliases across vars", func(t *testing.T) {
+		t.Parallel()
 		rs := rule.NewInstRuleSet("example.com/aliasshadow/pkg")
 		rs.PackageName = "pkg"
 		vr := &rule.InstVarRule{
@@ -951,6 +1025,7 @@ var (
 }
 
 func TestValidateExposeVars_TestOnlyGetterWrongHookSignatureFailsSetup(t *testing.T) {
+	t.Parallel()
 	modDir := t.TempDir()
 	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/testonlyhook\n\ngo 1.25.0\n")
 	libFile := filepath.Join(modDir, "lib", "lib.go")
@@ -975,6 +1050,7 @@ func BeforeRun() { _ = getTestOnlyCount() }
 `)
 
 	t.Run("wrong-signature hook stub targeting test-only getter fails setup", func(t *testing.T) {
+		t.Parallel()
 		rs := rule.NewInstRuleSet("example.com/testonlyhook/lib")
 		rs.PackageName = "lib"
 		rs.IsTest = true
@@ -1005,6 +1081,7 @@ func BeforeRun() { _ = getTestOnlyCount() }
 }
 
 func TestValidateExposeVars_MultipleMainPackagesSameVarType(t *testing.T) {
+	t.Parallel()
 	modDir := t.TempDir()
 	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/multimainsame\n\ngo 1.25.0\n")
 	mainA := filepath.Join(modDir, "cmd", "a", "main.go")
@@ -1033,6 +1110,7 @@ func BeforeMain() { _ = getSharedCount() }
 `)
 
 	t.Run("hook validates against multiple main packages exposing same var with same type", func(t *testing.T) {
+		t.Parallel()
 		rsA := rule.NewInstRuleSet("main")
 		rsA.PackageName = "main"
 		vrA := &rule.InstVarRule{
@@ -1155,4 +1233,204 @@ func BeforeRun() { _ = getTestClient() }
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "signature mismatch")
 	})
+}
+
+func TestValidateExposeVars_InternalPackageHookAccess(t *testing.T) {
+	t.Parallel()
+
+	modDir := t.TempDir()
+	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/intaccess\n\ngo 1.25.0\n")
+
+	privFile := filepath.Join(modDir, "lib", "internal", "priv", "priv.go")
+	writeFile(t, privFile, `package priv
+
+type Hidden struct {
+	V int
+}
+`)
+	libFile := filepath.Join(modDir, "lib", "lib.go")
+	writeFile(t, libFile, `package lib
+
+import "example.com/intaccess/lib/internal/priv"
+
+var internalVal priv.Hidden
+
+func Run() {}
+`)
+	svcFile := filepath.Join(modDir, "internal", "svc", "svc.go")
+	writeFile(t, svcFile, `package svc
+
+type State struct {
+	Ready bool
+}
+
+var defaultState State
+
+func Serve() {}
+`)
+
+	insideLibHookDir := filepath.Join(modDir, "lib", "hooks")
+	writeFile(t, filepath.Join(insideLibHookDir, "hooks.go"), `package hooks
+
+import (
+	_ "unsafe"
+
+	"example.com/intaccess/lib/internal/priv"
+)
+
+//go:linkname getInternalVal example.com/intaccess/lib.otelcVar_internalVal
+func getInternalVal() *priv.Hidden
+
+func BeforeRun() { _ = getInternalVal() }
+`)
+
+	insideModHookDir := filepath.Join(modDir, "hooks")
+	writeFile(t, filepath.Join(insideModHookDir, "hooks.go"), `package hooks
+
+import (
+	_ "unsafe"
+
+	"example.com/intaccess/internal/svc"
+)
+
+//go:linkname getDefaultState example.com/intaccess/internal/svc.otelcVar_defaultState
+func getDefaultState() *svc.State
+
+func BeforeServe() { _ = getDefaultState() }
+`)
+
+	outsideLibHookDir := filepath.Join(modDir, "outsidehooks")
+	writeFile(t, filepath.Join(outsideLibHookDir, "hooks.go"), `package outsidehooks
+
+import _ "unsafe"
+
+//go:linkname getInternalVal example.com/intaccess/lib.otelcVar_internalVal
+func getInternalVal() *struct{ V int }
+
+func BeforeRun() { _ = getInternalVal() }
+`)
+
+	t.Run("hook inside lib internal tree is accepted", func(t *testing.T) {
+		t.Parallel()
+		rs := rule.NewInstRuleSet("example.com/intaccess/lib")
+		vr := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_priv", Target: rule.NewTarget("example.com/intaccess/lib")},
+			Names:        []string{"internalVal"},
+			TargetFile:   libFile,
+		}
+		rs.AddVarRule(vr)
+		rs.AddFuncRule(libFile, &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_run", Target: rule.NewTarget("example.com/intaccess/lib")},
+			Func:         "Run",
+			Before:       "BeforeRun",
+			Path:         "example.com/intaccess/lib/hooks",
+			ResolvedPath: insideLibHookDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, nil))
+		require.Len(t, vr.ResolvedVars, 1)
+		assert.Equal(t, "otelcVarImp0.Hidden", vr.ResolvedVars[0].Type)
+	})
+
+	t.Run("hook inside module internal tree is accepted for internal target", func(t *testing.T) {
+		t.Parallel()
+		rs := rule.NewInstRuleSet("example.com/intaccess/internal/svc")
+		vr := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "expose_svc",
+				Target: rule.NewTarget("example.com/intaccess/internal/svc"),
+			},
+			Names:      []string{"defaultState"},
+			TargetFile: svcFile,
+		}
+		rs.AddVarRule(vr)
+		rs.AddFuncRule(svcFile, &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "hook_serve",
+				Target: rule.NewTarget("example.com/intaccess/internal/svc"),
+			},
+			Func:         "Serve",
+			Before:       "BeforeServe",
+			Path:         "example.com/intaccess/hooks",
+			ResolvedPath: insideModHookDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, nil))
+		require.Len(t, vr.ResolvedVars, 1)
+		assert.Equal(t, "State", vr.ResolvedVars[0].Type)
+	})
+
+	t.Run("hook outside lib internal tree is rejected", func(t *testing.T) {
+		t.Parallel()
+		rs := rule.NewInstRuleSet("example.com/intaccess/lib")
+		rs.AddVarRule(&rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_priv", Target: rule.NewTarget("example.com/intaccess/lib")},
+			Names:        []string{"internalVal"},
+			TargetFile:   libFile,
+		})
+		rs.AddFuncRule(libFile, &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_run", Target: rule.NewTarget("example.com/intaccess/lib")},
+			Func:         "Run",
+			Before:       "BeforeRun",
+			Path:         "example.com/intaccess/outsidehooks",
+			ResolvedPath: outsideLibHookDir,
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+		err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `is not importable by hook "example.com/intaccess/outsidehooks"`)
+	})
+}
+
+func TestCheckExposedVarTypeVisible_VendoredAndCompositeShapes(t *testing.T) {
+	t.Parallel()
+
+	vendorPkg := types.NewPackage("example.com/app/vendor/example.com/dep", "dep")
+	vendorType := types.NewNamed(
+		types.NewTypeName(token.NoPos, vendorPkg, "Client", nil),
+		types.NewStruct(nil, nil),
+		nil,
+	)
+
+	err := checkExposedVarTypeVisible(vendorType, []string{"example.com/app/hooks"}, make(map[types.Type]bool))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "vendored package")
+
+	topVendorPkg := types.NewPackage("vendor/golang.org/x/net/http2", "http2")
+	topVendorType := types.NewNamed(
+		types.NewTypeName(token.NoPos, topVendorPkg, "Frame", nil),
+		types.NewStruct(nil, nil),
+		nil,
+	)
+	err = checkExposedVarTypeVisible(types.NewSlice(topVendorType), nil, make(map[types.Type]bool))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "vendored package")
+
+	vendorAlias := types.NewAlias(
+		types.NewTypeName(token.NoPos, vendorPkg, "IntAlias", nil),
+		types.Typ[types.Int],
+	)
+	require.NoError(
+		t,
+		checkExposedVarTypeVisible(types.NewMap(types.Typ[types.String], vendorAlias), nil, make(map[types.Type]bool)),
+	)
+	resolver := &varSpecResolver{
+		targetPkg:   types.NewPackage("example.com/app/lib", "lib"),
+		typeCtx:     types.NewContext(),
+		avoidNames:  make(map[string]bool),
+		aliasByPath: make(map[string]string),
+	}
+	rv, err := resolver.resolveVarSpec(
+		"expose_test",
+		"example.com/app/lib",
+		"m",
+		types.NewMap(types.Typ[types.String], vendorAlias),
+		nil,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, "map[string]int", rv.Type)
+	assert.Empty(t, rv.Imports)
 }

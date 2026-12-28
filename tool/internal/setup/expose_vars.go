@@ -245,20 +245,78 @@ func ruleSetHostKey(rs *rule.InstRuleSet) linknameHostKey {
 
 func resolveExposeVars(
 	varSets []*rule.InstRuleSet,
+	bundles []*linknameHostBundle,
+	hookPkgPaths []string,
 	loaded *linknameLoadedPackages,
 	typeCtx *types.Context,
 ) (*exposeVarSymbols, error) {
+	pullersByTarget := collectExposeVarPullers(bundles, hookPkgPaths, loaded)
 	synthetic := newExposeVarSymbols()
 	for _, rs := range varSets {
-		if err := resolveRuleSetExposeVars(rs, loaded, typeCtx, synthetic); err != nil {
+		if err := resolveRuleSetExposeVars(rs, pullersByTarget, loaded, typeCtx, synthetic); err != nil {
 			return nil, err
 		}
 	}
 	return synthetic, nil
 }
 
+func collectExposeVarPullers(
+	bundles []*linknameHostBundle,
+	hookPkgPaths []string,
+	loaded *linknameLoadedPackages,
+) map[linknameTarget][]string {
+	sets := make(map[linknameTarget]map[string]struct{})
+	add := func(target linknameTarget, pkgPath string) {
+		if pkgPath == "" {
+			return
+		}
+		if sets[target] == nil {
+			sets[target] = make(map[string]struct{})
+		}
+		sets[target][pkgPath] = struct{}{}
+	}
+
+	for _, pkgPath := range hookPkgPaths {
+		hookPkg := loaded.byPath[pkgPath]
+		if hookPkg == nil {
+			continue
+		}
+		for _, file := range hookPkg.Syntax {
+			decls := collectTopLevelBodylessDecls(file)
+			if len(decls) == 0 {
+				continue
+			}
+			for _, dir := range parseFileLinknameDirectives(file).twoArg {
+				if _, exists := decls[dir.localName]; exists &&
+					strings.HasPrefix(dir.target.sym, rule.VarGetterPrefix) {
+					add(dir.target, pkgPath)
+				}
+			}
+		}
+	}
+
+	for _, bundle := range bundles {
+		hostPath := bundle.host.importPath
+		if hostPkg := loaded.hostPkgs[bundle.host]; hostPkg != nil && hostPkg.PkgPath != "" {
+			hostPath = hostPkg.PkgPath
+		}
+		for _, ch := range bundle.checks {
+			if strings.HasPrefix(ch.target.sym, rule.VarGetterPrefix) {
+				add(ch.target, hostPath)
+			}
+		}
+	}
+
+	res := make(map[linknameTarget][]string, len(sets))
+	for target, pkgs := range sets {
+		res[target] = slices.Sorted(maps.Keys(pkgs))
+	}
+	return res
+}
+
 func resolveRuleSetExposeVars(
 	rs *rule.InstRuleSet,
+	pullersByTarget map[linknameTarget][]string,
 	loaded *linknameLoadedPackages,
 	typeCtx *types.Context,
 	synthetic *exposeVarSymbols,
@@ -295,10 +353,12 @@ func resolveRuleSetExposeVars(
 			if err != nil {
 				return err
 			}
-			if err = validateExposedVarType(vr.Name, rs.ModulePath, varName, v.Type(), targetPkg.Types); err != nil {
+			getterName := rule.VarGetterName(varName)
+			target := linknameTarget{pkg: rs.ModulePath, sym: getterName}
+			pullers := pullersByTarget[target]
+			if err = validateExposedVarType(vr.Name, rs.ModulePath, varName, v.Type(), pullers); err != nil {
 				return err
 			}
-			getterName := rule.VarGetterName(varName)
 			if scope.Lookup(getterName) != nil {
 				return ex.Newf(
 					"rule %q: cannot expose variable %q in package %q: "+
@@ -306,7 +366,7 @@ func resolveRuleSetExposeVars(
 					vr.Name, varName, rs.ModulePath, getterName,
 				)
 			}
-			rv, err := resolver.resolveVarSpec(vr.Name, rs.ModulePath, varName, v.Type())
+			rv, err := resolver.resolveVarSpec(vr.Name, rs.ModulePath, varName, v.Type(), pullers)
 			if err != nil {
 				return err
 			}
@@ -318,7 +378,7 @@ func resolveRuleSetExposeVars(
 				false,
 			)
 			fnObj := types.NewFunc(token.NoPos, targetPkg.Types, getterName, sig)
-			synthetic.put(linknameTarget{pkg: rs.ModulePath, sym: getterName}, testOwner, mainDir, fnObj)
+			synthetic.put(target, testOwner, mainDir, fnObj)
 		}
 		vr.ResolvedVars = resolved
 	}
@@ -409,7 +469,7 @@ func lookupExposedVar(ruleName, pkgPath, varName string, scope *types.Scope) (*t
 func validateExposedVarType(
 	ruleName, pkgPath, varName string,
 	varType types.Type,
-	targetPkg *types.Package,
+	hookPkgPaths []string,
 ) error {
 	if varType == nil || containsInvalidType(varType, make(map[types.Type]bool)) {
 		return ex.Newf(
@@ -417,7 +477,7 @@ func validateExposedVarType(
 			ruleName, varName, pkgPath,
 		)
 	}
-	if err := checkExposedVarTypeVisible(varType, targetPkg, make(map[types.Type]bool)); err != nil {
+	if err := checkExposedVarTypeVisible(varType, hookPkgPaths, make(map[types.Type]bool)); err != nil {
 		return ex.Wrapf(
 			err,
 			"rule %q: expose_vars variable %q in package %q has type %s not visible to hooks",
@@ -427,7 +487,7 @@ func validateExposedVarType(
 	return nil
 }
 
-func checkExposedVarTypeVisible(t types.Type, targetPkg *types.Package, seen map[types.Type]bool) error {
+func checkExposedVarTypeVisible(t types.Type, hookPkgPaths []string, seen map[types.Type]bool) error {
 	if t == nil || seen[t] {
 		return nil
 	}
@@ -440,43 +500,43 @@ func checkExposedVarTypeVisible(t types.Type, targetPkg *types.Package, seen map
 		}
 		return nil
 	case *types.Pointer:
-		return checkExposedVarTypeVisible(typ.Elem(), targetPkg, seen)
+		return checkExposedVarTypeVisible(typ.Elem(), hookPkgPaths, seen)
 	case *types.Slice:
-		return checkExposedVarTypeVisible(typ.Elem(), targetPkg, seen)
+		return checkExposedVarTypeVisible(typ.Elem(), hookPkgPaths, seen)
 	case *types.Array:
-		return checkExposedVarTypeVisible(typ.Elem(), targetPkg, seen)
+		return checkExposedVarTypeVisible(typ.Elem(), hookPkgPaths, seen)
 	case *types.Chan:
-		return checkExposedVarTypeVisible(typ.Elem(), targetPkg, seen)
+		return checkExposedVarTypeVisible(typ.Elem(), hookPkgPaths, seen)
 	case *types.Map:
-		if err := checkExposedVarTypeVisible(typ.Key(), targetPkg, seen); err != nil {
+		if err := checkExposedVarTypeVisible(typ.Key(), hookPkgPaths, seen); err != nil {
 			return err
 		}
-		return checkExposedVarTypeVisible(typ.Elem(), targetPkg, seen)
+		return checkExposedVarTypeVisible(typ.Elem(), hookPkgPaths, seen)
 	case *types.Tuple:
 		for v := range typ.Variables() {
-			if err := checkExposedVarTypeVisible(v.Type(), targetPkg, seen); err != nil {
+			if err := checkExposedVarTypeVisible(v.Type(), hookPkgPaths, seen); err != nil {
 				return err
 			}
 		}
 		return nil
 	case *types.Signature:
-		if err := checkExposedVarTypeVisible(typ.Params(), targetPkg, seen); err != nil {
+		if err := checkExposedVarTypeVisible(typ.Params(), hookPkgPaths, seen); err != nil {
 			return err
 		}
-		return checkExposedVarTypeVisible(typ.Results(), targetPkg, seen)
+		return checkExposedVarTypeVisible(typ.Results(), hookPkgPaths, seen)
 	default:
-		return checkExposedStructuredTypeVisible(t, targetPkg, seen)
+		return checkExposedStructuredTypeVisible(t, hookPkgPaths, seen)
 	}
 }
 
-func checkExposedStructuredTypeVisible(t types.Type, targetPkg *types.Package, seen map[types.Type]bool) error {
+func checkExposedStructuredTypeVisible(t types.Type, hookPkgPaths []string, seen map[types.Type]bool) error {
 	switch typ := t.(type) {
 	case *types.Named:
-		if err := checkTypeNameVisible(typ.Obj(), targetPkg); err != nil {
+		if err := checkTypeNameVisible(typ.Obj(), hookPkgPaths); err != nil {
 			return err
 		}
 		for ta := range typ.TypeArgs().Types() {
-			if err := checkExposedVarTypeVisible(ta, targetPkg, seen); err != nil {
+			if err := checkExposedVarTypeVisible(ta, hookPkgPaths, seen); err != nil {
 				return err
 			}
 		}
@@ -486,22 +546,22 @@ func checkExposedStructuredTypeVisible(t types.Type, targetPkg *types.Package, s
 		if obj.Pkg() == nil {
 			return nil
 		}
-		if checkTypeNameVisible(obj, targetPkg) == nil {
+		if checkTypeNameVisible(obj, hookPkgPaths) == nil {
 			for ta := range typ.TypeArgs().Types() {
-				if err := checkExposedVarTypeVisible(ta, targetPkg, seen); err != nil {
+				if err := checkExposedVarTypeVisible(ta, hookPkgPaths, seen); err != nil {
 					return err
 				}
 			}
 			return nil
 		}
-		return checkExposedVarTypeVisible(types.Unalias(typ), targetPkg, seen)
+		return checkExposedVarTypeVisible(types.Unalias(typ), hookPkgPaths, seen)
 	case *types.Struct:
-		return checkExposedStructFieldsVisible(typ, targetPkg, seen)
+		return checkExposedStructFieldsVisible(typ, hookPkgPaths, seen)
 	case *types.Interface:
-		return checkExposedInterfaceVisible(typ, targetPkg, seen)
+		return checkExposedInterfaceVisible(typ, hookPkgPaths, seen)
 	case *types.Union:
 		for term := range typ.Terms() {
-			if err := checkExposedVarTypeVisible(term.Type(), targetPkg, seen); err != nil {
+			if err := checkExposedVarTypeVisible(term.Type(), hookPkgPaths, seen); err != nil {
 				return err
 			}
 		}
@@ -513,36 +573,36 @@ func checkExposedStructuredTypeVisible(t types.Type, targetPkg *types.Package, s
 	}
 }
 
-func checkExposedStructFieldsVisible(s *types.Struct, targetPkg *types.Package, seen map[types.Type]bool) error {
+func checkExposedStructFieldsVisible(s *types.Struct, hookPkgPaths []string, seen map[types.Type]bool) error {
 	for f := range s.Fields() {
 		if !f.Exported() {
 			return ex.Newf("anonymous struct has unexported field %q", f.Name())
 		}
-		if err := checkExposedVarTypeVisible(f.Type(), targetPkg, seen); err != nil {
+		if err := checkExposedVarTypeVisible(f.Type(), hookPkgPaths, seen); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkExposedInterfaceVisible(iface *types.Interface, targetPkg *types.Package, seen map[types.Type]bool) error {
+func checkExposedInterfaceVisible(iface *types.Interface, hookPkgPaths []string, seen map[types.Type]bool) error {
 	for m := range iface.ExplicitMethods() {
 		if !m.Exported() {
 			return ex.Newf("anonymous interface has unexported method %q", m.Name())
 		}
-		if err := checkExposedVarTypeVisible(m.Type(), targetPkg, seen); err != nil {
+		if err := checkExposedVarTypeVisible(m.Type(), hookPkgPaths, seen); err != nil {
 			return err
 		}
 	}
 	for e := range iface.EmbeddedTypes() {
-		if err := checkExposedVarTypeVisible(e, targetPkg, seen); err != nil {
+		if err := checkExposedVarTypeVisible(e, hookPkgPaths, seen); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkTypeNameVisible(obj *types.TypeName, targetPkg *types.Package) error {
+func checkTypeNameVisible(obj *types.TypeName, hookPkgPaths []string) error {
 	if obj.Pkg() == nil {
 		return nil
 	}
@@ -556,8 +616,20 @@ func checkTypeNameVisible(obj *types.TypeName, targetPkg *types.Package) error {
 	if strings.HasPrefix(pkgPath, "vendor/") || strings.Contains(pkgPath, "/vendor/") {
 		return ex.Newf("type %q belongs to vendored package %q which cannot be imported by hooks", obj.Name(), pkgPath)
 	}
-	if isInternalTypeInaccessible(pkgPath, targetPkg.Path()) {
-		return ex.Newf("type %q belongs to internal package %q which cannot be imported by hooks", obj.Name(), pkgPath)
+	if len(hookPkgPaths) == 0 {
+		if _, isInternal := internalRoot(pkgPath); isInternal {
+			return ex.Newf(
+				"type %q belongs to internal package %q which cannot be imported by hooks",
+				obj.Name(),
+				pkgPath,
+			)
+		}
+		return nil
+	}
+	for _, hookPath := range hookPkgPaths {
+		if isInternalTypeInaccessible(pkgPath, hookPath) {
+			return ex.Newf("type %q in internal package %q is not importable by hook %q", obj.Name(), pkgPath, hookPath)
+		}
 	}
 	return nil
 }
@@ -572,7 +644,7 @@ func internalRoot(pkgPath string) (string, bool) {
 	return "", false
 }
 
-func isInternalTypeInaccessible(typePkgPath, targetPkgPath string) bool {
+func isInternalTypeInaccessible(typePkgPath, hookPkgPath string) bool {
 	typeRoot, isInternal := internalRoot(typePkgPath)
 	if !isInternal {
 		return false
@@ -580,25 +652,25 @@ func isInternalTypeInaccessible(typePkgPath, targetPkgPath string) bool {
 	if typeRoot == "" {
 		return true
 	}
-	targetRoot, targetIsInternal := internalRoot(targetPkgPath)
-	if !targetIsInternal {
-		return true
-	}
-	return targetRoot != typeRoot && !strings.HasPrefix(targetRoot, typeRoot+"/")
+	importer := strings.TrimSuffix(hookPkgPath, "_test")
+	return importer != typeRoot && !strings.HasPrefix(importer, typeRoot+"/")
 }
 
 type varSpecResolver struct {
-	targetPkg   *types.Package
-	typeCtx     *types.Context
-	avoidNames  map[string]bool
-	aliasByPath map[string]string
-	nextIdx     int
+	targetPkg    *types.Package
+	typeCtx      *types.Context
+	avoidNames   map[string]bool
+	aliasByPath  map[string]string
+	hookPkgPaths []string
+	nextIdx      int
 }
 
 func (r *varSpecResolver) resolveVarSpec(
 	ruleName, pkgPath, varName string,
 	varType types.Type,
+	hookPkgPaths []string,
 ) (rule.ResolvedVar, error) {
+	r.hookPkgPaths = hookPkgPaths
 	norm, err := r.normalizeType(varType)
 	if err != nil {
 		return rule.ResolvedVar{}, ex.Wrapf(
@@ -702,7 +774,7 @@ func (r *varSpecResolver) normalizeType(t types.Type) (types.Type, error) {
 
 func (r *varSpecResolver) normalizeAlias(typ *types.Alias) (types.Type, error) {
 	obj := typ.Obj()
-	if obj.Pkg() != nil && checkTypeNameVisible(obj, r.targetPkg) != nil {
+	if obj.Pkg() != nil && checkTypeNameVisible(obj, r.hookPkgPaths) != nil {
 		return r.normalizeType(types.Unalias(typ))
 	}
 	targs := typ.TypeArgs()

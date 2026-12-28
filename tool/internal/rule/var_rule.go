@@ -15,6 +15,8 @@ import (
 // ResolvedVar holds the type information setup resolved for one variable in
 // InstVarRule.Names. It is populated during setup and serialized into
 // matched.json for the instrument phase, never read from YAML.
+// Type is a Go type expression whose package qualifiers are keys of Imports,
+// and the instrument phase rewrites each qualifier to an import alias.
 type ResolvedVar struct {
 	Name    string            `json:"name"`
 	Type    string            `json:"type"`
@@ -46,7 +48,9 @@ type InstVarRule struct {
 
 	Names        []string      `json:"names"                   yaml:"names"`
 	ResolvedVars []ResolvedVar `json:"resolved_vars,omitempty" yaml:"-"`
-	TargetFile   string        `json:"target_file,omitempty"   yaml:"-"`
+	// TargetFile is the target package's first source file. Setup uses it to
+	// match the package compile and find its directory. The rule does not target it.
+	TargetFile string `json:"target_file,omitempty" yaml:"-"`
 }
 
 // NewInstVarRule loads and validates an InstVarRule from YAML data.

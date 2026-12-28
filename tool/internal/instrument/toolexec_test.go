@@ -4017,3 +4017,25 @@ func TestInterceptVetReportsUnreadablePreservedSource(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "checking preserved generated source")
 }
+
+func TestCollectRuleSetImports_VarRules(t *testing.T) {
+	t.Parallel()
+
+	set := rule.NewInstRuleSet("example.com/lib")
+	set.AddVarRule(&rule.InstVarRule{
+		InstBaseRule: rule.InstBaseRule{Name: "expose_mu"},
+		Names:        []string{"mu", "ptr"},
+		ResolvedVars: []rule.ResolvedVar{
+			{Name: "mu", Type: "otelcVarImp0.Mutex", Imports: map[string]string{"otelcVarImp0": "sync"}},
+			{Name: "ptr", Type: "otelcVarImp1.Pointer", Imports: map[string]string{"otelcVarImp1": "unsafe"}},
+		},
+	})
+
+	paths := make(map[string]struct{})
+	bctx := build.Default
+	collectRuleSetImports(t.Context(), &bctx, paths, set)
+	assert.Equal(t, map[string]struct{}{
+		"sync":   {},
+		"unsafe": {},
+	}, paths)
+}

@@ -42,7 +42,7 @@ func (ip *instrumentPhase) applyVarRules(
 		return err
 	}
 
-	if err = ip.updateImportConfigForFile(ctx, root, "expose_vars"); err != nil {
+	if err = ip.updateImportConfigForFile(ctx, root, contributors[0]); err != nil {
 		return err
 	}
 
