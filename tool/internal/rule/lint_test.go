@@ -1107,3 +1107,36 @@ dot_pkg_nats:
 		})
 	}
 }
+
+func TestLintFile_WhereModifierCompatDiagnosticsInFileOrder(t *testing.T) {
+	yamlContent := `add_field:
+  target: main
+  where:
+    struct: MyStruct
+    func: Example
+    recv: "*T"
+    kind: var
+    pattern: foo
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: NewField
+            type: string
+`
+	want := []string{"func", "recv", "kind", "pattern"}
+	for range 30 {
+		var got []string
+		for _, d := range rule.Lint([]byte(yamlContent)) {
+			if strings.Contains(d.Message, "is not valid with modifier") {
+				got = append(got, d.Message)
+			}
+		}
+		require.Len(t, got, len(want))
+		for i, sel := range want {
+			assert.Contains(t, got[i], "where."+sel+" ")
+		}
+		if t.Failed() {
+			return
+		}
+	}
+}

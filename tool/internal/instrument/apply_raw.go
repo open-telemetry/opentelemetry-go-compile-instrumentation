@@ -63,6 +63,9 @@ type rawInsertion struct {
 	pos         insertPos
 	stmts       []dst.Stmt
 	ruleAliases map[string]bool
+	rule        *rule.InstRawRule
+	root        *dst.File
+	phase       *instrumentPhase
 }
 
 func insertRawAtPattern(
@@ -73,10 +76,10 @@ func insertRawAtPattern(
 ) (bool, error) {
 	pos, stmts, ruleAliases := insertion.pos, insertion.stmts, insertion.ruleAliases
 	inserted := false
-	var shadowErr error
+	var insertErr error
 
 	dstutil.Apply(decl.Body, func(cursor *dstutil.Cursor) bool {
-		if inserted || shadowErr != nil {
+		if inserted || insertErr != nil {
 			return false
 		}
 
@@ -87,7 +90,16 @@ func insertRawAtPattern(
 
 		// The raw code is injected at stmt, so a local bound between the
 		// function body and stmt would shadow the rule's imports there.
-		if shadowErr = checkRuleAliasShadowingAt(ruleAliases, decl, stmt); shadowErr != nil {
+		if insertErr = checkRuleAliasShadowingAt(ruleAliases, decl, stmt); insertErr != nil {
+			return false
+		}
+		target := nosplitTarget{
+			decl:      decl,
+			root:      insertion.root,
+			stmt:      stmt,
+			afterStmt: pos.placement == "after",
+		}
+		if insertErr = checkRawNosplitSafety(insertion.phase, insertion.rule, target, stmts); insertErr != nil {
 			return false
 		}
 
@@ -106,7 +118,7 @@ func insertRawAtPattern(
 		return false
 	}, nil)
 
-	return inserted, shadowErr
+	return inserted, insertErr
 }
 
 // stmtMatchesPattern reports whether the statement at cursor is one that raw
@@ -201,6 +213,7 @@ func inStatementList(cursor *dstutil.Cursor) bool {
 type rawAliasContext struct {
 	imports  map[string]string
 	typeInfo *funcTypes
+	phase    *instrumentPhase
 }
 
 // rawTarget is a function body that a raw rule injects code into.
@@ -308,6 +321,9 @@ func insertRawCollecting(
 			pos:         pos,
 			stmts:       stmts,
 			ruleAliases: ruleAliases,
+			rule:        r,
+			root:        root,
+			phase:       aliases.phase,
 		})
 		if insertErr != nil {
 			return nil, wrapTargetErr(target, insertErr)
@@ -326,6 +342,13 @@ func insertRawCollecting(
 	}
 	if err != nil {
 		return nil, wrapTargetErr(target, err)
+	}
+	if err = checkRawNosplitSafety(aliases.phase, r, nosplitTarget{
+		decl:           decl,
+		root:           root,
+		enclosingScope: target.scope,
+	}, stmts); err != nil {
+		return nil, err
 	}
 
 	// Insert the raw code into target function body
@@ -587,7 +610,7 @@ func (ip *instrumentPhase) applyRawRuleTo(
 		}
 	}
 
-	aliases := rawAliasContext{imports: ip.importAliasMap(root), typeInfo: ip.fileTypes()}
+	aliases := rawAliasContext{imports: ip.importAliasMap(root), typeInfo: ip.fileTypes(), phase: ip}
 	usedAliases, err := insertRawCollecting(ctx, rule, target, root, aliases)
 	if err != nil {
 		return nil, err

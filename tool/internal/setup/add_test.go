@@ -617,7 +617,7 @@ func TestAddDepsRuntimeFileIsStable(t *testing.T) {
 func TestAddDepsDoesNotKeepRuntimeFileForSnapshotAlone(t *testing.T) {
 	for _, pkg := range []runtimePackage{
 		{dir: t.TempDir(), importPath: "example.com/app", name: "app"},
-		{dir: t.TempDir(), importPath: util.ConfigurationSnapshotImportPath, name: "hook"},
+		{dir: t.TempDir(), importPath: util.HookImportPath, name: "hook"},
 	} {
 		t.Run(pkg.importPath, func(t *testing.T) {
 			runtimePath := filepath.Join(pkg.dir, otelcRuntimeFile)
@@ -652,7 +652,7 @@ func TestAddDepsSnapshotDoesNotAddHookImportAlongsideRuleImports(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(outDir, otelcRuntimeFile))
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `_ "example.com/hooks"`)
-	assert.NotContains(t, string(data), util.ConfigurationSnapshotImportPath)
+	assert.NotContains(t, string(data), util.HookImportPath)
 }
 
 func TestAddDeps_FileRuleDoesNotBlankImportSourceImports(t *testing.T) {
