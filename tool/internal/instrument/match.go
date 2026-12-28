@@ -117,12 +117,12 @@ func (ip *instrumentPhase) generatedSourcePath(base string, args []string) strin
 		if !util.IsGoFile(arg) || filepath.Base(arg) != base {
 			continue
 		}
-		abs, err := filepath.Abs(arg)
-		if err != nil {
+		abs, absErr := filepath.Abs(arg)
+		if absErr != nil {
 			continue
 		}
-		rel, err := filepath.Rel(workDir, abs)
-		if err != nil {
+		rel, relErr := filepath.Rel(workDir, abs)
+		if relErr != nil {
 			continue
 		}
 		return rel
