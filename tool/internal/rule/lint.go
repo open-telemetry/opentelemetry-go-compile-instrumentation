@@ -4,6 +4,7 @@
 package rule
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -825,16 +826,34 @@ func (l *fileLinter) lintWhereModifierCompat(ruleName string, w *whereScan, mods
 		if !ok {
 			continue
 		}
-		for sel, selNode := range w.allSelectors {
+		for _, sel := range selectorsInFileOrder(w.allSelectors) {
 			if !slices.Contains(spec.allowedWhere, sel) {
 				msg := fmt.Sprintf("where.%s is not valid with modifier %q", sel, mod.name)
-				l.addNode(selNode, ruleName, msg, "")
+				l.addNode(w.allSelectors[sel], ruleName, msg, "")
 			}
 		}
 		if !w.hasUnknown && len(spec.requiredWhere) > 0 && !hasAnySelector(w.allSelectors, spec.requiredWhere) {
 			l.addNode(mod.node, ruleName, missingRequiredSelectorMsg(mod.name, spec.requiredWhere), "")
 		}
 	}
+}
+
+// selectorsInFileOrder returns the selector names sorted by where they appear
+// in the YAML, so diagnostics do not depend on map iteration order.
+func selectorsInFileOrder(selectors map[string]*yaml.Node) []string {
+	names := make([]string, 0, len(selectors))
+	for name := range selectors {
+		names = append(names, name)
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		na, nb := selectors[a], selectors[b]
+		return cmp.Or(
+			cmp.Compare(na.Line, nb.Line),
+			cmp.Compare(na.Column, nb.Column),
+			strings.Compare(a, b),
+		)
+	})
+	return names
 }
 
 func (l *fileLinter) lintModsWithoutWhere(ruleName string, mods []parsedModifier) {
