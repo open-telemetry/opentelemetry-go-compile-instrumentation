@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,6 +24,28 @@ import (
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	toolruntime "go.opentelemetry.io/otelc/tool/internal/runtime"
 )
+
+func TestFindStructSyntaxFile(t *testing.T) {
+	fset := token.NewFileSet()
+	path := filepath.Join("src", "hooks", "config.go")
+	file, err := parser.ParseFile(fset, path, "package hooks", 0)
+	require.NoError(t, err)
+	pkg := &packages.Package{Fset: fset, Syntax: []*goast.File{file}}
+
+	for _, tc := range []struct {
+		name string
+		path string
+		want *goast.File
+	}{
+		{name: "exact path", path: path, want: file},
+		{name: "basename match", path: filepath.Join("other", "config.go"), want: file},
+		{name: "no match", path: filepath.Join("other", "missing.go")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Same(t, tc.want, findStructSyntaxFile(pkg, tc.path))
+		})
+	}
+}
 
 func TestParseLinknameComment(t *testing.T) {
 	tests := []struct {
@@ -2210,6 +2233,61 @@ func wrongFunc() int
 			require.ErrorContains(t, err, "declares a func, but example.com/linktest/hooks.AddedCounter is a var")
 		})
 
+		t.Run("reports invalid types on rule-added symbols", func(t *testing.T) {
+			writeFile(t, filepath.Join(f.rulesDir, "invalid_target.go"), `//go:build ignore
+
+package ignored
+
+func InvalidTarget(_ MissingType) {}
+`)
+			invalidRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+			invalidRS.PackageName = "hooks"
+			invalidRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "invalid_target",
+					Target: rule.NewTarget("example.com/linktest/hooks"),
+				},
+				File:         "invalid_target.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: f.rulesDir,
+			})
+
+			for _, tc := range []struct {
+				name       string
+				decl       string
+				want       string
+				wantDetail string
+			}{
+				{
+					name:       "function pull reports type-check error",
+					decl:       "func pullInvalidTarget(int)",
+					want:       "type-checking rule-added //go:linkname target example.com/linktest/hooks.InvalidTarget",
+					wantDetail: "undefined: MissingType",
+				},
+				{
+					name: "variable pull reports kind mismatch",
+					decl: "var pullInvalidTarget int",
+					want: "declares a var, but example.com/linktest/hooks.InvalidTarget is a func",
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					appRS := newAppRS("pull_invalid_target", "pull_invalid_target.go", `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname pullInvalidTarget example.com/linktest/hooks.InvalidTarget
+`+tc.decl+"\n")
+					err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{invalidRS, appRS}, nil)
+					require.ErrorContains(t, err, tc.want)
+					if tc.wantDetail != "" {
+						assert.ErrorContains(t, err, tc.wantDetail)
+					}
+				})
+			}
+		})
+
 		t.Run("rejects signature mismatch on rule-added runtime symbol", func(t *testing.T) {
 			appRS := newAppRS("sig_mismatch_runtime", "sig_mismatch_runtime.go", `//go:build ignore
 
@@ -2362,23 +2440,31 @@ func noescGet(*hooks.Config) string
 			ctxFile := filepath.Join(f.modDir, "hooks", "ctx_struct.go")
 			writeFile(t, ctxFile, `package hooks
 
-import "context"
+import ctxpkg "context"
 
 type CtxHolder struct {
-	Base context.Context
+	Base ctxpkg.Context
 }
 `)
+			ruleImports := map[string]string{"ctxpkg": "context", "sync": "sync"}
+			fset := token.NewFileSet()
+			parsed, parseErr := parser.ParseFile(fset, ctxFile, nil, parser.ImportsOnly)
+			require.NoError(t, parseErr)
+			pkg := &packages.Package{Fset: fset, Syntax: []*goast.File{parsed}}
+			imports := buildAccessorImports(pkg, linknameAddedDecl{structFile: ctxFile, structImports: ruleImports})
+			assert.Equal(t, 1, strings.Count(imports, `ctxpkg "context"`))
+
 			ctxHooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
 			ctxHooksRS.PackageName = "hooks"
 			ctxHooksRS.AddStructRule(ctxFile, &rule.InstStructRule{
 				InstBaseRule: rule.InstBaseRule{
 					Name:    "add_ctx_and_sync_fields",
 					Target:  rule.NewTarget("example.com/linktest/hooks"),
-					Imports: map[string]string{"sync": "sync"},
+					Imports: ruleImports,
 				},
 				Struct: "CtxHolder",
 				NewField: []*rule.InstStructField{
-					{Name: "otelCtx", Type: "context.Context", Accessors: true},
+					{Name: "otelCtx", Type: "ctxpkg.Context", Accessors: true},
 					{Name: "initOnce", Type: "*sync.Once", Accessors: true},
 				},
 			})
