@@ -68,6 +68,53 @@ func TestCollectPackageNames_TestVariantImports(t *testing.T) {
 	}, names)
 }
 
+func TestCollectPackageNames_StdVendored(t *testing.T) {
+	guts := &packages.Package{PkgPath: "vendor/golang.org/x/net/http/httpguts", Name: "httpguts"}
+	stdIdna := &packages.Package{PkgPath: "vendor/golang.org/x/net/idna", Name: "stdidna"}
+	idna := &packages.Package{PkgPath: "golang.org/x/net/idna", Name: "idna"}
+	httpPkg := &packages.Package{
+		PkgPath: "net/http",
+		Name:    "http",
+		Imports: map[string]*packages.Package{
+			"golang.org/x/net/http/httpguts": guts,
+			"golang.org/x/net/idna":          stdIdna,
+		},
+	}
+
+	names := CollectPackageNames([]*packages.Package{httpPkg, idna})
+
+	assert.Equal(t, map[string]string{
+		"net/http":                              "http",
+		"vendor/golang.org/x/net/http/httpguts": "httpguts",
+		"golang.org/x/net/http/httpguts":        "httpguts",
+		"vendor/golang.org/x/net/idna":          "stdidna",
+		// The package of the build wins over the vendored copy.
+		"golang.org/x/net/idna": "idna",
+	}, names)
+}
+
+func TestAddPackageNames_StdVendoredAcrossLoads(t *testing.T) {
+	const idnaPath = "golang.org/x/net/idna"
+	std := []*packages.Package{{PkgPath: "vendor/" + idnaPath, Name: "idna"}}
+	build := []*packages.Package{{PkgPath: idnaPath, Name: "myidna"}}
+
+	for name, loads := range map[string][][]*packages.Package{
+		"build package first": {build, std},
+		"std package first":   {std, build},
+	} {
+		t.Run(name, func(t *testing.T) {
+			names := make(map[string]string)
+			for _, pkgs := range loads {
+				AddPackageNames(names, pkgs)
+			}
+			assert.Equal(t, map[string]string{
+				idnaPath:             "myidna",
+				"vendor/" + idnaPath: "idna",
+			}, names)
+		})
+	}
+}
+
 func TestCollectPackageNames_SkipsEmptyName(t *testing.T) {
 	pkg := &packages.Package{PkgPath: "example.com/broken", Name: ""}
 

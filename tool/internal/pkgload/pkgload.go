@@ -399,22 +399,48 @@ func deterministicFailurePatterns() []string {
 	}
 }
 
+// stdVendorPrefix starts the package path of each package vendored in the
+// standard library.
+const stdVendorPrefix = "vendor/"
+
 // CollectPackageNames walks pkgs and their transitive imports, mapping
 // each import path to its declared package name. Load pkgs with
 // packages.NeedImports and packages.NeedDeps, or the walk finds no
-// imports to collect.
+// transitive packages.
 //
 // The walk visits each package once, not each import path once. A test
 // variant such as "p [p.test]" has the same PkgPath as p, but it also has
 // the imports of p's _test.go files.
 func CollectPackageNames(pkgs []*packages.Package) map[string]string {
 	result := make(map[string]string)
+	AddPackageNames(result, pkgs)
+	return result
+}
+
+// AddPackageNames adds the names that [CollectPackageNames] finds in pkgs to
+// names.
+//
+// A package vendored in the standard library, such as
+// vendor/golang.org/x/net/http/httpguts, is also added under the path without
+// "vendor/", because that is the path the standard library sources import. That
+// extra entry never replaces a name already known for the path, so a package
+// that the build loads under the same path keeps its own name.
+func AddPackageNames(names map[string]string, pkgs []*packages.Package) {
+	stdVendored := make(map[string]string)
 	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
-		if pkg.Name != "" {
-			result[pkg.PkgPath] = pkg.Name
+		if pkg.Name == "" {
+			return
+		}
+		names[pkg.PkgPath] = pkg.Name
+		if importPath, ok := strings.CutPrefix(pkg.PkgPath, stdVendorPrefix); ok {
+			stdVendored[importPath] = pkg.Name
 		}
 	})
-	return result
+	for importPath, name := range stdVendored {
+		if _, known := names[importPath]; !known {
+			names[importPath] = name
+		}
+	}
 }
 
 // PackageDir returns the directory of pkg. A package with only _test.go files

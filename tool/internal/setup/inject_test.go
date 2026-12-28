@@ -742,6 +742,20 @@ func TestMatchInjectedDeps_ResolveRulePathsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "resolving injected rule paths")
 }
 
+func TestInjectedGraphLoader_KeepsBuildPackageName(t *testing.T) {
+	const idnaPath = "golang.org/x/net/idna"
+	sp := newTestSetupPhase()
+	sp.resolvedNames = map[string]string{idnaPath: "myidna"}
+
+	// net/http imports the copy of idna vendored in the standard library.
+	_, err := sp.injectedGraphLoader(nil)(t.Context(), []string{"net/http"})
+	require.NoError(t, err)
+
+	assert.Equal(t, "myidna", sp.resolvedNames[idnaPath])
+	assert.Equal(t, "idna", sp.resolvedNames["vendor/"+idnaPath])
+	assert.Equal(t, "httpguts", sp.resolvedNames["golang.org/x/net/http/httpguts"])
+}
+
 func TestMatchInjectedDepsResolvesPackageNamesForSignatures(t *testing.T) {
 	t.Setenv("OTELC_RULES", "")
 	t.Setenv("GOWORK", "off")
