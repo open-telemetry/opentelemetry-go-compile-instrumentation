@@ -121,7 +121,24 @@ type linknameFixture struct {
 	rulesDir string
 }
 
+// setupLinknameFixture writes a test module whose hooks package imports
+// net/http and context. Use it when a test needs hook signatures that name
+// those packages.
 func setupLinknameFixture(t *testing.T) linknameFixture {
+	t.Helper()
+	return setupLinknameFixtureWith(t, false)
+}
+
+// setupLeanLinknameFixture writes the same test module with a hooks package
+// that imports only io. Each linkname validation call type-checks the module,
+// and loading net/http dominates that cost. Tests that do not need the
+// net/http hook signatures are about three times faster with this fixture.
+func setupLeanLinknameFixture(t *testing.T) linknameFixture {
+	t.Helper()
+	return setupLinknameFixtureWith(t, true)
+}
+
+func setupLinknameFixtureWith(t *testing.T, lean bool) linknameFixture {
 	t.Helper()
 
 	modDir := t.TempDir()
@@ -171,7 +188,44 @@ func mainTarget(m mainHelper) string {
 func main() {}
 `)
 
-	writeFile(t, filepath.Join(modDir, "hooks", "hooks.go"), `package hooks
+	if lean {
+		writeFile(t, filepath.Join(modDir, "hooks", "hooks.go"), `package hooks
+
+import "io"
+
+const ConstVal = 1
+
+type GenericBox[T any] struct {
+	V T
+}
+
+type Config struct {
+	Name string
+}
+
+var SharedVar int
+
+var HookVarFunc = func(int) {}
+
+func HookConfig(c Config) {}
+
+func HookVariadic(args ...any) {}
+
+func HookReader(r io.Reader) {}
+
+func HookFunc() {}
+
+func HookWithBody(p *int) {
+	*p = 42
+}
+
+//go:noescape
+func AsmSafe(p *int)
+
+func AsmUnmarked(p *int)
+`)
+	} else {
+		writeFile(t, filepath.Join(modDir, "hooks", "hooks.go"), `package hooks
 
 import (
 	"context"
@@ -214,6 +268,7 @@ func AsmSafe(p *int)
 
 func AsmUnmarked(p *int)
 `)
+	}
 	// Declare an assembly companion file so go/packages treats bodyless stubs as valid assembly declarations.
 	writeFile(t, filepath.Join(modDir, "hooks", "asm.s"), "// assembly stubs for test\n")
 
@@ -1431,7 +1486,8 @@ func getInternal(*hooks.Config) int
 	})
 
 	t.Run("struct pattern accessors register non-generic matched structs only", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		t.Parallel()
+		f := setupLeanLinknameFixture(t)
 		patternFile := filepath.Join(f.modDir, "hooks", "pattern_structs.go")
 		writeFile(t, patternFile, `package hooks
 
@@ -1542,7 +1598,8 @@ func getBox(any) any
 	})
 
 	t.Run("pattern struct accessor symbols filtered by implements", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		t.Parallel()
+		f := setupLeanLinknameFixture(t)
 		implFile := filepath.Join(f.modDir, "hooks", "implements_structs.go")
 		writeFile(t, implFile, `package hooks
 
@@ -1659,7 +1716,8 @@ func getHiddenCloser(any) any
 		})
 
 		t.Run("does not match interface from indirect-only import", func(t *testing.T) {
-			fInd := setupLinknameFixture(t)
+			t.Parallel()
+			fInd := setupLeanLinknameFixture(t)
 			writeFile(t, filepath.Join(fInd.modDir, "ifacepkg", "iface.go"), `package ifacepkg
 
 type Pinger interface {
@@ -1725,7 +1783,8 @@ func getIndirectPinger(*hooks.IndirectPinger) any
 		})
 
 		t.Run("skips implements filter when rule set also has add_file rules", func(t *testing.T) {
-			fAdd := setupLinknameFixture(t)
+			t.Parallel()
+			fAdd := setupLeanLinknameFixture(t)
 			targetFile := filepath.Join(fAdd.modDir, "hooks", "later_closer.go")
 			writeFile(t, targetFile, `package hooks
 
@@ -1794,7 +1853,8 @@ func getLaterCloser(*hooks.LaterCloser) any
 		})
 
 		t.Run("matches interface reachable via exported API of direct import", func(t *testing.T) {
-			fAPI := setupLinknameFixture(t)
+			t.Parallel()
+			fAPI := setupLeanLinknameFixture(t)
 			writeFile(t, filepath.Join(fAPI.modDir, "ifacepkg", "marker.go"), `package ifacepkg
 
 type Marker interface {
@@ -1861,7 +1921,8 @@ func getExportedAPIMarker(*hooks.ExportedAPIMarker) any
 		})
 
 		t.Run("does not match unreferenced sibling interface from exported-API package", func(t *testing.T) {
-			fSib := setupLinknameFixture(t)
+			t.Parallel()
+			fSib := setupLeanLinknameFixture(t)
 			writeFile(t, filepath.Join(fSib.modDir, "ifacepkg", "ifaces.go"), `package ifacepkg
 
 type Other interface {
@@ -1930,7 +1991,8 @@ func getSiblingPinger(*hooks.SiblingPinger) any
 		})
 
 		t.Run("matches interface referenced by unexported method on exported named type", func(t *testing.T) {
-			fUnexp := setupLinknameFixture(t)
+			t.Parallel()
+			fUnexp := setupLeanLinknameFixture(t)
 			writeFile(t, filepath.Join(fUnexp.modDir, "ifacepkg", "pinger.go"), `package ifacepkg
 
 type Pinger interface {
@@ -1999,7 +2061,8 @@ func getUnexpMethodPinger(*hooks.UnexpMethodPinger) any
 		})
 
 		t.Run("wraps rule name when implements names non-interface type", func(t *testing.T) {
-			fBad := setupLinknameFixture(t)
+			t.Parallel()
+			fBad := setupLeanLinknameFixture(t)
 			badFile := filepath.Join(fBad.modDir, "hooks", "non_iface.go")
 			writeFile(t, badFile, `package hooks
 
@@ -2045,7 +2108,8 @@ func getAnyStruct(*hooks.AnyStruct) any
 	})
 
 	t.Run("test-only pattern struct accessor rule scoped to own test binary", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		t.Parallel()
+		f := setupLeanLinknameFixture(t)
 		implFile := filepath.Join(f.modDir, "hooks", "implements_test_scoped.go")
 		writeFile(t, implFile, `package hooks
 
