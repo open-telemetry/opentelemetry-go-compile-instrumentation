@@ -1434,3 +1434,107 @@ func TestCheckExposedVarTypeVisible_VendoredAndCompositeShapes(t *testing.T) {
 	assert.Equal(t, "map[string]int", rv.Type)
 	assert.Empty(t, rv.Imports)
 }
+
+func TestValidateExposeVars_WithImplementsStructRuleAndNoAddFileLinknames(t *testing.T) {
+	t.Parallel()
+
+	modDir := t.TempDir()
+	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/implexpose\n\ngo 1.25.0\n")
+	libFile := filepath.Join(modDir, "lib", "lib.go")
+	writeFile(t, libFile, `package lib
+
+type Resource struct{}
+
+func (*Resource) Close() error { return nil }
+
+var counter int
+`)
+
+	rs := rule.NewInstRuleSet("example.com/implexpose/lib")
+	vr := &rule.InstVarRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "expose_counter",
+			Target: rule.NewTarget("example.com/implexpose/lib"),
+		},
+		Names:      []string{"counter"},
+		TargetFile: libFile,
+	}
+	rs.AddVarRule(vr)
+	rs.AddStructRule(libFile, &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "struct_closer",
+			Target: rule.NewTarget("example.com/implexpose/lib"),
+		},
+		Struct: rule.StructSelector{Implements: "io.Closer"},
+		NewField: []*rule.InstStructField{
+			{Name: "otelState", Type: "int", Accessors: true},
+		},
+	})
+
+	sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+	require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, nil))
+	require.Len(t, vr.ResolvedVars, 1)
+	assert.Equal(t, "int", vr.ResolvedVars[0].Type)
+}
+
+func TestValidateExposeVars_PercentEncodedDottedPackagePuller(t *testing.T) {
+	t.Parallel()
+
+	modDir := t.TempDir()
+	writeFile(t, filepath.Join(modDir, "go.mod"), "module example.com/dotpkg\n\ngo 1.25.0\n")
+	writeFile(t, filepath.Join(modDir, "lib.v2", "internal", "priv", "priv.go"), `package priv
+
+type Hidden struct {
+	V int
+}
+`)
+	libFile := filepath.Join(modDir, "lib.v2", "lib.go")
+	writeFile(t, libFile, `package lib
+
+import "example.com/dotpkg/lib.v2/internal/priv"
+
+var internalVal priv.Hidden
+
+func Run() {}
+`)
+	hookDir := filepath.Join(modDir, "lib.v2", "hooks")
+	writeFile(t, filepath.Join(hookDir, "hooks.go"), `package hooks
+
+import (
+	_ "unsafe"
+
+	"example.com/dotpkg/lib.v2/internal/priv"
+)
+
+//go:linkname getInternalVal example.com/dotpkg/lib%2ev2.otelcVar_internalVal
+func getInternalVal() *priv.Hidden
+
+func BeforeRun() { _ = getInternalVal() }
+`)
+
+	rs := rule.NewInstRuleSet("example.com/dotpkg/lib.v2")
+	vr := &rule.InstVarRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "expose_dotted",
+			Target: rule.NewTarget("example.com/dotpkg/lib.v2"),
+		},
+		Names:      []string{"internalVal"},
+		TargetFile: libFile,
+	}
+	rs.AddVarRule(vr)
+	rs.AddFuncRule(libFile, &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "hook_run",
+			Target: rule.NewTarget("example.com/dotpkg/lib.v2"),
+		},
+		Func:         "Run",
+		Before:       "BeforeRun",
+		Path:         "example.com/dotpkg/lib.v2/hooks",
+		ResolvedPath: hookDir,
+	})
+
+	sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
+	require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, nil))
+	require.Len(t, vr.ResolvedVars, 1)
+	assert.Equal(t, "otelcVarImp0.Hidden", vr.ResolvedVars[0].Type)
+}

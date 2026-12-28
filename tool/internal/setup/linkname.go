@@ -428,7 +428,7 @@ func refineStructAccessorSymbols(
 	added *linknameRuleSymbols,
 	loaded *linknameLoadedPackages,
 ) error {
-	if !hasImplementsStructRule(matched) {
+	if added == nil || !hasImplementsStructRule(matched) {
 		return nil
 	}
 	for key, syms := range added.decls {
@@ -873,7 +873,7 @@ func parseOrReuseRuleFile(
 	var af parsedAddFile
 	var ok bool
 	if fr.Path != util.InternalPath && cached != nil {
-		host := linknameHostKey{importPath: rs.ModulePath, isTest: rs.IsTest}
+		host := ruleSetHostKey(rs)
 		af, ok = cached[dedupRuleFileKey(host, fr)]
 	}
 	if ok {

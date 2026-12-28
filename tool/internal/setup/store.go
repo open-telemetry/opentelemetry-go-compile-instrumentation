@@ -449,11 +449,6 @@ func collectMatchedRuleInfo(matched []*rule.InstRuleSet) matchedRuleInfo {
 
 func addVarRuleImports(dst map[string]bool, varRules []*rule.InstVarRule) {
 	for _, vr := range varRules {
-		for _, imp := range vr.Imports {
-			if imp != "" {
-				dst[imp] = true
-			}
-		}
 		for _, rv := range vr.ResolvedVars {
 			for _, imp := range rv.Imports {
 				if imp != "" {

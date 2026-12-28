@@ -264,3 +264,27 @@ func TestNewRuntimeScopeSinglePackage(t *testing.T) {
 	require.Nil(t, scope, "a single build package keeps every matched rule set")
 	assert.Equal(t, runtimeRuleSets{}, scope.ruleSets(pkgs[0], pkgs[0].PkgPath))
 }
+
+func TestRuleSetAdditions_VarRules(t *testing.T) {
+	t.Parallel()
+
+	sp := &setupPhase{logger: slog.New(slog.DiscardHandler)}
+	rs := rule.NewInstRuleSet("example.com/lib")
+	rs.AddVarRule(&rule.InstVarRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "expose_mu",
+			Imports: map[string]string{"unused": "example.com/not-injected"},
+		},
+		Names: []string{"mu"},
+		ResolvedVars: []rule.ResolvedVar{
+			{
+				Name:    "mu",
+				Type:    "otelcVarImp0.Mutex",
+				Imports: map[string]string{"otelcVarImp0": "sync"},
+			},
+		},
+	})
+
+	got := sp.ruleSetAdditions(rs)
+	assert.Equal(t, []ruleImport{{path: "sync"}}, got)
+}

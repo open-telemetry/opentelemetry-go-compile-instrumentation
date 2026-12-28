@@ -128,7 +128,6 @@ func (sp *setupPhase) ruleSetAdditions(rs *rule.InstRuleSet) []ruleImport {
 		add(r.Imports, "")
 	}
 	for _, r := range rs.VarRules {
-		add(r.Imports, "")
 		for _, rv := range r.ResolvedVars {
 			add(rv.Imports, "")
 		}
