@@ -5,6 +5,9 @@ package ast
 
 import (
 	"fmt"
+	goast "go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1358,4 +1361,61 @@ func TestFileContainsDirectiveText_CarriageReturn(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, found)
 	})
+}
+
+func TestFuncLeadAndGoCommentsDirective(t *testing.T) {
+	const src = `package p
+
+//go:nosplit
+func Direct() {}
+
+// Documented explains behavior.
+//
+//go:nosplit
+func Documented() {}
+
+//go:nosplit
+
+func BlankLineSeparated() {}
+
+func Plain() {}
+`
+	root, err := NewAstParser().ParseSource(src)
+	require.NoError(t, err)
+
+	byName := make(map[string]*dst.FuncDecl)
+	for _, decl := range root.Decls {
+		if fn, ok := decl.(*dst.FuncDecl); ok {
+			byName[fn.Name.Name] = fn
+		}
+	}
+
+	assert.True(t, FuncLeadHasDirective(byName["Direct"], "go:nosplit"))
+	assert.True(t, FuncLeadHasDirective(byName["Documented"], "go:nosplit"))
+	assert.True(t, FuncLeadHasDirective(byName["BlankLineSeparated"], "go:nosplit"))
+	assert.False(t, FuncLeadHasDirective(byName["Plain"], "go:nosplit"))
+	assert.False(t, FuncLeadHasDirective(nil, "go:nosplit"))
+
+	gf, parseErr := parser.ParseFile(token.NewFileSet(), "p.go", src, parser.ParseComments)
+	require.NoError(t, parseErr)
+	assert.False(t, CommentGroupHasDirective(nil, "go:nosplit"))
+	assert.False(t, GoFuncCommentsHaveDirective(gf, token.NoPos, nil, "go:nosplit"))
+
+	prevEnd := gf.Name.End()
+	found := make(map[string]bool)
+	for _, decl := range gf.Decls {
+		fn, ok := decl.(*goast.FuncDecl)
+		if !ok {
+			prevEnd = decl.End()
+			continue
+		}
+		found[fn.Name.Name] = GoFuncCommentsHaveDirective(gf, prevEnd, fn, "go:nosplit")
+		prevEnd = decl.End()
+	}
+
+	assert.True(t, found["Direct"])
+	assert.True(t, found["Documented"])
+	assert.True(t, found["BlankLineSeparated"])
+	assert.False(t, found["Plain"])
+	assert.False(t, GoFuncCommentsHaveDirective(nil, token.NoPos, gf.Decls[3].(*goast.FuncDecl), "go:nosplit"))
 }
