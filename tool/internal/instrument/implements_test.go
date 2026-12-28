@@ -484,6 +484,14 @@ func TestRsetUsesImplements(t *testing.T) {
 		{Name: "B", Wrap: `w({{ .FuncReturnThatImplements "error" }}, {{ . }})`},
 	}})
 	assert.True(t, rsetUsesImplements(rset))
+
+	rset = newSet()
+	rset.AddStructRule(file, &rule.InstStructRule{Struct: rule.StructSelector{Exported: new(true)}})
+	assert.False(t, rsetUsesImplements(rset))
+
+	rset = newSet()
+	rset.AddStructRule(file, &rule.InstStructRule{Struct: rule.StructSelector{Implements: "io.Closer"}})
+	assert.True(t, rsetUsesImplements(rset))
 }
 
 // literalSource has a literal inside a function whose parameter implements

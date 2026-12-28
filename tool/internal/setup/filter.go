@@ -387,7 +387,7 @@ func build(where *rule.WhereDef) (filter, error) {
 		return nil, ex.Newf("where not selector composition is not yet supported")
 	}
 
-	if where.Func != "" || where.Recv != "" || where.Struct != "" ||
+	if where.Func != "" || where.Recv != "" || !where.Struct.IsZero() ||
 		where.FunctionCall != "" || where.Directive != "" ||
 		where.Kind != "" || where.Identifier != "" {
 		return nil, ex.Newf("where selector composition beyond where.file is not yet supported")

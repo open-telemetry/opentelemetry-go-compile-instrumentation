@@ -524,6 +524,7 @@ func main() {
 			"profiler_newproc1",
 			"profiler_goexit1",
 			"goroutine_propagate",
+			"goroutine_cleanup",
 		},
 		ruleNames(sets[0].RawRules),
 	)

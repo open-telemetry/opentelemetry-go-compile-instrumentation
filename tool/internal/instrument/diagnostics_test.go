@@ -336,3 +336,84 @@ func TestInstrumentMatchDiagnosticsOnlyInjectedBodies(t *testing.T) {
 	require.Equal(t, "no_joinpoint", row.Reason)
 	require.False(t, row.Matched)
 }
+
+func TestInstrumentMatchDiagnosticsStructPattern(t *testing.T) {
+	t.Run("matched structs are recorded in instrument decisions", func(t *testing.T) {
+		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+		t.Setenv(util.EnvOtelcDebug, "true")
+		ip, root := setupStructImplementsPhase(t, map[string]string{
+			"types.go": `package lib
+
+import "io"
+
+var _ io.Closer = (*Conn)(nil)
+
+type Conn struct{}
+func (*Conn) Close() error { return nil }
+type Plain struct{}
+`,
+		}, "types.go")
+		ip.diagnosticSource = "types.go"
+		r := &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{Name: "tag_closers"},
+			Struct:       rule.StructSelector{Exported: new(true), Implements: "io.Closer"},
+			NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+		}
+
+		res, _, err := ip.applyRulesCapturingDiffs(t.Context(), []rule.InstRule{r}, root)
+		require.NoError(t, err)
+		require.True(t, res.modified)
+
+		data, err := os.ReadFile(filepath.Join(ip.debugArtifactDir(), "types.go.matches.jsonl"))
+		require.NoError(t, err)
+		var row struct {
+			Rule    string   `json:"rule"`
+			Matched bool     `json:"matched"`
+			Reason  string   `json:"reason"`
+			Structs []string `json:"structs"`
+		}
+		require.NoError(t, json.Unmarshal(data, &row))
+		require.Equal(t, "tag_closers", row.Rule)
+		require.True(t, row.Matched)
+		require.Empty(t, row.Reason)
+		require.Equal(t, []string{"Conn"}, row.Structs)
+	})
+
+	t.Run("zero matching structs reports no_joinpoint without modifying file", func(t *testing.T) {
+		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+		t.Setenv(util.EnvOtelcDebug, "true")
+		ip, root := setupStructImplementsPhase(t, map[string]string{
+			"plain.go": `package lib
+
+import "io"
+
+var _ io.Closer
+type Plain struct{}
+`,
+		}, "plain.go")
+		ip.diagnosticSource = "plain.go"
+		r := &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{Name: "tag_closers"},
+			Struct:       rule.StructSelector{Exported: new(true), Implements: "io.Closer"},
+			NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+		}
+
+		res, _, err := ip.applyRulesCapturingDiffs(t.Context(), []rule.InstRule{r}, root)
+		require.NoError(t, err)
+		require.False(t, res.modified)
+
+		data, err := os.ReadFile(filepath.Join(ip.debugArtifactDir(), "plain.go.matches.jsonl"))
+		require.NoError(t, err)
+		var row struct {
+			Rule    string   `json:"rule"`
+			Matched bool     `json:"matched"`
+			Reason  string   `json:"reason"`
+			Structs []string `json:"structs"`
+		}
+		require.NoError(t, json.Unmarshal(data, &row))
+		require.Equal(t, "tag_closers", row.Rule)
+		require.False(t, row.Matched)
+		require.Equal(t, "no_joinpoint", row.Reason)
+		require.Empty(t, row.Structs)
+	})
+}
