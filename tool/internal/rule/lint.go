@@ -29,6 +29,10 @@ const (
 // documentLinePattern matches the line number in an error from decodeSingleDocument.
 var documentLinePattern = regexp.MustCompile(`\bline (\d+)\b`)
 
+// entryLineSuffix matches the "line N" that wrapEntryLine appends to a rule
+// error on a line of its own.
+var entryLineSuffix = regexp.MustCompile(`\nline \d+$`)
+
 // Diagnostic describes a single rule schema or validation finding with its
 // YAML source position and optional typo suggestion.
 type Diagnostic struct {
@@ -860,6 +864,10 @@ func hasAnySelector(present map[string]*yaml.Node, candidates []string) bool {
 }
 
 func stripLinePrefix(msg, ruleName string) string {
+	// Entry.rules adds the line of the rule with ex.Wrapf, which puts it on a
+	// line of its own after the message. The diagnostic already carries a
+	// position, so drop it.
+	msg = entryLineSuffix.ReplaceAllString(msg, "")
 	// Trim redundant "line N: " or "invalid <kind> rule \"name\": " wrapper already encoded in Diagnostic.
 	for _, prefix := range []string{
 		"invalid func rule ", "invalid raw rule ", "invalid call rule ",

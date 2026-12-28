@@ -878,6 +878,7 @@ func TestLint_OmitsRuleConstructorWrapper(t *testing.T) {
 			assert.Equal(t, "r", diags[0].Rule)
 			assert.Contains(t, diags[0].Message, tt.wantMsg)
 			assert.NotContains(t, diags[0].Message, "invalid "+tt.name+" rule")
+			assert.NotContains(t, diags[0].Message, "\n")
 		})
 	}
 
@@ -890,4 +891,66 @@ func TestLint_OmitsRuleConstructorWrapper(t *testing.T) {
 		assert.Equal(t, 9, diags[0].Column)
 		assert.NotContains(t, diags[0].Message, "invalid file rule")
 	})
+}
+
+// TestLint_OmitsRuleLineSuffix checks that the line Entry.rules appends to
+// its errors does not leak into the message: the diagnostic has its own
+// position, and the appended line is the rule's, so it can disagree with it.
+func TestLint_OmitsRuleLineSuffix(t *testing.T) {
+	tests := []struct {
+		name     string
+		content  string
+		wantLine int
+		wantMsg  string
+	}{
+		{
+			name: "reversed version range",
+			content: `r:
+  target: main
+  version: "v2.0.0,v1.0.0"
+  where:
+    func: Open
+  do:
+    - inject_hooks:
+        before: B
+        path: x
+`,
+			wantLine: 3,
+			wantMsg:  `version "v2.0.0,v1.0.0" must have a lower bound below the upper bound`,
+		},
+		{
+			name: "blank target",
+			content: `r:
+  target: "  "
+  where:
+    func: Open
+  do:
+    - inject_hooks:
+        before: B
+        path: x
+`,
+			wantLine: 2,
+			wantMsg:  "rule has an empty target; target is required",
+		},
+		{
+			name:     "entry without a selector",
+			content:  "base:\n  before: B\n  path: x\n",
+			wantLine: 1,
+			wantMsg:  "rule has no recognised selector",
+		},
+		{
+			name:     "rule constructor error",
+			content:  "r:\n  target: main\n  func: Run\n  before: B\n  path: \"\"\n",
+			wantLine: 1,
+			wantMsg:  "path cannot be empty",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diags := rule.Lint([]byte(tt.content))
+			require.Len(t, diags, 1)
+			assert.Equal(t, tt.wantLine, diags[0].Line)
+			assert.Equal(t, tt.wantMsg, diags[0].Message)
+		})
+	}
 }
