@@ -1347,6 +1347,38 @@ func TestExisting_ResolvedNamesSkipLookup(t *testing.T) {
 	assert.Equal(t, map[string]string{"ghost": missingImport}, got)
 }
 
+func TestExisting_StdVendoredImport(t *testing.T) {
+	root := &dst.File{
+		Decls: []dst.Decl{
+			&dst.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []dst.Spec{
+					&dst.ImportSpec{Path: &dst.BasicLit{Value: `"` + missingImport + `"`}},
+				},
+			},
+		},
+	}
+	vendored := stdVendorPrefix + missingImport
+
+	got, err := Existing(t.Context(), root, map[string]string{vendored: "ghost"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"ghost": missingImport}, got)
+
+	// The package of the build wins over the vendored copy.
+	got, err = Existing(t.Context(), root, map[string]string{vendored: "ghost", missingImport: "myghost"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"myghost": missingImport}, got)
+}
+
+// An import that a rule adds never resolves to a package vendored in the
+// standard library, so the vendored name must not be used for it.
+func TestCreateSpec_IgnoresStdVendoredName(t *testing.T) {
+	resolved := map[string]string{stdVendorPrefix + missingImport: "ghost"}
+
+	_, err := createSpec(t.Context(), "ghost", missingImport, resolved)
+	require.Error(t, err)
+}
+
 func TestCreateSpec_ResolvedNamesSkipLookup(t *testing.T) {
 	resolved := map[string]string{missingImport: "ghost"}
 

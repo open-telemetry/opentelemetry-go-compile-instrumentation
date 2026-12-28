@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -320,7 +321,7 @@ func (sp *setupPhase) injectedGraphLoader(
 			if sp.resolvedNames == nil {
 				sp.resolvedNames = make(map[string]string)
 			}
-			pkgload.AddPackageNames(sp.resolvedNames, pkgs)
+			maps.Copy(sp.resolvedNames, pkgload.CollectPackageNames(pkgs))
 		}
 		return pkgs, err
 	}
