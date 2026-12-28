@@ -6,6 +6,8 @@ package setup
 import (
 	"path/filepath"
 	"strings"
+
+	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 )
 
 // ArgKind represents the semantic category of a command-line argument.
@@ -59,17 +61,7 @@ type ClassifiedArg struct {
 
 // isBuildFlagWithValue reports whether name is a Go build flag that accepts a value.
 func isBuildFlagWithValue(name string) bool {
-	switch name {
-	case "-C", "-o", "-p", flagCovermode, flagCoverpkg,
-		"-asmflags", "-buildmode", "-compiler",
-		"-debug-actiongraph", "-debug-runtime-trace", "-debug-trace",
-		"-gccgoflags", flagGcflags, "-installsuffix", "-ldflags",
-		flagMod, flagModfile, flagOverlay, "-pgo", "-pkgdir",
-		"-tags", "-toolexec":
-		return true
-	default:
-		return false
-	}
+	return pkgload.IsBuildFlagWithValue(name)
 }
 
 // isBuildBoolFlag reports whether name is a Go build boolean flag. -buildvcs

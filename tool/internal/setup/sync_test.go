@@ -1124,10 +1124,11 @@ func TestContextWithModfile(t *testing.T) {
 	alt := filepath.Join(dir, "alt.mod")
 
 	tests := []struct {
-		name    string
-		goflags string
-		args    []string
-		want    string
+		name       string
+		subcommand string
+		goflags    string
+		args       []string
+		want       string
 	}{
 		{name: "unset"},
 		{name: "flag", args: []string{"-modfile=alt.mod"}, want: alt},
@@ -1141,13 +1142,50 @@ func TestContextWithModfile(t *testing.T) {
 			args:    []string{"-C", "sub", "."},
 			want:    filepath.Join(dir, "sub", "alt.mod"),
 		},
+		{
+			name: "joined -C= with relative -modfile",
+			args: []string{"-C=sub", "-modfile=alt.mod", "."},
+			want: filepath.Join(dir, "sub", "alt.mod"),
+		},
+		{
+			name: "double-dash --C with relative -modfile",
+			args: []string{"--C", "sub", "-modfile", "alt.mod", "."},
+			want: filepath.Join(dir, "sub", "alt.mod"),
+		},
+		{
+			name: "double-dash --C= with relative -modfile",
+			args: []string{"--C=sub", "-modfile=alt.mod", "."},
+			want: filepath.Join(dir, "sub", "alt.mod"),
+		},
+		{
+			name:       "test flag value resembling -C is ignored",
+			subcommand: subcmdTest,
+			args:       []string{"-modfile=alt.mod", "-run", "-C", "."},
+			want:       alt,
+		},
+		{
+			name:       "test binary args after delimiter resembling -C are ignored",
+			subcommand: subcmdTest,
+			args:       []string{"-C", "sub", "-modfile=alt.mod", ".", "--", "-C", "other"},
+			want:       filepath.Join(dir, "sub", "alt.mod"),
+		},
+		{
+			name:       "run program args resembling -C are ignored",
+			subcommand: subcmdRun,
+			args:       []string{"-modfile=alt.mod", ".", "-C", "other"},
+			want:       alt,
+		},
 		{name: "flag overrides GOFLAGS", goflags: "other.mod", args: []string{"-modfile=alt.mod"}, want: alt},
 		{name: "empty flag resets GOFLAGS", goflags: "alt.mod", args: []string{"-modfile="}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			subcommand := tt.subcommand
+			if subcommand == "" {
+				subcommand = subcmdBuild
+			}
 			ctx := ContextWithGoflagsModfile(t.Context(), tt.goflags)
-			ctx, ctxErr := contextWithModfile(ctx, subcmdBuild, WithGoflagsModfile(ctx, tt.args))
+			ctx, ctxErr := contextWithModfile(ctx, subcommand, WithGoflagsModfile(ctx, tt.args))
 			require.NoError(t, ctxErr)
 			assert.Equal(t, "-modfile="+tt.want, modfileFlag(ctx, true))
 			assert.Equal(t, "-modfile=", modfileFlag(ctx, false))
