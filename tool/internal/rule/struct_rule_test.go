@@ -669,3 +669,65 @@ unexported_structs:
 		})
 	})
 }
+
+func TestStructSelector_HelpersAndDecodeEdges(t *testing.T) {
+	t.Run("IsZero", func(t *testing.T) {
+		var zero StructSelector
+		assert.True(t, zero.IsZero())
+		assert.True(t, (&StructSelector{Name: "  "}).IsZero())
+		assert.False(t, (&StructSelector{Name: "Conn"}).IsZero())
+		assert.False(t, (&StructSelector{Exported: new(false)}).IsZero())
+		assert.False(t, (&StructSelector{Implements: "io.Closer"}).IsZero())
+	})
+
+	t.Run("String", func(t *testing.T) {
+		assert.Equal(t, "Conn", (&StructSelector{Name: "Conn"}).String())
+		assert.Equal(t, "{exported=true}", (&StructSelector{Exported: new(true)}).String())
+		assert.Equal(t, "{implements=io.Closer}", (&StructSelector{Implements: "io.Closer"}).String())
+		assert.Equal(t,
+			"{exported=false, implements=io.Closer}",
+			(&StructSelector{Exported: new(false), Implements: "io.Closer"}).String(),
+		)
+	})
+
+	t.Run("null decodes to the zero selector", func(t *testing.T) {
+		s := StructSelector{Name: "stale"}
+		node := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}
+		require.NoError(t, s.UnmarshalYAML(node))
+		assert.True(t, s.IsZero())
+
+		s = StructSelector{Name: "stale"}
+		require.NoError(t, json.Unmarshal([]byte("null"), &s))
+		assert.True(t, s.IsZero())
+	})
+
+	t.Run("YAML error paths", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			content string
+			want    string
+		}{
+			{"number scalar", "42", "struct must be a string or a filter map"},
+			{"sequence", "[a, b]", "struct must be a string or a filter map"},
+			{"empty filter", "{}", "struct filter must specify at least one of"},
+			{"non-string key", "1: true", "struct filter keys must be strings"},
+			{"duplicate key", "exported: true\nexported: false", "duplicate key"},
+			{"exported not bool", `exported: "true"`, "struct.exported must be a boolean"},
+			{"implements not string", "implements: 3", "struct.implements must be a string"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var s StructSelector
+				err := yaml.Unmarshal([]byte(tc.content), &s)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+			})
+		}
+	})
+
+	t.Run("JSON error paths", func(t *testing.T) {
+		var s StructSelector
+		err := json.Unmarshal([]byte(`{"implements":1}`), &s)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "struct.implements must be a string")
+	})
+}

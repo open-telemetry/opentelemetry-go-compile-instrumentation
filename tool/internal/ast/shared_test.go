@@ -1832,3 +1832,52 @@ func (*GenCloser[T]) Close() error { return nil }
 	assert.Nil(t, FilterStructsImplementing(nil, decls, iface))
 	assert.Nil(t, FilterStructsImplementing(pkg.Scope(), decls, nil))
 }
+
+func TestTopLevelNamesIgnoresImportDecls(t *testing.T) {
+	file := parseSource(t, `package p
+
+import "fmt"
+
+var V = 1
+
+func F() { _ = fmt.Sprint(V) }
+`)
+	got := TopLevelNames(file)
+	assert.True(t, got["V"])
+	assert.True(t, got["F"])
+	assert.False(t, got["fmt"])
+}
+
+func TestTopLevelNamesSkipsNonValueSpecsInVarBlock(t *testing.T) {
+	// A var block can only hold value specs in valid Go source, so build the
+	// node by hand to keep the guard covered.
+	file := &dst.File{Decls: []dst.Decl{&dst.GenDecl{
+		Tok: token.VAR,
+		Specs: []dst.Spec{
+			&dst.TypeSpec{Name: dst.NewIdent("NotAValue")},
+			&dst.ValueSpec{Names: []*dst.Ident{dst.NewIdent("V")}},
+		},
+	}}}
+	got := TopLevelNames(file)
+	assert.True(t, got["V"])
+	assert.False(t, got["NotAValue"])
+}
+
+func TestFilterStructsImplementingSkipsUnknownAndInvalidTypes(t *testing.T) {
+	dstFile := parseSource(t, `package p
+
+type Ghost struct{}
+type Bad struct{}
+`)
+	decls := FindStructTypeSpecs(dstFile, nil)
+	require.Len(t, decls, 2)
+
+	// "Ghost" is missing from the scope and "Bad" has a nil type, so both
+	// declarations are skipped.
+	pkg := types.NewPackage("example.com/p", "p")
+	pkg.Scope().Insert(types.NewVar(token.NoPos, pkg, "Bad", nil))
+	iface := types.NewInterfaceType(nil, nil).Complete()
+
+	assert.Empty(t, FilterStructsImplementing(pkg.Scope(), decls, iface))
+	assert.False(t, isValidTypesType(nil))
+}

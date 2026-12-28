@@ -724,3 +724,21 @@ func (*Conn) Close() error { return nil }
 		assert.Empty(t, matched)
 	})
 }
+
+func TestApplyStructFields_NilFieldListIsInitialized(t *testing.T) {
+	// dst only leaves Fields nil for hand-built nodes, so build one directly.
+	typeSpec := &dst.TypeSpec{Name: dst.NewIdent("Conn")}
+	structType := &dst.StructType{Fields: nil}
+	root := parseFile(t, "package lib\n")
+	ip := newTestPhase()
+	r := &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "add_state"},
+		Struct:       rule.NewStructSelector("Conn"),
+		NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any"}},
+	}
+
+	_, err := ip.applyStructFields(r, typeSpec, structType, root, map[string]bool{})
+	require.NoError(t, err)
+	require.NotNil(t, structType.Fields)
+	require.Len(t, structType.Fields.List, 1)
+}

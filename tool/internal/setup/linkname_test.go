@@ -1361,6 +1361,8 @@ func callTarget(x int) string
 }
 
 func TestValidateAddFileLinknames_RuleAddedSymbols(t *testing.T) {
+	t.Parallel()
+
 	t.Run("internal runtime GLS symbols", func(t *testing.T) {
 		f := setupLinknameFixture(t)
 		writeFile(t, filepath.Join(f.rulesDir, "gls_pull.go"), `//go:build ignore
@@ -3462,5 +3464,350 @@ func ExcludedFn() {}
 		decl, ok := added.lookup("example.com/linktest/app", "", "EagerHelper", false)
 		require.True(t, ok)
 		assert.Same(t, sharedFset, decl.fset)
+	})
+}
+
+type mapImporter map[string]*types.Package
+
+func (m mapImporter) Import(path string) (*types.Package, error) {
+	if pkg, ok := m[path]; ok {
+		return pkg, nil
+	}
+	return nil, ex.Newf("cannot import %q", path)
+}
+
+func typeCheckSyntheticPackage(
+	t *testing.T,
+	path, src string,
+	deps map[string]*types.Package,
+) *types.Package {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path+".go", src, 0)
+	require.NoError(t, err)
+	conf := types.Config{Importer: mapImporter(deps)}
+	pkg, err := conf.Check(path, fset, []*goast.File{file}, nil)
+	require.NoError(t, err)
+	return pkg
+}
+
+func TestLinknameLoadedPackageSelection(t *testing.T) {
+	newPkg := func(path, name string) *packages.Package {
+		return &packages.Package{PkgPath: path, Types: types.NewPackage(path, name)}
+	}
+	testPkg := newPkg("example.com/app_test", "app")
+	basePkg := newPkg("example.com/legacy_test", "legacy")
+	mainPkg := newPkg(mainPackagePath, "main")
+	plainPkg := newPkg("example.com/plain", "plain")
+	loaded := &linknameLoadedPackages{
+		byPath: map[string]*packages.Package{
+			"example.com/plain": plainPkg,
+			mainPackagePath:     mainPkg,
+		},
+		hostPkgs: map[linknameHostKey]*packages.Package{
+			{importPath: "example.com/app_test", isTest: true}: testPkg,
+		},
+		testBasePkgs: map[string]*packages.Package{"example.com/legacy_test": basePkg},
+	}
+
+	t.Run("nil inputs", func(t *testing.T) {
+		var nilLoaded *linknameLoadedPackages
+		assert.Nil(t, nilLoaded.packageForRuleSet(rule.NewInstRuleSet("example.com/plain")))
+		assert.Nil(t, loaded.packageForRuleSet(nil))
+	})
+
+	t.Run("test host package wins for test rule sets", func(t *testing.T) {
+		rs := rule.NewInstRuleSet("example.com/app_test")
+		rs.IsTest = true
+		assert.Same(t, testPkg, loaded.packageForRuleSet(rs))
+	})
+
+	t.Run("test base package is the fallback for test rule sets", func(t *testing.T) {
+		rs := rule.NewInstRuleSet("example.com/legacy_test")
+		rs.IsTest = true
+		assert.Same(t, basePkg, loaded.packageForRuleSet(rs))
+	})
+
+	t.Run("non-test rule set uses the loaded package", func(t *testing.T) {
+		assert.Same(t, plainPkg, loaded.packageForRuleSet(rule.NewInstRuleSet("example.com/plain")))
+	})
+
+	t.Run("main package rule set falls back to command-line-arguments", func(t *testing.T) {
+		rs := rule.NewInstRuleSet("example.com/cmd")
+		rs.PackageName = mainPackagePath
+		assert.Same(t, mainPkg, loaded.packageForRuleSet(rs))
+	})
+
+	t.Run("unknown package yields nil", func(t *testing.T) {
+		assert.Nil(t, loaded.packageForRuleSet(rule.NewInstRuleSet("example.com/missing")))
+	})
+}
+
+func TestFilterLinknameStructsImplementingWithoutLoadedPackage(t *testing.T) {
+	loaded := &linknameLoadedPackages{}
+	rs := rule.NewInstRuleSet("example.com/missing")
+	got, err := filterLinknameStructsImplementing(loaded, rs, nil, "io.Closer")
+	require.NoError(t, err)
+	assert.Nil(t, got)
+}
+
+func TestLookupLinknameInterfaceErrors(t *testing.T) {
+	pkg := &packages.Package{PkgPath: "example.com/p", Types: types.NewPackage("example.com/p", "p")}
+
+	t.Run("malformed name", func(t *testing.T) {
+		_, _, err := lookupLinknameInterface(pkg, nil, "io.Closer[T]")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid type name")
+	})
+
+	t.Run("missing object", func(t *testing.T) {
+		iface, found, err := lookupLinknameInterface(pkg, nil, "example.com/p.Missing")
+		require.NoError(t, err)
+		assert.False(t, found)
+		assert.Nil(t, iface)
+	})
+
+	t.Run("object is not a type", func(t *testing.T) {
+		vpkg := types.NewPackage("example.com/v", "v")
+		vpkg.Scope().Insert(types.NewVar(token.NoPos, vpkg, "V", types.Typ[types.Int]))
+		host := &packages.Package{PkgPath: "example.com/v", Types: vpkg}
+		_, _, err := lookupLinknameInterface(host, nil, "example.com/v.V")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is not a type")
+	})
+
+	t.Run("universe lookup for unqualified names", func(t *testing.T) {
+		// error is a predeclared interface, so the universe lookup finds it.
+		iface, found, err := lookupLinknameInterface(pkg, nil, "error")
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.NotNil(t, iface)
+	})
+}
+
+func TestLookupLoadedObjectEdgeCases(t *testing.T) {
+	pkg := types.NewPackage("example.com/p", "p")
+	obj := types.NewTypeName(token.NoPos, pkg, "T", nil)
+	types.NewNamed(obj, types.NewStruct(nil, nil), nil)
+	pkg.Scope().Insert(obj)
+	host := &packages.Package{PkgPath: "example.com/p", Types: pkg}
+
+	assert.Nil(t, lookupLoadedObject(nil, nil, "", "T"))
+	assert.Nil(t, lookupLoadedObject(&packages.Package{PkgPath: "example.com/p"}, nil, "", "T"))
+	assert.Equal(t, obj, lookupLoadedObject(host, nil, "", "T"))
+	assert.Equal(t, obj, lookupLoadedObject(host, nil, "example.com/p", "T"))
+}
+
+func TestCollectDirectImportPackagesUsesLoadedFallback(t *testing.T) {
+	root := types.NewPackage("example.com/root", "root")
+	imported := types.NewPackage("example.com/imported", "imported")
+	root.SetImports([]*types.Package{imported})
+
+	lazyTypes := types.NewPackage("example.com/lazy", "lazy")
+	// The syntax-only entry carries no type information, so the helper must
+	// take the types from byPath instead.
+	host := &packages.Package{
+		PkgPath: "example.com/root",
+		Types:   root,
+		Imports: map[string]*packages.Package{
+			"example.com/imported": nil,
+			"example.com/lazy":     {PkgPath: "example.com/lazy"},
+		},
+	}
+
+	got := collectDirectImportPackages(host, map[string]*packages.Package{
+		"example.com/lazy": {PkgPath: "example.com/lazy", Types: lazyTypes},
+	})
+	assert.Contains(t, got, imported)
+	assert.Contains(t, got, lazyTypes)
+	assert.NotContains(t, got, nil)
+}
+
+func TestExportedTypeFinderWalksEveryTypeShape(t *testing.T) {
+	target := typeCheckSyntheticPackage(t, "example.com/target", `package target
+
+type Marker struct{}
+`, nil)
+
+	for _, tc := range []struct {
+		name   string
+		midSrc string
+	}{
+		{
+			name: "named",
+			midSrc: `package mid
+
+import "example.com/target"
+
+var V target.Marker
+`,
+		},
+		{
+			name: "alias",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type A = target.Marker
+`,
+		},
+		{
+			name: "array",
+			midSrc: `package mid
+
+import "example.com/target"
+
+var V [2]target.Marker
+`,
+		},
+		{
+			name: "chan",
+			midSrc: `package mid
+
+import "example.com/target"
+
+var V chan target.Marker
+`,
+		},
+		{
+			name: "map",
+			midSrc: `package mid
+
+import "example.com/target"
+
+var V map[string]target.Marker
+`,
+		},
+		{
+			name: "struct field",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type S struct{ F target.Marker }
+`,
+		},
+		{
+			name: "interface method",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type I interface{ M(target.Marker) }
+`,
+		},
+		{
+			name: "signature results",
+			midSrc: `package mid
+
+import "example.com/target"
+
+func F() (int, target.Marker) { return 0, target.Marker{} }
+`,
+		},
+		{
+			name: "type parameter constraint",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type Box[T interface{ M(target.Marker) }] struct{}
+`,
+		},
+		{
+			name: "instantiated type arguments",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type Box[T any] struct{ V T }
+
+var V Box[target.Marker]
+`,
+		},
+		{
+			name: "union term",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type U interface{ ~int | target.Marker }
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mid := typeCheckSyntheticPackage(t, "example.com/mid", tc.midSrc,
+				map[string]*types.Package{"example.com/target": target})
+			host := typeCheckSyntheticPackage(t, "example.com/host", "package host\n\nimport _ \"example.com/mid\"\n",
+				map[string]*types.Package{"example.com/mid": mid})
+			hostPkg := &packages.Package{PkgPath: "example.com/host", Types: host}
+
+			found := lookupLoadedObject(
+				hostPkg,
+				map[string]*packages.Package{"example.com/host": hostPkg},
+				"example.com/target",
+				"Marker",
+			)
+			require.NotNil(t, found, "finder did not reach the target type")
+			assert.Equal(t, "Marker", found.Name())
+			require.NotNil(t, found.Pkg())
+			assert.Equal(t, "example.com/target", found.Pkg().Path())
+		})
+	}
+}
+
+func TestRefineStructAccessorSymbolsReportsParseErrors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.go")
+	rs := rule.NewInstRuleSet("example.com/p")
+	rs.AddStructRule(missing, &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "tag_closers", Target: rule.NewTarget("example.com/p")},
+		Struct:       rule.StructSelector{Implements: "io.Closer"},
+		NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+	})
+
+	err := refineStructAccessorSymbols(
+		[]*rule.InstRuleSet{nil, rs},
+		&linknameRuleSymbols{},
+		&linknameLoadedPackages{},
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "missing.go")
+}
+
+func TestExportedTypeFinderDirectCases(t *testing.T) {
+	target := types.NewPackage("example.com/target", "target")
+	markerObj := types.NewTypeName(token.NoPos, target, "Marker", nil)
+	types.NewNamed(markerObj, types.NewStruct(nil, nil), nil)
+	newFinder := func() *exportedTypeFinder {
+		return &exportedTypeFinder{
+			pkgPath:  "example.com/target",
+			typeName: "Marker",
+			visited:  make(map[types.Type]bool),
+		}
+	}
+
+	t.Run("tuple entry", func(t *testing.T) {
+		tuple := types.NewTuple(
+			types.NewVar(token.NoPos, nil, "A", types.Typ[types.Int]),
+			types.NewVar(token.NoPos, nil, "B", markerObj.Type()),
+		)
+		assert.Equal(t, markerObj, newFinder().inType(tuple))
+	})
+
+	t.Run("map without a match", func(t *testing.T) {
+		m := types.NewMap(types.Typ[types.Int], types.Typ[types.String])
+		assert.Nil(t, newFinder().inType(m))
+	})
+
+	t.Run("nil type parameter and type argument lists", func(t *testing.T) {
+		f := newFinder()
+		assert.Nil(t, f.inTypeParams(nil))
+		assert.Nil(t, f.inTypeList(nil))
+	})
+
+	t.Run("alias declared in the target package matches by object", func(t *testing.T) {
+		aliasName := types.NewTypeName(token.NoPos, target, "Marker", nil)
+		alias := types.NewAlias(aliasName, types.Typ[types.Int])
+		assert.Equal(t, aliasName, newFinder().inAlias(alias))
 	})
 }

@@ -1140,3 +1140,24 @@ func TestLintFile_WhereModifierCompatDiagnosticsInFileOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestLint_StructFilterNonStringKey(t *testing.T) {
+	yamlContent := `bad_key:
+  target: example.com/lib
+  where:
+    struct:
+      1: true
+  do:
+    - add_struct_fields:
+        new_field:
+          - name: otelState
+            type: any
+`
+	diags := rule.Lint([]byte(yamlContent))
+	require.NotEmpty(t, diags)
+	messages := make([]string, 0, len(diags))
+	for _, d := range diags {
+		messages = append(messages, d.Message)
+	}
+	assert.Contains(t, messages, "where.struct filter keys must be strings")
+}
