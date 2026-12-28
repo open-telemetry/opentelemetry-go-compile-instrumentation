@@ -144,7 +144,7 @@ func newSetupSnapshot() (*setupSnapshot, error) {
 // writeOverlay uses the same file-copy and snapshot naming helpers as Track.
 // Copies are invocation-owned, including changed files inside the bundle:
 // Revert may restore those files before the compiler starts reading them.
-func (s *setupSnapshot) writeOverlay(state *stateManager) error {
+func (s *setupSnapshot) writeOverlay(state *stateManager, importOverlayPath string) error {
 	replace := make(map[string]string, len(state.files))
 	for path, existed := range state.files {
 		_, err := os.Stat(path)
@@ -163,11 +163,43 @@ func (s *setupSnapshot) writeOverlay(state *stateManager) error {
 		}
 		replace[path] = dst
 	}
+	if err := s.mergeImportOverlay(replace, importOverlayPath); err != nil {
+		return err
+	}
 	content, err := json.Marshal(goOverlay{Replace: replace})
 	if err != nil {
 		return ex.Wrap(err)
 	}
 	return util.WriteFileAtomic(s.overlayFile, content)
+}
+
+func (s *setupSnapshot) mergeImportOverlay(replace map[string]string, importOverlayPath string) error {
+	if importOverlayPath == "" {
+		return nil
+	}
+	data, err := os.ReadFile(importOverlayPath)
+	if err != nil {
+		return ex.Wrapf(err, "reading import overlay %s", importOverlayPath)
+	}
+	var importOverlay goOverlay
+	if err = json.Unmarshal(data, &importOverlay); err != nil {
+		return ex.Wrapf(err, "parsing import overlay %s", importOverlayPath)
+	}
+	for from, to := range importOverlay.Replace {
+		if _, exists := replace[from]; exists {
+			return ex.Newf("overlay path conflict for %s", from)
+		}
+		if to == "" {
+			replace[from] = ""
+			continue
+		}
+		dst := filepath.Join(s.invocationDir, "overlay", stateSnapshotPath(from), filepath.Base(from))
+		if err = util.CopyFile(to, dst); err != nil {
+			return err
+		}
+		replace[from] = dst
+	}
+	return nil
 }
 
 // restoreBeforeCompile must succeed before the module lock is released.

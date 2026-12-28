@@ -1,0 +1,440 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package setup
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/packages"
+
+	"go.opentelemetry.io/otelc/tool/internal/pkgload"
+	"go.opentelemetry.io/otelc/tool/internal/rule"
+	"go.opentelemetry.io/otelc/tool/util"
+)
+
+func TestStripOverlayFlags(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		subcommand string
+		args       []string
+		want       []string
+	}{
+		{
+			name:       "joined single dash",
+			subcommand: subcmdBuild,
+			args:       []string{"-v", "-overlay=user.json", "."},
+			want:       []string{"-v", "."},
+		},
+		{
+			name:       "separate value and double dash",
+			subcommand: subcmdTest,
+			args:       []string{"-overlay", "first.json", "--overlay=second.json", "./pkg"},
+			want:       []string{"./pkg"},
+		},
+		{
+			name:       "preserves output flag value resembling overlay",
+			subcommand: subcmdBuild,
+			args:       []string{"-o", "-overlay=app", "-overlay=user.json", "."},
+			want:       []string{"-o", "-overlay=app", "."},
+		},
+		{
+			name:       "preserves overlay after test binary delimiter",
+			subcommand: subcmdTest,
+			args:       []string{"-overlay=user.json", "./pkg", "--", "-overlay=keep"},
+			want:       []string{"./pkg", "--", "-overlay=keep"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, stripOverlayFlags(tt.subcommand, tt.args))
+		})
+	}
+}
+
+func TestEffectiveOverlayFlag(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	sub := filepath.Join(base, "sub")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	tests := []struct {
+		name       string
+		subcommand string
+		args       []string
+		goflags    string
+		wantPath   string
+		wantBase   string
+	}{
+		{
+			name:       "none",
+			subcommand: subcmdBuild,
+			args:       []string{"."},
+		},
+		{
+			name:       "from goflags only",
+			subcommand: subcmdBuild,
+			args:       []string{"."},
+			goflags:    "-overlay=from_goflags.json",
+			wantPath:   "from_goflags.json",
+		},
+		{
+			name:       "cli beats goflags and resolves against -C",
+			subcommand: subcmdBuild,
+			args:       []string{"-C", sub, "-overlay", "cli.json", "."},
+			goflags:    "-overlay=from_goflags.json",
+			wantPath:   filepath.Join(sub, "cli.json"),
+			wantBase:   sub,
+		},
+		{
+			name:       "empty cli overlay clears goflags overlay",
+			subcommand: subcmdBuild,
+			args:       []string{"-overlay=", "."},
+			goflags:    "-overlay=from_goflags.json",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := effectiveOverlayFlag(tt.subcommand, tt.args, tt.goflags)
+			assert.Equal(t, tt.wantPath, got.path)
+			assert.Equal(t, tt.wantBase, got.baseDir)
+		})
+	}
+}
+
+func TestPlanRuleAddedImportsRejectsModCache(t *testing.T) {
+	modCache := t.TempDir()
+	t.Setenv("GOMODCACHE", modCache)
+
+	depDir := filepath.Join(modCache, "example.com", "cached@v1.0.0")
+	depFile := filepath.Join(depDir, "cached.go")
+	mustWriteFile(t, depFile, "package cached\n\nimport \"fmt\"\n\nfunc Work() { fmt.Println() }\n")
+
+	t.Run("rejects new inject_code import in GOMODCACHE", func(t *testing.T) {
+		rset := rule.NewInstRuleSet("example.com/cached")
+		rset.PackageName = "cached"
+		rset.PackageDir = depDir
+		rset.RawRules[depFile] = []*rule.InstRawRule{{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "inject_extra",
+				Imports: map[string]string{"extra": "example.com/extra"},
+			},
+			Raw: "_ = extra.Val",
+		}}
+
+		sp := &setupPhase{
+			pkgImports: map[pkgImportKey]map[string]struct{}{
+				{importPath: "example.com/cached", dir: depDir}: {"fmt": {}},
+			},
+		}
+		_, err := sp.planRuleAddedImports(t.Context(), nil, nil, []*rule.InstRuleSet{rset})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "inject_extra")
+		assert.Contains(t, err.Error(), "example.com/extra")
+		assert.Contains(t, err.Error(), "example.com/cached")
+		assert.Contains(t, err.Error(), "//go:linkname")
+	})
+
+	t.Run("rejects new add_file import in GOMODCACHE", func(t *testing.T) {
+		ruleDir := t.TempDir()
+		mustWriteFile(t, filepath.Join(ruleDir, "added.go"),
+			"package ignored\n\nimport _ \"example.com/extra\"\n")
+
+		rset := rule.NewInstRuleSet("example.com/cached")
+		rset.PackageName = "cached"
+		rset.PackageDir = depDir
+		rset.FileRules = []*rule.InstFileRule{{
+			InstBaseRule: rule.InstBaseRule{Name: "add_extra_file"},
+			File:         "added.go",
+			Path:         "example.com/rules",
+			ResolvedPath: ruleDir,
+		}}
+
+		sp := &setupPhase{
+			pkgImports: map[pkgImportKey]map[string]struct{}{
+				{importPath: "example.com/cached", dir: depDir}: {"fmt": {}},
+			},
+		}
+		_, err := sp.planRuleAddedImports(t.Context(), nil, nil, []*rule.InstRuleSet{rset})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "add_extra_file")
+		assert.Contains(t, err.Error(), "example.com/extra")
+		assert.Contains(t, err.Error(), "example.com/cached")
+	})
+
+	t.Run("allows extra alias for existing import in GOMODCACHE", func(t *testing.T) {
+		rset := rule.NewInstRuleSet("example.com/cached")
+		rset.PackageName = "cached"
+		rset.PackageDir = depDir
+		rset.RawRules[depFile] = []*rule.InstRawRule{{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "alias_fmt",
+				Imports: map[string]string{"f2": "fmt"},
+			},
+			Raw: "f2.Println()",
+		}}
+
+		sp := &setupPhase{
+			pkgImports: map[pkgImportKey]map[string]struct{}{
+				{importPath: "example.com/cached", dir: depDir}: {"fmt": {}},
+			},
+		}
+		plan, err := sp.planRuleAddedImports(t.Context(), nil, nil, []*rule.InstRuleSet{rset})
+		require.NoError(t, err)
+		assert.Empty(t, plan.overlayTargets)
+		assert.Empty(t, plan.fileTargetImports)
+	})
+
+	t.Run("allows func rule hooks on GOMODCACHE package", func(t *testing.T) {
+		rset := rule.NewInstRuleSet("example.com/cached")
+		rset.PackageName = "cached"
+		rset.PackageDir = depDir
+		rset.FuncRules[depFile] = []*rule.InstFuncRule{{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_work"},
+			Path:         "example.com/hooks/cachedhook",
+			Before:       "BeforeWork",
+		}}
+
+		sp := &setupPhase{
+			pkgImports: map[pkgImportKey]map[string]struct{}{
+				{importPath: "example.com/cached", dir: depDir}: {"fmt": {}},
+			},
+		}
+		plan, err := sp.planRuleAddedImports(t.Context(), nil, nil, []*rule.InstRuleSet{rset})
+		require.NoError(t, err)
+		assert.Empty(t, plan.overlayTargets)
+	})
+}
+
+func TestPlanAndWriteImportOverlayVariantsAndComposition(t *testing.T) {
+	workDir := t.TempDir()
+	t.Setenv(util.EnvOtelcWorkDir, workDir)
+	t.Setenv("GOMODCACHE", filepath.Join(t.TempDir(), "modcache"))
+
+	appDir := t.TempDir()
+	depDir := filepath.Join(appDir, "dep")
+	fileTargetDir := filepath.Join(appDir, "single")
+	depFile := filepath.Join(depDir, "dep.go")
+	depTestFile := filepath.Join(depDir, "dep_test.go")
+	depExtTestFile := filepath.Join(depDir, "dep_ext_test.go")
+	singleFile := filepath.Join(fileTargetDir, "main.go")
+	mustWriteFile(t, depFile, "package dep\n")
+	mustWriteFile(t, depTestFile, "package dep\n")
+	mustWriteFile(t, depExtTestFile, "package dep_test\n")
+	mustWriteFile(t, singleFile, "package main\n")
+
+	userOverlayFile := filepath.Join(appDir, "user-overlay.json")
+	userTarget := filepath.Join(appDir, "override.go")
+	mustWriteFile(t, userTarget, "package dep\n")
+	userOverlayJSON, err := json.Marshal(goOverlay{
+		Replace: map[string]string{
+			"dep/original.go": "override.go",
+			"dep/removed.go":  "",
+		},
+	})
+	require.NoError(t, err)
+	mustWriteFile(t, userOverlayFile, string(userOverlayJSON))
+
+	normalSet := rule.NewInstRuleSet("example.com/app/dep")
+	normalSet.PackageName = "dep"
+	normalSet.PackageDir = depDir
+	normalSet.RawRules[depFile] = []*rule.InstRawRule{{
+		InstBaseRule: rule.InstBaseRule{Name: "r_norm", Imports: map[string]string{"e1": "example.com/extra1"}},
+		Raw:          "_ = e1.X",
+	}}
+
+	intTestSet := rule.NewInstRuleSet("example.com/app/dep")
+	intTestSet.PackageName = "dep"
+	intTestSet.PackageDir = depDir
+	intTestSet.IsTest = true
+	intTestSet.RawRules[depTestFile] = []*rule.InstRawRule{{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "r_int_test",
+			Imports: map[string]string{"e1": "example.com/extra1", "e2": "example.com/extra2"},
+		},
+		Raw: "_ = e1.X; _ = e2.X",
+	}}
+
+	extTestSet := rule.NewInstRuleSet("example.com/app/dep_test")
+	extTestSet.PackageName = "dep_test"
+	extTestSet.PackageDir = depDir
+	extTestSet.IsTest = true
+	extTestSet.RawRules[depExtTestFile] = []*rule.InstRawRule{{
+		InstBaseRule: rule.InstBaseRule{Name: "r_ext_test", Imports: map[string]string{"e3": "example.com/extra3"}},
+		Raw:          "_ = e3.X",
+	}}
+
+	fileSet := rule.NewInstRuleSet("main")
+	fileSet.PackageName = "main"
+	fileSet.PackageDir = fileTargetDir
+	fileSet.RawRules[singleFile] = []*rule.InstRawRule{{
+		InstBaseRule: rule.InstBaseRule{Name: "r_file", Imports: map[string]string{"e4": "example.com/extra4"}},
+		Raw:          "_ = e4.X",
+	}}
+
+	allPkgs := []*packages.Package{
+		{PkgPath: "example.com/extra1", Name: "extra1"},
+		{PkgPath: "example.com/extra2", Name: "extra2"},
+		{PkgPath: "example.com/extra3", Name: "extra3"},
+		{PkgPath: "example.com/extra4", Name: "extra4"},
+	}
+	buildPkgs := []*packages.Package{
+		{PkgPath: pkgload.CommandLineArgumentsPackage, Name: "main", GoFiles: []string{singleFile}},
+	}
+
+	sp := &setupPhase{
+		buildFlags: []string{"-C", appDir, "-overlay=user-overlay.json"},
+	}
+	plan, err := sp.planRuleAddedImports(t.Context(), buildPkgs, allPkgs,
+		[]*rule.InstRuleSet{normalSet, intTestSet, extTestSet, fileSet})
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"example.com/extra4"}, plan.fileTargetImports[fileTargetDir])
+
+	overlayPath, err := writeImportOverlay(plan)
+	require.NoError(t, err)
+	require.NotEmpty(t, overlayPath)
+
+	raw, err := os.ReadFile(overlayPath)
+	require.NoError(t, err)
+	var ov goOverlay
+	require.NoError(t, json.Unmarshal(raw, &ov))
+
+	canonAppDir := resolveCanonicalPath(appDir)
+	canonDepDir := resolveCanonicalPath(depDir)
+	assert.Equal(
+		t,
+		filepath.Join(canonAppDir, "override.go"),
+		ov.Replace[filepath.Join(canonAppDir, "dep", "original.go")],
+	)
+	assert.Empty(t, ov.Replace[filepath.Join(canonAppDir, "dep", "removed.go")])
+	assert.Contains(t, ov.Replace, filepath.Join(canonAppDir, "dep", "removed.go"))
+
+	normTarget := ov.Replace[filepath.Join(canonDepDir, otelcImportsFile)]
+	require.NotEmpty(t, normTarget)
+	normSrc, err := os.ReadFile(normTarget)
+	require.NoError(t, err)
+	assert.Contains(t, string(normSrc), "package dep")
+	assert.Contains(t, string(normSrc), `_ "example.com/extra1"`)
+
+	intTarget := ov.Replace[filepath.Join(canonDepDir, otelcImportsTestFile)]
+	require.NotEmpty(t, intTarget)
+	intSrc, err := os.ReadFile(intTarget)
+	require.NoError(t, err)
+	assert.Contains(t, string(intSrc), "package dep")
+	assert.Contains(t, string(intSrc), `_ "example.com/extra2"`)
+	assert.NotContains(t, string(intSrc), "example.com/extra1")
+
+	extTarget := ov.Replace[filepath.Join(canonDepDir, otelcImportsExtTestFile)]
+	require.NotEmpty(t, extTarget)
+	extSrc, err := os.ReadFile(extTarget)
+	require.NoError(t, err)
+	assert.Contains(t, string(extSrc), "package dep_test")
+	assert.Contains(t, string(extSrc), `_ "example.com/extra3"`)
+}
+
+func TestWriteImportOverlayRejectsUserCollision(t *testing.T) {
+	workDir := t.TempDir()
+	t.Setenv(util.EnvOtelcWorkDir, workDir)
+
+	appDir := t.TempDir()
+	depDir := filepath.Join(appDir, "dep")
+	conflictKey := filepath.Join(depDir, otelcImportsFile)
+	userOverlayFile := filepath.Join(appDir, "user.json")
+	data, err := json.Marshal(goOverlay{Replace: map[string]string{conflictKey: filepath.Join(appDir, "custom.go")}})
+	require.NoError(t, err)
+	mustWriteFile(t, userOverlayFile, string(data))
+
+	plan := &importOverlayPlan{
+		overlayTargets: map[overlayTargetKey][]string{
+			{dir: depDir, pkgName: "dep", fileName: otelcImportsFile}: {"example.com/extra"},
+		},
+		userOverlayPath: userOverlayFile,
+		changeDir:       appDir,
+	}
+	_, err = writeImportOverlay(plan)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), conflictKey)
+}
+
+func TestSnapshotWriteOverlayMergesImportOverlay(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	tracked := filepath.Join(root, "go.mod")
+	mustWriteFile(t, tracked, "module example.com/test\n")
+
+	state := newStateManager()
+	require.NoError(t, state.Track(tracked))
+
+	genSrc := filepath.Join(root, "work", "imports", "otelc.imports.go")
+	mustWriteFile(t, genSrc, "package dep\n\nimport _ \"example.com/extra\"\n")
+	genKey := filepath.Join(root, "dep", otelcImportsFile)
+	importOverlayFile := filepath.Join(root, "work", otelcOverlayFile)
+	raw, err := json.Marshal(goOverlay{Replace: map[string]string{genKey: genSrc}})
+	require.NoError(t, err)
+	mustWriteFile(t, importOverlayFile, string(raw))
+
+	snapshot, err := newSetupSnapshot()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(snapshot.invocationDir) })
+
+	require.NoError(t, snapshot.writeOverlay(state, importOverlayFile))
+	require.NoError(t, os.Remove(genSrc))
+
+	content, err := os.ReadFile(snapshot.overlayFile)
+	require.NoError(t, err)
+	var ov goOverlay
+	require.NoError(t, json.Unmarshal(content, &ov))
+	assert.Contains(t, ov.Replace, tracked)
+	require.Contains(t, ov.Replace, genKey)
+	copied, err := os.ReadFile(ov.Replace[genKey])
+	require.NoError(t, err)
+	assert.Contains(t, string(copied), `_ "example.com/extra"`)
+}
+
+func TestWriteImportOverlay_SymlinkCollisionRejected(t *testing.T) {
+	realRoot := t.TempDir()
+	realDep := filepath.Join(realRoot, "dep")
+	require.NoError(t, os.MkdirAll(realDep, 0o750))
+	linkRoot := filepath.Join(t.TempDir(), "linkroot")
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	workDir := filepath.Join(realRoot, "work")
+	t.Setenv("OTELC_WORK_DIR", workDir)
+
+	userFile := filepath.Join(realRoot, "custom.go")
+	require.NoError(t, os.WriteFile(userFile, []byte("package dep\n"), 0o600))
+	userOverlayPath := filepath.Join(realRoot, "user.overlay.json")
+	raw, err := json.Marshal(goOverlay{
+		Replace: map[string]string{
+			filepath.Join(linkRoot, "dep", otelcImportsFile): userFile,
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(userOverlayPath, raw, 0o600))
+
+	plan := &importOverlayPlan{
+		overlayTargets: map[overlayTargetKey][]string{
+			{dir: realDep, pkgName: "dep", fileName: otelcImportsFile}: {"example.com/extra"},
+		},
+		userOverlayPath: userOverlayPath,
+	}
+	_, err = writeImportOverlay(plan)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "conflicts with generated rule imports")
+}

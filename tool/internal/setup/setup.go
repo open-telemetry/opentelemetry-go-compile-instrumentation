@@ -54,6 +54,7 @@ type setupPhase struct {
 
 	// fileImportsCache caches discovered source imports for add_file rules during setup.
 	fileImportsCache map[string][]string
+	importPlan       *importOverlayPlan
 	// testPackages holds the test variants and test binaries of a go test
 	// build, which buildPackages leaves out.
 	testPackages []*packages.Package
@@ -464,6 +465,11 @@ func (sp *setupPhase) generateRuntimePerPackage(
 			pkgMatched = scope.ruleSets(pkg, importPath)
 		}
 
+		var extraImports []string
+		if sp.importPlan != nil {
+			extraImports = sp.importPlan.fileTargetImports[filepath.Clean(pkgDir)]
+		}
+
 		// Introduce additional hook code by generating otelc.runtime.go
 		if err = sp.addDeps(ctx, pkgMatched.pkg, runtimePackage{
 			dir:             pkgDir,
@@ -472,6 +478,7 @@ func (sp *setupPhase) generateRuntimePerPackage(
 			name:            pkg.Name,
 			importedByHooks: importedByHooks,
 			testRuleSets:    pkgMatched.test,
+			extraImports:    extraImports,
 			testMode:        sp.testMode,
 			fileTarget:      pkg.PkgPath == pkgload.CommandLineArgumentsPackage,
 		}); err != nil {
@@ -730,24 +737,36 @@ func setupLocked(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	if err = sp.checkRuleImportCycles(ctx, matched, allPkgs); err != nil {
-		return err
-	}
-
-	if err = sp.validateAddFileLinknames(ctx, matched, allPkgs); err != nil {
-		return err
-	}
-
-	if err = sp.validateAndStoreSelectedConfigurationMetadata(matched); err != nil {
-		return err
-	}
-	if err = sp.validateAndStoreApplicationConfiguration(); err != nil {
+	if err = sp.validateMatchedRules(ctx, buildPkgs, allPkgs, matched); err != nil {
 		return err
 	}
 
 	sp.warnIfNoInstrumentationMatched(matched)
 
 	return sp.storeBuildArtifacts(ctx, buildPkgs, matched, deps, moduleDirs)
+}
+
+func (sp *setupPhase) validateMatchedRules(
+	ctx context.Context,
+	buildPkgs []*packages.Package,
+	allPkgs []*packages.Package,
+	matched []*rule.InstRuleSet,
+) error {
+	if err := sp.checkRuleImportCycles(ctx, matched, allPkgs); err != nil {
+		return err
+	}
+	if err := sp.validateAddFileLinknames(ctx, matched, allPkgs); err != nil {
+		return err
+	}
+	importPlan, err := sp.planRuleAddedImports(ctx, buildPkgs, allPkgs, matched)
+	if err != nil {
+		return err
+	}
+	sp.importPlan = importPlan
+	if err = sp.validateAndStoreSelectedConfigurationMetadata(matched); err != nil {
+		return err
+	}
+	return sp.validateAndStoreApplicationConfiguration()
 }
 
 func buildPackagesReloader(subcommand string, args []string) func(context.Context) ([]*packages.Package, error) {
@@ -772,6 +791,12 @@ func (sp *setupPhase) storeBuildArtifacts(
 	// Generate otelc.runtime.go for all packages
 	if err = sp.generateRuntimePerPackage(ctx, buildPkgs, matched); err != nil {
 		return err
+	}
+
+	if overlayPath, overlayErr := writeImportOverlay(sp.importPlan); overlayErr != nil {
+		return overlayErr
+	} else if overlayPath != "" {
+		sp.Info("Created rule imports overlay", "path", overlayPath)
 	}
 
 	// Write the matched ruleset to matched.json for further instrument phase,
@@ -1124,6 +1149,9 @@ func toolexecBuildArgs(args []string, execPath string, vendored bool, goFlags ..
 	if vendored {
 		restArgs = rewriteModVendor(subcommand, restArgs)
 	}
+	if lastOverlayFlagValue(subcmdBuild, goFlags) != "" {
+		restArgs = stripOverlayFlags(subcommand, restArgs)
+	}
 	if _, fileTargets, err2 := splitBuildTargets(subcommand, restArgs); err2 == nil && len(fileTargets) > 0 {
 		// add otelc.runtime.go manually to command line for file targets
 		dir := filepath.Dir(fileTargets[0])
@@ -1469,12 +1497,16 @@ func runGoBuildLocked(
 		return nil
 	}
 
+	importOverlayPath := generatedOverlayPath()
 	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vs.active()) ||
 		!keepsGoVersion(ctx, dir, goVersion, selectedGoVersion) {
+		if importOverlayPath != "" {
+			return nil, compile(ctx, flagOverlay+"="+importOverlayPath)
+		}
 		return nil, compile(ctx)
 	}
 	state, _ := stateManagerFromContext(ctx)
-	if err = snapshot.writeOverlay(state); err != nil {
+	if err = snapshot.writeOverlay(state, importOverlayPath); err != nil {
 		return nil, err
 	}
 	if err = restoreBeforeCompile(state); err != nil {

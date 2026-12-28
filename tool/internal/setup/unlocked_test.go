@@ -212,7 +212,7 @@ func TestSnapshotFilesystemErrors(t *testing.T) {
 		state := newStateManager()
 		state.files[filepath.Join(file, "source.go")] = true
 		snapshot := &setupSnapshot{invocationDir: t.TempDir()}
-		require.Error(t, snapshot.writeOverlay(state))
+		require.Error(t, snapshot.writeOverlay(state, ""))
 	})
 	t.Run("copy", func(t *testing.T) {
 		root := t.TempDir()
@@ -222,11 +222,11 @@ func TestSnapshotFilesystemErrors(t *testing.T) {
 		state := newStateManager()
 		state.files[source] = true
 		snapshot := &setupSnapshot{invocationDir: root}
-		require.Error(t, snapshot.writeOverlay(state))
+		require.Error(t, snapshot.writeOverlay(state, ""))
 	})
 	t.Run("write overlay", func(t *testing.T) {
 		snapshot := &setupSnapshot{overlayFile: t.TempDir()}
-		require.Error(t, snapshot.writeOverlay(newStateManager()))
+		require.Error(t, snapshot.writeOverlay(newStateManager(), ""))
 	})
 }
 
@@ -248,7 +248,7 @@ func TestSetupSnapshotOverlay(t *testing.T) {
 	snapshot, err := newSetupSnapshot()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(snapshot.invocationDir)) })
-	require.NoError(t, snapshot.writeOverlay(state))
+	require.NoError(t, snapshot.writeOverlay(state, ""))
 	require.NoError(t, restoreBeforeCompile(state))
 	// A cleanup of the shared work directory must not remove overlay inputs.
 	require.NoError(t, os.RemoveAll(util.GetBuildTempDir()))

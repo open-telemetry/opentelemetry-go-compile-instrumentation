@@ -314,15 +314,30 @@ func (sp *setupPhase) injectedGraphLoader(
 	graphLoad := sp.graphLoader(buildFlags)
 	return func(ctx context.Context, paths []string) ([]*packages.Package, error) {
 		pkgs, err := graphLoad(ctx, paths)
-		if err == nil {
-			if sp.imports != nil {
-				sp.imports.add(pkgs)
-			}
-			if sp.resolvedNames == nil {
-				sp.resolvedNames = make(map[string]string)
-			}
-			maps.Copy(sp.resolvedNames, pkgload.CollectPackageNames(pkgs))
+		if err != nil {
+			return pkgs, err
 		}
-		return pkgs, err
+		sp.recordInjectedPackages(pkgs)
+		return pkgs, nil
+	}
+}
+
+func (sp *setupPhase) recordInjectedPackages(pkgs []*packages.Package) {
+	if sp.imports != nil {
+		sp.imports.add(pkgs)
+	}
+	if sp.resolvedNames == nil {
+		sp.resolvedNames = make(map[string]string)
+	}
+	maps.Copy(sp.resolvedNames, pkgload.CollectPackageNames(pkgs))
+	if sp.pkgImports == nil {
+		sp.pkgImports = make(map[pkgImportKey]map[string]struct{})
+	}
+	for key, imps := range collectPackageImports(pkgs) {
+		if existing := sp.pkgImports[key]; existing != nil {
+			maps.Copy(existing, imps)
+		} else {
+			sp.pkgImports[key] = imps
+		}
 	}
 }

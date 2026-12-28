@@ -109,6 +109,7 @@ func (ibr *InstBaseRule) Base() *InstBaseRule { return ibr }
 // tool to efficiently locate and apply the correct rules to the source code.
 type InstRuleSet struct {
 	PackageName    string                          `json:"package_name"`
+	PackageDir     string                          `json:"-"`
 	ModulePath     string                          `json:"module_path"`
 	CgoFileMap     map[string]string               `json:"cgo_file_map,omitempty"` // go -> cgo or cover
 	RawRules       map[string][]*InstRawRule       `json:"raw_rules"`
@@ -262,6 +263,9 @@ func (irs *InstRuleSet) Merge(other *InstRuleSet) {
 		"rule sets of different compiles cannot be merged")
 	if irs.PackageName == "" {
 		irs.PackageName = other.PackageName
+	}
+	if irs.PackageDir == "" {
+		irs.PackageDir = other.PackageDir
 	}
 	if irs.CgoFileMap == nil && len(other.CgoFileMap) > 0 {
 		irs.CgoFileMap = make(map[string]string, len(other.CgoFileMap))

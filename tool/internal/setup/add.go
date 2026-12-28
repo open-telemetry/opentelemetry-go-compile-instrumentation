@@ -41,6 +41,7 @@ type runtimePackage struct {
 	// testRuleSets holds the matched rule sets that only the test binary of
 	// this package needs.
 	testRuleSets []*rule.InstRuleSet
+	extraImports []string
 	testMode     bool
 	fileTarget   bool
 }
@@ -55,6 +56,7 @@ var requiredImports = map[string]string{
 func genImportDecl(
 	funcRules []*rule.InstFuncRule,
 	fileLinks []string,
+	extraImports []string,
 ) []dst.Decl {
 	var imports map[string]string
 	if len(funcRules) > 0 {
@@ -69,6 +71,11 @@ func genImportDecl(
 	}
 	for _, path := range fileLinks {
 		imports[path] = ast.IdentIgnore
+	}
+	for _, path := range extraImports {
+		if _, exists := imports[path]; !exists {
+			imports[path] = ast.IdentIgnore
+		}
 	}
 	importDecls := make([]dst.Decl, 0, len(imports))
 	// Sort the keys to ensure deterministic order
@@ -437,12 +444,12 @@ func (sp *setupPhase) addDeps(
 		return err
 	}
 
-	if len(funcRules) == 0 && len(fileLinks) == 0 {
+	if len(funcRules) == 0 && len(fileLinks) == 0 && len(pkg.extraImports) == 0 {
 		return sp.removeRuntimeFile(ctx, pkg.dir)
 	}
 
 	// Add required imports.
-	importDecls := genImportDecl(funcRules, fileLinks)
+	importDecls := genImportDecl(funcRules, fileLinks, pkg.extraImports)
 
 	// Generate the variable declarations used by the runtime.
 	varDecls := genVarDecl(funcRules)
