@@ -1443,6 +1443,17 @@ func TestWriteRulesDigestIncompleteInjectedDeps(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
+func TestResolveDirsInModule_RelativeChangeDirWithoutWorkingDir(t *testing.T) {
+	moduleDir := t.TempDir()
+	sp := newTestSetupPhase()
+	sp.buildFlags = []string{"-C", "sub"}
+	chdirRemovedDir(t)
+
+	dirs, err := sp.resolveDirsInModule(t.Context(), moduleDir, []string{"example.com/hooks"})
+	require.ErrorContains(t, err, "resolving -C directory sub")
+	assert.Nil(t, dirs)
+}
+
 func TestResolveDirsInModuleReadonly(t *testing.T) {
 	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("GOPROXY", "off")
