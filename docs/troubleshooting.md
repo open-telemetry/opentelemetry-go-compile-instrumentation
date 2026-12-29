@@ -302,8 +302,12 @@ project builds without `otelc`.
 
 These are warnings, not errors. `otelc` adds its own packages as `replace` directives in
 `go.mod`, then runs `go mod tidy`. When tidy raises the `go` directive or updates a
-dependency, `otelc` warns you. The build continues. Run `git restore go.mod go.sum` after
-`otelc cleanup` if you do not want to keep the changes.
+dependency, `otelc` warns you. The build continues. When the `go` directive is raised to
+1.23 or newer and `go.mod` does not already set `godebug default=...`, `otelc` adds
+`godebug default=go<old>` so runtime `GODEBUG` defaults match the module's original `go`
+line (the raised `go` line still sets the compile language version `-lang` for now; see
+#2143). Run `git restore go.mod go.sum` after `otelc cleanup` if you do not want to keep
+the changes.
 
 ### Package-resolution failures
 
