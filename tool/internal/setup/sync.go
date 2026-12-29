@@ -137,8 +137,13 @@ const maxTidyRetries = 5
 func runModTidy(ctx context.Context, moduleDir string) error {
 	goModFile := modFilePath(ctx, moduleDir)
 	beforeGoVersion := ""
-	if mf, parseErr := parseGoMod(goModFile); parseErr == nil && mf.Go != nil {
-		beforeGoVersion = mf.Go.Version
+	if mf, parseErr := parseGoMod(goModFile); parseErr == nil {
+		if mf.Go != nil {
+			beforeGoVersion = mf.Go.Version
+		} else {
+			// A go.mod without a go directive defaults to Go 1.16.
+			beforeGoVersion = "1.16"
+		}
 	}
 	// original is go.mod before the first edit, nil until then.
 	var original []byte
@@ -222,6 +227,7 @@ func preserveGodebugDefaults(ctx context.Context, goModFile, beforeGoVersion str
 	if err = writeGoMod(goModFile, after); err != nil {
 		return err
 	}
+	_, _ = fmt.Fprintf(os.Stderr, "Preserved GODEBUG defaults (godebug default=%s)\n", beforeGo)
 	util.LoggerFromContext(ctx).InfoContext(ctx,
 		"preserved GODEBUG defaults after go version bump",
 		"default", beforeGo,
