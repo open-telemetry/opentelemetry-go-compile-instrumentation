@@ -61,10 +61,14 @@ func TestOverheadCeiling(t *testing.T) {
 		}
 
 		plain := minBuildTime(t, dir, plainArgs, name)
+		plainSize := binarySize(t, filepath.Join(dir, "app"))
 		otelcTime := minBuildTime(t, dir, otelcArgs, name)
+		otelcSize := binarySize(t, filepath.Join(dir, "app"))
 		pct := (otelcTime - plain) / plain * 100
+		pctSize := float64(otelcSize-plainSize) / float64(plainSize) * 100
 
 		t.Logf("%s: plain=%.3fs  otelc=%.3fs  overhead=%+.1f%%", name, plain, otelcTime, pct)
+		t.Logf("%s: plainSize=%dB otelcSize=%dB size_overhead=%+.1f%%", name, plainSize, otelcSize, pctSize)
 
 		// The baseline scenario intentionally has no matched instrumentation rules.
 		// However, otelc now always injects the OTel SDK initialization package, so
@@ -111,4 +115,14 @@ func floatEnv(t *testing.T, key string, defaultVal float64) float64 {
 		t.Fatalf("parsing %s=%q: %v", key, s, err)
 	}
 	return v
+}
+
+// binarySize returns the size in bytes of the file at path.
+func binarySize(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	return info.Size()
 }
