@@ -331,7 +331,11 @@ func main() {
 }
 `)
 
-	proxyURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(proxyDir)}).String()
+	proxyPath := filepath.ToSlash(proxyDir)
+	if !strings.HasPrefix(proxyPath, "/") {
+		proxyPath = "/" + proxyPath
+	}
+	proxyURL := (&url.URL{Scheme: "file", Path: proxyPath}).String()
 	tidyCmd := exec.CommandContext(t.Context(), "go", "mod", "tidy")
 	tidyCmd.Dir = appDir
 	tidyCmd.Env = append(preparedBuildBaseEnvironment(),

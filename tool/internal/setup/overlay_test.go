@@ -312,24 +312,22 @@ func TestPlanAndWriteImportOverlayVariantsAndComposition(t *testing.T) {
 	var ov goOverlay
 	require.NoError(t, json.Unmarshal(raw, &ov))
 
-	canonAppDir := resolveCanonicalPath(appDir)
-	canonDepDir := resolveCanonicalPath(depDir)
 	assert.Equal(
 		t,
-		filepath.Join(canonAppDir, "override.go"),
-		ov.Replace[filepath.Join(canonAppDir, "dep", "original.go")],
+		"override.go",
+		ov.Replace[filepath.Join("dep", "original.go")],
 	)
-	assert.Empty(t, ov.Replace[filepath.Join(canonAppDir, "dep", "removed.go")])
-	assert.Contains(t, ov.Replace, filepath.Join(canonAppDir, "dep", "removed.go"))
+	assert.Empty(t, ov.Replace[filepath.Join("dep", "removed.go")])
+	assert.Contains(t, ov.Replace, filepath.Join("dep", "removed.go"))
 
-	normTarget := ov.Replace[filepath.Join(canonDepDir, otelcImportsFile)]
+	normTarget := ov.Replace[filepath.Join("dep", otelcImportsFile)]
 	require.NotEmpty(t, normTarget)
 	normSrc, err := os.ReadFile(normTarget)
 	require.NoError(t, err)
 	assert.Contains(t, string(normSrc), "package dep")
 	assert.Contains(t, string(normSrc), `_ "example.com/extra1"`)
 
-	intTarget := ov.Replace[filepath.Join(canonDepDir, otelcImportsTestFile)]
+	intTarget := ov.Replace[filepath.Join("dep", otelcImportsTestFile)]
 	require.NotEmpty(t, intTarget)
 	intSrc, err := os.ReadFile(intTarget)
 	require.NoError(t, err)
@@ -337,7 +335,7 @@ func TestPlanAndWriteImportOverlayVariantsAndComposition(t *testing.T) {
 	assert.Contains(t, string(intSrc), `_ "example.com/extra2"`)
 	assert.NotContains(t, string(intSrc), "example.com/extra1")
 
-	extTarget := ov.Replace[filepath.Join(canonDepDir, otelcImportsExtTestFile)]
+	extTarget := ov.Replace[filepath.Join("dep", otelcImportsExtTestFile)]
 	require.NotEmpty(t, extTarget)
 	extSrc, err := os.ReadFile(extTarget)
 	require.NoError(t, err)
@@ -437,4 +435,100 @@ func TestWriteImportOverlay_SymlinkCollisionRejected(t *testing.T) {
 	_, err = writeImportOverlay(plan)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "conflicts with generated rule imports")
+}
+
+func TestOverlayHelperBranchesAndCleanup(t *testing.T) {
+	workDir := t.TempDir()
+	t.Setenv(util.EnvOtelcWorkDir, workDir)
+
+	assert.Empty(t, generatedOverlayPath())
+
+	overlayPath := util.GetBuildTemp(otelcOverlayFile)
+	importsRoot := util.GetBuildTemp(otelcImportsDir)
+	mustWriteFile(t, overlayPath, `{"Replace":{}}`)
+	mustWriteFile(t, filepath.Join(importsRoot, "stale", otelcImportsFile), "package stale\n")
+	assert.Equal(t, overlayPath, generatedOverlayPath())
+
+	gotPath, err := writeImportOverlay(&importOverlayPlan{})
+	require.NoError(t, err)
+	assert.Empty(t, gotPath)
+	assert.NoFileExists(t, overlayPath)
+	assert.NoDirExists(t, importsRoot)
+
+	_, err = loadUserOverlay(filepath.Join(workDir, "does-not-exist.json"))
+	require.Error(t, err)
+
+	badJSON := filepath.Join(workDir, "bad.json")
+	mustWriteFile(t, badJSON, "{not-json")
+	_, err = loadUserOverlay(badJSON)
+	require.Error(t, err)
+
+	assert.Equal(t, filepath.Join(workDir, otelcImportsFile), overlayVirtualPath(workDir, otelcImportsFile, ""))
+	assert.True(t, filepath.IsAbs(resolveOverlayEntryPath("relative.go", "")))
+
+	depDir := filepath.Join(workDir, "dep")
+	depFile := filepath.Join(depDir, "dep.go")
+	pkgs := []*packages.Package{{
+		PkgPath: "example.com/app/dep",
+		Name:    "dep",
+		GoFiles: []string{depFile},
+		Imports: map[string]*packages.Package{
+			"strings": {PkgPath: "strings"},
+		},
+	}}
+	dirImps := indexDirImports(pkgs)
+	assert.Contains(t, dirImps[pkgDirVariantKey{dir: depDir, pkgName: "dep"}], "strings")
+	assert.Equal(t, "dep", resolveRuleSetPkgName(&rule.InstRuleSet{}, pkgs, depDir))
+	assert.Empty(t, resolveRuleSetPkgName(&rule.InstRuleSet{}, pkgs, filepath.Join(workDir, "other")))
+
+	assert.Equal(t, "f.go", sampleRuleSetFile(&rule.InstRuleSet{
+		FuncRules: map[string][]*rule.InstFuncRule{"f.go": {{}}},
+	}))
+	assert.Equal(t, "s.go", sampleRuleSetFile(&rule.InstRuleSet{
+		StructRules: map[string][]*rule.InstStructRule{"s.go": {{}}},
+	}))
+	assert.Equal(t, "r.go", sampleRuleSetFile(&rule.InstRuleSet{
+		RawRules: map[string][]*rule.InstRawRule{"r.go": {{}}},
+	}))
+	assert.Equal(t, "c.go", sampleRuleSetFile(&rule.InstRuleSet{
+		CallRules: map[string][]*rule.InstCallRule{"c.go": {{}}},
+	}))
+	assert.Equal(t, "l.go", sampleRuleSetFile(&rule.InstRuleSet{
+		LitRules: map[string][]*rule.InstLitRule{"l.go": {{}}},
+	}))
+	assert.Equal(t, "d.go", sampleRuleSetFile(&rule.InstRuleSet{
+		DirectiveRules: map[string][]*rule.InstDirectiveRule{"d.go": {{}}},
+	}))
+	assert.Equal(t, "x.go", sampleRuleSetFile(&rule.InstRuleSet{
+		DeclRules: map[string][]*rule.InstDeclRule{"x.go": {{}}},
+	}))
+	assert.Empty(t, sampleRuleSetFile(&rule.InstRuleSet{}))
+
+	assert.Equal(t, []string{"a", "b"}, appendUniqueSorted([]string{"a", "b"}, "a"))
+
+	t.Setenv("GOMODCACHE", "")
+	cacheDir, err := resolveGoModCache(t.Context(), workDir)
+	require.NoError(t, err)
+	assert.NotEmpty(t, cacheDir)
+}
+
+func TestCheckUnresolvedAddedImportsRejectsMissingPackage(t *testing.T) {
+	appDir := t.TempDir()
+	mustWriteFile(t, filepath.Join(appDir, "go.mod"), "module example.com/unresolvedtest\n\ngo 1.25.0\n")
+	mustWriteFile(t, filepath.Join(appDir, "main.go"), "package main\nfunc main() {}\n")
+
+	sp := &setupPhase{
+		buildFlags: []string{"-C", appDir},
+		pkgImports: make(map[pkgImportKey]map[string]struct{}),
+	}
+	err := sp.checkUnresolvedAddedImports(t.Context(), nil, []newImportRecord{{
+		ruleName:   "missing_rule",
+		targetPkg:  "main",
+		targetDir:  appDir,
+		pkgName:    "main",
+		importPath: "example.com/unresolvedtest/doesnotexist",
+	}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "missing_rule")
+	assert.Contains(t, err.Error(), "example.com/unresolvedtest/doesnotexist")
 }

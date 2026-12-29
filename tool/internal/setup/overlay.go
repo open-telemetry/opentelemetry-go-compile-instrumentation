@@ -102,12 +102,12 @@ func (sp *setupPhase) planRuleAddedImports(
 		return plan, nil
 	}
 
-	userReplace, err := loadNormalizedUserOverlay(userFlag.path, changeDir)
+	userReplace, err := loadUserOverlay(userFlag.path)
 	if err != nil {
 		return nil, err
 	}
 	plan.userOverlayReplace = userReplace
-	reverseOverlay := reverseOverlayMap(userReplace)
+	reverseOverlay := reverseOverlayMap(userReplace, changeDir)
 
 	records, err := sp.collectNewImportRecords(ctx, allPkgs, matched, reverseOverlay)
 	if err != nil {
@@ -382,7 +382,7 @@ func writeImportOverlay(plan *importOverlayPlan) (string, error) {
 	replace := maps.Clone(plan.userOverlayReplace)
 	if replace == nil {
 		var loadErr error
-		replace, loadErr = loadNormalizedUserOverlay(plan.userOverlayPath, plan.changeDir)
+		replace, loadErr = loadUserOverlay(plan.userOverlayPath)
 		if loadErr != nil {
 			return "", loadErr
 		}
@@ -394,18 +394,19 @@ func writeImportOverlay(plan *importOverlayPlan) (string, error) {
 
 	canonicalUserKeys := make(map[string]string, len(replace))
 	for k := range replace {
-		canonicalUserKeys[resolveCanonicalPath(k)] = k
+		canonicalUserKeys[resolveCanonicalPath(resolveOverlayEntryPath(k, plan.changeDir))] = k
 	}
 
 	keys := slices.SortedFunc(maps.Keys(plan.overlayTargets), compareOverlayTargetKey)
 	for _, key := range keys {
-		virtualPath := filepath.Join(overlayTargetDir(key.dir, plan.changeDir), key.fileName)
-		if existingKey, conflict := canonicalUserKeys[resolveCanonicalPath(virtualPath)]; conflict {
+		absVirtual := filepath.Join(key.dir, key.fileName)
+		if existingKey, conflict := canonicalUserKeys[resolveCanonicalPath(absVirtual)]; conflict {
 			return "", ex.Newf(
 				"user overlay already defines %s, which conflicts with generated rule imports (%s)",
-				existingKey, virtualPath,
+				existingKey, absVirtual,
 			)
 		}
+		virtualPath := overlayVirtualPath(key.dir, key.fileName, plan.changeDir)
 		genPath, writeErr := writeOverlayImportsFile(importsRoot, key, plan.overlayTargets[key])
 		if writeErr != nil {
 			return "", writeErr
@@ -461,7 +462,7 @@ func writeOverlayImportsFile(importsRoot string, key overlayTargetKey, importPat
 	return absDst, nil
 }
 
-func loadNormalizedUserOverlay(overlayPath, baseDir string) (map[string]string, error) {
+func loadUserOverlay(overlayPath string) (map[string]string, error) {
 	replace := make(map[string]string)
 	if overlayPath == "" {
 		return replace, nil
@@ -484,32 +485,31 @@ func loadNormalizedUserOverlay(overlayPath, baseDir string) (map[string]string, 
 	if err = json.Unmarshal(data, &ov); err != nil {
 		return nil, ex.Wrapf(err, "parsing user overlay %s", overlayPath)
 	}
-	for from, to := range ov.Replace {
-		normFrom := resolveOverlayEntryPath(from, baseDir)
-		normTo := ""
-		if to != "" {
-			normTo = resolveOverlayEntryPath(to, baseDir)
-		}
-		replace[normFrom] = normTo
-	}
+	maps.Copy(replace, ov.Replace)
 	return replace, nil
 }
 
-func reverseOverlayMap(replace map[string]string) map[string]string {
+func reverseOverlayMap(replace map[string]string, baseDir string) map[string]string {
 	rev := make(map[string]string, len(replace))
 	for from, to := range replace {
-		if to != "" {
-			rev[filepath.Clean(to)] = filepath.Clean(from)
+		if to == "" {
+			continue
 		}
+		absFrom := resolveOverlayEntryPath(from, baseDir)
+		absTo := resolveOverlayEntryPath(to, baseDir)
+		rev[absTo] = absFrom
+		rev[resolveCanonicalPath(absTo)] = absFrom
 	}
 	return rev
 }
 
-func overlayTargetDir(dir, changeDir string) string {
+func overlayVirtualPath(dir, fileName, changeDir string) string {
 	if changeDir != "" {
-		return resolveCanonicalPath(dir)
+		if rel, err := filepath.Rel(resolveCanonicalPath(changeDir), resolveCanonicalPath(dir)); err == nil {
+			return filepath.Join(rel, fileName)
+		}
 	}
-	return dir
+	return filepath.Join(dir, fileName)
 }
 
 func resolveOverlayEntryPath(path, baseDir string) string {
@@ -517,7 +517,11 @@ func resolveOverlayEntryPath(path, baseDir string) string {
 		return filepath.Clean(path)
 	}
 	if baseDir != "" {
-		return filepath.Clean(filepath.Join(resolveCanonicalPath(baseDir), path))
+		baseAbs, err := filepath.Abs(baseDir)
+		if err == nil {
+			return filepath.Clean(filepath.Join(baseAbs, path))
+		}
+		return filepath.Clean(filepath.Join(baseDir, path))
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
