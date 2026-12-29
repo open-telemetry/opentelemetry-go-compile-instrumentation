@@ -1025,6 +1025,114 @@ func Asm(x int) int
 	assert.False(t, modified)
 }
 
+func TestApplyFuncRule_NosplitSafety(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "direct directive",
+			src: `package main
+
+//go:nosplit
+func Fast(x int) int { return x }
+`,
+		},
+		{
+			name: "directive with doc comment",
+			src: `package main
+
+// Fast does work without splitting the stack.
+//go:nosplit
+func Fast(x int) int { return x }
+`,
+		},
+		{
+			name: "blank-line-separated directive",
+			src: `package main
+
+//go:nosplit
+
+func Fast(x int) int { return x }
+`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, err := ast.NewAstParser().ParseSource(tt.src)
+			require.NoError(t, err)
+
+			r := &rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:    "hook_fast",
+					Imports: map[string]string{"_": "example.com/sideeffect"},
+				},
+				Func:   "Fast",
+				Before: "BeforeFast",
+				Path:   "example.com/hooks",
+			}
+			funcDecl, found, err := ast.FindFuncDecl(root, r, map[string]string{})
+			require.NoError(t, err)
+			require.True(t, found)
+
+			ip := newTestPhase()
+			modified, err := ip.applyFuncRule(t.Context(), r, root, funcDecl, found)
+
+			require.Error(t, err)
+			assert.False(t, modified)
+			assert.Contains(t, err.Error(), `inject_hooks rule "hook_fast" cannot instrument //go:nosplit function Fast`)
+			assert.Empty(t, root.Imports)
+			assert.Empty(t, ip.appliedFuncIdentities)
+		})
+	}
+
+	t.Run("skips nosplit function with //otelc:ignore", func(t *testing.T) {
+		root, err := ast.NewAstParser().ParseSource(`package main
+
+//go:nosplit
+//otelc:ignore
+func Fast(x int) int { return x }
+`)
+		require.NoError(t, err)
+
+		r := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_fast"},
+			Func:         "Fast",
+			Before:       "BeforeFast",
+			Path:         "example.com/hooks",
+		}
+		funcDecl, found, err := ast.FindFuncDecl(root, r, map[string]string{})
+		require.NoError(t, err)
+		require.True(t, found)
+
+		modified, err := newTestPhase().applyFuncRule(t.Context(), r, root, funcDecl, found)
+
+		require.NoError(t, err)
+		assert.False(t, modified)
+	})
+
+	t.Run("allows function without //go:nosplit", func(t *testing.T) {
+		root, err := ast.NewAstParser().ParseSource(`package main
+
+func Plain(x int) int { return x }
+`)
+		require.NoError(t, err)
+
+		r := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_plain"},
+			Func:         "Plain",
+			Before:       "BeforePlain",
+			Path:         "example.com/hooks",
+		}
+		funcDecl, found, err := ast.FindFuncDecl(root, r, map[string]string{})
+		require.NoError(t, err)
+		require.True(t, found)
+
+		require.NoError(t, checkFuncNosplitSafety(r, funcDecl))
+	})
+}
+
 func TestApplyRawRule_BodylessFunctionIsAnError(t *testing.T) {
 	root, err := ast.NewAstParser().ParseSource(bodylessSource)
 	require.NoError(t, err)

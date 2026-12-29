@@ -511,6 +511,9 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 	if err = requireFuncBody(rule.Name, funcDecl); err != nil {
 		return false, err
 	}
+	if err = checkFuncNosplitSafety(rule, funcDecl); err != nil {
+		return false, err
+	}
 
 	// Apply imports for every matching rule, including ones de-duplicated below:
 	// hook rules inject only trampoline calls, so only blank ("_") and dot (".")
