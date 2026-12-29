@@ -1081,7 +1081,11 @@ func Fast(x int) int { return x }
 
 			require.Error(t, err)
 			assert.False(t, modified)
-			assert.Contains(t, err.Error(), `inject_hooks rule "hook_fast" cannot instrument //go:nosplit function Fast`)
+			assert.Contains(
+				t,
+				err.Error(),
+				`inject_hooks rule "hook_fast" cannot instrument //go:nosplit function Fast`,
+			)
 			assert.Empty(t, root.Imports)
 			assert.Empty(t, ip.appliedFuncIdentities)
 		})
@@ -1130,6 +1134,38 @@ func Plain(x int) int { return x }
 		require.True(t, found)
 
 		require.NoError(t, checkFuncNosplitSafety(r, funcDecl))
+	})
+
+	t.Run("includes receiver for nosplit method target", func(t *testing.T) {
+		root, err := ast.NewAstParser().ParseSource(`package main
+
+type S struct{}
+
+//go:nosplit
+func (s *S) Fast(x int) int { return x }
+`)
+		require.NoError(t, err)
+
+		r := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_method"},
+			Recv:         "*S",
+			Func:         "Fast",
+			Before:       "BeforeFast",
+			Path:         "example.com/hooks",
+		}
+		funcDecl, found, err := ast.FindFuncDecl(root, r, map[string]string{})
+		require.NoError(t, err)
+		require.True(t, found)
+
+		modified, err := newTestPhase().applyFuncRule(t.Context(), r, root, funcDecl, found)
+
+		require.Error(t, err)
+		assert.False(t, modified)
+		assert.Contains(
+			t,
+			err.Error(),
+			`inject_hooks rule "hook_method" cannot instrument //go:nosplit function (*S).Fast`,
+		)
 	})
 }
 

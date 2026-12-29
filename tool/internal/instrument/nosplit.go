@@ -142,10 +142,14 @@ func checkFuncNosplitSafety(r *rule.InstFuncRule, funcDecl *dst.FuncDecl) error 
 	if !toolast.FuncLeadHasDirective(funcDecl, util.DirectiveGoNosplit) {
 		return nil
 	}
+	targetName := funcDecl.Name.Name
+	if r.Recv != "" {
+		targetName = "(" + r.Recv + ")." + targetName
+	}
 	return ex.Newf(
 		"inject_hooks rule %q cannot instrument //go:nosplit function %s: "+
 			"trampolines and defer violate //go:nosplit constraints; use inject_code with //go:nosplit helpers instead",
-		r.Name, funcDecl.Name.Name,
+		r.Name, targetName,
 	)
 }
 
