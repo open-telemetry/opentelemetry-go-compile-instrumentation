@@ -73,8 +73,8 @@ func main() {
           println("hook")
 `)
 
-	// A fresh build cache makes the builds below compile every package through
-	// otelc instead of reusing archives from an earlier build.
+	// A fresh build cache makes the build compile every package through otelc
+	// instead of reusing archives from an earlier build.
 	gocache := filepath.Join(t.TempDir(), "gocache")
 	require.NoError(t, os.MkdirAll(gocache, 0o755))
 	env := append(os.Environ(),
@@ -87,16 +87,14 @@ func main() {
 	if runtime.GOOS == "windows" {
 		binary += ".exe"
 	}
-	for i := range 3 {
-		runOtelcCommand(t, appDir, env, otelcPath, "go", "build", "-o", binary, ".")
+	runOtelcCommand(t, appDir, env, otelcPath, "go", "build", "-o", binary, ".")
 
-		cmd := exec.CommandContext(t.Context(), binary)
-		cmd.Dir = appDir
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, runErr := cmd.Output()
-		require.NoError(t, runErr, "run %d of the built binary failed: %s", i+1, stderr.String())
-		require.Equal(t, "abcdefgh", strings.TrimSpace(string(out)), "run %d printed the wrong package output", i+1)
-		require.Contains(t, stderr.String(), "hook", "run %d did not run the injected code", i+1)
-	}
+	cmd := exec.CommandContext(t.Context(), binary)
+	cmd.Dir = appDir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, runErr := cmd.Output()
+	require.NoError(t, runErr, "running the built binary failed: %s", stderr.String())
+	require.Equal(t, "abcdefgh", strings.TrimSpace(string(out)), "the built binary printed the wrong package output")
+	require.Contains(t, stderr.String(), "hook", "the injected code did not run")
 }

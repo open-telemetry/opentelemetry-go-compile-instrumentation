@@ -81,10 +81,9 @@ func (ip *instrumentPhase) applyFileRule(ctx context.Context, fileRule *rule.Ins
 func (ip *instrumentPhase) addedFilePath(src string) string {
 	base := filepath.Base(src)
 	name := "otelc." + strings.TrimSuffix(base, filepath.Ext(base))
-	dir := ip.instrumentedDir()
-	path := filepath.Join(dir, name+".go")
+	path := filepath.Join(ip.workDir, name+".go")
 	for i := 1; filepath.Base(path) == otelcGlobalsFile || slices.Contains(ip.compileArgs, path); i++ {
-		path = filepath.Join(dir, fmt.Sprintf("%s.%d.go", name, i))
+		path = filepath.Join(ip.workDir, fmt.Sprintf("%s.%d.go", name, i))
 	}
 	return path
 }

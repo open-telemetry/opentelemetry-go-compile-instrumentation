@@ -9,7 +9,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/util"
 )
 
-// instrumentedDir returns the directory where this compile writes the
+// compileWorkDir returns the directory where this compile writes the
 // instrumented copies of its source files and generated files such as
 // otelc.globals.go. Packages compile in parallel, and files from different
 // packages can share a base name (util.go, otelc.globals.go), so each package
@@ -20,10 +20,12 @@ import (
 // shared $WORK/export directory (-o $WORK/export/bNNN.a) and passes the
 // package's object file, in its own directory, as -linkobj
 // ($WORK/bNNN/_go_.o). Prefer the directory of -linkobj when the compiler
-// passes it, and fall back to the work directory from -o otherwise.
-func (ip *instrumentPhase) instrumentedDir() string {
-	if linkObj := util.FindFlagValue(ip.compileArgs, "-linkobj"); linkObj != "" {
+// passes it, and fall back to the directory of -o otherwise.
+func compileWorkDir(args []string) string {
+	target := util.FindFlagValue(args, "-o")
+	util.Assert(target != "", "missing -o flag value")
+	if linkObj := util.FindFlagValue(args, "-linkobj"); linkObj != "" {
 		return filepath.Dir(linkObj)
 	}
-	return ip.workDir
+	return filepath.Dir(target)
 }

@@ -342,7 +342,7 @@ func (ip *instrumentPhase) writeGlobals(pkgName string) error {
 	trampoline.Decls = append(trampoline.Decls, api.Decls...)
 
 	// Write trampoline code to file
-	path := filepath.Join(ip.instrumentedDir(), otelcGlobalsFile)
+	path := filepath.Join(ip.workDir, otelcGlobalsFile)
 	err = ast.WriteFile(path, trampoline)
 	if err != nil {
 		return ex.Wrapf(err, "writing globals file %s", path)
@@ -412,7 +412,7 @@ func renameHookContextDecl(decls []dst.Decl) {
 
 func (ip *instrumentPhase) writeInstrumented(root *dst.File, oldFile string, changes []ruleChange) error {
 	// Write the instrumented AST to the new file in this compile's instrumented directory
-	newFile := filepath.Join(ip.instrumentedDir(), filepath.Base(oldFile))
+	newFile := filepath.Join(ip.workDir, filepath.Base(oldFile))
 	if oldFile == newFile && isGeneratedSource(oldFile) {
 		// The vet configuration refers to cgo's or cover's generated source.
 		// Preserve that source because vet must not analyze otelc's injected
