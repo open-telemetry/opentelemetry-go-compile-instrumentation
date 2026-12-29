@@ -4,16 +4,29 @@
 package distro
 
 import (
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
+func isolateMainEnv(t *testing.T) {
+	t.Helper()
+	// Main runs initRoot, which sets OTELC_WORK_DIR and can rewrite GOFLAGS.
+	// Restore those, and the profiling variables, so later tests in this
+	// package do not inherit them.
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	t.Setenv("GOFLAGS", os.Getenv("GOFLAGS"))
+	t.Setenv(envProfilePath, "")
+	t.Setenv(envEnabledProfiles, "")
+}
+
 func TestNewDistributionDefaults(t *testing.T) {
-	d, err := NewDistribution()
+	_, err := NewDistribution()
 	require.NoError(t, err)
-	assert.Equal(t, defaultName, d.name)
 }
 
 func TestNewDistributionRejectsNilOption(t *testing.T) {
@@ -22,6 +35,7 @@ func TestNewDistributionRejectsNilOption(t *testing.T) {
 }
 
 func TestMainVersion(t *testing.T) {
+	isolateMainEnv(t)
 	d, err := NewDistribution()
 	require.NoError(t, err)
 
@@ -30,6 +44,7 @@ func TestMainVersion(t *testing.T) {
 }
 
 func TestMainZeroDistribution(t *testing.T) {
+	isolateMainEnv(t)
 	code := Main(t.Context(), []string{"otelc", "version"}, Distribution{})
 	assert.Equal(t, 0, code)
 }

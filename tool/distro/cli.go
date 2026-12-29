@@ -107,14 +107,14 @@ func rootFlags() []cli.Flag {
 }
 
 // run builds the default otelc command and returns the process exit code.
-func run(ctx context.Context, args []string, name string) int {
+func run(ctx context.Context, args []string) int {
 	// cli/v3's Before/After run on the ctx that step derived, not on the ctx
 	// app.Run was called with, so this is the only way to get a value one of
 	// them computed back out to this function: captured by the After
 	// closure below, read after app.Run returns.
 	var deadlineCause error
 	app := cli.Command{
-		Name:        name,
+		Name:        "otelc",
 		Usage:       "OpenTelemetry Go Compile-Time Instrumentation Tool",
 		HideVersion: true,
 		Flags:       rootFlags(),

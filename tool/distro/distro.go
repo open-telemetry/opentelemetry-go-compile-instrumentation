@@ -14,21 +14,17 @@ import (
 	"go.opentelemetry.io/otelc/tool/ex"
 )
 
-const defaultName = "otelc"
-
 // Option configures a [Distribution].
 type Option func(*Distribution) error
 
 // Distribution holds the settings of one otelc-compatible binary.
 // Fields are unexported so new options can be added without breaking callers.
-type Distribution struct {
-	name string
-}
+type Distribution struct{}
 
 // NewDistribution returns a Distribution configured by opts.
 // With no options, the result matches the default otelc binary.
 func NewDistribution(opts ...Option) (Distribution, error) {
-	d := Distribution{name: defaultName}
+	var d Distribution
 	for _, opt := range opts {
 		if opt == nil {
 			return Distribution{}, ex.New("nil distribution option")
@@ -37,9 +33,6 @@ func NewDistribution(opts ...Option) (Distribution, error) {
 			return Distribution{}, err
 		}
 	}
-	if d.name == "" {
-		d.name = defaultName
-	}
 	return d, nil
 }
 
@@ -47,13 +40,11 @@ func NewDistribution(opts ...Option) (Distribution, error) {
 //
 // args follows the os.Args convention: args[0] is the program name.
 // Main owns process-level lifecycle, including GOFLAGS and OTELC_* setup,
-// signal handling, and stdio. It is not safe for concurrent in-process calls.
+// signal handling, and stdio. It is not safe for concurrent in-process calls,
+// and it should be called at most once per process: the command structs keep
+// flag state across calls.
 //
 // A zero Distribution is treated as the default otelc configuration.
-func Main(ctx context.Context, args []string, d Distribution) int {
-	name := d.name
-	if name == "" {
-		name = defaultName
-	}
-	return run(ctx, args, name)
+func Main(ctx context.Context, args []string, _ Distribution) int {
+	return run(ctx, args)
 }

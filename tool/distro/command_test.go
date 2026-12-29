@@ -25,9 +25,13 @@ import (
 // package-level command, so reusing it across runs is unreliable.
 func TestCommandVersion(t *testing.T) {
 	var buf bytes.Buffer
+	// Copy the command and set Writer explicitly. A previous Main call leaves
+	// the package-level command pointing at the process stdout.
+	cmd := commandVersion
+	cmd.Writer = &buf
 	app := &cli.Command{
 		Writer:   &buf,
-		Commands: []*cli.Command{&commandVersion},
+		Commands: []*cli.Command{&cmd},
 	}
 	require.NoError(t, app.Run(t.Context(), []string{"otelc", "version", "--verbose"}))
 
