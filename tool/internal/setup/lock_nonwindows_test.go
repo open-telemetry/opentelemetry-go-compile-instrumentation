@@ -31,7 +31,7 @@ func TestBuildLockPathsWithoutGoEnv(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(goDir, "go"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 	t.Setenv("PATH", goDir)
 
-	assert.Equal(t, []string{lockPathIn(workDir)}, buildLockPaths(t.Context(), ""))
+	assert.Equal(t, []string{lockPathFor(workDir)}, buildLockPaths(t.Context(), ""))
 }
 
 func TestRegisterWaitWarnsWithoutWaitFile(t *testing.T) {
@@ -43,10 +43,11 @@ func TestRegisterWaitWarnsWithoutWaitFile(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o555))
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	setLockRoot(t, dir, nil)
 
 	var logs bytes.Buffer
 	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)))
-	self, unregister := registerWait(ctx, waitRecord{lock: lockPathIn(dir), holds: []string{lockPathIn(t.TempDir())}})
+	self, unregister := registerWait(ctx, waitRecord{lock: lockPathFor(dir), holds: []string{lockPathFor(t.TempDir())}})
 	unregister()
 
 	assert.Empty(t, self.file)

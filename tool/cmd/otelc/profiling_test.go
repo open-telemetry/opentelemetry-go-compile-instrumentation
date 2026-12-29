@@ -72,6 +72,17 @@ func TestInitProfiling(t *testing.T) {
 		assert.Contains(t, err.Error(), "build temp")
 	})
 
+	t.Run("profile-path inside the cached build dir errors", func(t *testing.T) {
+		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+		buildDir := t.TempDir()
+		t.Setenv(util.EnvOtelcBuildDir, buildDir)
+		inProject := filepath.Join(util.GetWorkTempDir(), "profiles")
+		for _, path := range []string{filepath.Join(buildDir, "profiles"), inProject} {
+			err := runInitProfiling(t, "--profile", "cpu", "--profile-path", path)
+			require.ErrorContains(t, err, "must not be inside the build temp directory")
+		}
+	})
+
 	t.Run("unresolvable profile-path reports a distinct error", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("a regular file standing in for a directory component resolves as not-exist on Windows, not ENOTDIR")

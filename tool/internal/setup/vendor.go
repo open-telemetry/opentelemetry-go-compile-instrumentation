@@ -325,11 +325,15 @@ func forceModuleMode(ctx context.Context, subcommand string, args []string) ([]s
 		return nil, ex.Wrapf(err, "forcing module mode for vendored build")
 	}
 
-	return rewriteModVendor(subcommand, args), nil
+	return rewriteModVendor(subcommand, args, modMod), nil
 }
 
-// modMod forces module mode, so the build ignores the vendor directory.
-const modMod = "-mod=mod"
+// Both flags select module mode, so the build ignores the vendor directory.
+// Only modMod lets the go command update go.mod and go.sum.
+const (
+	modMod      = "-mod=mod"
+	modReadonly = "-mod=readonly"
+)
 
 // isModFlag reports whether tok is a bare -mod/--mod flag; Go's flag parser
 // treats the double-dash form the same as the single-dash one. The value, if
@@ -384,12 +388,12 @@ func forceModMod(goflags string) string {
 
 // rewriteModVendor returns a copy of args with an explicit -mod=vendor/
 // --mod=vendor (single token) or -mod vendor/--mod vendor (two tokens)
-// rewritten to module mode, leaving -mod=readonly and -mod=mod untouched. A
-// CLI flag beats GOFLAGS, so this neutralizes a vendor selection that setting
-// GOFLAGS alone cannot override.
+// rewritten to mode, which is modMod or modReadonly, leaving -mod=readonly and
+// -mod=mod untouched. A CLI flag beats GOFLAGS, so this neutralizes a vendor
+// selection that setting GOFLAGS alone cannot override.
 // Only actual Go build flags are rewritten; test-binary arguments and test flag
 // values are preserved untouched.
-func rewriteModVendor(subcommand string, args []string) []string {
+func rewriteModVendor(subcommand string, args []string, mode string) []string {
 	if subcommand == "" {
 		subcommand = subcmdBuild
 	}
@@ -400,9 +404,9 @@ func rewriteModVendor(subcommand string, args []string) []string {
 	for i, a := range classified {
 		if a.Kind == ArgBuildFlag && a.FlagName == flagMod {
 			if a.HasValue && isModVendorToken(a.Raw) {
-				out[a.Index] = modMod
+				out[a.Index] = mode
 			} else if !a.HasValue && i+1 < len(classified) && classified[i+1].Kind == ArgBuildFlagValue && classified[i+1].Raw == vendorDirName {
-				out[classified[i+1].Index] = "mod"
+				out[classified[i+1].Index] = strings.TrimPrefix(mode, flagMod+"=")
 			}
 		}
 	}

@@ -247,7 +247,7 @@ func TestMethodCallRulesFollowPackageDependencies(t *testing.T) {
 	if util.IsWindows() {
 		bin += ".exe"
 	}
-	runOtelcCommand(t, moduleDir, env, otelcPath, "go", "build", "-o", bin, ".")
+	runOtelcCommand(t, moduleDir, env, otelcPath, "--work-dir", ".", "go", "build", "-o", bin, ".")
 	out, err := exec.CommandContext(t.Context(), bin).CombinedOutput()
 	require.NoError(t, err, "running %s:\n%s", bin, out)
 	assert.Equal(t, `main: 1012

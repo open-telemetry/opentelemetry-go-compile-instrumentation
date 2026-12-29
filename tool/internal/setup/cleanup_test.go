@@ -4,9 +4,11 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -536,12 +538,125 @@ func TestRunGoBuildReturnsErrorWhenRestoreFails(t *testing.T) {
 		Name:            "go",
 		SkipFlagParsing: true,
 		Action: func(ctx context.Context, c *cli.Command) error {
-			// Exercise the locked fallback path (snapshot == nil) where Cleanup(ctx, false) runs before return.
+			// -cover compiles with setup's edits on disk, so Cleanup(ctx, false) restores them before return.
 			_, buildErr := runGoBuild(ctx, c, nil)
 			return buildErr
 		},
 	}
-	err = cmd.Run(t.Context(), []string{"go", "build", "."})
+	err = cmd.Run(t.Context(), []string{"go", "build", "-cover", "."})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "reverting modified project files")
+}
+
+// disableGoTelemetry turns off the telemetry of the go commands a test runs with
+// home as its home directory. A go command starts a process that writes
+// telemetry files there and can outlive it, and removing home then fails.
+func disableGoTelemetry(t *testing.T, home string) {
+	t.Helper()
+	// os.UserConfigDir must not return the directory of the real user.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("AppData", filepath.Join(home, "config"))
+	config, err := os.UserConfigDir()
+	require.NoError(t, err)
+	inHome, err := filepath.Rel(home, config)
+	require.NoError(t, err)
+	require.True(t, filepath.IsLocal(inHome), config)
+	// This is the file that go telemetry off writes.
+	mode := filepath.Join(config, "go", "telemetry", "mode")
+	require.NoError(t, os.MkdirAll(filepath.Dir(mode), 0o755))
+	mustWriteFile(t, mode, "off")
+}
+
+// cachedBuild makes the test a build that keeps its files outside the project.
+// The work directory is an empty temporary directory. It returns the directory of
+// the build files.
+func cachedBuild(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	setUserCacheDir(t, home)
+	disableGoTelemetry(t, home)
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+	clearNestedBuildEnv(t)
+	t.Setenv(util.EnvOtelcWorkDir, workDir)
+	t.Setenv(util.EnvOtelcSessionDir, "")
+	t.Setenv(util.EnvOtelcInvocationDir, "")
+	t.Setenv(envUnlockedCompile, "")
+	buildDir, err := util.CachedBuildDir()
+	require.NoError(t, err)
+	t.Setenv(util.EnvOtelcBuildDir, buildDir)
+	return buildDir
+}
+
+func TestCleanupRemovesBothBuildDirs(t *testing.T) {
+	buildDir := cachedBuild(t)
+	// otelc cleanup is another process, which does not know the directory.
+	t.Setenv(util.EnvOtelcBuildDir, "")
+	mustWriteFile(t, "go.mod", "module example.com/app\n")
+	state := newStateManager()
+	require.NoError(t, state.Track("go.mod"))
+	require.NoError(t, state.Commit())
+	mustWriteFile(t, "go.mod", "module example.com/changed\n")
+	require.NoError(t, os.MkdirAll(buildDir, 0o755))
+	mustWriteFile(t, filepath.Join(buildDir, "matched.json"), "[]")
+
+	require.NoError(t, Cleanup(t.Context(), true))
+
+	assert.NoDirExists(t, buildDir)
+	assert.NoDirExists(t, util.GetWorkTempDir())
+	content, err := os.ReadFile("go.mod")
+	require.NoError(t, err)
+	assert.Equal(t, "module example.com/app\n", string(content))
+}
+
+func TestCleanupWarnsWhenBuildDirCannotBeRemoved(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("the directory mode does not stop this user")
+	}
+	buildDir := cachedBuild(t)
+	kept := filepath.Join(buildDir, "kept")
+	require.NoError(t, os.MkdirAll(kept, 0o755))
+	mustWriteFile(t, filepath.Join(kept, "file"), "x")
+	require.NoError(t, os.Chmod(kept, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(kept, 0o755) })
+	require.NoError(t, os.MkdirAll(util.GetWorkTempDir(), 0o755))
+
+	var log bytes.Buffer
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.NewTextHandler(&log, nil)))
+	require.NoError(t, Cleanup(ctx, true))
+
+	assert.Contains(t, log.String(), "failed to remove build temp dir")
+	assert.DirExists(t, buildDir)
+	assert.NoDirExists(t, util.GetWorkTempDir(), "the other directory must still be removed")
+}
+
+func TestRemoveCachedBuildDir(t *testing.T) {
+	for _, test := range []struct {
+		name                string
+		inProject, unlocked bool
+		wantKept            bool
+	}{
+		{name: "outside the project"},
+		{name: "in the project", inProject: true, wantKept: true},
+		{name: "unlocked builds can still use it", unlocked: true, wantKept: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cachedBuild(t)
+			if test.inProject {
+				t.Setenv(util.EnvOtelcBuildDir, "")
+			}
+			if test.unlocked {
+				t.Setenv(envUnlockedCompile, "1")
+			}
+			require.NoError(t, util.EnsureBuildTempDir())
+			log, err := os.Create(util.GetDebugLogFile())
+			require.NoError(t, err)
+			writer := util.NewBufferedLogWriter(log)
+			t.Cleanup(func() { require.NoError(t, writer.Close()) })
+
+			removeCachedBuildDir(util.ContextWithLogWriter(t.Context(), writer))
+
+			assert.Equal(t, test.wantKept, util.PathExists(util.GetBuildTempDir()))
+		})
+	}
 }

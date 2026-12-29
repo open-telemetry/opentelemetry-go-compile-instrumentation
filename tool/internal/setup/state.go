@@ -22,11 +22,16 @@ const (
 	stateDir      = "state"
 	stateFileName = "state.json"
 	goWorkOff     = "off"
+	goWorkSumFile = "go.work.sum"
 )
 
 // stateManager tracks the original state of files so they can later be restored.
 //
-// Files that exist when tracked are snapshotted into the build state directory.
+// Files that exist when tracked are snapshotted into the state directory. It is
+// always in the work directory, also when the other files of the build are not:
+// the state is only valid for the checkout it was taken from, and git clean or
+// a new clone at the same path must remove it.
+//
 // Files that do not exist when tracked are recorded and removed during Revert if
 // they are later created.
 //
@@ -48,7 +53,7 @@ func newStateManager() *stateManager {
 //
 //nolint:nilnil // nil is returned when the state file does not exist
 func loadStateManager() (*stateManager, error) {
-	f := util.GetBuildTemp(stateFileName)
+	f := util.GetWorkTemp(stateFileName)
 	if !util.PathExists(f) {
 		return nil, nil
 	}
@@ -133,11 +138,21 @@ func getBackupFiles(ctx context.Context, dir string, moduleDirs []string) ([]str
 	}
 	goWorkPath := strings.TrimSpace(string(goWorkOutput))
 	if goWorkPath != "" && goWorkPath != goWorkOff {
-		goWorkSumPath := filepath.Join(filepath.Dir(goWorkPath), "go.work.sum")
+		goWorkSumPath := filepath.Join(filepath.Dir(goWorkPath), goWorkSumFile)
 		files = append(files, goWorkSumPath)
 	}
 
 	return files, nil
+}
+
+// tracksWorkspace reports whether s tracks the go.work.sum of a workspace.
+func (s *stateManager) tracksWorkspace() bool {
+	for path := range s.files {
+		if filepath.Base(path) == goWorkSumFile {
+			return true
+		}
+	}
+	return false
 }
 
 func stateSnapshotPath(path string) string {
@@ -184,7 +199,10 @@ func (s *stateManager) Track(path string) error {
 	}
 
 	// If the file exists, snapshot it
-	dst := filepath.Join(util.GetBuildTemp(stateDir), stateSnapshotPath(abs))
+	if err = util.EnsureWorkTempDir(); err != nil {
+		return err
+	}
+	dst := filepath.Join(util.GetWorkTemp(stateDir), stateSnapshotPath(abs))
 	if err = util.CopyFile(abs, dst); err != nil {
 		return err
 	}
@@ -222,9 +240,9 @@ func (s *stateManager) Commit() error {
 		return ex.Wrapf(err, "failed to marshal state to JSON")
 	}
 
-	f := util.GetBuildTemp(stateFileName)
-	if err = os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
-		return ex.Wrapf(err, "failed to create build temp directory")
+	f := util.GetWorkTemp(stateFileName)
+	if err = util.EnsureWorkTempDir(); err != nil {
+		return err
 	}
 
 	return util.WriteFileAtomic(f, bs)
@@ -239,11 +257,16 @@ func (s *stateManager) Discard() error {
 	}
 
 	var err error
-	if rmErr := os.Remove(util.GetBuildTemp(stateFileName)); rmErr != nil && !os.IsNotExist(rmErr) {
+	if rmErr := os.Remove(util.GetWorkTemp(stateFileName)); rmErr != nil && !os.IsNotExist(rmErr) {
 		err = ex.Join(err, rmErr)
 	}
-	if rmErr := os.RemoveAll(util.GetBuildTemp(stateDir)); rmErr != nil {
+	if rmErr := os.RemoveAll(util.GetWorkTemp(stateDir)); rmErr != nil {
 		err = ex.Join(err, rmErr)
+	}
+	if err == nil && util.BuildDirInCache() {
+		// The state was the only thing this build kept in the project. The
+		// directory does no harm there, so a failure to remove it is ignored.
+		_ = util.RemoveUnusedWorkTempDir()
 	}
 	return err
 }
@@ -259,7 +282,7 @@ func (s *stateManager) Revert() error {
 
 	var err error
 
-	stateDir := util.GetBuildTemp(stateDir)
+	stateDir := util.GetWorkTemp(stateDir)
 
 	for path, existed := range s.files {
 		if !existed {

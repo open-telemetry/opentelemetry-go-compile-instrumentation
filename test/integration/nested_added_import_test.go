@@ -156,9 +156,6 @@ func copyNestedImportsApp(t *testing.T, repoRoot string) string {
 	// Drop leftovers of local builds in the committed tree; this test always
 	// builds from scratch.
 	require.NoError(t, os.RemoveAll(filepath.Join(appDir, util.BuildTempDir)))
-	if err := os.Remove(filepath.Join(appDir, util.BuildLockFile)); err != nil && !os.IsNotExist(err) {
-		require.NoError(t, err)
-	}
 	for _, name := range []string{"app", "app.exe"} {
 		_ = os.Remove(filepath.Join(appDir, name))
 	}

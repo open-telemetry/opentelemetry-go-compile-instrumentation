@@ -30,10 +30,11 @@ and the build continues without injecting any hooks. This is not a build error.
 
 ### Checking what matched
 
-The file `.otelc-build/matched.json` is written after every build and lists every rule that
+A build with `--debug` keeps the file `.otelc-build/matched.json`, which lists every rule that
 matched a dependency. An empty array (`[]`) confirms that no rules matched:
 
 ```bash
+otelc --debug go build .
 cat .otelc-build/matched.json | jq '.[].Name'
 ```
 
@@ -213,7 +214,8 @@ add the step had to find (`candidates`), how many it read from the session memo
 ### Sessions: `OTELC_SESSION_DIR` and `OTELC_MAX_PARALLEL_LOADS`
 
 An `otelc go build`, `go install`, or `go test` owns a session directory,
-`.otelc-build/session`. Every otelc process under that build uses it, including
+`session` in the [directory of its build files](#inspecting-build-artifacts).
+Every otelc process under that build uses it, including
 `otelc go build` commands that a test binary runs. The session keeps the export
 files that links found for imports that rules add, so other builds in the same
 session do not run `go list -export` again. A new outer build removes the old
@@ -246,8 +248,26 @@ Use this to confirm the installed version before filing a bug report.
 
 ## Inspecting Build Artifacts
 
-`otelc` writes working files to `.otelc-build/` and keeps them after the build completes.
-Run `otelc cleanup` to remove them.
+`otelc` writes working files while it builds. Where they are, and how long they stay, depends on
+the command:
+
+| Command | Directory | After the build |
+| --- | --- | --- |
+| `otelc go build`, `otelc go install` | `otelc/work/<name>-<hash>` in the user cache directory | Removed. Kept when the build fails, or with `OTELC_UNLOCKED_COMPILE=1`. |
+| The same with `--debug`, `--stats`, `--work-dir`, or `OTELC_WORK_DIR` | `.otelc-build/` in the work directory | Kept. |
+| `otelc go run`, `otelc go test`, `otelc setup`, `otelc pin` | `.otelc-build/` in the work directory | Kept. |
+
+When a build fails and its files are in the user cache directory, `otelc` prints the path. To inspect
+the files of any build, run it with `--debug`. The work directory is the current directory
+unless you set another one. The user cache directory is `$XDG_CACHE_HOME` or `~/.cache` on Linux,
+`~/Library/Caches` on macOS, and `%LocalAppData%` on Windows. When it cannot be used, the files are in
+`.otelc-build/`.
+
+While a build has changed `go.mod` or other files of your project, their original versions are always
+in `.otelc-build/state`. If the build is killed, the next `otelc` build or `otelc cleanup` in that
+directory restores them from there.
+
+Run `otelc cleanup` in the same directory to remove the files from both places.
 
 | File / Directory | Contents |
 | --- | --- |

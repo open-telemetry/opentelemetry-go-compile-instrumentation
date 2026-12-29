@@ -7,7 +7,6 @@ demo/basic/basic
 tmp
 
 .otelc-build
-.otelc-build.lock
 **/.DS_Store
 demo/demo
 

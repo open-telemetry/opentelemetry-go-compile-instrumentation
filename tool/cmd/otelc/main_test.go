@@ -650,64 +650,6 @@ func TestCloseLoggerNoWriter(t *testing.T) {
 	}
 }
 
-func TestCreateBuildTempDir(t *testing.T) {
-	t.Run("writes a gitignore that ignores everything", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
-
-		require.NoError(t, createBuildTempDir(dir))
-
-		got, err := os.ReadFile(filepath.Join(dir, gitignoreFilename))
-		require.NoError(t, err)
-		assert.Equal(t, workDirGitignore, string(got))
-	})
-
-	t.Run("adds a gitignore to a work directory from an older otelc", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
-		require.NoError(t, os.MkdirAll(dir, 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, debugLogFilename), nil, 0o644))
-
-		require.NoError(t, createBuildTempDir(dir))
-
-		got, err := os.ReadFile(filepath.Join(dir, gitignoreFilename))
-		require.NoError(t, err)
-		assert.Equal(t, workDirGitignore, string(got))
-	})
-
-	t.Run("keeps an existing gitignore", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
-		require.NoError(t, os.MkdirAll(dir, 0o755))
-		path := filepath.Join(dir, gitignoreFilename)
-		require.NoError(t, os.WriteFile(path, []byte("debug.log\n"), 0o644))
-
-		require.NoError(t, createBuildTempDir(dir))
-
-		got, err := os.ReadFile(path)
-		require.NoError(t, err)
-		assert.Equal(t, "debug.log\n", string(got))
-	})
-
-	t.Run("work directory cannot be created", func(t *testing.T) {
-		parent := filepath.Join(t.TempDir(), "file")
-		require.NoError(t, os.WriteFile(parent, nil, 0o644))
-
-		require.ErrorContains(t, createBuildTempDir(filepath.Join(parent, util.BuildTempDir)),
-			"failed to create work directory")
-	})
-
-	t.Run("gitignore cannot be created", func(t *testing.T) {
-		// Windows lets a process create files in a read-only directory, and
-		// so does root.
-		if util.IsWindows() || os.Geteuid() == 0 {
-			t.Skip("needs a directory the test cannot write to")
-		}
-		dir := filepath.Join(t.TempDir(), util.BuildTempDir)
-		require.NoError(t, os.MkdirAll(dir, 0o555))
-
-		require.ErrorContains(t, createBuildTempDir(dir), "failed to create")
-		assert.NoFileExists(t, filepath.Join(dir, gitignoreFilename))
-	})
-}
-
 func TestInitLoggerWorkDirError(t *testing.T) {
 	t.Setenv(util.EnvOtelcDebug, "")
 	t.Setenv(util.EnvOtelcWorkDir, "")
@@ -753,8 +695,124 @@ func TestInitLoggerKeepsWorkDirOutOfGit(t *testing.T) {
 	}
 	require.NoError(t, app.Run(t.Context(), []string{"otelc", "--" + flagWorkDir, module, "setup"}))
 
-	assert.FileExists(t, filepath.Join(module, util.BuildTempDir, debugLogFilename))
+	assert.FileExists(t, filepath.Join(module, util.BuildTempDir, util.DebugLogFilename))
 	assert.Empty(t, git("status", "--porcelain", "--untracked-files=all"))
+}
+
+// setUserCacheDir makes os.UserCacheDir return a directory below home.
+func setUserCacheDir(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("LocalAppData", home)
+}
+
+func TestInitLoggerBuildDir(t *testing.T) {
+	inProject := func(module, _ string) string { return filepath.Join(module, util.BuildTempDir) }
+	inCache := func(_, home string) string { return home }
+	for _, test := range []struct {
+		name string
+		args []string
+		env  map[string]string
+		// want returns a directory the build files must be in.
+		want func(module, home string) string
+		// noCache makes the user cache directory unusable.
+		noCache bool
+	}{
+		{name: "build", args: []string{"go", "build", "."}, want: inCache},
+		{name: "install", args: []string{"go", "install", "."}, want: inCache},
+		{name: "run", args: []string{"go", "run", "."}, want: inProject},
+		{name: "test", args: []string{"go", "test", "."}, want: inProject},
+		{name: "setup", args: []string{"setup"}, want: inProject},
+		{name: "pin", args: []string{"pin"}, want: inProject},
+		{name: "debug", args: []string{"--debug", "go", "build", "."}, want: inProject},
+		{
+			name: "debug variable", args: []string{"go", "build", "."}, want: inProject,
+			env: map[string]string{util.EnvOtelcDebug: "1"},
+		},
+		{name: "stats", args: []string{"--stats", "go", "build", "."}, want: inProject},
+		{
+			name: "stats variable", args: []string{"go", "build", "."}, want: inProject,
+			env: map[string]string{util.EnvOtelcStats: "1"},
+		},
+		{name: "work dir", args: []string{"--work-dir", ".", "go", "build", "."}, want: inProject},
+		{
+			name: "work dir variable", args: []string{"go", "build", "."}, want: inProject,
+			env: map[string]string{util.EnvOtelcWorkDir: "."},
+		},
+		{name: "no user cache directory", args: []string{"go", "build", "."}, want: inProject, noCache: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, name := range []string{util.EnvOtelcDebug, util.EnvOtelcStats, util.EnvOtelcWorkDir} {
+				t.Setenv(name, test.env[name])
+			}
+			// An outer otelc command can have set its own directory.
+			t.Setenv(util.EnvOtelcBuildDir, filepath.Join(t.TempDir(), "outer"))
+			home, module := t.TempDir(), t.TempDir()
+			setUserCacheDir(t, home)
+			if test.noCache {
+				file := filepath.Join(home, "file")
+				require.NoError(t, os.WriteFile(file, nil, 0o644))
+				setUserCacheDir(t, file)
+			}
+			t.Chdir(module)
+			module, err := os.Getwd()
+			require.NoError(t, err)
+
+			app := &cli.Command{
+				Flags:  rootFlags(),
+				Before: initLogger,
+				Action: func(context.Context, *cli.Command) error { return nil },
+				After: func(ctx context.Context, _ *cli.Command) error {
+					return closeLogger(ctx)
+				},
+			}
+			require.NoError(t, app.Run(t.Context(), append([]string{"otelc"}, test.args...)))
+
+			assert.FileExists(t, util.GetDebugLogFile())
+			inside, err := isSubPath(util.GetDebugLogFile(), test.want(module, home))
+			require.NoError(t, err)
+			assert.True(t, inside, "%s is not in %s", util.GetDebugLogFile(), test.want(module, home))
+			assert.Equal(t, module, util.GetOtelcWorkDir(), "the work directory itself does not move")
+			if !util.BuildDirInCache() {
+				return
+			}
+			assert.NoDirExists(t, filepath.Join(module, util.BuildTempDir))
+		})
+	}
+}
+
+// A toolexec process uses the directory of the build that started it.
+func TestInitLoggerKeepsBuildDirInToolexec(t *testing.T) {
+	buildDir := filepath.Join(t.TempDir(), "build")
+	t.Setenv(util.EnvOtelcDebug, "")
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	t.Setenv(util.EnvOtelcBuildDir, buildDir)
+	app := &cli.Command{
+		Flags:  rootFlags(),
+		Before: initLogger,
+		Action: func(context.Context, *cli.Command) error { return nil },
+	}
+	require.NoError(t, app.Run(t.Context(), []string{"otelc", nameToolexec, "compile"}))
+	assert.Equal(t, buildDir, util.GetBuildTempDir())
+}
+
+func TestInitLoggerToolexecBuildDirError(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o644))
+	t.Setenv(util.EnvOtelcDebug, "")
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	t.Setenv(util.EnvOtelcBuildDir, filepath.Join(file, "build"))
+	app := &cli.Command{
+		Flags:  rootFlags(),
+		Before: initLogger,
+		Action: func(context.Context, *cli.Command) error {
+			t.Error("the tool must not run")
+			return nil
+		},
+	}
+	require.ErrorContains(t, app.Run(t.Context(), []string{"otelc", nameToolexec, "compile"}),
+		"failed to create build directory")
 }
 
 // newWorkDirTestApp returns an app with the real commands that must not touch

@@ -6,6 +6,7 @@ package setup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,36 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/util"
 )
+
+// TestMain keeps the lock files of all tests of the package out of the user's
+// cache directory.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "otelc-setup-test-locks-")
+	if err != nil {
+		panic(err)
+	}
+	lockRoot = func() (string, error) { return dir, nil }
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// setLockRoot makes the test keep its lock files in dir, or fail to find a
+// directory for them with err.
+func setLockRoot(t *testing.T, dir string, err error) {
+	t.Helper()
+	original := lockRoot
+	lockRoot = func() (string, error) { return dir, err }
+	t.Cleanup(func() { lockRoot = original })
+}
+
+// setUserCacheDir makes os.UserCacheDir return a directory below home.
+func setUserCacheDir(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("LocalAppData", home)
+}
 
 // lockTestDir sandboxes a lock test: workDirLockPath resolves through
 // OTELC_WORK_DIR before the working directory, so both must point at the
@@ -218,12 +249,132 @@ func TestAcquireBuildLockMissingWorkDirIsNoop(t *testing.T) {
 	assert.False(t, util.PathExists(missing), "no-op acquisition must not create the work dir")
 }
 
+// The go command stamps a binary as built from a modified checkout when git
+// lists an untracked file, so no lock file may be in the checkout.
+func TestBuildLocksStayOutOfTheProject(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "go.work"), []byte("go 1.25.0\n\nuse ./m\n"), 0o644))
+	moduleDir := filepath.Join(root, "m")
+	workDir := filepath.Join(moduleDir, "cmd", "app")
+	require.NoError(t, os.MkdirAll(workDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(moduleDir, "go.mod"), []byte("module m\n\ngo 1.25.0\n"), 0o644))
+	t.Chdir(workDir)
+	t.Setenv("GOWORK", "")
+	t.Setenv(util.EnvOtelcWorkDir, workDir)
+	clearNestedBuildEnv(t)
+	list := func() []string {
+		var names []string
+		require.NoError(t, filepath.WalkDir(root, func(path string, _ os.DirEntry, err error) error {
+			names = append(names, path)
+			return err
+		}))
+		return names
+	}
+	before := list()
+
+	require.NoError(t, withBuildLock(t.Context(), "", func(ctx context.Context) error {
+		held, _ := ctx.Value(buildLockHeldKey{}).([]string)
+		assert.Len(t, held, 3, "the work dir, the module and the workspace each have a lock")
+		for _, path := range held {
+			assert.FileExists(t, path)
+		}
+		assert.Equal(t, before, list())
+		return nil
+	}))
+	assert.Equal(t, before, list())
+}
+
+func TestLockPathForIsStable(t *testing.T) {
+	dir := t.TempDir()
+	assert.Equal(t, lockPathFor(dir), lockPathFor(dir+string(filepath.Separator)))
+	assert.NotEqual(t, lockPathFor(dir), lockPathFor(filepath.Join(dir, "sub")))
+
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
+	assert.Equal(t, lockPathFor(dir), lockPathFor(link), "both paths name one directory")
+}
+
+func TestFindLockRoot(t *testing.T) {
+	clearNestedBuildEnv(t)
+	t.Run("the directory of the parent's locks", func(t *testing.T) {
+		parentRoot := t.TempDir()
+		t.Setenv(util.EnvOtelcHeldBuildLocks, encodePathList([]string{filepath.Join(parentRoot, "app.lock")}))
+		setUserCacheDir(t, t.TempDir())
+		root, err := findLockRoot()
+		require.NoError(t, err)
+		assert.Equal(t, parentRoot, root)
+	})
+	t.Run("user cache", func(t *testing.T) {
+		home := t.TempDir()
+		setUserCacheDir(t, home)
+		root, err := findLockRoot()
+		require.NoError(t, err)
+		assert.True(t, strings.HasPrefix(root, home), root)
+		assert.DirExists(t, root)
+	})
+
+	// A file where the cache directory should be makes it unusable for every
+	// user on every OS, unlike a read-only directory.
+	unusable := func(t *testing.T) string {
+		file := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(file, nil, 0o644))
+		return file
+	}
+	setTempDir := func(t *testing.T, dir string) {
+		for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+			t.Setenv(name, dir)
+		}
+	}
+	t.Run("temporary directory", func(t *testing.T) {
+		setUserCacheDir(t, unusable(t))
+		temp := t.TempDir()
+		setTempDir(t, temp)
+		root, err := findLockRoot()
+		require.NoError(t, err)
+		assert.Equal(t, temp, filepath.Dir(root))
+		assert.DirExists(t, root)
+	})
+	t.Run("none", func(t *testing.T) {
+		setUserCacheDir(t, unusable(t))
+		setTempDir(t, unusable(t))
+		_, err := findLockRoot()
+		require.ErrorContains(t, err, "finding a directory for the build lock")
+	})
+}
+
+func TestWithBuildLockFailsWithoutLockRoot(t *testing.T) {
+	lockTestDir(t)
+	setLockRoot(t, "", errors.New("no lock directory"))
+
+	// Running without a lock could corrupt go.mod.
+	err := withBuildLock(t.Context(), "", func(context.Context) error {
+		t.Error("fn must not run without the lock")
+		return nil
+	})
+	require.ErrorContains(t, err, "no lock directory")
+}
+
+func TestWithBuildLockFailsWhenLockFileCannotBeOpened(t *testing.T) {
+	lockTestDir(t)
+	file := filepath.Join(t.TempDir(), "file")
+	mustWriteFile(t, file, "x")
+	setLockRoot(t, file, nil)
+
+	err := withBuildLock(t.Context(), "", func(context.Context) error {
+		t.Error("fn must not run without the lock")
+		return nil
+	})
+	require.ErrorContains(t, err, "acquiring build lock")
+}
+
 func TestBuildLockPathsWorkDirIsModuleRoot(t *testing.T) {
 	moduleDir := lockTestModule(t)
 	t.Setenv(util.EnvOtelcWorkDir, moduleDir)
 
 	// The default layout keeps a single lock file, the one in the module root.
-	assert.Equal(t, []string{lockPathIn(moduleDir)}, buildLockPaths(t.Context(), ""))
+	assert.Equal(t, []string{lockPathFor(moduleDir)}, buildLockPaths(t.Context(), ""))
 }
 
 func TestBuildLockPathsIncludesWorkspace(t *testing.T) {
@@ -238,8 +389,8 @@ func TestBuildLockPathsIncludesWorkspace(t *testing.T) {
 	clearNestedBuildEnv(t)
 
 	paths := buildLockPaths(t.Context(), "")
-	assert.Contains(t, paths, lockPathIn(moduleDir))
-	assert.Contains(t, paths, lockPathIn(root), "go.work.sum is shared by every module of the workspace")
+	assert.Contains(t, paths, lockPathFor(moduleDir))
+	assert.Contains(t, paths, lockPathFor(root), "go.work.sum is shared by every module of the workspace")
 }
 
 func TestBuildLockPathsUsesDirFlag(t *testing.T) {
@@ -253,8 +404,8 @@ func TestBuildLockPathsUsesDirFlag(t *testing.T) {
 	rel, err := filepath.Rel(cwd, moduleDir)
 	require.NoError(t, err)
 
-	assert.NotContains(t, buildLockPaths(t.Context(), ""), lockPathIn(moduleDir))
-	assert.Contains(t, buildLockPaths(t.Context(), rel), lockPathIn(moduleDir))
+	assert.NotContains(t, buildLockPaths(t.Context(), ""), lockPathFor(moduleDir))
+	assert.Contains(t, buildLockPaths(t.Context(), rel), lockPathFor(moduleDir))
 }
 
 func TestAcquireBuildLockExcludesAcrossWorkDirs(t *testing.T) {
@@ -270,8 +421,8 @@ func TestAcquireBuildLockExcludesAcrossWorkDirs(t *testing.T) {
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 	second := buildLockPaths(t.Context(), "")
 
-	assert.Contains(t, first, lockPathIn(moduleDir))
-	assert.Contains(t, second, lockPathIn(moduleDir))
+	assert.Contains(t, first, lockPathFor(moduleDir))
+	assert.Contains(t, second, lockPathFor(moduleDir))
 	assertWaitsFor(t, release, second)
 }
 
@@ -286,8 +437,8 @@ func TestAcquireBuildLockNestedDoesNotWaitForParent(t *testing.T) {
 		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 
 		paths := buildLockPaths(ctx, "")
-		assert.NotContains(t, paths, lockPathIn(moduleDir))
-		assert.Contains(t, paths, lockPathIn(moduleDir)+".1")
+		assert.NotContains(t, paths, lockPathFor(moduleDir))
+		assert.Contains(t, paths, lockPathFor(moduleDir)+".1")
 
 		// The parent waits for its child, so the child must not wait for the
 		// parent: give it a deadline far shorter than a real wait.
@@ -337,7 +488,7 @@ func TestAcquireBuildLockNestedWorkDirIsParentModuleRoot(t *testing.T) {
 		t.Setenv(util.EnvOtelcWorkDir, moduleDir)
 
 		paths := buildLockPaths(ctx, "")
-		assert.Equal(t, []string{lockPathIn(moduleDir) + ".1"}, paths)
+		assert.Equal(t, []string{lockPathFor(moduleDir) + ".1"}, paths)
 
 		waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
@@ -351,7 +502,7 @@ func TestAcquireBuildLockNestedWorkDirIsParentModuleRoot(t *testing.T) {
 
 func TestAcquireBuildLockNestedSiblingsExclude(t *testing.T) {
 	moduleDir := lockTestModule(t)
-	t.Setenv(util.EnvOtelcHeldBuildLocks, encodePathList([]string{lockPathIn(moduleDir)}))
+	t.Setenv(util.EnvOtelcHeldBuildLocks, encodePathList([]string{lockPathFor(moduleDir)}))
 
 	// Two children of the same parent edit the same go.mod, so they still
 	// exclude each other.
@@ -365,9 +516,9 @@ func TestAcquireBuildLockNestedSiblingsExclude(t *testing.T) {
 	// A grandchild whose ancestors hold the module lock and its first
 	// numbered sibling takes the next one instead of waiting for its parent.
 	t.Setenv(util.EnvOtelcHeldBuildLocks, encodePathList(
-		[]string{lockPathIn(moduleDir), lockPathIn(moduleDir) + ".1"}))
+		[]string{lockPathFor(moduleDir), lockPathFor(moduleDir) + ".1"}))
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
-	assert.Contains(t, buildLockPaths(t.Context(), ""), lockPathIn(moduleDir)+".2")
+	assert.Contains(t, buildLockPaths(t.Context(), ""), lockPathFor(moduleDir)+".2")
 }
 
 func TestNestedBuildEnv(t *testing.T) {
@@ -395,13 +546,13 @@ func TestNestedBuildEnvKeepsPathsWithListSeparator(t *testing.T) {
 
 	err := withBuildLock(t.Context(), "", func(ctx context.Context) error {
 		setNestedBuildEnv(ctx, t)
-		assert.Equal(t, []string{lockPathIn(moduleDir)}, envPathList(util.EnvOtelcHeldBuildLocks))
+		assert.Equal(t, []string{lockPathFor(moduleDir)}, envPathList(util.EnvOtelcHeldBuildLocks))
 		assert.Equal(t, []string{canonicalDir(moduleDir)}, envPathList(util.EnvOtelcParentWorkDirs))
 
 		// A child with its own work dir sees that its parent holds the module
 		// lock, so it takes a numbered lock instead of waiting for its parent.
 		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
-		assert.Contains(t, buildLockPaths(ctx, ""), lockPathIn(moduleDir)+".1")
+		assert.Contains(t, buildLockPaths(ctx, ""), lockPathFor(moduleDir)+".1")
 		return nil
 	})
 	require.NoError(t, err)
@@ -418,7 +569,7 @@ func TestCleanupWaitsForModuleLock(t *testing.T) {
 	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
 
 	// A build of the module with another work dir holds the module lock.
-	release, _, err := acquireBuildLocks(t.Context(), []string{lockPathIn(moduleDir)})
+	release, _, err := acquireBuildLocks(t.Context(), []string{lockPathFor(moduleDir)})
 	require.NoError(t, err)
 
 	// Cleanup restores the go.mod of the module, so it must wait for that
@@ -452,7 +603,7 @@ func TestAcquireBuildLockHintsAfterLongWait(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lockTestDir(t)
-			lock := lockPathIn(t.TempDir())
+			lock := lockPathFor(t.TempDir())
 			release, _, err := acquireBuildLocksUnder(t.Context(), []string{lock}, nil)
 			require.NoError(t, err)
 

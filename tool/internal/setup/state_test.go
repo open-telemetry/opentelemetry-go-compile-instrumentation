@@ -573,3 +573,17 @@ func TestStateManagerTrack_CopyFails(t *testing.T) {
 	err := sm.Track(src)
 	require.Error(t, err)
 }
+
+// Setup edits a file only after Track returns, so Track must fail when it
+// cannot save what is needed to restore the file.
+func TestStateManagerTrackFailsWithoutWorkDir(t *testing.T) {
+	root := t.TempDir()
+	existing := filepath.Join(root, "go.mod")
+	mustWriteFile(t, existing, "module example.com/app\n")
+	t.Setenv(util.EnvOtelcWorkDir, existing)
+	for _, path := range []string{existing, filepath.Join(root, "missing.go")} {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			require.ErrorContains(t, newStateManager().Track(path), "failed to create work directory")
+		})
+	}
+}

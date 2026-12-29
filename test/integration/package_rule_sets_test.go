@@ -104,7 +104,7 @@ func buildAndRun(t *testing.T, moduleDir string) string {
 	if util.IsWindows() {
 		bin += ".exe"
 	}
-	runOtelcCommand(t, moduleDir, os.Environ(), otelcPath, "go", "build", "-o", bin, ".")
+	runOtelcCommand(t, moduleDir, os.Environ(), otelcPath, "--work-dir", ".", "go", "build", "-o", bin, ".")
 	out, err := exec.CommandContext(t.Context(), bin).CombinedOutput()
 	require.NoError(t, err, "running %s:\n%s", bin, out)
 	return strings.ReplaceAll(string(out), "\r\n", "\n")

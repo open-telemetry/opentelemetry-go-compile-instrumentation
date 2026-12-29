@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -24,11 +23,8 @@ import (
 )
 
 const (
-	debugLogFilename  = "debug.log"
-	gitignoreFilename = ".gitignore"
-	workDirGitignore  = "# Created by otelc.\n*\n"
-	flagWorkDir       = "work-dir"
-	flagTimeout       = "timeout"
+	flagWorkDir = "work-dir"
+	flagTimeout = "timeout"
 	// envBuildTimeout is the user-facing env var for --timeout. It is
 	// distinct from util.EnvOtelcBuildDeadline, which carries the absolute
 	// deadline --timeout computes once resolved, not the duration itself.
@@ -159,8 +155,8 @@ func reportedErr(runErr, deadlineCause error) error {
 }
 
 // exit ends otelc after a failed command. When `otelc go` fails, the go
-// command has already reported why, so otelc exits with its status and prints
-// nothing more, as the go command does.
+// command has already reported why, so otelc exits with its status and does not
+// print the error again.
 func exit(err error) {
 	if exitErr, ok := errors.AsType[*setup.ExitCodeError](err); ok {
 		os.Exit(exitErr.Code)
@@ -313,20 +309,19 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 		}
 	}
 
+	inCache := usesCachedBuildDir(cmd)
 	if setErr := os.Setenv(util.EnvOtelcWorkDir, workDir); setErr != nil {
 		return ctx, ex.Wrapf(setErr, "failed to set %s", util.EnvOtelcWorkDir)
+	}
+	if cmd.Args().First() != nameToolexec {
+		if err = initBuildDir(inCache); err != nil {
+			return ctx, err
+		}
 	}
 
 	if !needsBuildTempDir(cmd.Args()) {
 		return ctx, nil
 	}
-
-	buildTempDir := util.GetBuildTempDir()
-	if err = createBuildTempDir(buildTempDir); err != nil {
-		return ctx, err
-	}
-
-	logFilename := util.GetDebugLogFile()
 
 	level := slog.LevelInfo
 	if cmd.Bool("debug") {
@@ -354,13 +349,16 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 		// One build spawns hundreds of toolexec processes, most of which
 		// emit no record at the enabled level. Open the log on the first
 		// record instead of paying for a file handle in every process.
-		lazy := &lazyLogFile{path: logFilename}
+		if err = util.EnsureBuildTempDir(); err != nil {
+			return ctx, err
+		}
+		lazy := &lazyLogFile{path: util.GetDebugLogFile()}
 		logCloser = lazy
 		handler = slog.NewTextHandler(lazy, opts)
 	} else {
-		logFile, openErr := os.OpenFile(logFilename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		logFile, openErr := util.OpenDebugLog()
 		if openErr != nil {
-			return ctx, ex.Wrapf(openErr, "failed to open log file %q", logFilename)
+			return ctx, openErr
 		}
 		buffered := util.NewBufferedLogWriter(logFile)
 		handler = slog.NewTextHandler(buffered, opts)
@@ -403,30 +401,43 @@ func needsBuildTempDir(args cli.Args) bool {
 	}
 }
 
-// createBuildTempDir creates the work directory with a .gitignore that ignores
-// everything in it. The directory is usually inside the user's git checkout and
-// stays after the build. Without the .gitignore, git lists it as untracked, and
-// the go command stamps binaries built from the checkout afterwards with
-// vcs.modified=true. A .gitignore that already exists is left as it is.
-func createBuildTempDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return ex.Wrapf(err, "failed to create work directory %q", dir)
+// usesCachedBuildDir reports whether the otelc command line in cmd keeps its
+// build files out of the project. It must be called before OTELC_WORK_DIR is
+// set for the go command.
+//
+// go build and go install do, because the go command stamps their binaries
+// with the state of the checkout. The files are in the project when the user
+// chose the work directory, or asked for output that is in one of them:
+// --debug keeps all of them for the user, and --stats writes to debug.log.
+func usesCachedBuildDir(cmd *cli.Command) bool {
+	if cmd.Args().First() != "go" || cmd.IsSet(flagWorkDir) || os.Getenv(util.EnvOtelcWorkDir) != "" ||
+		cmd.Bool("debug") || cmd.Bool("stats") {
+		return false
 	}
+	subcommand := cmd.Args().Get(1)
+	return subcommand == "build" || subcommand == "install"
+}
 
-	// O_EXCL lets exactly one of several concurrent otelc processes write the
-	// file. The others see it exists and leave it alone.
-	path := filepath.Join(dir, gitignoreFilename)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if errors.Is(err, fs.ErrExist) {
+// initBuildDir sets the directory of the build files for this process and the
+// toolexec processes under it. An outer otelc command can have set another one.
+func initBuildDir(inCache bool) error {
+	if err := os.Unsetenv(util.EnvOtelcBuildDir); err != nil {
+		return ex.Wrapf(err, "failed to unset %s", util.EnvOtelcBuildDir)
+	}
+	if !inCache {
 		return nil
 	}
-	if err != nil {
-		return ex.Wrapf(err, "failed to create %q", path)
+	dir, err := util.CachedBuildDir()
+	if err == nil {
+		err = util.EnsureWritableDir(dir)
 	}
-	_, err = f.WriteString(workDirGitignore)
-	if err = ex.Join(err, f.Close()); err != nil {
-		// A partly written file would be kept by every later run.
-		return ex.Wrapf(ex.Join(err, os.Remove(path)), "failed to write %q", path)
+	if err != nil {
+		// Without a user cache directory, the files stay in the project,
+		// where a .gitignore hides them.
+		return nil //nolint:nilerr // the build does not need the cache directory
+	}
+	if err = os.Setenv(util.EnvOtelcBuildDir, dir); err != nil {
+		return ex.Wrapf(err, "failed to set %s", util.EnvOtelcBuildDir)
 	}
 	return nil
 }

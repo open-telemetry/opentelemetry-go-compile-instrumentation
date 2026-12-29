@@ -6,6 +6,7 @@ package util
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"sync"
 )
@@ -65,7 +66,10 @@ func (w *BufferedLogWriter) truncateAndFlush(truncate func(string, int64) error)
 			}
 			w.file = nil
 		}
-		truncateErr = truncate(w.path, 0)
+		// The build that held the lock before can have removed the file.
+		if truncateErr = truncate(w.path, 0); errors.Is(truncateErr, fs.ErrNotExist) {
+			truncateErr = nil
+		}
 	}
 	return errors.Join(truncateErr, w.flush())
 }

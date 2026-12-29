@@ -317,15 +317,21 @@ func runLinknameCheck(t *testing.T, f linknameFixture, fileNames []string, build
 }
 
 func TestValidateAddFileLinknames(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name     string
 		files    map[string]string
 		order    []string
 		buildTag string
 		wantErr  string
+		// netHTTP is set when the case uses hooks.HookBasic, whose signature
+		// needs net/http and context.
+		netHTTP bool
 	}{
 		{
-			name: "matching signatures vars aliases dotted paths and ignored helpers",
+			name:    "matching signatures vars aliases dotted paths and ignored helpers",
+			netHTTP: true,
 			files: map[string]string{
 				"types.go": `//go:build ignore
 
@@ -406,7 +412,8 @@ func badType(c struct{ Bad UndefinedCfg })
 			wantErr: "type-checking //go:linkname declaration badType",
 		},
 		{
-			name: "mismatching parameter type",
+			name:    "mismatching parameter type",
+			netHTTP: true,
 			files: map[string]string{
 				"bad_param.go": `//go:build ignore
 
@@ -424,7 +431,8 @@ func badBasic(ctx context.Context, r string) error
 			wantErr: "signature mismatch",
 		},
 		{
-			name: "mismatching return list",
+			name:    "mismatching return list",
+			netHTTP: true,
 			files: map[string]string{
 				"bad_ret.go": `//go:build ignore
 
@@ -565,7 +573,8 @@ func unmarked(p *int)
 			wantErr: "requires matching //go:noescape",
 		},
 		{
-			name: "build-tag-excluded add_file is skipped",
+			name:    "build-tag-excluded add_file is skipped",
+			netHTTP: true,
 			files: map[string]string{
 				"tagged.go": `//go:build ignore && custom_linkname_tag
 
@@ -579,7 +588,8 @@ func badTagged(wrong int)
 			},
 		},
 		{
-			name: "build-tag-enabled add_file is validated",
+			name:    "build-tag-enabled add_file is validated",
+			netHTTP: true,
 			files: map[string]string{
 				"tagged_active.go": `//go:build ignore && custom_linkname_tag
 
@@ -674,7 +684,9 @@ func badComposite(
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := setupLinknameFixture(t)
+			t.Parallel()
+
+			f := setupLinknameFixtureWith(t, !tt.netHTTP)
 			names := tt.order
 			if len(names) == 0 {
 				for name := range tt.files {
@@ -701,8 +713,12 @@ func badComposite(
 }
 
 func TestValidateAddFileLinknames_HostVariants(t *testing.T) {
+	t.Parallel()
+
 	t.Run("main package host and target", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		t.Parallel()
+
+		f := setupLeanLinknameFixture(t)
 		writeFile(t, filepath.Join(f.rulesDir, "main_bridge.go"), `//go:build ignore
 
 package ignored
@@ -725,7 +741,9 @@ func callMainFn(m mainHelper) string
 	})
 
 	t.Run("command-line-arguments file target", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		t.Parallel()
+
+		f := setupLeanLinknameFixture(t)
 		singleFile := filepath.Join(f.modDir, "standalone.go")
 		writeFile(t, singleFile, `package main
 
@@ -786,7 +804,9 @@ func callSoloTime(t string) int
 	})
 
 	t.Run("internal and external test hosts with duplicate rules", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		t.Parallel()
+
+		f := setupLeanLinknameFixture(t)
 		writeFile(t, filepath.Join(f.rulesDir, "internal_test_bridge.go"), `//go:build ignore
 
 package ignored
@@ -835,7 +855,9 @@ func callExt(c hooks.Config)
 	})
 
 	t.Run("internal and external test hosts share type universe with target packages", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		t.Parallel()
+
+		f := setupLeanLinknameFixture(t)
 		writeFile(t, filepath.Join(f.modDir, "app", "app_ext_test.go"), `package app_test
 
 import (
@@ -889,7 +911,9 @@ func callExtAlias(c extConfig)
 	})
 
 	t.Run("external test host sees export_test declarations and test vars", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		t.Parallel()
+
+		f := setupLeanLinknameFixture(t)
 		writeFile(t, filepath.Join(f.modDir, "hooks", "bytes_hook.go"), `package hooks
 
 func HookBytes(b [4]byte) {}
@@ -1364,7 +1388,7 @@ func TestValidateAddFileLinknames_RuleAddedSymbols(t *testing.T) {
 	t.Parallel()
 
 	t.Run("internal runtime GLS symbols", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		f := setupLeanLinknameFixture(t)
 		writeFile(t, filepath.Join(f.rulesDir, "gls_pull.go"), `//go:build ignore
 
 package ignored
@@ -1420,7 +1444,7 @@ func getTraceCtx() any
 	})
 
 	t.Run("struct field accessors", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		f := setupLeanLinknameFixture(t)
 		writeFile(t, filepath.Join(f.rulesDir, "accessor_pull.go"), `//go:build ignore
 
 package ignored
@@ -2198,7 +2222,7 @@ func getTestCloser(*hooks.TestCloser) any
 	})
 
 	t.Run("cross-package add_file push symbols", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		f := setupLeanLinknameFixture(t)
 		writeFile(t, filepath.Join(f.rulesDir, "push_in_hooks.go"), `//go:build ignore
 
 package ignored
@@ -2320,7 +2344,7 @@ func callRenamedLocal()
 	})
 
 	t.Run("genuinely missing symbol still fails alongside rule-added symbols", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		f := setupLeanLinknameFixture(t)
 		writeFile(t, filepath.Join(f.rulesDir, "push_other.go"), `//go:build ignore
 
 package ignored
@@ -2411,7 +2435,7 @@ var SelfMissingVar int
 	})
 
 	t.Run("main package rule-added symbol mapping", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		f := setupLeanLinknameFixture(t)
 		singleFile := filepath.Join(f.modDir, "solo_main.go")
 		writeFile(t, singleFile, `package main
 
@@ -2670,7 +2694,7 @@ func callBasic()
 	})
 
 	t.Run("scopes rule-added symbols by test binary owner", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		f := setupLeanLinknameFixture(t)
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
 
 		writeFile(t, filepath.Join(f.rulesDir, "test_only_def.go"), `//go:build ignore
@@ -2813,7 +2837,7 @@ func pullTestOnly()
 	})
 
 	t.Run("production package with _test suffix allows ordinary pull", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		f := setupLeanLinknameFixture(t)
 		writeFile(t, filepath.Join(f.modDir, "foo_test", "foo.go"), "package foo_test\n\nfunc Existing() {}\n")
 		writeFile(t, filepath.Join(f.rulesDir, "add_in_foo_test.go"), `//go:build ignore
 
@@ -2860,7 +2884,7 @@ func callProdTestSuffix() int
 	})
 
 	t.Run("file-mode main allows unmarked rule-added symbol", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		f := setupLeanLinknameFixture(t)
 		singleFile := filepath.Join(f.modDir, "unmarked_main.go")
 		writeFile(t, singleFile, "package main\n\nfunc main() {}\n")
 		writeFile(t, filepath.Join(f.rulesDir, "main_unmarked_add.go"), `//go:build ignore
@@ -3288,7 +3312,7 @@ func getCtx(*hooks.CtxHolder) string
 	})
 
 	t.Run("validates rule-added add_file symbol referencing sibling add_file type alias", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		f := setupLeanLinknameFixture(t)
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
 
 		writeFile(t, filepath.Join(f.rulesDir, "sibling_types.go"), `//go:build ignore
@@ -3376,7 +3400,7 @@ func getID() int
 	})
 
 	t.Run("collectRuleAddedSymbols reuses files cached by collectLinknameBundles", func(t *testing.T) {
-		f := setupLinknameFixture(t)
+		f := setupLeanLinknameFixture(t)
 		pullFile := filepath.Join(f.rulesDir, "pull.go")
 		siblingFile := filepath.Join(f.rulesDir, "sibling.go")
 		deferredFile := filepath.Join(f.rulesDir, "deferred.go")

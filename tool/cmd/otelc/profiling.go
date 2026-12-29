@@ -43,17 +43,18 @@ func initProfiling(ctx context.Context, cmd *cli.Command) (context.Context, erro
 		return ctx, ex.Wrapf(err, "resolve profile path")
 	}
 
-	// Guard against placing profiles inside .otelc-build/ which Cleanup removes.
-	buildTemp := util.GetBuildTempDir()
-	inside, err := isSubPath(profilePath, buildTemp)
-	if err != nil {
-		return ctx, ex.Wrapf(err, "verify profile-path %q is outside the build temp directory", profilePath)
-	}
-	if inside {
-		return ctx, util.UsageErrorf(
-			"profile-path %q must not be inside the build temp directory %q",
-			profilePath, buildTemp,
-		)
+	// Guard against placing profiles inside a directory that otelc removes.
+	for _, buildTemp := range []string{util.GetWorkTempDir(), util.GetBuildTempDir()} {
+		inside, subPathErr := isSubPath(profilePath, buildTemp)
+		if subPathErr != nil {
+			return ctx, ex.Wrapf(subPathErr, "verify profile-path %q is outside the build temp directory", profilePath)
+		}
+		if inside {
+			return ctx, util.UsageErrorf(
+				"profile-path %q must not be inside the build temp directory %q",
+				profilePath, buildTemp,
+			)
+		}
 	}
 
 	// Parse and validate profile types before touching the filesystem.

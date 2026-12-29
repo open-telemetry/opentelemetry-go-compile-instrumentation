@@ -1127,7 +1127,7 @@ func toolexecBuildArgs(args []string, execPath string, vendored bool, goFlags ..
 	subcommand := args[0]
 	restArgs := args[1:]
 	if vendored {
-		restArgs = rewriteModVendor(subcommand, restArgs)
+		restArgs = rewriteModVendor(subcommand, restArgs, modMod)
 	}
 	if _, fileTargets, err2 := splitBuildTargets(subcommand, restArgs); err2 == nil && len(fileTargets) > 0 {
 		// add otelc.runtime.go manually to command line for file targets
@@ -1188,6 +1188,10 @@ func JSONOutputFromContext(ctx context.Context) bool {
 func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, extraFlags ...string) error {
 	args := cmd.Args().Slice()
 	args = append(args[:1:1], WithGoflagsModfile(ctx, args[1:])...)
+	if slices.Contains(extraFlags, modReadonly) {
+		// A -mod=vendor of the user comes after extraFlags and would win.
+		args = append(args[:1:1], rewriteModVendor(args[0], args[1:], modReadonly)...)
+	}
 	logger := util.LoggerFromContext(ctx)
 
 	// Add -toolexec=otelc to the original build command and run it
@@ -1232,7 +1236,7 @@ func buildWithToolexec(ctx context.Context, cmd *cli.Command, vendored bool, ext
 	}
 	buildFlags := extractBuildFlags(subcommand, forwardArgs)
 	if vendored {
-		buildFlags = rewriteModVendor(subcommand, buildFlags)
+		buildFlags = rewriteModVendor(subcommand, buildFlags, modMod)
 	}
 	buildFlags = append(buildFlags, nestedCoverFlags(util.SplitGoflags(os.Getenv("GOFLAGS")), buildFlags)...)
 	buildFlags = append(buildFlags, extraFlags...)
@@ -1377,10 +1381,22 @@ func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 		}()
 	}
 
+	// Set while the files in the build directory are those of this build.
+	started := false
+	defer func() {
+		if err != nil && started {
+			reportCachedBuildDir()
+		}
+	}()
+
 	var compile func(context.Context) error
 	err = withBuildLock(ctx, commandBuildDir(cmd), func(ctx context.Context) error {
+		started = true
 		var buildErr error
 		compile, buildErr = runGoBuild(ctx, cmd, snapshot)
+		if buildErr == nil {
+			removeCachedBuildDir(ctx)
+		}
 		return buildErr
 	})
 	if err != nil {
@@ -1397,6 +1413,10 @@ func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 }
 
 func runGoBuild(ctx context.Context, cmd *cli.Command, snapshot *setupSnapshot) (func(context.Context) error, error) {
+	// The build that held the lock before can have removed the directory.
+	if err := util.EnsureBuildTempDir(); err != nil {
+		return nil, err
+	}
 	var cleanErr error
 	compile, buildErr := runGoBuildLocked(ctx, cmd, snapshot, &cleanErr)
 	return compile, ex.Join(buildErr, cleanErr)
@@ -1432,7 +1452,7 @@ func runGoBuildLocked(
 		if reverted {
 			return
 		}
-		// Restore backed-up go.mod/go.sum but keep .otelc-build/ for debugging.
+		// Restore backed-up go.mod/go.sum but keep the build files for debugging.
 		// Users can run `otelc cleanup` to remove it explicitly. Deferred
 		// inside the locked body so the restore always runs under the lock.
 		if err := Cleanup(ctx, false); err != nil {
@@ -1450,7 +1470,7 @@ func runGoBuildLocked(
 	vs := getVendorState(ctx, dir)
 	ctx = contextWithVendorState(ctx, vs)
 	forceMod := vs.needsModMod()
-	goVersion := goVersionBeforeSetup(ctx, snapshot, dir)
+	goVersion := goVersionBeforeSetup(ctx, canCompileFromOverlay(ctx, cmd), dir)
 
 	setupStart := time.Now()
 	err := Setup(ctx, cmd)
@@ -1474,9 +1494,12 @@ func runGoBuildLocked(
 		return nil
 	}
 
-	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vs.active()) ||
-		!keepsGoVersion(ctx, dir, goVersion, selectedGoVersion) {
+	if !keepsGoVersion(ctx, dir, goVersion, selectedGoVersion) {
 		return nil, compile(ctx)
+	}
+	if snapshot == nil || !canBuildUnlocked(ctx, cmd, vs.active()) {
+		reverted, err = compileLocked(ctx, forceMod, compile)
+		return nil, err
 	}
 	state, _ := stateManagerFromContext(ctx)
 	if err = snapshot.writeOverlay(state); err != nil {
