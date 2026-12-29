@@ -315,10 +315,10 @@ func TestPlanAndWriteImportOverlayVariantsAndComposition(t *testing.T) {
 	assert.Equal(
 		t,
 		"override.go",
-		ov.Replace[filepath.Join("dep", "original.go")],
+		ov.Replace["dep/original.go"],
 	)
-	assert.Empty(t, ov.Replace[filepath.Join("dep", "removed.go")])
-	assert.Contains(t, ov.Replace, filepath.Join("dep", "removed.go"))
+	assert.Empty(t, ov.Replace["dep/removed.go"])
+	assert.Contains(t, ov.Replace, "dep/removed.go")
 
 	normTarget := ov.Replace[filepath.Join("dep", otelcImportsFile)]
 	require.NotEmpty(t, normTarget)
@@ -505,6 +505,86 @@ func TestOverlayHelperBranchesAndCleanup(t *testing.T) {
 	assert.Empty(t, sampleRuleSetFile(&rule.InstRuleSet{}))
 
 	assert.Equal(t, []string{"a", "b"}, appendUniqueSorted([]string{"a", "b"}, "a"))
+
+	extraDecls := genImportDecl(nil, nil, []string{"example.com/extra"})
+	require.Len(t, extraDecls, 1)
+
+	relPath := resolveOverlayEntryPath("rel.go", "")
+	assert.True(t, filepath.IsAbs(relPath))
+
+	lazyOverlay := filepath.Join(workDir, "lazy-user-overlay.json")
+	mustWriteFile(t, lazyOverlay, `{"Replace":{"a/b.go":"c.go"}}`)
+	lazyOut, err := writeImportOverlay(&importOverlayPlan{
+		userOverlayPath: lazyOverlay,
+		overlayTargets: map[overlayTargetKey][]string{
+			{dir: workDir, pkgName: "demo", fileName: otelcImportsFile}: {"example.com/added"},
+		},
+	})
+	require.NoError(t, err)
+	require.FileExists(t, lazyOut)
+
+	_, err = writeImportOverlay(&importOverlayPlan{
+		userOverlayPath: filepath.Join(workDir, "does-not-exist.json"),
+		overlayTargets: map[overlayTargetKey][]string{
+			{dir: workDir, pkgName: "demo", fileName: otelcImportsFile}: {"example.com/added"},
+		},
+	})
+	require.Error(t, err)
+
+	addFileSrc := filepath.Join(workDir, "extra.go")
+	mustWriteFile(t, addFileSrc, "package demo\nimport _ \"example.com/fromfile\"\n")
+	sp := &setupPhase{}
+	fileRecs, err := sp.collectTargetNewImports(
+		t.Context(),
+		ruleSetTarget{
+			set: &rule.InstRuleSet{
+				PackageName: "demo",
+				ModulePath:  "example.com/demo",
+				FileRules: []*rule.InstFileRule{
+					{
+						InstBaseRule: rule.InstBaseRule{Name: "internal_skip"},
+						Path:         util.InternalPath,
+					},
+					{
+						InstBaseRule: rule.InstBaseRule{Name: "add_file_rule"},
+						Path:         "example.com/ext",
+						ResolvedPath: workDir,
+						File:         "extra.go",
+					},
+				},
+			},
+			pkgDir:   workDir,
+			pkgName:  "demo",
+			existing: map[string]struct{}{},
+		},
+		&importCollectState{},
+	)
+	require.NoError(t, err)
+	require.Len(t, fileRecs, 1)
+	assert.Equal(t, "example.com/fromfile", fileRecs[0].importPath)
+
+	_, err = sp.collectTargetNewImports(
+		t.Context(),
+		ruleSetTarget{
+			set: &rule.InstRuleSet{
+				PackageName: "demo",
+				ModulePath:  "example.com/demo",
+				FileRules: []*rule.InstFileRule{
+					{
+						InstBaseRule: rule.InstBaseRule{Name: "missing_file_rule"},
+						Path:         "example.com/ext",
+						ResolvedPath: workDir,
+						File:         "missing.go",
+					},
+				},
+			},
+			pkgDir:   workDir,
+			pkgName:  "demo",
+			existing: map[string]struct{}{},
+		},
+		&importCollectState{},
+	)
+	require.Error(t, err)
 
 	t.Setenv("GOMODCACHE", "")
 	cacheDir, err := resolveGoModCache(t.Context(), workDir)
