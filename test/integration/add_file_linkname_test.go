@@ -129,6 +129,42 @@ func init() {
 `,
 			wantErr: "which has a body",
 		},
+		{
+			name:   "marked runtime GLS symbol compiles and executes cleanly",
+			target: "main",
+			bridgeSource: `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname hooksSuppressed runtime.HooksSuppressed
+func hooksSuppressed() bool
+
+func init() {
+	println("suppressed:", hooksSuppressed())
+}
+`,
+			wantOut: "suppressed: false\nsvc\nmain",
+		},
+		{
+			name:   "unmarked runtime GLS symbol fails in setup",
+			target: "main",
+			bridgeSource: `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getTraceCtx runtime.GetTraceContextFromGLS
+func getTraceCtx() any
+
+func init() {
+	println(getTraceCtx() == nil)
+}
+`,
+			wantErr: `target symbol "GetTraceContextFromGLS" not found`,
+		},
 	}
 
 	for _, tt := range tests {

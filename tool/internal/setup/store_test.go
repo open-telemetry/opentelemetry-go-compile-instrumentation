@@ -1443,6 +1443,17 @@ func TestWriteRulesDigestIncompleteInjectedDeps(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
+func TestResolveDirsInModule_RelativeChangeDirWithoutWorkingDir(t *testing.T) {
+	moduleDir := t.TempDir()
+	sp := newTestSetupPhase()
+	sp.buildFlags = []string{"-C", "sub"}
+	chdirRemovedDir(t)
+
+	dirs, err := sp.resolveDirsInModule(t.Context(), moduleDir, []string{"example.com/hooks"})
+	require.ErrorContains(t, err, "resolving -C directory sub")
+	assert.Nil(t, dirs)
+}
+
 func TestResolveDirsInModuleReadonly(t *testing.T) {
 	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("GOPROXY", "off")
@@ -1519,18 +1530,27 @@ func TestResolveRulePaths_RelativeOverlayAndModfileWithChangeDir(t *testing.T) {
 	}
 
 	t.Chdir(root)
-	err := resolveRulePaths(
-		t.Context(),
-		[]*rule.InstRuleSet{rs},
-		[]string{appDir},
+	buildFlags := []string{
 		"-C",
 		filepath.Join("app", "cmd"),
 		"-overlay",
 		"overlay.json",
 		"-modfile=alt.mod",
+	}
+	err := resolveRulePaths(
+		t.Context(),
+		[]*rule.InstRuleSet{rs},
+		[]string{appDir},
+		buildFlags...,
 	)
 	require.NoError(t, err)
 	assert.Equal(t, hooksDir, rs.AllFuncRules()[0].ResolvedPath)
+
+	sp := newTestSetupPhase()
+	sp.buildFlags = buildFlags
+	dirs, dirErr := sp.resolveDirsInModule(t.Context(), appDir, []string{"example.com/app/hooks"})
+	require.NoError(t, dirErr)
+	assert.Equal(t, map[string]string{"example.com/app/hooks": hooksDir}, dirs)
 }
 
 func TestResolveRulePaths_MissingWorkingDir(t *testing.T) {

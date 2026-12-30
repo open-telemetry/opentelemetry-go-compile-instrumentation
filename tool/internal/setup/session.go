@@ -128,29 +128,5 @@ func resolvedGoWork(ctx context.Context, dir string) (string, error) {
 // are classified first, so a value that merely looks like a change-directory
 // flag, such as the one in -tags -C=x, is never taken for one.
 func buildCommandDir(buildFlags []string) (string, error) {
-	dir := ""
-	classified := classifyArgs(subcmdBuild, buildFlags)
-	for i, a := range classified {
-		if a.Kind != ArgBuildFlag || a.FlagName != "-C" {
-			continue
-		}
-		switch {
-		case a.HasValue:
-			dir = a.Value
-		case i+1 < len(classified) && classified[i+1].Kind == ArgBuildFlagValue:
-			dir = classified[i+1].Raw
-		}
-	}
-	if dir == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", ex.Wrapf(err, "getting the build directory")
-		}
-		return wd, nil
-	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return "", ex.Wrapf(err, "resolving -C directory %s", dir)
-	}
-	return abs, nil
+	return resolveChangeDir(buildDir(subcmdBuild, buildFlags))
 }

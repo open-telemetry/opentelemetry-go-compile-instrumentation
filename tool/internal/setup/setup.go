@@ -35,7 +35,7 @@ import (
 
 type setupPhase struct {
 	decisionMu         *sync.Mutex
-	decision           func(source string, r rule.InstRule, reason string)
+	decision           func(source string, r rule.InstRule, reason string, structs []string)
 	logger             *slog.Logger
 	ruleConfig         string
 	extraRuleConfig    string

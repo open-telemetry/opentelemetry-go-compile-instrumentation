@@ -733,6 +733,77 @@ func TestForwardRulePathFlags(t *testing.T) {
 	}
 }
 
+func TestClassifyArgs_ChangeDir(t *testing.T) {
+	absDir := filepath.Join(t.TempDir(), "app")
+
+	tests := []struct {
+		name       string
+		subcommand string
+		args       []string
+		want       []ClassifiedArg
+	}{
+		{
+			name:       "build separate -C relative",
+			subcommand: subcmdBuild,
+			args:       []string{"-C", "./submod", "-o", "out", "."},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "-C", Kind: ArgBuildFlag, FlagName: "-C"},
+				{Index: 1, Raw: "./submod", Kind: ArgBuildFlagValue, FlagName: "-C", Value: "./submod"},
+				{Index: 2, Raw: "-o", Kind: ArgBuildFlag, FlagName: "-o"},
+				{Index: 3, Raw: "out", Kind: ArgBuildFlagValue, FlagName: "-o", Value: "out"},
+				{Index: 4, Raw: ".", Kind: ArgTarget},
+			},
+		},
+		{
+			name:       "build joined -C= relative",
+			subcommand: subcmdBuild,
+			args:       []string{"-C=../other", "./..."},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "-C=../other", Kind: ArgBuildFlag, FlagName: "-C", HasValue: true, Value: "../other"},
+				{Index: 1, Raw: "./...", Kind: ArgTarget},
+			},
+		},
+		{
+			name:       "install separate --C absolute",
+			subcommand: subcmdInstall,
+			args:       []string{"--C", absDir, "."},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "--C", Kind: ArgBuildFlag, FlagName: "-C"},
+				{Index: 1, Raw: absDir, Kind: ArgBuildFlagValue, FlagName: "-C", Value: absDir},
+				{Index: 2, Raw: ".", Kind: ArgTarget},
+			},
+		},
+		{
+			name:       "test joined --C= absolute",
+			subcommand: subcmdTest,
+			args:       []string{"--C=" + absDir, "-v", "./..."},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "--C=" + absDir, Kind: ArgBuildFlag, FlagName: "-C", HasValue: true, Value: absDir},
+				{Index: 1, Raw: "-v", Kind: ArgBuildFlag, FlagName: "-v"},
+				{Index: 2, Raw: "./...", Kind: ArgTarget},
+			},
+		},
+		{
+			name:       "run separate -C before package and program args",
+			subcommand: subcmdRun,
+			args:       []string{"-C", "sub", ".", "-C", "progarg"},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "-C", Kind: ArgBuildFlag, FlagName: "-C"},
+				{Index: 1, Raw: "sub", Kind: ArgBuildFlagValue, FlagName: "-C", Value: "sub"},
+				{Index: 2, Raw: ".", Kind: ArgTarget},
+				{Index: 3, Raw: "-C", Kind: ArgProgramArg},
+				{Index: 4, Raw: "progarg", Kind: ArgProgramArg},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, classifyArgs(tt.subcommand, tt.args))
+		})
+	}
+}
+
 func TestForwardRulePathFlags_MissingWorkingDir(t *testing.T) {
 	chdirRemovedDir(t)
 

@@ -8,6 +8,8 @@ import (
 	"go/parser"
 	"go/token"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -1239,6 +1241,503 @@ func Run() {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no statement matches the pattern")
+}
+
+func TestApplyRawRule_NosplitSafety(t *testing.T) {
+	t.Run("rejects call to non-nosplit func in same file", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+func unsafeHelper() { println("split") }
+
+//go:nosplit
+func fastPath() { println("work") }
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "raw_nosplit_bad"},
+			Func:         "fastPath",
+			Raw:          `unsafeHelper()`,
+		}
+
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not marked //go:nosplit")
+		assert.Contains(t, err.Error(), "unsafeHelper")
+		assert.Contains(t, err.Error(), "fastPath")
+	})
+
+	t.Run("allows call when callee directive is separated by blank line", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+//go:nosplit
+
+func spacedHelper() { println("nosplit") }
+
+//go:nosplit
+func fastPath() { println("work") }
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "raw_nosplit_spaced"},
+			Func:         "fastPath",
+			Raw:          `spacedHelper()`,
+		}
+
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
+	})
+
+	t.Run("allows call to //go:nosplit func in same file", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+//go:nosplit
+func safeHelper() { println("safe") }
+
+//go:nosplit
+func fastPath() { println("work") }
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "raw_nosplit_ok"},
+			Func:         "fastPath",
+			Raw:          `safeHelper()`,
+		}
+
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
+	})
+
+	t.Run("checks other package and add_file sources in compileArgs", func(t *testing.T) {
+		dir := t.TempDir()
+		mainFile := filepath.Join(dir, "main.go")
+		addFile := filepath.Join(dir, "otelc.helpers.go")
+		require.NoError(t, os.WriteFile(mainFile, []byte(`package runtime
+
+//go:nosplit
+func fastPath() {}
+`), 0o600))
+		require.NoError(t, os.WriteFile(addFile, []byte(`package runtime
+
+//go:nosplit
+func safeAdded() {}
+
+func unsafeAdded() {}
+`), 0o600))
+
+		ip := &instrumentPhase{
+			logger:            slog.New(slog.DiscardHandler),
+			workDir:           dir,
+			currentSourceFile: mainFile,
+			compileArgs:       []string{"compile", "-p", "runtime", mainFile, addFile},
+		}
+
+		badRule := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "call_added_bad"},
+			Func:         "fastPath",
+			Raw:          `unsafeAdded()`,
+		}
+		root, parseErr := ip.parseFile(mainFile)
+		require.NoError(t, parseErr)
+		_, err := ip.applyRawRule(t.Context(), badRule, root)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unsafeAdded")
+
+		okRule := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "call_added_ok"},
+			Func:         "fastPath",
+			Raw:          `safeAdded()`,
+		}
+		_, err = ip.applyRawRule(t.Context(), okRule, root)
+		require.NoError(t, err)
+	})
+
+	t.Run("allows bodyless intrinsics, builtins, imported calls, and local closures", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+import "unsafe"
+
+type g struct{}
+
+func getg() *g
+
+func helper(p unsafe.Pointer) { _ = p }
+
+//go:nosplit
+func fastPath(p unsafe.Pointer) {
+	_ = p
+}
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:    "safe_kinds",
+				Imports: map[string]string{"atomic": "sync/atomic"},
+			},
+			Func: "fastPath",
+			Raw: `gp := getg()
+_ = gp
+_ = unsafe.Add(p, 1)
+var count atomic.Uint32
+_ = count.Load()
+println(len("ok"))
+helper := func() {}
+helper()`,
+		}
+
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
+	})
+
+	t.Run("rejects nested call and known receiver method without //go:nosplit", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+type g struct{}
+
+func (gp *g) splitMethod() {}
+
+func splitFunc() {}
+
+//go:nosplit
+func fastPath(gp *g) {
+	println("step")
+}
+`)
+		nestedRule := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "nested_split"},
+			Func:         "fastPath",
+			Pattern:      `^println\("step"\)$`,
+			Raw:          `defer func() { splitFunc() }()`,
+		}
+		_, err := newTestPhase().applyRawRule(t.Context(), nestedRule, root)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "splitFunc")
+
+		methodRule := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "method_split"},
+			Func:         "fastPath",
+			Raw:          `gp.splitMethod()`,
+		}
+		_, err = newTestPhase().applyRawRule(t.Context(), methodRule, root)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "g.splitMethod")
+	})
+
+	t.Run("warns when receiver method type is unknown", func(t *testing.T) {
+		var logs strings.Builder
+		root := parseFile(t, `package runtime
+
+type g struct{ m *m }
+type m struct{}
+
+func (mp *m) slow() {}
+func getg() *g
+
+//go:nosplit
+func fastPath() {}
+`)
+		ip := &instrumentPhase{
+			logger: slog.New(slog.NewTextHandler(&logs, nil)),
+		}
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "warn_unknown_recv"},
+			Func:         "fastPath",
+			Raw:          `getg().m.slow()`,
+		}
+
+		_, err := ip.applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
+		assert.Contains(t, logs.String(), "may lack //go:nosplit")
+	})
+}
+
+func TestApplyRawRule_NosplitSiblingTypesAndEdgeCases(t *testing.T) {
+	tmpDir := t.TempDir()
+	siblingPath := filepath.Join(tmpDir, "sibling.go")
+	missingPath := filepath.Join(tmpDir, "missing.go")
+	currentPath := filepath.Join(tmpDir, "current.go")
+	siblingSrc := `package runtime
+
+type g struct{}
+type box[T any] struct{}
+type pair[T, U any] struct{}
+
+func init() {}
+func _() {}
+
+func newBox[T any]() (*box[T])
+func newPair() pair[int, string]
+func (box[T]) step() {}
+func (pair[T, U]) pairStep() {}
+func (*g) asmMethod()
+func newWorker() *g
+
+//go:nosplit
+func (gp *g) fastSibling() {}
+
+//go:nosplit
+
+func spacedSibling() {}
+
+func (gp *g) slowSibling() {}
+`
+	require.NoError(t, os.WriteFile(siblingPath, []byte(siblingSrc), 0o600))
+
+	currentSrc := `package runtime
+
+//go:nosplit
+func fastPath() {}
+`
+	require.NoError(t, os.WriteFile(currentPath, []byte(currentSrc), 0o600))
+	root := parseFile(t, currentSrc)
+
+	ip := newTestPhase()
+	ip.currentSourceFile = currentPath
+	ip.compileArgs = []string{"compile", currentPath, siblingPath, missingPath}
+
+	allowRule := &rule.InstRawRule{
+		Func: "fastPath",
+		Raw:  `var fn = func(local func()) { local(); newWorker().fastSibling(); spacedSibling() }; fn(nil)`,
+	}
+	_, err := ip.applyRawRule(t.Context(), allowRule, root)
+	require.NoError(t, err)
+
+	rootCall := parseFile(t, currentSrc)
+	_, callMethodErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
+		Func: "fastPath",
+		Raw:  `newBox[int]().step()`,
+	}, rootCall)
+	require.Error(t, callMethodErr)
+	assert.Contains(t, callMethodErr.Error(), "box.step")
+	assert.Contains(t, callMethodErr.Error(), `"inject_code"`)
+
+	rootPair := parseFile(t, currentSrc)
+	_, pairErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
+		Func: "fastPath",
+		Raw:  `newPair().pairStep()`,
+	}, rootPair)
+	require.Error(t, pairErr)
+	assert.Contains(t, pairErr.Error(), "pair.pairStep")
+
+	rootSibling := parseFile(t, currentSrc)
+	_, workerErr := ip.applyRawRule(t.Context(), &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "worker_call"},
+		Func:         "fastPath",
+		Raw:          `newWorker().slowSibling()`,
+	}, rootSibling)
+	require.Error(t, workerErr)
+	assert.Contains(t, workerErr.Error(), "g.slowSibling")
+}
+
+func TestApplyRawRule_NosplitLexicalScoping(t *testing.T) {
+	const src = `package runtime
+
+import "sync/atomic"
+
+type worker struct{}
+
+func (w *worker) slowMethod() {}
+func makeWorker() *worker
+func helper()                 {}
+func laterLocal()             {}
+
+//go:nosplit
+func fastPath(w *worker) {
+	var ch chan func()
+	var anyVal any = ch
+	_ = anyVal
+	println("marker")
+	laterLocal := func() {}
+	_ = laterLocal
+}
+`
+
+	allowed := []struct {
+		name      string
+		pattern   string
+		placement string
+		raw       string
+	}{
+		{
+			name: "allows local closure inside nested block",
+			raw:  `{ helper := func() {}; helper() }`,
+		},
+		{
+			name: "allows local closure in if header and branches",
+			raw:  `if helper := func() {}; helper != nil { helper() } else { helper() }`,
+		},
+		{
+			name: "allows local closures in for, switch, type switch, range, and select clauses",
+			raw: `for helper := func() {}; helper != nil; { helper(); break }
+switch helper := func() {}; { case true: helper() }
+switch helper := any(func() {}).(type) { case func(): helper() }
+for _, helper := range []func(){func() {}} { helper() }
+select { case helper := <-make(chan func()): helper(); default: }`,
+		},
+		{
+			name:      "allows local declared before pattern target",
+			pattern:   `^_ = laterLocal$`,
+			placement: "before",
+			raw:       `laterLocal()`,
+		},
+		{
+			name:      "allows local declared by matched statement with placement after",
+			pattern:   `^laterLocal := func\(\) \{\}$`,
+			placement: "after",
+			raw:       `laterLocal()`,
+		},
+		{
+			name: "allows call to atomic package when unshadowed",
+			raw:  `var n atomic.Uint32; _ = n.Load()`,
+		},
+	}
+
+	for _, tt := range allowed {
+		t.Run(tt.name, func(t *testing.T) {
+			root := parseFile(t, src)
+			r := &rule.InstRawRule{
+				InstBaseRule: rule.InstBaseRule{Name: "nosplit_scope_ok"},
+				Func:         "fastPath",
+				Pattern:      tt.pattern,
+				Placement:    tt.placement,
+				Raw:          tt.raw,
+			}
+			_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+			require.NoError(t, err)
+		})
+	}
+
+	rejected := []struct {
+		name      string
+		pattern   string
+		placement string
+		raw       string
+		wantSub   string
+	}{
+		{
+			name:    "rejects outer call after nested block closure",
+			raw:     `{ helper := func() {}; helper() }; helper()`,
+			wantSub: "helper",
+		},
+		{
+			name:    "rejects outer call after if header closure",
+			raw:     `if helper := func() {}; helper != nil { helper() }; helper()`,
+			wantSub: "helper",
+		},
+		{
+			name:    "rejects outer call before later local in block",
+			raw:     `{ helper() }; helper := func() {}; _ = helper`,
+			wantSub: "helper",
+		},
+		{
+			name:    "rejects call inside if header init before binding",
+			raw:     `if helper := func() func() { helper(); return nil }(); helper != nil { helper() }`,
+			wantSub: "helper",
+		},
+		{
+			name:    "rejects outer call before closure parameter with same name",
+			raw:     `helper(); var fn = func(helper func()) { helper() }; fn(nil)`,
+			wantSub: "helper",
+		},
+		{
+			name:    "rejects outer call after closure parameter with same name",
+			raw:     `var fn = func(helper func()) { helper() }; fn(nil); helper()`,
+			wantSub: "helper",
+		},
+		{
+			name:    "rejects top-level call when target body binds same name later",
+			raw:     `laterLocal()`,
+			wantSub: "laterLocal",
+		},
+		{
+			name:      "rejects call injected before later local in target body",
+			pattern:   `^println\("marker"\)$`,
+			placement: "before",
+			raw:       `{ laterLocal() }`,
+			wantSub:   "laterLocal",
+		},
+		{
+			name:    "rejects shadowed import alias calling slow method",
+			raw:     `if atomic := makeWorker(); atomic != nil { _ = atomic }; makeWorker().slowMethod()`,
+			wantSub: "worker.slowMethod",
+		},
+	}
+
+	for _, tt := range rejected {
+		t.Run(tt.name, func(t *testing.T) {
+			root := parseFile(t, src)
+			r := &rule.InstRawRule{
+				InstBaseRule: rule.InstBaseRule{Name: "nosplit_scope_bad"},
+				Func:         "fastPath",
+				Pattern:      tt.pattern,
+				Placement:    tt.placement,
+				Raw:          tt.raw,
+			}
+			_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantSub)
+			assert.Contains(t, err.Error(), "not marked //go:nosplit")
+		})
+	}
+
+	t.Run("shadowed import alias does not bypass method check and warns on unknown receiver", func(t *testing.T) {
+		var logs strings.Builder
+		root := parseFile(t, src)
+		ip := &instrumentPhase{logger: slog.New(slog.NewTextHandler(&logs, nil))}
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "shadow_alias"},
+			Func:         "fastPath",
+			Raw:          `if atomic := makeWorker(); atomic != nil { atomic.slowMethod() }`,
+		}
+		_, err := ip.applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
+		assert.Contains(t, logs.String(), "may lack //go:nosplit")
+	})
+
+	t.Run("shadowed param and helper function do not misresolve receiver types", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+type worker struct{}
+type other struct{}
+
+func (w *worker) step() {}
+//go:nosplit
+func (o *other) step() {}
+func makeWorker() *worker
+
+//go:nosplit
+func fastPath(w *worker) {}
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "shadow_types"},
+			Func:         "fastPath",
+			Raw: `fn := func(w *other) { w.step() }
+_ = fn
+makeWorker := func() *other { return nil }
+makeWorker().step()`,
+		}
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
+	})
+
+	t.Run("skips nosplit check for pattern targets inside a func literal", func(t *testing.T) {
+		root := parseFile(t, `package runtime
+
+func splitHelper() {}
+func systemstack(fn func()) { fn() }
+
+//go:nosplit
+func fastPath() {
+	systemstack(func() {
+		println("inside-closure")
+	})
+}
+`)
+		r := &rule.InstRawRule{
+			InstBaseRule: rule.InstBaseRule{Name: "closure_target"},
+			Func:         "fastPath",
+			Pattern:      `^println\("inside-closure"\)$`,
+			Raw:          `splitHelper()`,
+		}
+		_, err := newTestPhase().applyRawRule(t.Context(), r, root)
+		require.NoError(t, err)
+	})
 }
 
 func TestApplyRawRule_DotImportConflictSurfacesAsAnError(t *testing.T) {

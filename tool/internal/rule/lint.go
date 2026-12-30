@@ -4,6 +4,7 @@
 package rule
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -547,6 +548,10 @@ func mergeSelectors(dst, src map[string]*yaml.Node) {
 }
 
 func (l *fileLinter) lintSelectorValue(ruleName, key string, val *yaml.Node) {
+	if key == selStruct {
+		l.lintStructSelectorValue(ruleName, val)
+		return
+	}
 	if key != selSignature && key != selSignatureContains {
 		return
 	}
@@ -560,6 +565,72 @@ func (l *fileLinter) lintSelectorValue(ruleName, key string, val *yaml.Node) {
 		if !slices.Contains(validSigKeys, e.key.Value) {
 			msg := fmt.Sprintf("unknown field %q in %s", e.key.Value, key)
 			l.addNode(e.key, ruleName, msg, suggestName(e.key.Value, validSigKeys))
+		}
+	}
+}
+
+func (l *fileLinter) lintStructSelectorValue(ruleName string, val *yaml.Node) {
+	switch val.Kind {
+	case yaml.ScalarNode:
+		if val.Tag != yamlTagStr {
+			l.addNode(val, ruleName, "where.struct must be a string or a filter map", "")
+			return
+		}
+		if strings.TrimSpace(val.Value) == "" {
+			l.addNode(val, ruleName, "where.struct cannot be empty", "")
+		}
+	case yaml.MappingNode:
+		l.lintStructSelectorMap(ruleName, val)
+	case yaml.DocumentNode, yaml.SequenceNode, yaml.AliasNode:
+		l.addNode(val, ruleName, "where.struct must be a string or a filter map", "")
+	}
+}
+
+func (l *fileLinter) lintStructSelectorMap(ruleName string, val *yaml.Node) {
+	l.checkDuplicateKeys(val, ruleName)
+	entries := mappingEntries(val)
+	if len(entries) == 0 {
+		l.addNode(
+			val,
+			ruleName,
+			fmt.Sprintf(
+				"where.struct filter must specify at least one of %s or %s",
+				structKeyExported,
+				structKeyImplements,
+			),
+			"",
+		)
+		return
+	}
+	validKeys := structSelectorKeys()
+	for _, e := range entries {
+		ek, ev := e.key, resolveAlias(e.val)
+		if ek.Kind != yaml.ScalarNode || ek.Tag != yamlTagStr {
+			l.addNode(ek, ruleName, "where.struct filter keys must be strings", "")
+			continue
+		}
+		switch ek.Value {
+		case structKeyExported:
+			if ev.Kind != yaml.ScalarNode || ev.Tag != yamlTagBool {
+				l.addNode(ev, ruleName, "where.struct.exported must be a boolean", "")
+			}
+		case structKeyImplements:
+			switch {
+			case ev.Kind != yaml.ScalarNode || ev.Tag != yamlTagStr:
+				l.addNode(ev, ruleName, "where.struct.implements must be a string", "")
+			case strings.TrimSpace(ev.Value) == "":
+				l.addNode(ev, ruleName, "where.struct.implements cannot be empty", "")
+			case !isValidInterfaceName(strings.TrimSpace(ev.Value)):
+				l.addNode(
+					ev,
+					ruleName,
+					fmt.Sprintf("where.struct.implements must name an interface type as [pkg.]Name, got %q", ev.Value),
+					"",
+				)
+			}
+		default:
+			msg := fmt.Sprintf("unknown field %q in where.struct", ek.Value)
+			l.addNode(ek, ruleName, msg, suggestName(ek.Value, validKeys))
 		}
 	}
 }
@@ -825,16 +896,34 @@ func (l *fileLinter) lintWhereModifierCompat(ruleName string, w *whereScan, mods
 		if !ok {
 			continue
 		}
-		for sel, selNode := range w.allSelectors {
+		for _, sel := range selectorsInFileOrder(w.allSelectors) {
 			if !slices.Contains(spec.allowedWhere, sel) {
 				msg := fmt.Sprintf("where.%s is not valid with modifier %q", sel, mod.name)
-				l.addNode(selNode, ruleName, msg, "")
+				l.addNode(w.allSelectors[sel], ruleName, msg, "")
 			}
 		}
 		if !w.hasUnknown && len(spec.requiredWhere) > 0 && !hasAnySelector(w.allSelectors, spec.requiredWhere) {
 			l.addNode(mod.node, ruleName, missingRequiredSelectorMsg(mod.name, spec.requiredWhere), "")
 		}
 	}
+}
+
+// selectorsInFileOrder returns the selector names sorted by where they appear
+// in the YAML, so diagnostics do not depend on map iteration order.
+func selectorsInFileOrder(selectors map[string]*yaml.Node) []string {
+	names := make([]string, 0, len(selectors))
+	for name := range selectors {
+		names = append(names, name)
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		na, nb := selectors[a], selectors[b]
+		return cmp.Or(
+			cmp.Compare(na.Line, nb.Line),
+			cmp.Compare(na.Column, nb.Column),
+			strings.Compare(a, b),
+		)
+	})
+	return names
 }
 
 func (l *fileLinter) lintModsWithoutWhere(ruleName string, mods []parsedModifier) {
@@ -885,7 +974,7 @@ func locateErrorNode(fallback *yaml.Node, byKey map[string]yamlEntry, msg string
 		return n
 	}
 	for _, key := range []string{
-		keyTarget, keyVersion, selPattern, selPlacement, selFunctionCall, selMethodCall,
+		keyTarget, keyVersion, selStruct, selPattern, selPlacement, selFunctionCall, selMethodCall,
 		selStructLiteral, selIdentifier, selDirective, fieldReplace, fieldWrap, fieldTemplate,
 		rawField, fieldLang, orderField, fieldBefore, fieldAfter, fieldField, fieldNewField, whereFile,
 	} {

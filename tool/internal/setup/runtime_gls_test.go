@@ -58,8 +58,9 @@ func TestMatchRuntimeGLS_WithRuntimeDep(t *testing.T) {
 	assert.Len(t, rset.StructRules[runtime2File], 1)
 	assert.Equal(t, "add_gls_field", rset.StructRules[runtime2File][0].Name)
 
-	assert.Len(t, rset.RawRules[procFile], 1)
+	require.Len(t, rset.RawRules[procFile], 2)
 	assert.Equal(t, "goroutine_propagate", rset.RawRules[procFile][0].Name)
+	assert.Equal(t, "goroutine_cleanup", rset.RawRules[procFile][1].Name)
 
 	require.Len(t, rset.FileRules, 1)
 	assert.Equal(t, toolruntime.GLSFileName, rset.FileRules[0].File)

@@ -31,7 +31,7 @@ func TestMergeRuleSetsKeepsRuntimeGLSWithRuntimeRules(t *testing.T) {
 	userSet.SetPackageName(toolruntime.TargetRuntime)
 	userSet.AddStructRule(runtime2File, &rule.InstStructRule{
 		InstBaseRule: rule.InstBaseRule{Name: "user_field", Target: rule.NewTarget(toolruntime.TargetRuntime)},
-		Struct:       "g",
+		Struct:       rule.NewStructSelector("g"),
 		NewField:     []*rule.InstStructField{{Name: "user_field", Type: "any"}},
 	})
 	userSet.AddRawRule(procFile, &rule.InstRawRule{
@@ -55,9 +55,10 @@ func TestMergeRuleSetsKeepsRuntimeGLSWithRuntimeRules(t *testing.T) {
 	require.Len(t, runtimeSet.StructRules[runtime2File], 2)
 	assert.Equal(t, "user_field", runtimeSet.StructRules[runtime2File][0].Name)
 	assert.Equal(t, toolruntime.StructRule().Name, runtimeSet.StructRules[runtime2File][1].Name)
-	require.Len(t, runtimeSet.RawRules[procFile], 2)
+	require.Len(t, runtimeSet.RawRules[procFile], 3)
 	assert.Equal(t, "user_goexit1", runtimeSet.RawRules[procFile][0].Name)
 	assert.Equal(t, toolruntime.RawRule().Name, runtimeSet.RawRules[procFile][1].Name)
+	assert.Equal(t, toolruntime.CleanupRawRule().Name, runtimeSet.RawRules[procFile][2].Name)
 	require.Len(t, runtimeSet.FileRules, 1)
 	assert.Equal(t, toolruntime.GLSFileName, runtimeSet.FileRules[0].File)
 	assert.Equal(t, util.InternalPath, runtimeSet.FileRules[0].Path)

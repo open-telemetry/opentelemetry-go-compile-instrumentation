@@ -593,6 +593,44 @@ func TestFileRules_RequiredWithImplements(t *testing.T) {
 	}
 }
 
+func TestFileRules_RequiredWithStructImplements(t *testing.T) {
+	const wantErr = "required cannot be combined with struct.implements selector"
+	tests := []struct {
+		name     string
+		required string
+		selector string
+		wantErr  string
+	}{
+		{name: "implements only", required: "true", selector: "{implements: io.Closer}", wantErr: wantErr},
+		{
+			name:     "exported and implements",
+			required: "true",
+			selector: "{exported: true, implements: io.Closer}",
+			wantErr:  wantErr,
+		},
+		{name: "not required", required: "false", selector: "{implements: io.Closer}"},
+		{name: "exported only", required: "true", selector: "{exported: true}"},
+		{name: "exact name", required: "true", selector: "Conn"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := ParseFile([]byte("rule:\n  target: main\n  required: " + test.required +
+				"\n  where:\n    struct: " + test.selector +
+				"\n  do:\n    - add_struct_fields:\n        new_field:\n          - name: otelState\n            type: any\n"))
+			require.NoError(t, err)
+
+			rules, err := file.Rules()
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				require.ErrorContains(t, err, "line 2")
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, rules, 1)
+		})
+	}
+}
+
 func TestFileRulesIncludesLineAndRejectsUnknownPayloadKeys(t *testing.T) {
 	file, err := ParseFile([]byte(`good_rule:
   target: main
