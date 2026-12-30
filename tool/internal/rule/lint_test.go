@@ -1088,6 +1088,12 @@ dot_pkg_nats:
 			wantLine:      5,
 		},
 		{
+			name:          "double dot implements",
+			whereBlock:    "    struct:\n      implements: \"pkg..Name\"",
+			wantSubstring: `where.struct.implements must name an interface type as [pkg.]Name, got "pkg..Name"`,
+			wantLine:      5,
+		},
+		{
 			name:          "duplicate key in filter",
 			whereBlock:    "    struct:\n      exported: true\n      exported: false",
 			wantSubstring: `duplicate key "exported"`,

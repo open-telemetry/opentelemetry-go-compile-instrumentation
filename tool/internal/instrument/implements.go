@@ -11,7 +11,6 @@ import (
 
 	"github.com/dave/dst"
 
-	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 )
@@ -82,14 +81,7 @@ func (ft *funcTypes) lookupInterface(name string) (*types.Interface, error) {
 	if obj == nil {
 		return nil, nil
 	}
-	if _, isTypeName := obj.(*types.TypeName); !isTypeName {
-		return nil, ex.Newf("%q is not a type", name)
-	}
-	iface, isInterface := obj.Type().Underlying().(*types.Interface)
-	if !isInterface {
-		return nil, ex.Newf("%q is not an interface type", name)
-	}
-	return iface, nil
+	return ast.ValidateInterfaceObject(obj, name)
 }
 
 // lookupPackage returns the type-checked package with the import path, the

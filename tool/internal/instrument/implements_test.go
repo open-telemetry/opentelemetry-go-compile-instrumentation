@@ -563,3 +563,38 @@ func TestThatImplementsHelpers_FuncLit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "c", got, "*ReqCtx implements context.Context")
 }
+
+func TestFilterStructsImplementing_RejectsConstraintAndGenericInterfaces(t *testing.T) {
+	src := `package sample
+
+type Ordered interface {
+	~int | ~string
+}
+
+type GenIface[T any] interface {
+	Get() T
+}
+
+type GenAlias[T any] = GenIface[T]
+
+type Plain struct{}
+`
+	ip, root := setupImplementsPhase(t, src)
+	require.NotNil(t, ip.ensureMethodCallInfo(t.Context()))
+	require.NoError(t, ip.methodCallInfo.firstTypeError)
+
+	decls := ast.FindStructTypeSpecs(root, nil)
+	ft := ip.fileTypes()
+
+	_, err := ft.filterStructsImplementing(decls, "Ordered")
+	require.ErrorContains(t, err, "type-constraint interface")
+
+	_, err = ft.filterStructsImplementing(decls, "GenIface")
+	require.ErrorContains(t, err, "generic interface")
+
+	_, err = ft.filterStructsImplementing(decls, "GenAlias")
+	require.ErrorContains(t, err, "generic interface")
+
+	_, err = ft.filterStructsImplementing(decls, "comparable")
+	require.ErrorContains(t, err, "type-constraint interface")
+}

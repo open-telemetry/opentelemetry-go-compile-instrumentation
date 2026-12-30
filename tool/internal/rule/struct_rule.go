@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"go/token"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -102,22 +101,40 @@ func (s *StructSelector) String() string {
 	return "{" + strings.Join(parts, ", ") + "}"
 }
 
-var interfaceNameRe = regexp.MustCompile(
-	`\A(?:([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)\.)?([A-Za-z_][A-Za-z0-9_]*)\z`,
-)
-
 func isValidInterfaceName(s string) bool {
-	m := interfaceNameRe.FindStringSubmatch(s)
-	if m == nil || strings.HasPrefix(m[1], ".") {
+	typeName := s
+	if lastDot := strings.LastIndexByte(s, '.'); lastDot >= 0 {
+		pkgPath := s[:lastDot]
+		if !isValidInterfacePkgPath(pkgPath) {
+			return false
+		}
+		typeName = s[lastDot+1:]
+	}
+	return token.IsIdentifier(typeName) && typeName != "_" && token.Lookup(typeName) == token.IDENT
+}
+
+func isValidInterfacePkgPath(pkgPath string) bool {
+	if pkgPath == "" {
 		return false
 	}
-	if m[1] == "" {
-		switch m[2] {
-		case "interface", "struct", "map", "chan", FuncKindDecl:
+	for seg := range strings.SplitSeq(pkgPath, "/") {
+		if seg == "" || strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".") || strings.Contains(seg, "..") {
 			return false
+		}
+		for i := range len(seg) {
+			if !isImportPathByte(seg[i]) {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+func isImportPathByte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') ||
+		(b >= 'a' && b <= 'z') ||
+		(b >= '0' && b <= '9') ||
+		b == '_' || b == '.' || b == '-' || b == '+' || b == '~'
 }
 
 // Validate rejects an empty, conflicting, or malformed struct selector.
