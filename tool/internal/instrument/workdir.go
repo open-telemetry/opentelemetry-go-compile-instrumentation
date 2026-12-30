@@ -21,11 +21,16 @@ import (
 // package's object file, in its own directory, as -linkobj
 // ($WORK/bNNN/_go_.o). Prefer the directory of -linkobj when the compiler
 // passes it, and fall back to the directory of -o otherwise.
+//
+// It asserts nothing and returns "" when the compile line carries neither
+// flag: match is called with partial compile lines in tests and must not exit
+// on a missing -o.
 func compileWorkDir(args []string) string {
-	target := util.FindFlagValue(args, "-o")
-	util.Assert(target != "", "missing -o flag value")
 	if linkObj := util.FindFlagValue(args, "-linkobj"); linkObj != "" {
 		return filepath.Dir(linkObj)
 	}
-	return filepath.Dir(target)
+	if target := util.FindFlagValue(args, "-o"); target != "" {
+		return filepath.Dir(target)
+	}
+	return ""
 }
