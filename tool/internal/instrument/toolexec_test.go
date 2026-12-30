@@ -132,9 +132,21 @@ func TestIndexedCandidatesKeepExactMatching(t *testing.T) {
 		got := ip.match(res.Sets, args)
 		if tt.wantIndex < 0 {
 			assert.Nil(t, got)
-		} else {
-			assert.Equal(t, loaded[tt.wantIndex], got)
+			continue
 		}
+		if tt.wantIndex == 3 {
+			// match points the cgo generated file at the path the compile
+			// command names, so the set differs only in that mapping.
+			require.NotNil(t, got)
+			assert.Equal(t, map[string]string{
+				filepath.Join(dir, "old.cgo1.go"): filepath.Join(dir, "new.cgo1.go"),
+			}, got.CgoFileMap)
+			resolved := *got
+			resolved.CgoFileMap = loaded[3].CgoFileMap
+			assert.Equal(t, loaded[3], &resolved)
+			continue
+		}
+		assert.Equal(t, loaded[tt.wantIndex], got)
 	}
 }
 

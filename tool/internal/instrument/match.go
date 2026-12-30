@@ -88,11 +88,11 @@ func (ip *instrumentPhase) match(allSet []*rule.InstRuleSet, args []string) *rul
 }
 
 // resolveGeneratedSources returns a copy of rset whose generated-source
-// mapping points at the generated files of this compile command, relative to
-// workDir. Up to Go 1.27 a generated file is in workDir itself. Go 1.28 runs
-// cgo as a separate action with its own -objdir, so its *.cgo1.go lives in a
-// sibling directory and is addressed from workDir (for example
-// ../b046/native.cgo1.go). groupRules joins workDir with these values.
+// mapping points at the generated files of this compile command, by the
+// absolute path the command names. Up to Go 1.27 a generated file is in
+// workDir itself. Go 1.28 runs cgo as a separate action with its own -objdir,
+// so its *.cgo1.go lives in a sibling directory. groupRules joins workDir only
+// with the relative names setup left in the map.
 func (ip *instrumentPhase) resolveGeneratedSources(rset *rule.InstRuleSet, args []string) *rule.InstRuleSet {
 	if len(rset.CgoFileMap) == 0 {
 		return rset
@@ -105,27 +105,18 @@ func (ip *instrumentPhase) resolveGeneratedSources(rset *rule.InstRuleSet, args 
 	return &copySet
 }
 
-// generatedSourcePath returns the path of the generated source file base,
-// relative to workDir, as named in this compile command. When the command
-// does not list the file, base is returned unchanged, the Go 1.27 layout.
+// generatedSourcePath returns the absolute path of the generated source file
+// base, as named in this compile command. When the command does not list the
+// file, base is returned unchanged, the Go 1.27 layout that groupRules joins
+// with workDir.
 func (ip *instrumentPhase) generatedSourcePath(base string, args []string) string {
-	workDir, err := filepath.Abs(ip.workDir)
-	if err != nil {
-		return base
-	}
 	for _, arg := range args {
 		if !util.IsGoFile(arg) || filepath.Base(arg) != base {
 			continue
 		}
-		abs, absErr := filepath.Abs(arg)
-		if absErr != nil {
-			continue
+		if abs, err := filepath.Abs(arg); err == nil {
+			return abs
 		}
-		rel, relErr := filepath.Rel(workDir, abs)
-		if relErr != nil {
-			continue
-		}
-		return rel
 	}
 	return base
 }

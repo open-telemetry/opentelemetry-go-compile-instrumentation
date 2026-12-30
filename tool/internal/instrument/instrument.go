@@ -57,12 +57,23 @@ func addIgnoredCallFilesToMap(
 ) {
 	for _, file := range files {
 		if cgoBase, ok := cgoMap[file]; ok {
-			file = filepath.Join(workDir, cgoBase)
+			file = cgoFilePath(workDir, cgoBase)
 		}
 		if _, exists := file2rules[file]; !exists {
 			file2rules[file] = nil
 		}
 	}
+}
+
+// cgoFilePath returns the path of a generated file recorded in a CgoFileMap.
+// Setup keeps the cgo and cover names relative to the working directory; match
+// replaces a name with the absolute path the compile command gives, so only a
+// relative name is joined.
+func cgoFilePath(workDir, cgoBase string) string {
+	if filepath.IsAbs(cgoBase) {
+		return cgoBase
+	}
+	return filepath.Join(workDir, cgoBase)
 }
 
 func addRulesToMap[T rule.InstRule](
@@ -73,8 +84,7 @@ func addRulesToMap[T rule.InstRule](
 ) {
 	for file, rules := range source {
 		if cgoBase, ok := cgoMap[file]; ok {
-			// CGO or cover file path is always relative to the working directory
-			file = filepath.Join(workDir, cgoBase)
+			file = cgoFilePath(workDir, cgoBase)
 		}
 		for _, r := range rules {
 			file2rules[file] = append(file2rules[file], r)

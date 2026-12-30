@@ -19,9 +19,10 @@ import (
 )
 
 // TestInjectCodeInCgoPackage checks that a rule whose target is a cgo source
-// file still applies when the compiler reads the cgo-generated *.cgo1.go from
-// a directory other than the compile output directory (Go 1.28 runs cgo in a
-// separate action with its own -objdir).
+// file applies to the cgo-generated code: on Go 1.28, where cgo runs as a
+// separate action and the compiler reads *.cgo1.go from its own -objdir, and
+// on Go 1.26, where the generated file sits in the compile output directory
+// and the rules already match it.
 func TestInjectCodeInCgoPackage(t *testing.T) {
 	t.Parallel()
 

@@ -174,7 +174,7 @@ func TestGeneratedSourcePath(t *testing.T) {
 				filepath.Join(workDir, "_cgo_import.go"),
 			},
 			base: "native.cgo1.go",
-			want: filepath.Join("..", filepath.Base(cgoDir), "native.cgo1.go"),
+			want: filepath.Join(cgoDir, "native.cgo1.go"),
 		},
 		{
 			name: "cgo source in the compile output directory (Go 1.27)",
@@ -183,7 +183,7 @@ func TestGeneratedSourcePath(t *testing.T) {
 				filepath.Join(workDir, "native.cgo1.go"),
 			},
 			base: "native.cgo1.go",
-			want: "native.cgo1.go",
+			want: filepath.Join(workDir, "native.cgo1.go"),
 		},
 		{
 			name: "generated source missing from the command keeps its base name",
@@ -250,5 +250,5 @@ func TestMatchResolvesCgoSourceFromCompileArgs(t *testing.T) {
 	matched := ip.match([]*rule.InstRuleSet{rset}, args)
 
 	require.NotNil(t, matched)
-	assert.Equal(t, filepath.Join("..", filepath.Base(cgoDir), "native.cgo1.go"), matched.CgoFileMap[source])
+	assert.Equal(t, filepath.Join(cgoDir, "native.cgo1.go"), matched.CgoFileMap[source])
 }
