@@ -14,6 +14,7 @@
 //	OTELC_BIN              – absolute path to the otelc binary
 //	BENCH_SCENARIOS_DIR    – absolute path to the scenarios directory
 //	BENCH_MAX_OVERHEAD_PCT – maximum allowed overhead percentage (default 150)
+//	BENCH_MAX_SIZE_OVERHEAD_PCT – maximum allowed binary size overhead percentage (default 200)
 //
 // Per scenario it runs 1 warmup + timedRuns timed builds with each tool,
 // taking the minimum as the representative time. Min-of-N is correct here:
@@ -33,10 +34,15 @@ import (
 // timedRuns is the number of timed builds per tool per scenario.
 const timedRuns = 3
 
+// baselineMaxSizePct is the binary size ceiling for the baseline scenario,
+// which always pays for the SDK init package otelc adds.
+const baselineMaxSizePct = 1100
+
 func TestOverheadCeiling(t *testing.T) {
 	otelcBin := requireEnv(t, "OTELC_BIN")
 	scenariosDir := requireEnv(t, "BENCH_SCENARIOS_DIR")
 	maxPct := floatEnv(t, "BENCH_MAX_OVERHEAD_PCT", 150.0)
+	maxSizePct := floatEnv(t, "BENCH_MAX_SIZE_OVERHEAD_PCT", 200.0)
 
 	scenarios, err := listScenarios(scenariosDir)
 	if err != nil {
@@ -82,6 +88,15 @@ func TestOverheadCeiling(t *testing.T) {
 
 		if pct > scenarioMaxPct {
 			t.Errorf("%s: overhead %.1f%% exceeds ceiling %.1f%%", name, pct, scenarioMaxPct)
+		}
+
+		scenarioMaxSizePct := maxSizePct
+		if name == "baseline" {
+			scenarioMaxSizePct = baselineMaxSizePct
+		}
+
+		if pctSize > scenarioMaxSizePct {
+			t.Errorf("%s: size overhead %.1f%% exceeds ceiling %.1f%%", name, pctSize, scenarioMaxSizePct)
 		}
 	}
 }
