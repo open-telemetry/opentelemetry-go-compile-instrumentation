@@ -1151,20 +1151,31 @@ func (ip *instrumentPhase) applyIgnoredCallSites(root *dst.File) (bool, error) {
 		return false, nil
 	}
 
-	stmtLists := findStmtLists(root)
 	inRuntimePkg := ip.isSuppressHooksPackage()
+	visitor := &ignoreSiteVisitor{
+		marked: marked,
+		sites:  make(map[dst.Stmt]int),
+		guards: make(map[*dst.BlockStmt][]int),
+	}
+	dst.Walk(visitor, root)
+	if visitor.err != nil {
+		return false, visitor.err
+	}
+	if len(visitor.sites) == 0 {
+		return false, nil
+	}
 
+	stmtLists := findStmtLists(root)
 	bracketed := 0
-	nextFlag := 0
 	for _, list := range stmtLists {
-		n, err := bracketMarkedStmts(list, marked, inRuntimePkg, &nextFlag)
-		if err != nil {
-			return false, err
-		}
-		bracketed += n
+		bracketed += bracketMarkedStmts(list, visitor.sites, inRuntimePkg)
 	}
 	if bracketed == 0 {
 		return false, nil
+	}
+
+	for body, ids := range visitor.guards {
+		body.List = append(ignoreGuardStmts(inRuntimePkg, ids), body.List...)
 	}
 
 	if !inRuntimePkg {
@@ -1172,6 +1183,95 @@ func (ip *instrumentPhase) applyIgnoredCallSites(root *dst.File) (bool, error) {
 		ip.ensureRuntimeLinknameDecl(root, unsuppressHooksLinkName, unsuppressHooksFuncName, false)
 	}
 	return true, nil
+}
+
+// ignoreSiteVisitor walks root in source order, validates every statement
+// above //otelc:ignore, and assigns each one a flag id grouped by the body of
+// the function or function literal that encloses it. One deferred guard per
+// function body then keeps suppression panic-safe without adding a defer in
+// every loop iteration.
+type ignoreSiteVisitor struct {
+	marked map[dst.Stmt]bool
+	sites  map[dst.Stmt]int
+	guards map[*dst.BlockStmt][]int
+
+	bodies []*dst.BlockStmt
+	pushed []bool
+
+	nextID int
+	err    error
+}
+
+func (v *ignoreSiteVisitor) Visit(n dst.Node) dst.Visitor {
+	if n == nil {
+		if len(v.pushed) == 0 {
+			return nil
+		}
+		last := v.pushed[len(v.pushed)-1]
+		v.pushed = v.pushed[:len(v.pushed)-1]
+		if last {
+			v.bodies = v.bodies[:len(v.bodies)-1]
+		}
+		return nil
+	}
+	pushed := false
+	switch node := n.(type) {
+	case *dst.FuncDecl:
+		if node.Body != nil {
+			v.bodies = append(v.bodies, node.Body)
+			pushed = true
+		}
+	case *dst.FuncLit:
+		if node.Body != nil {
+			v.bodies = append(v.bodies, node.Body)
+			pushed = true
+		}
+	}
+	v.pushed = append(v.pushed, pushed)
+	stmt, ok := n.(dst.Stmt)
+	if !ok || !v.marked[stmt] || v.err != nil {
+		return v
+	}
+	if err := validateIgnoredStmt(stmt); err != nil {
+		v.err = err
+		return v
+	}
+	if len(v.bodies) == 0 {
+		return v
+	}
+	body := v.bodies[len(v.bodies)-1]
+	id := v.nextID
+	v.nextID++
+	v.sites[stmt] = id
+	v.guards[body] = append(v.guards[body], id)
+	return v
+}
+
+// validateIgnoredStmt rejects statements that //otelc:ignore cannot bracket.
+func validateIgnoredStmt(stmt dst.Stmt) error {
+	switch stmt.(type) {
+	case *dst.GoStmt:
+		return ex.New("the statement above //otelc:ignore is a go statement; hooks are " +
+			"counted per goroutine, so the new goroutine runs with hooks on and the " +
+			"annotation has no effect. Remove //otelc:ignore")
+	case *dst.DeferStmt:
+		return ex.New("the statement above //otelc:ignore is a defer statement; the deferred " +
+			"call runs after the suppression is lifted, so the annotation has no effect. " +
+			"Remove //otelc:ignore, or put it above the function declaration")
+	}
+	if hasEscapingControlFlow(stmt) {
+		return ex.New("the statement above //otelc:ignore returns, breaks, continues, or jumps " +
+			"out of its enclosing block; the suppression placed after it would not always run. " +
+			"Assign the call's result to a variable in its own statement, then use the " +
+			"variable in the control-flow statement on its own, unannotated line")
+	}
+	if hasMultipleCalls(stmt) {
+		return ex.New("the statement above //otelc:ignore holds more than one call. The bracket " +
+			"suppresses hooks for the whole statement, so it would also suppress hooks " +
+			"for the other calls. Give each other call its own statement, then use " +
+			"its result here")
+	}
+	return nil
 }
 
 // markedIgnoredStmts returns statements in root carrying //otelc:ignore
@@ -1209,41 +1309,24 @@ func findStmtLists(root *dst.File) []*[]dst.Stmt {
 }
 
 // bracketMarkedStmts brackets every statement in *list that appears in
-// marked and reports how many it bracketed. inRuntimePkg selects direct calls
-// inside package runtime rather than linknamed helpers. nextFlag numbers each
-// inserted guard variable so that two bracketed statements in the same function
-// never collide; callers share one counter across every list in the file.
+// sites and reports how many it bracketed. inRuntimePkg selects direct calls
+// inside package runtime rather than linknamed helpers. Each site's guard
+// flag and deferred fallback live at the top of its enclosing function body
+// (see applyIgnoredCallSites).
 func bracketMarkedStmts(
 	list *[]dst.Stmt,
-	marked map[dst.Stmt]bool,
+	sites map[dst.Stmt]int,
 	inRuntimePkg bool,
-	nextFlag *int,
-) (int, error) {
+) int {
 	stmts := *list
 	bracketed := 0
 	for i := 0; i < len(stmts); i++ {
 		stmt := stmts[i]
-		if !marked[stmt] {
+		id, ok := sites[stmt]
+		if !ok {
 			continue
 		}
-		if hasEscapingControlFlow(stmt) {
-			*list = stmts
-			return 0, ex.Newf(
-				"the statement above //otelc:ignore returns, breaks, continues, or jumps out of " +
-					"its enclosing block; the suppression placed after it would not always run. " +
-					"Assign the call's result to a variable in its own statement, then use the " +
-					"variable in the control-flow statement on its own, unannotated line")
-		}
-		if hasMultipleCalls(stmt) {
-			*list = stmts
-			return 0, ex.Newf(
-				"the statement above //otelc:ignore holds more than one call. The bracket " +
-					"suppresses hooks for the whole statement, so it would also suppress hooks " +
-					"for the other calls. Give each other call its own statement, then use " +
-					"its result here")
-		}
-		before, after := suppressHooksStmts(inRuntimePkg, *nextFlag)
-		*nextFlag++
+		before, after := suppressHooksStmts(inRuntimePkg, id)
 		stmts = append(stmts[:i], append(before, stmts[i:]...)...)
 		i += len(before)
 		stmts = append(stmts[:i+1], append(after, stmts[i+1:]...)...)
@@ -1251,17 +1334,49 @@ func bracketMarkedStmts(
 		bracketed++
 	}
 	*list = stmts
-	return bracketed, nil
+	return bracketed
+}
+
+// ignoreGuardFlag names the flag that reports whether the bracketed statement
+// with id is active.
+func ignoreGuardFlag(id int) string {
+	return fmt.Sprintf("otelcIgnoreActive%d", id)
+}
+
+// ignoreGuardStmts returns the declarations and one deferred fallback for the
+// bracketed statements of one function body. The fallback turns suppression
+// off if a marked call panics before the statements after it run.
+func ignoreGuardStmts(inRuntimePkg bool, ids []int) []dst.Stmt {
+	unsuppressName := unsuppressHooksLinkName
+	if inRuntimePkg {
+		unsuppressName = unsuppressHooksFuncName
+	}
+	stmts := make([]dst.Stmt, 0, len(ids)+1)
+	fallbacks := make([]dst.Stmt, 0, len(ids))
+	for _, id := range ids {
+		flag := ignoreGuardFlag(id)
+		stmts = append(stmts, ast.DefineStmts([]dst.Expr{ast.Ident(flag)}, []dst.Expr{ast.BoolFalse()}))
+		fallbacks = append(fallbacks, &dst.IfStmt{
+			Cond: ast.Ident(flag),
+			Body: ast.Block(ast.ExprStmt(ast.CallTo(unsuppressName, nil, nil))),
+		})
+	}
+	stmts = append(stmts, ast.DeferStmt(&dst.CallExpr{
+		Fun: &dst.FuncLit{
+			Type: &dst.FuncType{Params: &dst.FieldList{}},
+			Body: ast.BlockStmts(fallbacks...),
+		},
+	}))
+	return stmts
 }
 
 // suppressHooksStmts returns the statements to put before and after an
-// ignored call to suppress any hooks around it.
+// ignored call to suppress any hooks around it. The caller's deferred guard
+// turns suppression off again if the call panics.
 //
-// A deferred statement also turns suppression off if the call panics.
-
 //nolint:revive // nonamedreturns conflicts with confusing-results
 func suppressHooksStmts(inRuntimePkg bool, id int) ([]dst.Stmt, []dst.Stmt) {
-	flag := fmt.Sprintf("otelcIgnoreDone%d", id)
+	flag := ignoreGuardFlag(id)
 	suppressName := suppressHooksLinkName
 	unsuppressName := unsuppressHooksLinkName
 	if inRuntimePkg {
@@ -1269,24 +1384,12 @@ func suppressHooksStmts(inRuntimePkg bool, id int) ([]dst.Stmt, []dst.Stmt) {
 		unsuppressName = unsuppressHooksFuncName
 	}
 
-	fallback := &dst.IfStmt{
-		Cond: &dst.UnaryExpr{Op: token.NOT, X: ast.Ident(flag)},
-		Body: ast.Block(ast.ExprStmt(ast.CallTo(unsuppressName, nil, nil))),
-	}
-	deferFallback := ast.DeferStmt(&dst.CallExpr{
-		Fun: &dst.FuncLit{
-			Type: &dst.FuncType{Params: &dst.FieldList{}},
-			Body: ast.BlockStmts(fallback),
-		},
-	})
-
 	before := []dst.Stmt{
 		ast.ExprStmt(ast.CallTo(suppressName, nil, nil)),
-		ast.DefineStmts([]dst.Expr{ast.Ident(flag)}, []dst.Expr{ast.BoolFalse()}),
-		deferFallback,
+		ast.AssignStmt(ast.Ident(flag), ast.BoolTrue()),
 	}
 	after := []dst.Stmt{
-		ast.AssignStmt(ast.Ident(flag), ast.BoolTrue()),
+		ast.AssignStmt(ast.Ident(flag), ast.BoolFalse()),
 		ast.ExprStmt(ast.CallTo(unsuppressName, nil, nil)),
 	}
 	return before, after

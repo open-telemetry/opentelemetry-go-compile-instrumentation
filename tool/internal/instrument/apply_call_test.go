@@ -1730,23 +1730,137 @@ func Run() {
 	assert.Contains(
 		t,
 		src,
-		"otelc_SuppressHooks()\n"+
-			"\totelcIgnoreDone0 := false\n"+
-			"\tdefer func() {\n"+
-			"\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\totelc_UnsuppressHooks()\n"+
-			"\t\t}\n"+
-			"\t}()\n"+
-			"\t//otelc:ignore\n"+
-			"\thttp.Get(\"ignored\")\n"+
-			"\totelcIgnoreDone0 = true\n"+
-			"\totelc_UnsuppressHooks()",
+		"func Run() {\n"+
+			"	otelcIgnoreActive0 := false\n"+
+			"	defer func() {\n"+
+			"		if otelcIgnoreActive0 {\n"+
+			"			otelc_UnsuppressHooks()\n"+
+			"		}\n"+
+			"	}()\n"+
+			"	otelc_SuppressHooks()\n"+
+			"	otelcIgnoreActive0 = true\n"+
+			"	//otelc:ignore\n"+
+			"	http.Get(\"ignored\")\n"+
+			"	otelcIgnoreActive0 = false\n"+
+			"	otelc_UnsuppressHooks()",
 	)
-	assert.NotContains(t, src, "otelc_SuppressHooks()\n\thttp.Get(\"kept\")")
+	assert.NotContains(t, src, "otelc_SuppressHooks()\n	http.Get(\"kept\")")
 	assert.NotContains(t, src, `"runtime"`)
 	assert.Contains(t, src, `_ "unsafe"`)
 	assert.Contains(t, src, "//go:linkname otelc_SuppressHooks runtime.SuppressHooks")
 	assert.Contains(t, src, "//go:linkname otelc_UnsuppressHooks runtime.UnsuppressHooks")
+}
+
+func TestApplyIgnoredCallSites_HoistsGuardForLoopBody(t *testing.T) {
+	root := parseFile(t, `package main
+
+func Run(n int) {
+	for i := 0; i < n; i++ {
+		//otelc:ignore
+		hooked(i)
+	}
+}
+
+func hooked(i int) {}
+`)
+
+	_, err := newTestPhase().applyIgnoredCallSites(root)
+	require.NoError(t, err)
+
+	src := renderFile(t, root)
+	assert.Equal(t, 1, strings.Count(src, "defer func()"),
+		"the panic guard must be deferred once per function, not once per loop iteration")
+	assert.Contains(
+		t,
+		src,
+		"func Run(n int) {\n"+
+			"\totelcIgnoreActive0 := false\n"+
+			"\tdefer func() {\n"+
+			"\t\tif otelcIgnoreActive0 {\n"+
+			"\t\t\totelc_UnsuppressHooks()\n"+
+			"\t\t}\n"+
+			"\t}()\n"+
+			"\tfor i := 0; i < n; i++ {\n"+
+			"\t\totelc_SuppressHooks()\n"+
+			"\t\totelcIgnoreActive0 = true\n"+
+			"\t\t//otelc:ignore\n"+
+			"\t\thooked(i)\n"+
+			"\t\totelcIgnoreActive0 = false\n"+
+			"\t\totelc_UnsuppressHooks()\n"+
+			"\t}\n"+
+			"}",
+	)
+}
+
+func TestApplyIgnoredCallSites_RejectsGoStatement(t *testing.T) {
+	root := parseFile(t, `package main
+
+func Run() {
+	//otelc:ignore
+	go hooked()
+}
+
+func hooked() {}
+`)
+
+	_, err := newTestPhase().applyIgnoredCallSites(root)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "go statement")
+}
+
+func TestApplyIgnoredCallSites_RejectsDeferStatement(t *testing.T) {
+	root := parseFile(t, `package main
+
+func Run() {
+	//otelc:ignore
+	defer hooked()
+}
+
+func hooked() {}
+`)
+
+	_, err := newTestPhase().applyIgnoredCallSites(root)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "defer statement")
+}
+
+func TestApplyIgnoredCallSites_FunctionLiteralGetsOwnGuard(t *testing.T) {
+	root := parseFile(t, `package main
+
+func Run() {
+	f := func() {
+		//otelc:ignore
+		hooked()
+	}
+	f()
+}
+
+func hooked() {}
+`)
+
+	_, err := newTestPhase().applyIgnoredCallSites(root)
+	require.NoError(t, err)
+
+	src := renderFile(t, root)
+	assert.Contains(
+		t,
+		src,
+		"f := func() {\n"+
+			"\t\totelcIgnoreActive0 := false\n"+
+			"\t\tdefer func() {\n"+
+			"\t\t\tif otelcIgnoreActive0 {\n"+
+			"\t\t\t\totelc_UnsuppressHooks()\n"+
+			"\t\t\t}\n"+
+			"\t\t}()\n"+
+			"\t\totelc_SuppressHooks()\n"+
+			"\t\totelcIgnoreActive0 = true\n"+
+			"\t\t//otelc:ignore\n"+
+			"\t\thooked()\n"+
+			"\t\totelcIgnoreActive0 = false\n"+
+			"\t\totelc_UnsuppressHooks()\n"+
+			"\t}",
+	)
+	assert.NotContains(t, src, "func Run() {\n	otelcIgnoreActive0")
 }
 
 func TestApplyIgnoredCallSites_RuntimeNameTakenUsesLinknameWithoutCollision(t *testing.T) {
@@ -1833,17 +1947,21 @@ func hooked() {}
 	assert.Contains(
 		t,
 		src,
-		"otelc_SuppressHooks()\n"+
-			"\t\totelcIgnoreDone0 := false\n"+
-			"\t\tdefer func() {\n"+
-			"\t\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\t\totelc_UnsuppressHooks()\n"+
-			"\t\t\t}\n"+
-			"\t\t}()\n"+
-			"\t\t//otelc:ignore\n"+
-			"\t\thooked()\n"+
-			"\t\totelcIgnoreDone0 = true\n"+
-			"\t\totelc_UnsuppressHooks()",
+		"func Run() {\n"+
+			"	otelcIgnoreActive0 := false\n"+
+			"	defer func() {\n"+
+			"		if otelcIgnoreActive0 {\n"+
+			"			otelc_UnsuppressHooks()\n"+
+			"		}\n"+
+			"	}()\n"+
+			"	if true {\n"+
+			"		otelc_SuppressHooks()\n"+
+			"		otelcIgnoreActive0 = true\n"+
+			"		//otelc:ignore\n"+
+			"		hooked()\n"+
+			"		otelcIgnoreActive0 = false\n"+
+			"		otelc_UnsuppressHooks()\n"+
+			"	}",
 	)
 }
 
@@ -1997,8 +2115,9 @@ func hooked() {}
 	require.NoError(t, err)
 
 	src := renderFile(t, root)
-	assert.Contains(t, src, "otelcIgnoreDone0")
-	assert.Contains(t, src, "otelcIgnoreDone1")
+	assert.Contains(t, src, "otelcIgnoreActive0")
+	assert.Contains(t, src, "otelcIgnoreActive1")
+	assert.Equal(t, 1, strings.Count(src, "defer func()"))
 }
 
 func TestApplyIgnoredCallSites_BracketsEvenWhenAWrapCallRuleAlsoSkippedTheCall(t *testing.T) {
@@ -2098,17 +2217,19 @@ func hooked() {}
 	assert.Contains(
 		t,
 		src,
-		"SuppressHooks()\n"+
-			"\totelcIgnoreDone0 := false\n"+
-			"\tdefer func() {\n"+
-			"\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\tUnsuppressHooks()\n"+
-			"\t\t}\n"+
-			"\t}()\n"+
-			"\t//otelc:ignore\n"+
-			"\thooked()\n"+
-			"\totelcIgnoreDone0 = true\n"+
-			"\tUnsuppressHooks()",
+		"func Run() {\n"+
+			"	otelcIgnoreActive0 := false\n"+
+			"	defer func() {\n"+
+			"		if otelcIgnoreActive0 {\n"+
+			"			UnsuppressHooks()\n"+
+			"		}\n"+
+			"	}()\n"+
+			"	SuppressHooks()\n"+
+			"	otelcIgnoreActive0 = true\n"+
+			"	//otelc:ignore\n"+
+			"	hooked()\n"+
+			"	otelcIgnoreActive0 = false\n"+
+			"	UnsuppressHooks()",
 	)
 	assert.NotContains(t, src, `"runtime"`)
 	assert.NotContains(t, src, `"unsafe"`)
@@ -2134,17 +2255,19 @@ func hooked() {}
 	assert.Contains(
 		t,
 		src,
-		"otelc_SuppressHooks()\n"+
-			"\totelcIgnoreDone0 := false\n"+
-			"\tdefer func() {\n"+
-			"\t\tif !otelcIgnoreDone0 {\n"+
-			"\t\t\totelc_UnsuppressHooks()\n"+
-			"\t\t}\n"+
-			"\t}()\n"+
-			"\t//otelc:ignore\n"+
-			"\thooked()\n"+
-			"\totelcIgnoreDone0 = true\n"+
-			"\totelc_UnsuppressHooks()",
+		"func Run() {\n"+
+			"	otelcIgnoreActive0 := false\n"+
+			"	defer func() {\n"+
+			"		if otelcIgnoreActive0 {\n"+
+			"			otelc_UnsuppressHooks()\n"+
+			"		}\n"+
+			"	}()\n"+
+			"	otelc_SuppressHooks()\n"+
+			"	otelcIgnoreActive0 = true\n"+
+			"	//otelc:ignore\n"+
+			"	hooked()\n"+
+			"	otelcIgnoreActive0 = false\n"+
+			"	otelc_UnsuppressHooks()",
 	)
 	assert.NotContains(t, src, `"runtime"`)
 	assert.Contains(t, src, `_ "unsafe"`)
