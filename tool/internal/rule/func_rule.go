@@ -73,6 +73,13 @@ type InstFuncRule struct {
 	ResultImplements     string `json:"result_implements,omitempty"      yaml:"result_implements"`
 	LastResultImplements string `json:"last_result_implements,omitempty" yaml:"last_result_implements"`
 
+	// EnableVar names a package-level bool variable in Path whose value gates
+	// the generated trampoline jump. It is an internal primitive (populated
+	// programmatically rather than via public YAML rules) and is init-only
+	// under -race because the generated linkname alias is a plain bool, not
+	// atomic.Bool.
+	EnableVar string `json:"enable_var,omitempty" yaml:"-"`
+
 	// Instance tells apart the init functions of one package that the rule instruments.
 	Instance int `json:"-" yaml:"-"`
 }
@@ -107,6 +114,15 @@ func (r *InstFuncRule) validate() error {
 	}
 	if strings.TrimSpace(r.Path) == "" {
 		return ex.Newf("path cannot be empty")
+	}
+	if r.EnableVar != "" {
+		switch r.EnableVar {
+		case "_", "true", "false", "nil", "bool", "iota":
+			return ex.Newf("enable_var %q is not a valid Go variable identifier", r.EnableVar)
+		}
+		if !token.IsIdentifier(r.EnableVar) {
+			return ex.Newf("enable_var %q is not a valid Go variable identifier", r.EnableVar)
+		}
 	}
 	for _, f := range [...]struct{ key, name string }{
 		{"param_implements", r.ParamImplements},
@@ -190,6 +206,9 @@ func (r *InstFuncRule) Identity() string {
 	// the same.
 	if r.HasImplementsFilters() {
 		parts = append(parts, enc(r.ParamImplements), enc(r.ResultImplements), enc(r.LastResultImplements))
+	}
+	if r.EnableVar != "" {
+		parts = append(parts, "enable_var:", enc(r.EnableVar))
 	}
 	if r.Instance > 0 {
 		parts = append(parts, enc(strconv.Itoa(r.Instance)))

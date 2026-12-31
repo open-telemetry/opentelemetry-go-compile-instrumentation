@@ -336,3 +336,38 @@ func TestInstFuncRule_Identity(t *testing.T) {
 	assert.NotEqual(t, ruleIdentity(t, "impl", paramImpl), ruleIdentity(t, "impl", resultImpl),
 		"the same name in different *_implements filters must have distinct identities")
 }
+
+func TestInstFuncRule_EnableVar(t *testing.T) {
+	// YAML rules must reject the internal EnableVar primitive.
+	data, err := yaml.Marshal(map[string]any{
+		"target":     "example.com/pkg",
+		"func":       "MyFunc",
+		"before":     "MyBefore",
+		"path":       "example.com/hooks",
+		"enable_var": "HookEnabled",
+	})
+	require.NoError(t, err)
+	_, err = NewInstFuncRule(data, "yaml_rejected")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "enable_var")
+
+	base := func(ev string) *InstFuncRule {
+		return &InstFuncRule{
+			InstBaseRule: InstBaseRule{Target: NewTarget("example.com/pkg")},
+			Func:         "MyFunc",
+			Before:       "MyBefore",
+			Path:         "example.com/hooks",
+			EnableVar:    ev,
+		}
+	}
+
+	require.NoError(t, base("HookEnabled").validate())
+	assert.NotEqual(t, base("").Identity(), base("HookEnabled").Identity())
+	assert.NotEqual(t, base("GateA").Identity(), base("GateB").Identity())
+
+	for _, bad := range []string{"_", "true", "false", "nil", "bool", "iota", "pkg.Var", "1bad", "bad-var"} {
+		badErr := base(bad).validate()
+		require.Error(t, badErr, bad)
+		assert.Contains(t, badErr.Error(), "not a valid Go variable identifier")
+	}
+}
