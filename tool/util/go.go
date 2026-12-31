@@ -455,6 +455,27 @@ func ActiveBuildTags() []string {
 	return UserBuildTags(SplitGoflags(os.Getenv("GOFLAGS")), GetBuildFlags())
 }
 
+// IsBuildFlagWithValue reports whether a Go build flag consumes a separate value.
+func IsBuildFlagWithValue(name string) bool {
+	if strings.Contains(name, "=") {
+		return false
+	}
+	if strings.HasPrefix(name, "--") {
+		name = name[1:]
+	}
+	switch name {
+	case "-C", "-o", "-p", "-covermode", "-coverpkg",
+		"-asmflags", "-buildmode", "-compiler",
+		"-debug-actiongraph", "-debug-runtime-trace", "-debug-trace",
+		"-gccgoflags", "-gcflags", "-installsuffix", "-ldflags",
+		"-mod", "-modfile", "-overlay", "-pgo", "-pkgdir",
+		"-tags", "-toolexec":
+		return true
+	default:
+		return false
+	}
+}
+
 // BuildContext applies the build's user and sanitizer flags to build.Default.
 func BuildContext(goflags, flags []string) build.Context {
 	const (
@@ -468,8 +489,18 @@ func BuildContext(goflags, flags []string) build.Context {
 		return tag == raceTag || tag == msanTag || tag == asanTag
 	})
 	enabled := map[string]bool{}
-	for _, flag := range slices.Concat(goflags, flags) {
-		name, value, hasValue := strings.Cut(UnquoteGoflagsToken(flag), "=")
+	unquoted := make([]string, len(goflags))
+	for i, flag := range goflags {
+		unquoted[i] = UnquoteGoflagsToken(flag)
+	}
+	allFlags := slices.Concat(unquoted, flags)
+	for i := 0; i < len(allFlags); i++ {
+		flag := allFlags[i]
+		if IsBuildFlagWithValue(flag) {
+			i++
+			continue
+		}
+		name, value, hasValue := strings.Cut(flag, "=")
 		name = strings.TrimPrefix(name, "-")
 		name = strings.TrimPrefix(name, "-")
 		if name != raceTag && name != msanTag && name != asanTag {

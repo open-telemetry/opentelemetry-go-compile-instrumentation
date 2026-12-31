@@ -1001,6 +1001,10 @@ func TestBuildContextSanitizerTags(t *testing.T) {
 		{name: "enable override", tag: "race", env: []string{"-race=false"}, flags: []string{"--race=true"}, want: true},
 		{name: "unrelated flag", tag: "race", flags: []string{"-trimpath"}},
 		{name: "invalid boolean", tag: "race", env: []string{"-race"}, flags: []string{"-race=invalid"}, want: true},
+		{name: "tag value", tag: "race", flags: []string{"-tags", "-race"}},
+		{name: "directory value", tag: "race", flags: []string{"-C", "-race"}},
+		{name: "literal quoted flag", tag: "race", flags: []string{`"-race"`}},
+		{name: "quoted goflags", tag: "race", env: []string{`"-race"`}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bctx := BuildContext(tc.env, tc.flags)
