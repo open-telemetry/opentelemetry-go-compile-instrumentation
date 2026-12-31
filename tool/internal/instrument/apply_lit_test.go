@@ -132,10 +132,10 @@ func B() {
 `)
 
 	var enclosingNames []string
-	walkLiteralsWithEnclosingFunc(root, func(_ *dst.CompositeLit, enclosing *dst.FuncDecl) bool {
+	walkLiteralsWithEnclosingFunc(root, func(_ *dst.CompositeLit, enclosing litEnclosure) bool {
 		name := "<none>"
-		if enclosing != nil {
-			name = enclosing.Name.Name
+		if enclosing.funcDecl != nil {
+			name = enclosing.funcDecl.Name.Name
 		}
 		enclosingNames = append(enclosingNames, name)
 		return true
@@ -162,7 +162,7 @@ func B() {
 `)
 
 	visited := 0
-	walkLiteralsWithEnclosingFunc(root, func(_ *dst.CompositeLit, _ *dst.FuncDecl) bool {
+	walkLiteralsWithEnclosingFunc(root, func(_ *dst.CompositeLit, _ litEnclosure) bool {
 		visited++
 		return false
 	})
@@ -953,4 +953,129 @@ func ignored() *http.Transport {
 	assert.False(t, modified)
 	assert.Equal(t, 1, countImportSpecs(root), "the rule's import must not be added")
 	assert.Equal(t, renderFile(t, parseFile(t, source)), renderFile(t, root))
+}
+
+func TestApplyLitRule_WrapSkipsShadowingCheckForUnusedValueAlias(t *testing.T) {
+	// When a field already exists in the literal and the rule sets both wrap and
+	// value, wrap wins and value is never injected. A local shadowing an alias
+	// used only by value must not trigger a rule import alias conflict.
+	root := parseFile(t, `package main
+
+import "net/http"
+
+func run(traced sink) *http.Transport {
+	return &http.Transport{Proxy: myProxy}
+}
+`)
+	r := transportRule(&rule.InstLitField{
+		Name:  "Proxy",
+		Value: "traced.Default",
+		Wrap:  "wrapProxy({{ . }})",
+	})
+	r.Imports = map[string]string{"traced": "fmt"}
+
+	modified, err := newTestPhase().applyLitRule(t.Context(), r, root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	lit := litFromReturn(t, root, "run")
+	kv, ok := lit.Elts[0].(*dst.KeyValueExpr)
+	require.True(t, ok)
+	assert.Equal(t, "wrapProxy(myProxy)", wrapExprString(t, kv.Value))
+	assert.Equal(t, 1, countImportSpecs(root), "unused value import must not be added")
+}
+
+func TestApplyLitRule_ValueAliasShadowedWhenFieldAbsentReportsConflict(t *testing.T) {
+	// When the field is absent from the literal, value is injected and its
+	// alias must still be checked for shadowing.
+	root := parseFile(t, `package main
+
+import "net/http"
+
+func run(traced sink) *http.Transport {
+	return &http.Transport{}
+}
+`)
+	r := transportRule(&rule.InstLitField{
+		Name:  "Proxy",
+		Value: "traced.Default",
+		Wrap:  "wrapProxy({{ . }})",
+	})
+	r.Imports = map[string]string{"traced": "fmt"}
+
+	_, err := newTestPhase().applyLitRule(t.Context(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rule import alias conflict")
+	assert.Contains(t, err.Error(), "run")
+}
+
+func TestApplyLitRule_RuleAliasShadowedInPackageVarClosure(t *testing.T) {
+	tests := []struct {
+		name  string
+		src   string
+		setup func() *rule.InstLitRule
+	}{
+		{
+			name: "set_fields value",
+			src: `package main
+
+import "net/http"
+
+var makeTransport = func(traced sink) *http.Transport {
+	return &http.Transport{}
+}
+`,
+			setup: func() *rule.InstLitRule {
+				r := transportRule(&rule.InstLitField{Name: "Proxy", Value: "traced.Default"})
+				r.Imports = map[string]string{"traced": "fmt"}
+				return r
+			},
+		},
+		{
+			name: "set_fields wrap",
+			src: `package main
+
+import "net/http"
+
+var makeTransport = func(traced sink) *http.Transport {
+	return &http.Transport{Proxy: myProxy}
+}
+`,
+			setup: func() *rule.InstLitRule {
+				r := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "traced.Sprint({{ . }})"})
+				r.Imports = map[string]string{"traced": "fmt"}
+				return r
+			},
+		},
+		{
+			name: "wrap_literal",
+			src: `package main
+
+import "net/http"
+
+var makeTransport = func(traced sink) *http.Transport {
+	return &http.Transport{}
+}
+`,
+			setup: func() *rule.InstLitRule {
+				r := transportRule()
+				r.Pointer = "traced.Sprint({{ . }})"
+				r.Imports = map[string]string{"traced": "fmt"}
+				return r
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := parseFile(t, tt.src)
+
+			_, err := newTestPhase().applyLitRule(t.Context(), tt.setup(), root)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "rule import alias conflict")
+			assert.Contains(t, err.Error(), "a package-level declaration")
+		})
+	}
 }

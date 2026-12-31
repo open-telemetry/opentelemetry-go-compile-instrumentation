@@ -27,7 +27,6 @@ func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule
 	if err != nil {
 		return false, err
 	}
-	valueAliases := litFieldValueRuleAliases(r, setters)
 	var pointerTmpl, valueTmpl *callTemplate
 	if r.Pointer != "" {
 		if pointerTmpl, err = newCallTemplate(r.Pointer); err != nil {
@@ -41,13 +40,13 @@ func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule
 	}
 
 	var matched []litWithEnclosingFunc
-	walkLiteralsWithEnclosingFunc(root, func(lit *dst.CompositeLit, enclosing *dst.FuncDecl) bool {
+	walkLiteralsWithEnclosingFunc(root, func(lit *dst.CompositeLit, enclosing litEnclosure) bool {
 		if !MatchesLitRule(lit, r, importAliases) {
 			return true
 		}
-		if funcIgnored(enclosing) {
+		if funcIgnored(enclosing.funcDecl) {
 			ip.ignoredMatches++
-			ip.Debug("Skip literal due to //otelc:ignore", "rule", r.Name, "func", enclosing.Name.Name)
+			ip.Debug("Skip literal due to //otelc:ignore", "rule", r.Name, "func", enclosing.funcDecl.Name.Name)
 			return true
 		}
 		matched = append(matched, litWithEnclosingFunc{lit: lit, enclosing: enclosing})
@@ -72,9 +71,6 @@ func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule
 			ip.Warn("Skipping positional composite literal; set_fields requires keyed elements",
 				"rule", r.Name, "type", r.StructLiteral)
 			continue
-		}
-		if shadowErr := checkRuleAliasShadowingAt(valueAliases, enclosing, lit); shadowErr != nil {
-			return false, shadowErr
 		}
 		litModified, fieldAliases, setErr := ip.setLitFields(lit, enclosing, setters, r)
 		if setErr != nil {
@@ -109,24 +105,42 @@ func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule
 	return true, nil
 }
 
+// litEnclosure says which declaration contains a composite literal.
+type litEnclosure struct {
+	funcDecl *dst.FuncDecl
+	decl     dst.Decl
+}
+
+// checkShadowing reports an error when a local between the top of the
+// declaration and lit shadows one of aliases, the rule aliases that the
+// code injected at lit uses.
+func (e litEnclosure) checkShadowing(aliases map[string]bool, lit dst.Node) error {
+	if e.funcDecl != nil {
+		return checkRuleAliasShadowingAt(aliases, e.funcDecl, lit)
+	}
+	if genDecl, ok := e.decl.(*dst.GenDecl); ok {
+		return checkRuleAliasShadowingInDecl(aliases, genDecl, lit)
+	}
+	return nil
+}
+
 // litWithEnclosingFunc pairs a matched composite literal with the top-level
-// function that contains it.
+// declaration that contains it.
 type litWithEnclosingFunc struct {
 	lit       *dst.CompositeLit
-	enclosing *dst.FuncDecl
+	enclosing litEnclosure
 }
 
 // walkLiteralsWithEnclosingFunc visits every *dst.CompositeLit in root and invokes
-// fn with the literal and the top-level *dst.FuncDecl that contains it. Returns
-// nil for literals outside any function body, e.g. an element of a package-level
-// variable initializer.
-func walkLiteralsWithEnclosingFunc(root *dst.File, fn func(lit *dst.CompositeLit, enclosing *dst.FuncDecl) bool) {
+// fn with the literal and the top-level declaration that contains it.
+func walkLiteralsWithEnclosingFunc(root *dst.File, fn func(lit *dst.CompositeLit, enclosing litEnclosure) bool) {
 	stopped := false
 	for _, decl := range root.Decls {
 		if stopped {
 			return
 		}
-		enclosing, _ := decl.(*dst.FuncDecl)
+		funcDecl, _ := decl.(*dst.FuncDecl)
+		enclosing := litEnclosure{funcDecl: funcDecl, decl: decl}
 		dst.Inspect(decl, func(node dst.Node) bool {
 			if stopped {
 				return false
@@ -182,18 +196,6 @@ func newLitFieldSetters(
 	return setters, nil
 }
 
-// litFieldValueRuleAliases returns the aliases of r's imports that the parsed
-// field values of setters use as a qualifier.
-func litFieldValueRuleAliases(r *rule.InstLitRule, setters []*litFieldSetter) map[string]bool {
-	nodes := make([]dst.Node, 0, len(setters))
-	for _, setter := range setters {
-		if setter.value != nil {
-			nodes = append(nodes, setter.value)
-		}
-	}
-	return injectedRuleAliases(r.Imports, nodes...)
-}
-
 // wrapLiterals replaces each matched literal with its wrap_literal template:
 // pointer for &T{...} (the whole & expression) and value for T{...}. A form
 // without a template is left alone. It reports whether root changed and returns
@@ -204,7 +206,7 @@ func wrapLiterals(
 	pointer, value *callTemplate,
 	ruleImports map[string]string,
 ) (bool, map[string]bool, error) {
-	enclosingOf := make(map[*dst.CompositeLit]*dst.FuncDecl, len(matched))
+	enclosingOf := make(map[*dst.CompositeLit]litEnclosure, len(matched))
 	for _, m := range matched {
 		enclosingOf[m.lit] = m.enclosing
 	}
@@ -238,11 +240,11 @@ func wrapLiterals(
 		if !isMatched || tmpl == nil {
 			return true
 		}
-		wrapped, usedAliases, err := tmpl.compileExpression(expr, callSite{}, enclosing, nil, ruleImports)
+		wrapped, usedAliases, err := tmpl.compileExpression(expr, callSite{}, enclosing.funcDecl, nil, ruleImports)
 		if err == nil {
 			// Only a literal this rule wraps gets the rule's code, so only its
 			// scope can shadow the rule's imports.
-			err = checkRuleAliasShadowingAt(usedAliases, enclosing, lit)
+			err = enclosing.checkShadowing(usedAliases, lit)
 		}
 		if err != nil {
 			wrapErr = err
@@ -283,7 +285,7 @@ func hasPositionalElements(lit *dst.CompositeLit) bool {
 // returns the rule import aliases referenced by injected field expressions.
 func (ip *instrumentPhase) setLitFields(
 	lit *dst.CompositeLit,
-	enclosing *dst.FuncDecl,
+	enclosing litEnclosure,
 	setters []*litFieldSetter,
 	r *rule.InstLitRule,
 ) (bool, map[string]bool, error) {
@@ -293,25 +295,20 @@ func (ip *instrumentPhase) setLitFields(
 	for _, setter := range setters {
 		util.Assert(setter.value != nil || setter.wrap != nil, "field setter has neither value nor wrap")
 
-		if existing := findKeyedElement(lit, setter.name); existing != nil {
-			if setter.wrap == nil {
-				existing.Value = util.AssertType[dst.Expr](dst.Clone(setter.value))
-				mergeNamesInto(emittedAliases, injectedRuleAliases(r.Imports, setter.value))
-				changed = true
-				continue
-			}
-			// enclosing, when the literal sits inside a function, makes the shared
-			// function template variables ({{ .FuncArgument N }} etc.) available
-			// in the wrap template alongside {{ . }}.
+		existing := findKeyedElement(lit, setter.name)
+		if existing != nil && setter.wrap != nil {
+			// enclosing.funcDecl, when the literal sits inside a function, makes
+			// the shared function template variables ({{ .FuncArgument N }} etc.)
+			// available in the wrap template alongside {{ . }}.
 			wrapped, usedAliases, err := setter.wrap.compileExpression(
 				existing.Value,
 				callSite{},
-				enclosing,
+				enclosing.funcDecl,
 				nil,
 				r.Imports,
 			)
 			if err == nil {
-				err = checkRuleAliasShadowingAt(usedAliases, enclosing, lit)
+				err = enclosing.checkShadowing(usedAliases, lit)
 			}
 			if err != nil {
 				return false, nil, ex.Wrapf(err, "failed to wrap field %q of %s", setter.name, r.StructLiteral)
@@ -332,10 +329,20 @@ func (ip *instrumentPhase) setLitFields(
 				"rule", r.Name, "type", r.StructLiteral, "field", setter.name)
 			continue
 		}
-		mergeNamesInto(emittedAliases, injectedRuleAliases(r.Imports, setter.value))
+		fieldAliases := injectedRuleAliases(r.Imports, setter.value)
+		if shadowErr := enclosing.checkShadowing(fieldAliases, lit); shadowErr != nil {
+			return false, nil, shadowErr
+		}
+		mergeNamesInto(emittedAliases, fieldAliases)
+		value := util.AssertType[dst.Expr](dst.Clone(setter.value))
+		if existing != nil {
+			existing.Value = value
+			changed = true
+			continue
+		}
 		prepend = append(prepend, &dst.KeyValueExpr{
 			Key:   &dst.Ident{Name: setter.name},
-			Value: util.AssertType[dst.Expr](dst.Clone(setter.value)),
+			Value: value,
 		})
 	}
 	if len(prepend) > 0 {
