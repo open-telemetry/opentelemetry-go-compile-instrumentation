@@ -9,7 +9,6 @@ import (
 	"go/parser"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -17,15 +16,14 @@ import (
 	"github.com/dave/dst"
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/matcher"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/session"
-	"go.opentelemetry.io/otelc/tool/util"
 )
 
 const (
-	// Allowed names for the instrumentation config file.
-	toolFileCanonical = "otel.instrumentation.go"
-	toolFileAlias     = "otelc.tool.go"
+	toolFileCanonical = matcher.ToolFileCanonical
+	toolFileAlias     = matcher.ToolFileAlias
 )
 
 type instrumentationConfig struct {
@@ -40,42 +38,11 @@ type instrumentationConfig struct {
 var errNotInstrumentation = errors.New("not an instrumentation package")
 
 func findToolFile(moduleDir string) (string, error) {
-	canonical := filepath.Join(moduleDir, toolFileCanonical)
-	alias := filepath.Join(moduleDir, toolFileAlias)
-
-	canonicalExists := util.PathExists(canonical)
-	aliasExists := util.PathExists(alias)
-
-	switch {
-	case canonicalExists && aliasExists:
-		return "", ex.Newf(
-			"both %q and %q exist; only one instrumentation config file is allowed",
-			toolFileCanonical,
-			toolFileAlias,
-		)
-	case canonicalExists:
-		return canonical, nil
-	case aliasExists:
-		return alias, nil
-	default:
-		return "", nil
-	}
+	return matcher.FindToolFile(moduleDir)
 }
 
 func findToolFiles(moduleDirs []string) ([]string, error) {
-	toolFiles := make([]string, 0, len(moduleDirs))
-	for _, dir := range moduleDirs {
-		toolFile, err := findToolFile(dir)
-		if err != nil {
-			return nil, err
-		}
-		if toolFile != "" {
-			toolFiles = append(toolFiles, toolFile)
-		}
-	}
-	// Sort for deterministic rule loading.
-	slices.Sort(toolFiles)
-	return toolFiles, nil
+	return matcher.FindToolFiles(moduleDirs)
 }
 
 // resolveInstrumentationConfigs resolves instrumentation configs for the given import paths.
@@ -216,44 +183,7 @@ type instrumentationVisit struct {
 type instrumentationVisitor func(visit *instrumentationVisit) (recurse bool, err error)
 
 func collectImports(toolFile string, f *dst.File, seenImports map[string]bool) ([]string, error) {
-	importPaths := make([]string, 0, len(f.Imports))
-
-	for _, imp := range f.Imports {
-		if imp.Name == nil {
-			return nil, ex.Newf(
-				"%s: import %s must be a blank import (use `_ %s`)",
-				toolFile,
-				imp.Path.Value,
-				imp.Path.Value,
-			)
-		}
-		if imp.Name.Name != ast.IdentIgnore {
-			return nil, ex.Newf(
-				"%s: import %s must be a blank import (named imports are not allowed)",
-				toolFile,
-				imp.Path.Value,
-			)
-		}
-
-		importPath, unquoteErr := strconv.Unquote(imp.Path.Value)
-		if unquoteErr != nil {
-			return nil, ex.Wrapf(
-				unquoteErr,
-				"failed to unquote import path %s in %s",
-				imp.Path.Value,
-				toolFile,
-			)
-		}
-
-		if seenImports[importPath] {
-			continue
-		}
-
-		seenImports[importPath] = true
-		importPaths = append(importPaths, importPath)
-	}
-
-	return importPaths, nil
+	return matcher.CollectToolFileImports(toolFile, f, seenImports)
 }
 
 // walkInstrumentation walks the instrumentation tool files and calls the visitor function for each.

@@ -50,6 +50,11 @@ func (ip *instrumentPhase) addRuleImports(
 	if len(ruleImports) == 0 {
 		return nil
 	}
+	if ip.bare {
+		if missing := ip.missingImports(ruleImports); len(missing) > 0 {
+			return ip.bareMissingImportsError(missing)
+		}
+	}
 
 	resolution, err := imports.FindNew(ctx, root, ruleImports, ip.importNames)
 	if err != nil {

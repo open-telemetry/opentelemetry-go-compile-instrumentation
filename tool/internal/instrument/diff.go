@@ -59,7 +59,7 @@ func (ip *instrumentPhase) applyRulesCapturingDiffsWithRenderer(
 	root *dst.File,
 	render func(*dst.File) ([]byte, error),
 ) (ruleResult, []ruleChange, error) {
-	debug := DiffDebugEnabled()
+	debug := !ip.bare && DiffDebugEnabled()
 	capturing := debug
 	var prev []byte
 	if capturing {
@@ -115,7 +115,7 @@ func (ip *instrumentPhase) applyRulesCapturingDiffsWithRenderer(
 func (ip *instrumentPhase) applyRuleToTarget(ctx context.Context, r rule.InstRule, root *dst.File,
 	target funcRuleTarget, fileIgnored bool,
 ) (ruleResult, bool, error) {
-	debug := DiffDebugEnabled()
+	debug := !ip.bare && DiffDebugEnabled()
 	if target.skip {
 		return ruleResult{}, false, nil
 	}
@@ -225,6 +225,9 @@ func removeStaleDiff(dest string, logger *slog.Logger) {
 }
 
 func (ip *instrumentPhase) removeStaleDiff(dest string) {
+	if ip.bare {
+		return
+	}
 	removeStaleDiff(dest, ip.logger)
 }
 
@@ -236,7 +239,7 @@ func (ip *instrumentPhase) removeStaleDiff(dest string) {
 // post-processing (optimizeTJumps) can still alter the file after the last
 // rule has run, so the per-rule sections need not sum to it.
 func (ip *instrumentPhase) writeDiffForDebug(oldFile, newFile string, changes []ruleChange) {
-	if !DiffDebugEnabled() {
+	if ip.bare || !DiffDebugEnabled() {
 		return
 	}
 
@@ -355,6 +358,9 @@ func WriteAddedSourceDiff(dest, newFile, header string, logger *slog.Logger) {
 // writeAddedSourceDiffForDebug writes a unified diff representing a new file
 // introduced entirely by instrumentation, with /dev/null as the original source.
 func (ip *instrumentPhase) writeAddedSourceDiffForDebug(newFile, header string) {
+	if ip.bare {
+		return
+	}
 	dest := filepath.Join(ip.debugArtifactDir(), filepath.Base(newFile)+".diff")
 	WriteAddedSourceDiff(dest, newFile, header, ip.logger)
 }
@@ -362,6 +368,9 @@ func (ip *instrumentPhase) writeAddedSourceDiffForDebug(newFile, header string) 
 // writeFileRuleDiffForDebug records a generated InstFileRule file in the debug
 // report, attributed to the rule that introduced it.
 func (ip *instrumentPhase) writeFileRuleDiffForDebug(newFile, ruleName string) {
+	if ip.bare {
+		return
+	}
 	header := fmt.Sprintf("=== rule: %s ===", ruleName)
 	ip.writeAddedSourceDiffForDebug(newFile, header)
 }

@@ -13,12 +13,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/urfave/cli/v3"
 
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/internal/instrument"
 	"go.opentelemetry.io/otelc/tool/internal/setup"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -265,8 +267,12 @@ func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error)
 	current := os.Getenv("GOFLAGS")
 	goflags := current
 	toolexec := cmd != nil && cmd.Args().First() == nameToolexec
-	if goflags == "" && !toolexec {
-		goflags = util.GoEnvGoflags(ctx)
+	if goflags == "" {
+		if !toolexec {
+			goflags = util.GoEnvGoflags(ctx)
+		} else if util.ExperimentalBareEnabled() {
+			goflags = strings.TrimSpace(util.ReadGoEnvFile()["GOFLAGS"])
+		}
 	}
 	if goflags == "" {
 		return ctx, nil
@@ -295,6 +301,21 @@ func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error)
 	return ctx, nil
 }
 
+func resolveToolexecWorkDir(cmd *cli.Command, defaultWorkDir string) (string, bool) {
+	discover := !cmd.IsSet(flagWorkDir) && os.Getenv(util.EnvOtelcWorkDir) == ""
+	candidate := defaultWorkDir
+	if discover {
+		candidate = util.DiscoverWorkDir(defaultWorkDir)
+	}
+	if instrument.IsBareModeActive(candidate) {
+		return "", true
+	}
+	if discover {
+		return candidate, false
+	}
+	return defaultWorkDir, false
+}
+
 func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) {
 	workDir, err := filepath.Abs(cmd.String(flagWorkDir))
 	if err != nil {
@@ -306,8 +327,12 @@ func initLogger(ctx context.Context, cmd *cli.Command) (context.Context, error) 
 	// read-only module cache). Discover the dir from `otelc setup` rather than
 	// trusting cwd; skip filesystem setup when none is found instead of
 	// creating .otelc-build in an arbitrary location.
-	if cmd.Args().First() == nameToolexec && !cmd.IsSet(flagWorkDir) && os.Getenv(util.EnvOtelcWorkDir) == "" {
-		workDir = util.DiscoverWorkDir(workDir)
+	if cmd.Args().First() == nameToolexec {
+		resolved, bare := resolveToolexecWorkDir(cmd, workDir)
+		if bare {
+			return util.ContextWithLogger(ctx, slog.New(slog.DiscardHandler)), nil
+		}
+		workDir = resolved
 		if workDir == "" {
 			return ctx, nil
 		}

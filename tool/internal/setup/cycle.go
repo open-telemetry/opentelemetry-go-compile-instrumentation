@@ -20,6 +20,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/matcher"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
@@ -385,25 +386,12 @@ func selectsFrom(code, name string) bool {
 	return names[name]
 }
 
-// containsNode reports whether a node in tree satisfies match. A function
-// with //otelc:ignore above it is skipped, as no rule changes it.
 func containsNode(tree *dst.File, match func(dst.Node) bool) bool {
-	found := false
-	dst.Inspect(tree, func(node dst.Node) bool {
-		if found || isIgnoredFunc(node) {
-			return false
-		}
-		found = match(node)
-		return !found
-	})
-	return found
+	return matcher.ContainsNode(tree, match)
 }
 
-// isIgnoredFunc reports whether node is a function declaration with
-// //otelc:ignore above it.
 func isIgnoredFunc(node dst.Node) bool {
-	funcDecl, ok := node.(*dst.FuncDecl)
-	return ok && funcDecl != nil && ast.FuncLeadHasDirective(funcDecl, util.DirectiveIgnore)
+	return matcher.IsIgnoredFunc(node)
 }
 
 // addImportGraph adds the imports of pkgs and of their dependencies to graph,

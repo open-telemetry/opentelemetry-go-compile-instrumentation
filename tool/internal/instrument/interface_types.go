@@ -816,6 +816,12 @@ func (ip *instrumentPhase) loadHookGoTypes(
 	if pkg != nil {
 		return pkg, ""
 	}
+	if ip.bare {
+		if exportErr != nil {
+			return nil, exportErr.Error()
+		}
+		return nil, ""
+	}
 	mode := packages.NeedName | packages.NeedTypes | packages.NeedImports | packages.NeedDeps
 	var causes []string
 	if exportErr != nil {

@@ -32,6 +32,8 @@ const (
 	// EnvOtelcStats enables per-toolexec timing stats when set to "1".
 	// Set automatically when --stats is used; propagated to child processes.
 	EnvOtelcStats = "OTELC_STATS"
+	// EnvOtelcExperimentalBare gates serverless bare toolexec mode until default cutover.
+	EnvOtelcExperimentalBare = "OTELC_EXPERIMENTAL_BARE"
 	// EnvOtelcDebug enables debug-level logging when set to "1".
 	// Set automatically when --debug is used; propagated to child processes.
 	EnvOtelcDebug = "OTELC_DEBUG"
@@ -174,9 +176,11 @@ func LinknameSymbolPrefix(importPath string) string {
 	return sb.String()
 }
 
+// MatchedRuleFile is the filename of the matched rules artifact in the invocation directory.
+const MatchedRuleFile = "matched.json"
+
 func GetMatchedRuleFile() string {
-	const matchedRuleFile = "matched.json"
-	return GetInvocationTemp(matchedRuleFile)
+	return GetInvocationTemp(MatchedRuleFile)
 }
 
 // GetImportNamesFile returns the path to the import name table file.
@@ -230,6 +234,12 @@ func GetAddedImportsFileForProcess() string {
 func StatsEnabled() bool {
 	stats, err := strconv.ParseBool(os.Getenv(EnvOtelcStats))
 	return err == nil && stats
+}
+
+// ExperimentalBareEnabled reports whether EnvOtelcExperimentalBare is enabled.
+func ExperimentalBareEnabled() bool {
+	enabled, err := strconv.ParseBool(os.Getenv(EnvOtelcExperimentalBare))
+	return err == nil && enabled
 }
 
 // FormatBuildDeadline encodes deadline for EnvOtelcBuildDeadline.

@@ -1512,8 +1512,8 @@ func TestRunMatch_MethodCallRuleNeedsReceiverPackage(t *testing.T) {
 	}
 	funcRule := &rule.InstFuncRule{InstBaseRule: rule.InstBaseRule{Name: "hook-run", Target: glob}, Func: "Run"}
 	globRules := []targetRule{
-		{target: &methodRule.Target, rule: methodRule},
-		{target: &funcRule.Target, rule: funcRule},
+		{Target: &methodRule.Target, Rule: methodRule},
+		{Target: &funcRule.Target, Rule: funcRule},
 	}
 
 	userDep := &Dependency{ImportPath: "example.com/user", Sources: []string{userFile}}
@@ -2373,7 +2373,7 @@ func TestRunMatch_GlobTargetMatches(t *testing.T) {
 		t.Context(),
 		dep,
 		map[string][]rule.InstRule{},
-		[]targetRule{{target: &globRule.Target, rule: globRule}},
+		[]targetRule{{Target: &globRule.Target, Rule: globRule}},
 	)
 	require.NoError(t, err)
 	require.Len(t, set.FuncRules, 1, "glob target should match the descendant package")
@@ -2396,7 +2396,7 @@ func TestRunMatch_GlobTargetNoMatch(t *testing.T) {
 		t.Context(),
 		dep,
 		map[string][]rule.InstRule{},
-		[]targetRule{{target: &globRule.Target, rule: globRule}},
+		[]targetRule{{Target: &globRule.Target, Rule: globRule}},
 	)
 	require.NoError(t, err)
 	require.True(t, set.IsEmpty(), "glob target must not match an unrelated package")
@@ -2418,7 +2418,7 @@ func TestRunMatch_SingleSegmentGlobDoesNotCrossBoundary(t *testing.T) {
 		t.Context(),
 		dep,
 		map[string][]rule.InstRule{},
-		[]targetRule{{target: &globRule.Target, rule: globRule}},
+		[]targetRule{{Target: &globRule.Target, Rule: globRule}},
 	)
 	require.NoError(t, err)
 	require.True(t, set.IsEmpty(), "single-segment glob must not cross a path boundary")
@@ -2445,7 +2445,7 @@ func TestRunMatch_ExactAndGlobCoexist(t *testing.T) {
 		t.Context(),
 		dep,
 		exactRules,
-		[]targetRule{{target: &globRule.Target, rule: globRule}},
+		[]targetRule{{Target: &globRule.Target, Rule: globRule}},
 	)
 	require.NoError(t, err)
 	require.Len(t, set.FuncRules[srcFile], 2, "both exact and glob rules should match")
@@ -4120,8 +4120,8 @@ func TestRunMatch_PkgImportsPreFilter(t *testing.T) {
 		StructLiteral: "net/http.Transport", ImportPath: "net/http", TypeName: "Transport",
 	}
 	glob := []targetRule{
-		{target: &httpGet.Target, rule: httpGet},
-		{target: &httpTransport.Target, rule: httpTransport},
+		{Target: &httpGet.Target, Rule: httpGet},
+		{Target: &httpTransport.Target, Rule: httpTransport},
 	}
 
 	t.Run("skips non-importing package without parsing files", func(t *testing.T) {
@@ -4337,9 +4337,9 @@ func TestCollectPackageImports(t *testing.T) {
 
 	assert.Len(t, got, 1)
 	key := pkgImportKey{
-		importPath: "example.com/foo_test",
-		isTest:     true,
-		dir:        filepath.Clean(pkgDir),
+		ImportPath: "example.com/foo_test",
+		IsTest:     true,
+		Dir:        filepath.Clean(pkgDir),
 	}
 	assert.Contains(t, got, key)
 	assert.Contains(t, got[key], "net/http")
@@ -4452,7 +4452,7 @@ func TestPreciseMatching_CallLitFastPathDirectives(t *testing.T) {
 
 	var logs bytes.Buffer
 	sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))}
-	got, err := sp.runMatch(t.Context(), dep, nil, []targetRule{{target: &callRule.Target, rule: callRule}})
+	got, err := sp.runMatch(t.Context(), dep, nil, []targetRule{{Target: &callRule.Target, Rule: callRule}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{src}, got.IgnoredCallFiles)
 	assert.Equal(t, []*rule.InstCallRule{callRule}, got.CallRules[src])
@@ -4518,7 +4518,7 @@ func TestRunMatch_InvalidWhereValidatedBeforePkgImportPrefilter(t *testing.T) {
 		},
 	})
 
-	_, err := sp.runMatch(t.Context(), dep, nil, []targetRule{{target: &badRule.Target, rule: badRule}})
+	_, err := sp.runMatch(t.Context(), dep, nil, []targetRule{{Target: &badRule.Target, Rule: badRule}})
 	require.ErrorContains(t, err, `build where filter for rule "bad-where-call"`)
 	require.ErrorContains(t, err, "has_func, has_struct")
 }
@@ -4695,19 +4695,19 @@ func BenchmarkMatchDeps_GlobCallRules(b *testing.B) {
 
 	target := rule.NewTarget("**")
 	globRules := []targetRule{
-		{target: &target, rule: &rule.InstCallRule{
+		{Target: &target, Rule: &rule.InstCallRule{
 			InstBaseRule: rule.InstBaseRule{Name: "http-get", Target: target},
 			FunctionCall: "net/http.Get", ImportPath: "net/http", FuncName: "Get",
 		}},
-		{target: &target, rule: &rule.InstCallRule{
+		{Target: &target, Rule: &rule.InstCallRule{
 			InstBaseRule: rule.InstBaseRule{Name: "http-post", Target: target},
 			FunctionCall: "net/http.Post", ImportPath: "net/http", FuncName: "Post",
 		}},
-		{target: &target, rule: &rule.InstCallRule{
+		{Target: &target, Rule: &rule.InstCallRule{
 			InstBaseRule: rule.InstBaseRule{Name: "http-head", Target: target},
 			FunctionCall: "net/http.Head", ImportPath: "net/http", FuncName: "Head",
 		}},
-		{target: &target, rule: &rule.InstLitRule{
+		{Target: &target, Rule: &rule.InstLitRule{
 			InstBaseRule:  rule.InstBaseRule{Name: "http-transport", Target: target},
 			StructLiteral: "net/http.Transport", ImportPath: "net/http", TypeName: "Transport",
 		}},
@@ -4753,14 +4753,14 @@ func f() {
 	require.NoError(t, err)
 	aliases := map[string]string{"http": "net/http"}
 	goFound := collectGoASTCallsAndLiterals(goFile, aliases, nil)
-	assert.Contains(t, goFound.calls, qualifiedName{importPath: "net/http", name: "Get"})
-	assert.Contains(t, goFound.literals, qualifiedName{importPath: "net/http", name: "Transport"})
+	assert.Contains(t, goFound.Calls, qualifiedName{ImportPath: "net/http", Name: "Get"})
+	assert.Contains(t, goFound.Literals, qualifiedName{ImportPath: "net/http", Name: "Transport"})
 
 	dstFile, err := ast.ParseBytesFast("p.go", []byte(src))
 	require.NoError(t, err)
 	dstFound := collectDSTCallsAndLiterals(dstFile, aliases, nil)
-	assert.Equal(t, goFound.calls, dstFound.calls)
-	assert.Equal(t, goFound.literals, dstFound.literals)
+	assert.Equal(t, goFound.Calls, dstFound.Calls)
+	assert.Equal(t, goFound.Literals, dstFound.Literals)
 
 	assert.False(t, callLitRuleCanInjectCode(&rule.InstFuncRule{Func: "F"}))
 
@@ -4834,7 +4834,7 @@ func TestApplyCallLitMatches_InstrumentationOrder(t *testing.T) {
 			rules := []rule.InstRule{lit, call}
 			env := &preciseMatchEnv{dep: &Dependency{}, set: rule.NewInstRuleSet("example.com/p")}
 			newTestSetupPhase().applyCallLitMatches(env, source, rules, fileCallLiterals{
-				calls: map[qualifiedName]struct{}{{importPath: "net/http", name: "Get"}: {}},
+				Calls: map[qualifiedName]struct{}{{ImportPath: "net/http", Name: "Get"}: {}},
 			})
 			assert.Equal(t, []*rule.InstCallRule{call}, env.set.CallRules[source])
 			assert.Equal(t, tt.wantLiteral, len(env.set.LitRules[source]) == 1)
@@ -4903,14 +4903,14 @@ func TestCollectCallsAndLiterals_InstrumentParity(t *testing.T) {
 			})
 			assert.Equal(t, tt.wantCall, instrumentCall)
 			assert.Equal(t, tt.wantLiteral, instrumentLiteral)
-			_, goCall := goFound.calls[qualifiedName{importPath: call.ImportPath, name: call.FuncName}]
-			_, goLiteral := goFound.literals[qualifiedName{importPath: lit.ImportPath, name: lit.TypeName}]
-			_, dstCall := dstFound.calls[qualifiedName{importPath: call.ImportPath, name: call.FuncName}]
-			_, dstLiteral := dstFound.literals[qualifiedName{importPath: lit.ImportPath, name: lit.TypeName}]
+			_, goCall := goFound.Calls[qualifiedName{ImportPath: call.ImportPath, Name: call.FuncName}]
+			_, goLiteral := goFound.Literals[qualifiedName{ImportPath: lit.ImportPath, Name: lit.TypeName}]
+			_, dstCall := dstFound.Calls[qualifiedName{ImportPath: call.ImportPath, Name: call.FuncName}]
+			_, dstLiteral := dstFound.Literals[qualifiedName{ImportPath: lit.ImportPath, Name: lit.TypeName}]
 			assert.Equal(t, instrumentCall, goCall)
 			assert.Equal(t, instrumentLiteral, goLiteral)
-			_, resolvedCall := resolvedFound.calls[qualifiedName{importPath: call.ImportPath, name: call.FuncName}]
-			_, resolvedLiteral := resolvedFound.literals[qualifiedName{importPath: lit.ImportPath, name: lit.TypeName}]
+			_, resolvedCall := resolvedFound.Calls[qualifiedName{ImportPath: call.ImportPath, Name: call.FuncName}]
+			_, resolvedLiteral := resolvedFound.Literals[qualifiedName{ImportPath: lit.ImportPath, Name: lit.TypeName}]
 			assert.Equal(t, instrumentCall, resolvedCall)
 			assert.Equal(t, instrumentLiteral, resolvedLiteral)
 			// ParseBytesFast skips object resolution, so shadowed calls stay eligible conservatively.
@@ -4967,7 +4967,7 @@ func TestPreciseMatching_CallLitFastPathIgnoredFunction(t *testing.T) {
 	}
 
 	sp := newTestSetupPhase()
-	got, err := sp.runMatch(t.Context(), dep, nil, []targetRule{{target: &callRule.Target, rule: callRule}})
+	got, err := sp.runMatch(t.Context(), dep, nil, []targetRule{{Target: &callRule.Target, Rule: callRule}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{src}, got.IgnoredCallFiles)
 }
@@ -5087,16 +5087,16 @@ func BenchmarkMatchDeps_GeneralMixedRules(b *testing.B) {
 	}
 	globRules := []targetRule{
 		{
-			target: &targetGlob,
-			rule: &rule.InstDirectiveRule{
+			Target: &targetGlob,
+			Rule: &rule.InstDirectiveRule{
 				InstBaseRule: rule.InstBaseRule{Name: "dir-trace", Target: targetGlob},
 				Directive:    "otelc:trace",
 				Template:     "_ = 1",
 			},
 		},
 		{
-			target: &targetGlob,
-			rule: &rule.InstCallRule{
+			Target: &targetGlob,
+			Rule: &rule.InstCallRule{
 				InstBaseRule: rule.InstBaseRule{Name: "client-do", Target: targetGlob},
 				MethodCall:   "net/http.Client.Do",
 				ImportPath:   "net/http",
@@ -5104,8 +5104,8 @@ func BenchmarkMatchDeps_GeneralMixedRules(b *testing.B) {
 			},
 		},
 		{
-			target: &targetGlob,
-			rule: &rule.InstCallRule{
+			Target: &targetGlob,
+			Rule: &rule.InstCallRule{
 				InstBaseRule: rule.InstBaseRule{Name: "http-get", Target: targetGlob},
 				FunctionCall: "net/http.Get",
 				ImportPath:   "net/http",

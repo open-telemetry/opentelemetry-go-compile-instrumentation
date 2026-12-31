@@ -1093,6 +1093,21 @@ func TestIsTestBuild(t *testing.T) {
 			expected: true,
 		},
 		{
+			name:     "covered test main",
+			sources:  []string{"/tmp/b001/_testmain.cover.go"},
+			expected: true,
+		},
+		{
+			name:     "covered non-test file",
+			sources:  []string{"/tmp/b001/foo.cover.go"},
+			expected: false,
+		},
+		{
+			name:     "test helper file",
+			sources:  []string{"/src/lib/my_test_helper.go"},
+			expected: false,
+		},
+		{
 			name:     "test suffix only in the directory name",
 			sources:  []string{"/src/lib_test/lib.go"},
 			expected: false,
@@ -1109,4 +1124,93 @@ func TestIsTestBuild(t *testing.T) {
 			assert.Equal(t, tt.expected, IsTestBuild(tt.sources))
 		})
 	}
+}
+
+func TestExperimentalBareEnabled(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		expected bool
+	}{
+		{name: "one", value: "1", expected: true},
+		{name: "true", value: "true", expected: true},
+		{name: "zero", value: "0", expected: false},
+		{name: "empty", value: "", expected: false},
+		{name: "invalid", value: "maybe", expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(EnvOtelcExperimentalBare, tt.value)
+			assert.Equal(t, tt.expected, ExperimentalBareEnabled())
+		})
+	}
+}
+
+func TestReadGoEnvFile(t *testing.T) {
+	t.Run("missing file returns empty map", func(t *testing.T) {
+		t.Setenv("GOENV", filepath.Join(t.TempDir(), "does-not-exist"))
+		assert.Empty(t, ReadGoEnvFile())
+	})
+
+	t.Run("GOENV off returns empty map", func(t *testing.T) {
+		t.Setenv("GOENV", "off")
+		assert.Empty(t, ReadGoEnvFile())
+	})
+
+	t.Run("parses valid file with CRLF comments and equals in values", func(t *testing.T) {
+		envFile := filepath.Join(t.TempDir(), "env")
+		content := "# comment\r\n\r\nGOFLAGS=-tags=foo\r\nGOWORK=off\nEMPTY=\nINVALID_LINE\n =noval\n  # indented comment\n"
+		require.NoError(t, os.WriteFile(envFile, []byte(content), 0o600))
+		t.Setenv("GOENV", envFile)
+
+		got := ReadGoEnvFile()
+		assert.Equal(t, map[string]string{
+			"GOFLAGS": "-tags=foo",
+			"GOWORK":  "off",
+			"EMPTY":   "",
+		}, got)
+	})
+
+	t.Run("follows symlinked GOENV file outside parent directory", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlinks require elevated privileges on Windows")
+		}
+		targetDir := t.TempDir()
+		targetFile := filepath.Join(targetDir, "go-env-target")
+		require.NoError(t, os.WriteFile(targetFile, []byte("GOFLAGS=-tags=symlinked\nGOWORK=off\n"), 0o600))
+
+		linkDir := t.TempDir()
+		linkPath := filepath.Join(linkDir, "env")
+		require.NoError(t, os.Symlink(targetFile, linkPath))
+		t.Setenv("GOENV", linkPath)
+
+		got := ReadGoEnvFile()
+		assert.Equal(t, map[string]string{
+			"GOFLAGS": "-tags=symlinked",
+			"GOWORK":  "off",
+		}, got)
+	})
+}
+
+func TestGoEnvValue(t *testing.T) {
+	goEnv := map[string]string{
+		"GOFLAGS": "-tags=fromfile",
+		"GOWORK":  "/path/to/go.work",
+	}
+
+	t.Run("process env overrides GOENV file", func(t *testing.T) {
+		t.Setenv("GOFLAGS", "-tags=fromenv")
+		assert.Equal(t, "-tags=fromenv", GoEnvValue("GOFLAGS", goEnv))
+	})
+
+	t.Run("falls back to GOENV file when process env is empty", func(t *testing.T) {
+		t.Setenv("GOFLAGS", "")
+		assert.Equal(t, "-tags=fromfile", GoEnvValue("GOFLAGS", goEnv))
+	})
+
+	t.Run("returns empty when unset in both", func(t *testing.T) {
+		t.Setenv("MISSING_KEY", "")
+		assert.Empty(t, GoEnvValue("MISSING_KEY", goEnv))
+	})
 }
