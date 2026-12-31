@@ -212,7 +212,7 @@ func TestSnapshotFilesystemErrors(t *testing.T) {
 		state := newStateManager()
 		state.files[filepath.Join(file, "source.go")] = true
 		snapshot := &setupSnapshot{invocationDir: t.TempDir()}
-		require.Error(t, snapshot.writeOverlay(state))
+		require.Error(t, snapshot.writeOverlay(state, ""))
 	})
 	t.Run("copy", func(t *testing.T) {
 		root := t.TempDir()
@@ -222,11 +222,11 @@ func TestSnapshotFilesystemErrors(t *testing.T) {
 		state := newStateManager()
 		state.files[source] = true
 		snapshot := &setupSnapshot{invocationDir: root}
-		require.Error(t, snapshot.writeOverlay(state))
+		require.Error(t, snapshot.writeOverlay(state, ""))
 	})
 	t.Run("write overlay", func(t *testing.T) {
 		snapshot := &setupSnapshot{overlayFile: t.TempDir()}
-		require.Error(t, snapshot.writeOverlay(newStateManager()))
+		require.Error(t, snapshot.writeOverlay(newStateManager(), ""))
 	})
 }
 
@@ -248,7 +248,7 @@ func TestSetupSnapshotOverlay(t *testing.T) {
 	snapshot, err := newSetupSnapshot()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(snapshot.invocationDir)) })
-	require.NoError(t, snapshot.writeOverlay(state))
+	require.NoError(t, snapshot.writeOverlay(state, ""))
 	require.NoError(t, restoreBeforeCompile(state))
 	// A cleanup of the shared work directory must not remove overlay inputs.
 	require.NoError(t, os.RemoveAll(util.GetBuildTempDir()))
@@ -346,6 +346,72 @@ func TestSelectedGoVersion(t *testing.T) {
 	assert.Empty(t, goVersionBeforeSetup(t.Context(), nil, dir))
 	assert.Equal(t, version, goVersionBeforeSetup(t.Context(), &setupSnapshot{}, dir))
 	assert.Empty(t, goVersionBeforeSetup(t.Context(), &setupSnapshot{}, missing))
+}
+
+func TestSetupSnapshotMergeImportOverlay(t *testing.T) {
+	t.Run("merges replacement and deletion entries", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "otelc_imports.go")
+		mustWriteFile(t, src, "package app\nimport _ \"fmt\"\n")
+
+		targetAdd := filepath.Join(dir, "app", "otelc_imports.go")
+		targetDel := filepath.Join(dir, "app", "deleted.go")
+		overlayFile := filepath.Join(dir, "import-overlay.json")
+		raw, err := json.Marshal(goOverlay{Replace: map[string]string{
+			targetAdd: src,
+			targetDel: "",
+		}})
+		require.NoError(t, err)
+		mustWriteFile(t, overlayFile, string(raw))
+
+		snap := &setupSnapshot{invocationDir: filepath.Join(dir, "inv")}
+		replace := make(map[string]string)
+		require.NoError(t, snap.mergeImportOverlay(replace, overlayFile))
+
+		val, ok := replace[targetDel]
+		assert.True(t, ok)
+		assert.Empty(t, val)
+		require.FileExists(t, replace[targetAdd])
+		got, err := os.ReadFile(replace[targetAdd])
+		require.NoError(t, err)
+		assert.Equal(t, "package app\nimport _ \"fmt\"\n", string(got))
+	})
+
+	t.Run("rejects missing, invalid, conflicting, and unreadable overlays", func(t *testing.T) {
+		dir := t.TempDir()
+		snap := &setupSnapshot{
+			invocationDir: filepath.Join(dir, "inv"),
+			overlayFile:   filepath.Join(dir, "inv", "overlay.json"),
+		}
+
+		err := snap.mergeImportOverlay(map[string]string{}, filepath.Join(dir, "missing.json"))
+		require.ErrorContains(t, err, "reading import overlay")
+
+		badJSON := filepath.Join(dir, "bad.json")
+		mustWriteFile(t, badJSON, "{not-json")
+		err = snap.mergeImportOverlay(map[string]string{}, badJSON)
+		require.ErrorContains(t, err, "parsing import overlay")
+
+		conflictOverlay := filepath.Join(dir, "conflict.json")
+		raw, err := json.Marshal(goOverlay{Replace: map[string]string{"/app/a.go": "/tmp/a.go"}})
+		require.NoError(t, err)
+		mustWriteFile(t, conflictOverlay, string(raw))
+		err = snap.mergeImportOverlay(map[string]string{"/app/a.go": "/existing"}, conflictOverlay)
+		require.ErrorContains(t, err, "overlay path conflict")
+
+		missingSrcOverlay := filepath.Join(dir, "missing-src.json")
+		raw, err = json.Marshal(goOverlay{Replace: map[string]string{
+			filepath.Join(dir, "app", "a.go"): filepath.Join(dir, "does-not-exist.go"),
+		}})
+		require.NoError(t, err)
+		mustWriteFile(t, missingSrcOverlay, string(raw))
+		err = snap.mergeImportOverlay(map[string]string{}, missingSrcOverlay)
+		require.Error(t, err)
+
+		state := newStateManager()
+		err = snap.writeOverlay(state, badJSON)
+		require.ErrorContains(t, err, "parsing import overlay")
+	})
 }
 
 func TestCheckGoToolchainVersion(t *testing.T) {

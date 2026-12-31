@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 // ArgKind represents the semantic category of a command-line argument.
@@ -538,4 +539,64 @@ func classifyArgs(subcommand string, args []string) []ClassifiedArg {
 		return classifyRunArgs(args)
 	}
 	return classifyBuildArgs(args)
+}
+
+func stripOverlayFlags(subcommand string, args []string) []string {
+	classified := classifyArgs(subcommand, args)
+	out := make([]string, 0, len(args))
+	for _, a := range classified {
+		if a.FlagName == flagOverlay && (a.Kind == ArgBuildFlag || a.Kind == ArgBuildFlagValue) {
+			continue
+		}
+		out = append(out, a.Raw)
+	}
+	return out
+}
+
+type overlayFlag struct {
+	path    string
+	baseDir string
+}
+
+func effectiveOverlayFlag(subcommand string, args []string, goflags string) overlayFlag {
+	tokens := util.SplitGoflags(goflags)
+	for i, token := range tokens {
+		tokens[i] = util.UnquoteGoflagsToken(token)
+	}
+	val := lastOverlayFlagValue(subcmdBuild, tokens)
+	if cliVal, set := lastOverlayFlagValueWithSet(subcommand, args); set {
+		val = cliVal
+	}
+	if val == "" {
+		return overlayFlag{}
+	}
+	baseDir := buildDir(subcommand, args)
+	if baseDir != "" && !filepath.IsAbs(val) {
+		return overlayFlag{path: filepath.Join(baseDir, val), baseDir: baseDir}
+	}
+	return overlayFlag{path: val, baseDir: baseDir}
+}
+
+func lastOverlayFlagValue(subcommand string, args []string) string {
+	val, _ := lastOverlayFlagValueWithSet(subcommand, args)
+	return val
+}
+
+func lastOverlayFlagValueWithSet(subcommand string, args []string) (string, bool) {
+	classified := classifyArgs(subcommand, args)
+	var (
+		val string
+		set bool
+	)
+	for _, a := range classified {
+		if a.FlagName != flagOverlay {
+			continue
+		}
+		if a.Kind == ArgBuildFlag && a.HasValue {
+			val, set = a.Value, true
+		} else if a.Kind == ArgBuildFlagValue {
+			val, set = a.Raw, true
+		}
+	}
+	return val, set
 }

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -159,11 +160,19 @@ func (h *sessionHarness) build(t *testing.T, extraEnv ...string) string {
 // into workDir and runs the binary, and returns any failure as an error.
 func (h *sessionHarness) tryBuild(ctx context.Context, workDir string, extraEnv ...string) (string, error) {
 	bin := appBinary(workDir)
-	cmd := exec.CommandContext(ctx, h.otelcPath, "--work-dir", workDir, "go", "build", "-o", bin, ".")
-	cmd.Dir = h.appDir
-	cmd.Env = append(append([]string{}, h.env...), extraEnv...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("otelc go build failed: %w\n%s", err, out)
+	env := append(append([]string{}, h.env...), extraEnv...)
+	setupCmd := exec.CommandContext(ctx, h.otelcPath, "--work-dir", workDir, "setup", ".")
+	setupCmd.Dir = h.appDir
+	setupCmd.Env = env
+	if out, err := setupCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("otelc setup failed: %w\n%s", err, out)
+	}
+	toolexecArg := h.otelcPath + " toolexec"
+	buildCmd := exec.CommandContext(ctx, "go", "build", "-toolexec="+toolexecArg, "-o", bin, ".")
+	buildCmd.Dir = h.appDir
+	buildCmd.Env = append(slices.Clone(env), "OTELC_WORK_DIR="+workDir)
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build with toolexec failed: %w\n%s", err, out)
 	}
 	run, err := exec.CommandContext(ctx, bin).CombinedOutput()
 	if err != nil {
@@ -273,9 +282,15 @@ func build(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	cmd := exec.Command(os.Getenv("NESTED_OTELC"), "--work-dir", workDir, "go", "build", "-o", bin, ".")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("inner otelc build failed: %v\n%s", err, out)
+	otelc := os.Getenv("NESTED_OTELC")
+	setupCmd := exec.Command(otelc, "--work-dir", workDir, "setup", ".")
+	if out, err := setupCmd.CombinedOutput(); err != nil {
+		t.Fatalf("inner otelc setup failed: %v\n%s", err, out)
+	}
+	buildCmd := exec.Command("go", "build", "-toolexec="+otelc+" toolexec", "-o", bin, ".")
+	buildCmd.Env = append(os.Environ(), "OTELC_WORK_DIR="+workDir)
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("inner go build failed: %v\n%s", err, out)
 	}
 	out, err := exec.Command(bin).CombinedOutput()
 	if err != nil || !regexp.MustCompile("extra: note called").Match(out) {

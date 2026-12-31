@@ -238,6 +238,9 @@ func (sp *setupPhase) runMatch(
 	sp = sp.withMatchDiagnostics(dep)
 	set := rule.NewInstRuleSet(dep.ImportPath)
 	set.IsTest = dep.IsTest
+	if len(dep.Sources) > 0 {
+		set.PackageDir = filepath.Clean(filepath.Dir(dep.Sources[0]))
+	}
 
 	if len(dep.CgoFiles) > 0 {
 		set.SetCgoFileMap(dep.CgoFiles)

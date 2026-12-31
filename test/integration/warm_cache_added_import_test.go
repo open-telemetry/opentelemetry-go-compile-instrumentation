@@ -54,6 +54,44 @@ func assertStatsLinkRecovered(t *testing.T, log string) {
 		"the link ran no importcfg update; the rule-added import was never recovered")
 }
 
+func assertStatsNoLinkRecovery(t *testing.T, log string) {
+	t.Helper()
+	assert.NotContains(t, log, "Updated link importcfg",
+		"the wrapper overlay should supply rule-added imports without link recovery")
+}
+
+func runLegacySetupAndToolexecTest(
+	t *testing.T,
+	otelcPath string,
+	appDir string,
+	env []string,
+	extraArgs ...string,
+) string {
+	t.Helper()
+	setupArgs := append([]string{"setup"}, extraArgs...)
+	setupArgs = append(setupArgs, ".")
+	setupCmd := exec.CommandContext(t.Context(), otelcPath, setupArgs...)
+	setupCmd.Dir = appDir
+	setupCmd.Env = env
+	setupOut, err := setupCmd.CombinedOutput()
+	require.NoError(t, err, "otelc setup failed:\n%s", setupOut)
+
+	toolexecArg := otelcPath + " toolexec"
+	if strings.Contains(otelcPath, " ") {
+		toolexecArg = `"` + otelcPath + `" toolexec`
+	}
+	testArgs := make([]string, 0, 2+len(extraArgs)+5)
+	testArgs = append(testArgs, "test", "-toolexec="+toolexecArg)
+	testArgs = append(testArgs, extraArgs...)
+	testArgs = append(testArgs, "-count=1", "-run", "TestWork", "-v", ".")
+	testCmd := exec.CommandContext(t.Context(), "go", testArgs...)
+	testCmd.Dir = appDir
+	testCmd.Env = env
+	out, err := testCmd.CombinedOutput()
+	require.NoError(t, err, "go test -toolexec failed:\n%s", out)
+	return string(out)
+}
+
 // TestWarmCacheKeepsRuleAddedImports covers the link step of a build whose
 // compile actions all hit the build cache. A rule adds an import of extra to
 // dep, and nothing else in the application imports extra, so go's own build
@@ -163,18 +201,13 @@ replace example.com/warmcache/extra => ./extra
 		"OTELC_STATS=1",
 	)
 
-	runOtelcTest := func() string {
+	runLegacyTest := func() string {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), otelcPath, "go", "test", "-count=1", "-run", "TestWork", "-v", ".")
-		cmd.Dir = appDir
-		cmd.Env = baseEnv
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "otelc go test failed:\n%s", out)
-		return string(out)
+		return runLegacySetupAndToolexecTest(t, otelcPath, appDir, baseEnv)
 	}
 
 	t.Run("cold build compiles and instruments", func(t *testing.T) {
-		out := runOtelcTest()
+		out := runLegacyTest()
 		assert.Contains(t, out, "extra: note called")
 		// The cold build must compile dep through toolexec, or the warm run
 		// below cannot demonstrate a cache hit for it.
@@ -185,7 +218,7 @@ replace example.com/warmcache/extra => ./extra
 		// The CI shape: a fresh checkout holds no .otelc-build, so setup runs
 		// from scratch while the restored GOCACHE answers every compile.
 		require.NoError(t, os.RemoveAll(filepath.Join(appDir, ".otelc-build")))
-		out := runOtelcTest()
+		out := runLegacyTest()
 		assert.Contains(t, out, "extra: note called")
 
 		log := statsLog(t, appDir)
@@ -196,6 +229,39 @@ replace example.com/warmcache/extra => ./extra
 		// way the link importcfg gained the rule-added import is the
 		// matched.json recovery in the link phase.
 		assertStatsLinkRecovered(t, log)
+	})
+
+	t.Run("warm otelc go test with overlay needs no link recovery", func(t *testing.T) {
+		overlayEnv := append(
+			preparedBuildBaseEnvironment(),
+			"GOWORK=off",
+			"GOCACHE="+filepath.Join(t.TempDir(), "gocache-overlay"),
+			"OTELC_RULES=rules.yml",
+			"OTELC_STATS=1",
+		)
+		runOverlayTest := func() string {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), otelcPath, "go", "test", "-count=1", "-run", "TestWork", "-v", ".")
+			cmd.Dir = appDir
+			cmd.Env = overlayEnv
+			out, runErr := cmd.CombinedOutput()
+			require.NoError(t, runErr, "otelc go test failed:\n%s", out)
+			return string(out)
+		}
+
+		require.NoError(t, os.RemoveAll(filepath.Join(appDir, ".otelc-build")))
+		coldOut := runOverlayTest()
+		assert.Contains(t, coldOut, "extra: note called")
+		coldLog := statsLog(t, appDir)
+		assertStatsCompiledPackage(t, coldLog, "example.com/warmcache/dep")
+		assertStatsNoLinkRecovery(t, coldLog)
+
+		require.NoError(t, os.RemoveAll(filepath.Join(appDir, ".otelc-build")))
+		warmOut := runOverlayTest()
+		assert.Contains(t, warmOut, "extra: note called")
+		warmLog := statsLog(t, appDir)
+		assertStatsCacheHitPackage(t, warmLog, "example.com/warmcache/dep")
+		assertStatsNoLinkRecovery(t, warmLog)
 	})
 }
 
@@ -425,19 +491,13 @@ func main() {
 		"OTELC_STATS=1",
 	)
 
-	runOtelcTest := func() string {
+	runLegacyTest := func() string {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), otelcPath,
-			"go", "test", "-pgo="+profile, "-count=1", "-run", "TestWork", "-v", ".")
-		cmd.Dir = appDir
-		cmd.Env = baseEnv
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "otelc go test failed:\n%s", out)
-		return string(out)
+		return runLegacySetupAndToolexecTest(t, otelcPath, appDir, baseEnv, "-pgo="+profile)
 	}
 
 	t.Run("cold profiled build links", func(t *testing.T) {
-		assert.Contains(t, runOtelcTest(), "PASS")
+		assert.Contains(t, runLegacyTest(), "PASS")
 		// The cold build must compile dep through toolexec, or the warm run
 		// below cannot demonstrate a cache hit for it.
 		assertStatsCompiledPackage(t, statsLog(t, appDir), "example.com/warmcache/dep")
@@ -447,7 +507,7 @@ func main() {
 		// The CI shape: a fresh checkout holds no .otelc-build, so setup runs
 		// from scratch while the restored GOCACHE answers every compile.
 		require.NoError(t, os.RemoveAll(filepath.Join(appDir, ".otelc-build")))
-		assert.Contains(t, runOtelcTest(), "PASS")
+		assert.Contains(t, runLegacyTest(), "PASS")
 
 		log := statsLog(t, appDir)
 		// The warm run must not recompile dep: with a compile of dep the
@@ -457,6 +517,38 @@ func main() {
 		// The fresh .otelc-build holds no tracking files, so only the link
 		// recovery, run with the recorded profile, can have resolved extra.
 		assertStatsLinkRecovered(t, log)
+	})
+
+	t.Run("warm otelc go test with overlay keeps PGO cache hit without link recovery", func(t *testing.T) {
+		overlayEnv := append(
+			preparedBuildBaseEnvironment(),
+			"GOWORK=off",
+			"GOCACHE="+filepath.Join(t.TempDir(), "gocache-overlay-pgo"),
+			"OTELC_RULES=rules.yml",
+			"OTELC_STATS=1",
+		)
+		runOverlayTest := func() string {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), otelcPath,
+				"go", "test", "-pgo="+profile, "-count=1", "-run", "TestWork", "-v", ".")
+			cmd.Dir = appDir
+			cmd.Env = overlayEnv
+			out, runErr := cmd.CombinedOutput()
+			require.NoError(t, runErr, "otelc go test failed:\n%s", out)
+			return string(out)
+		}
+
+		require.NoError(t, os.RemoveAll(filepath.Join(appDir, ".otelc-build")))
+		assert.Contains(t, runOverlayTest(), "PASS")
+		coldLog := statsLog(t, appDir)
+		assertStatsCompiledPackage(t, coldLog, "example.com/warmcache/dep")
+		assertStatsNoLinkRecovery(t, coldLog)
+
+		require.NoError(t, os.RemoveAll(filepath.Join(appDir, ".otelc-build")))
+		assert.Contains(t, runOverlayTest(), "PASS")
+		warmLog := statsLog(t, appDir)
+		assertStatsCacheHitPackage(t, warmLog, "example.com/warmcache/dep")
+		assertStatsNoLinkRecovery(t, warmLog)
 	})
 }
 
