@@ -411,7 +411,7 @@ func renameHookContextDecl(decls []dst.Decl) {
 }
 
 func (ip *instrumentPhase) writeInstrumented(root *dst.File, oldFile string, changes []ruleChange) error {
-	// Write the instrumented AST to the new file in the working directory
+	// Write the instrumented AST to the new file in this compile's instrumented directory
 	newFile := filepath.Join(ip.workDir, filepath.Base(oldFile))
 	if oldFile == newFile && isGeneratedSource(oldFile) {
 		// The vet configuration refers to cgo's or cover's generated source.
