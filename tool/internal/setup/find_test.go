@@ -1896,3 +1896,87 @@ func TestExpandPlanPath(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePackageBanner(t *testing.T) {
+	const apiPath = "example.com/app/cmd/api"
+	tests := []struct {
+		name     string
+		previous string
+		line     string
+		want     string
+		wantOK   bool
+	}{
+		{"package", "#", "# " + apiPath, apiPath, true},
+		{"test variant", "#", "# " + apiPath + " [" + apiPath + ".test]", apiPath, true},
+		{"test main", "#", "# " + apiPath + ".test", apiPath + ".test", true},
+		{"file arguments", "#", "# command-line-arguments", "command-line-arguments", true},
+		{"import config comment", "cat >$WORK/b001/importcfg << 'EOF' # internal", "# import config", "", false},
+		{"banner border", "# " + apiPath, "#", "", false},
+		{"command", "#", "cd /src", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := parsePackageBanner(tt.previous, tt.line)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestFindDepsRecordsMainImportPath(t *testing.T) {
+	oldExec := execCommandContext
+	t.Cleanup(func() {
+		execCommandContext = oldExec
+	})
+
+	root := t.TempDir()
+	t.Setenv(util.EnvOtelcWorkDir, root)
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+	for _, rel := range []string{"api/main.go", "cgo/main.go", "cover/main.go", "lib/lib.go", "file/main.go"} {
+		path := filepath.Join(root, "src", rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte("package p\n"), 0o644))
+	}
+
+	const banner = "\n#\n# %s\n#\n\n"
+	const importcfg = "cat >$WORK/b001/importcfg << 'EOF' # internal\n# import config\nEOF\n"
+	src := filepath.ToSlash(filepath.Join(root, "src"))
+	buildPlan := ".../compile -o /w/b000/_pkg_.a -p main -buildid x " + src + "/file/main.go\n" +
+		fmt.Sprintf(banner, "example.com/app/lib") + importcfg +
+		"cd " + src + "\n.../compile -o /w/b001/_pkg_.a -p example.com/app/lib -buildid x ./lib/lib.go\n" +
+		fmt.Sprintf(banner, "example.com/app/api") + importcfg +
+		"cd " + src + "\n.../compile -o /w/b002/_pkg_.a -p main -buildid x ./api/main.go\n" +
+		fmt.Sprintf(banner, "example.com/app/cgo") + importcfg +
+		"cd " + src + "/cgo\n.../cgo -objdir $WORK/b003/ -importpath example.com/app/cgo -- -I $WORK/b003/ main.go\n" +
+		"cd " + src + "\n.../compile -o $WORK/b003/_pkg_.a -p main -buildid x $WORK/b003/main.cgo1.go\n" +
+		fmt.Sprintf(banner, "example.com/app/cover") + importcfg +
+		"cd $WORK/b004/\n.../cover -pkgcfg ./pkgcfg.txt -mode set -var goCover_1_ -outfilelist ./coveroutfiles.txt " +
+		src + "/cover/main.go\n" +
+		"cd " + src + "\n.../compile -o $WORK/b004/_pkg_.a -p main -buildid x $WORK/b004/main.cover.go\n" +
+		fmt.Sprintf(banner, "example.com/app/lib.test") + importcfg +
+		".../compile -o $WORK/b005/_pkg_.a -p main -buildid x $WORK/b005/_testmain.go\n"
+
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	execCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestHelperProcess$")
+		cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "GO_HELPER_BUILD_PLAN="+buildPlan)
+		return cmd
+	}
+
+	deps, err := findDeps(t.Context(), subcmdTest, []string{"./..."}, true)
+	require.NoError(t, err)
+
+	got := make([]string, 0, len(deps))
+	for _, dep := range deps {
+		got = append(got, fmt.Sprintf("%s %q sources=%d", dep.ImportPath, dep.MainImportPath, len(dep.Sources)))
+	}
+	assert.Equal(t, []string{
+		`main "" sources=1`,
+		`example.com/app/lib "" sources=1`,
+		`main "example.com/app/api" sources=1`,
+		`main "example.com/app/cgo" sources=1`,
+		`main "example.com/app/cover" sources=1`,
+		`main "" sources=0`,
+	}, got)
+}

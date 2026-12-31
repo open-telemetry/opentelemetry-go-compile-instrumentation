@@ -151,3 +151,125 @@ func TestLoadImportNames_ReadErrorOtherThanMissing(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to read file")
 }
+
+func mainRuleSet(importPath, ruleName string) *rule.InstRuleSet {
+	set := rule.NewInstRuleSet("main")
+	set.MainImportPath = importPath
+	if ruleName != "" {
+		set.AddFileRule(&rule.InstFileRule{InstBaseRule: rule.InstBaseRule{Name: ruleName}, File: "added.go"})
+	}
+	return set
+}
+
+func TestMatchPicksRuleSetOfMainPackage(t *testing.T) {
+	const (
+		apiPath    = "example.com/app/cmd/api"
+		workerPath = "example.com/app/cmd/worker"
+		idlePath   = "example.com/app/cmd/idle"
+	)
+	worker := mainRuleSet(workerPath, "worker_file")
+	api := mainRuleSet(apiPath, "api_file")
+	idle := mainRuleSet(idlePath, "")
+	unnamed := mainRuleSet("", "every_main_file")
+	named := []*rule.InstRuleSet{worker, api, idle}
+
+	tests := []struct {
+		name       string
+		importPath string
+		sets       []*rule.InstRuleSet
+		want       *rule.InstRuleSet
+	}{
+		{"first set", workerPath, named, worker},
+		{"later set", apiPath, named, api},
+		{"package without rules gets its empty set", idlePath, named, idle},
+		{"own set wins over an earlier unnamed set", apiPath, []*rule.InstRuleSet{unnamed, worker, api}, api},
+		{"test variant", apiPath + " [" + apiPath + ".test]", named, api},
+		{"command-line-arguments seen by setup", "command-line-arguments", []*rule.InstRuleSet{
+			worker, mainRuleSet("command-line-arguments", ""),
+		}, mainRuleSet("command-line-arguments", "")},
+		{"command-line-arguments not seen by setup", "command-line-arguments", named, worker},
+		{"package not seen by setup", "example.com/app/cmd/other", named, worker},
+		{"no import path from go", "", named, worker},
+		{"no recorded import paths", apiPath, []*rule.InstRuleSet{unnamed, mainRuleSet("", "second")}, unnamed},
+		{"test main takes no set of another package", "example.com/app/lib.test", named, nil},
+		{"test main takes an unnamed set", apiPath + ".test", []*rule.InstRuleSet{worker, unnamed}, unnamed},
+		{"main package with a .test path", "example.test", []*rule.InstRuleSet{
+			worker, mainRuleSet("example.test", "own"),
+		}, mainRuleSet("example.test", "own")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TOOLEXEC_IMPORTPATH", tt.importPath)
+			ip := &instrumentPhase{logger: slog.Default(), workDir: t.TempDir()}
+			args := []string{"compile", "-o", "_pkg_.a", "-p", "main", "-buildid", "x", "main.go"}
+			assert.Equal(t, tt.want, ip.match(tt.sets, args))
+		})
+	}
+}
+
+func TestMatchPicksMainPackageOfGeneratedFile(t *testing.T) {
+	for _, generated := range []string{"main.cgo1.go", "main.cover.go", "main.cover.cgo1.go"} {
+		t.Run(generated, func(t *testing.T) {
+			dir := t.TempDir()
+			names := []string{"api", "worker"}
+			sets := make([]*rule.InstRuleSet, 0, len(names))
+			for _, name := range names {
+				source := filepath.Join(dir, name, "main.go")
+				set := mainRuleSet("example.com/app/cmd/"+name, "")
+				set.SetCgoFileMap(map[string]string{source: generated})
+				set.AddRawRule(source, &rule.InstRawRule{Func: name})
+				sets = append(sets, set)
+			}
+			workDir := filepath.Join(dir, "b001")
+			ip := &instrumentPhase{logger: slog.Default(), workDir: workDir}
+			args := []string{
+				"compile", "-o", "_pkg_.a", "-p", "main", "-buildid", "x", filepath.Join(workDir, generated),
+			}
+
+			t.Setenv("TOOLEXEC_IMPORTPATH", "example.com/app/cmd/worker")
+			assert.Same(t, sets[1], ip.match(sets, args))
+			t.Setenv("TOOLEXEC_IMPORTPATH", "example.com/app/cmd/api")
+			assert.Same(t, sets[0], ip.match(sets, args))
+		})
+	}
+}
+
+func TestMatchKeepsFileCheckForMainPackage(t *testing.T) {
+	dir := t.TempDir()
+	set := mainRuleSet("example.com/app/cmd/api", "")
+	set.AddRawRule(filepath.Join(dir, "main.go"), &rule.InstRawRule{Func: "serve"})
+	ip := &instrumentPhase{logger: slog.Default(), workDir: dir}
+	args := []string{"compile", "-o", "_pkg_.a", "-p", "main", "-buildid", "x", filepath.Join(dir, "main.cover.go")}
+
+	t.Setenv("TOOLEXEC_IMPORTPATH", "example.com/app/cmd/api")
+	assert.Nil(t, ip.match([]*rule.InstRuleSet{set}, args))
+}
+
+func TestMatchNeverFallsBackToAnotherMainPackage(t *testing.T) {
+	const apiPath = "example.com/app/cmd/api"
+	dir := t.TempDir()
+	api := mainRuleSet(apiPath, "")
+	api.AddRawRule(filepath.Join(dir, "main.go"), &rule.InstRawRule{Func: "serve"})
+	worker := mainRuleSet("example.com/app/cmd/worker", "worker_file")
+	ip := &instrumentPhase{logger: slog.Default(), workDir: dir}
+	args := []string{"compile", "-o", "_pkg_.a", "-p", "main", "-buildid", "x", filepath.Join(dir, "main.cover.go")}
+
+	for _, importPath := range []string{apiPath, apiPath + " [" + apiPath + ".test]"} {
+		t.Setenv("TOOLEXEC_IMPORTPATH", importPath)
+		assert.Nil(t, ip.match([]*rule.InstRuleSet{worker, api}, args), importPath)
+		assert.Nil(t, ip.match([]*rule.InstRuleSet{api, worker}, args), importPath)
+	}
+}
+
+func TestMatchKeepsRuleSetOfMainPackageTestVariant(t *testing.T) {
+	const apiPath = "example.com/app/cmd/api"
+	variant := rule.NewInstRuleSet(apiPath)
+	variant.IsTest = true
+	variant.AddFileRule(&rule.InstFileRule{File: "added.go"})
+	sets := []*rule.InstRuleSet{mainRuleSet(apiPath, "api_file"), variant}
+	ip := &instrumentPhase{logger: slog.Default(), workDir: t.TempDir()}
+	args := []string{"compile", "-o", "_pkg_.a", "-p", apiPath, "-buildid", "x", "main.go", "main_test.go"}
+
+	t.Setenv("TOOLEXEC_IMPORTPATH", apiPath+" ["+apiPath+".test]")
+	assert.Same(t, variant, ip.match(sets, args))
+}
