@@ -62,34 +62,6 @@ func TestCompileWorkDir(t *testing.T) {
 	}
 }
 
-func TestMatchNeedsNoOutputFlag(t *testing.T) {
-	// Setup writes a rule set per package compile, so match reads the compile
-	// line it is given. A partial compile line with no -o must not assert, and
-	// the work dir the caller set stays.
-	dir := t.TempDir()
-	source := filepath.Join(dir, "main.go")
-	set := rule.NewInstRuleSet("main")
-	set.AddFuncRule(source, &rule.InstFuncRule{Func: "Target"})
-	ip := &instrumentPhase{logger: slog.Default(), workDir: dir}
-
-	args := []string{"compile", "-p", "main", source}
-	assert.Same(t, set, ip.match([]*rule.InstRuleSet{set}, args))
-	assert.Equal(t, dir, ip.workDir, "a compile line with no -o or -linkobj must keep the caller's work dir")
-
-	// A Go 1.28 line names the package's own object file as -linkobj; its
-	// directory wins over the shared -o export directory.
-	linkObjDir := t.TempDir()
-	argsWithLinkObj := []string{
-		"compile",
-		"-o", filepath.Join("work", "export", "b002.a"),
-		"-linkobj", filepath.Join(linkObjDir, "_go_.o"),
-		"-p", "main",
-		source,
-	}
-	assert.Same(t, set, ip.match([]*rule.InstRuleSet{set}, argsWithLinkObj))
-	assert.Equal(t, linkObjDir, ip.workDir)
-}
-
 // On Go 1.28 every package's export data goes to one shared $WORK/export
 // directory (-o) and -linkobj names the package's own object file in its own
 // directory. Two packages with the same base file name must each write their
@@ -204,4 +176,77 @@ func TestWriteInstrumentedWritesToWorkDir(t *testing.T) {
 	assert.FileExists(t, filepath.Join(workDir, "util.go"))
 	assert.NoFileExists(t, filepath.Join(otherDir, "util.go"))
 	assert.Contains(t, ip.compileArgs, filepath.Join(workDir, "util.go"))
+}
+
+// On Go 1.28 the cover tool writes a package's .cover.go file into the
+// package's own directory, the directory of the compile line's -linkobj, while
+// -o points at the shared export directory. compilesRuleFiles must map the
+// cover file into the -linkobj directory and find it among the compile files.
+func TestCoverFileInLinkObjDir(t *testing.T) {
+	indexedCompile(t)
+	work := t.TempDir()
+	exportDir := filepath.Join(work, "export")
+	require.NoError(t, os.MkdirAll(exportDir, 0o755))
+	pkgDir := filepath.Join(work, "b002")
+	require.NoError(t, os.MkdirAll(pkgDir, 0o755))
+
+	srcDir := t.TempDir()
+	orig := filepath.Join(srcDir, "util.go")
+	src := "package util\n\nfunc Name() string { return \"a\" }\n"
+	require.NoError(t, os.WriteFile(orig, []byte(src), 0o644))
+	coverFile := filepath.Join(pkgDir, "util.cover.go")
+	require.NoError(t, os.WriteFile(coverFile, []byte(src), 0o644))
+
+	set := rule.NewInstRuleSet("example.com/util")
+	set.PackageName = "util"
+	r := &rule.InstRawRule{Func: "Name", Raw: fmt.Sprintf("println(%q)", "cover")}
+	r.Name = "mark"
+	set.AddRawRule(orig, r)
+	set.SetCgoFileMap(map[string]string{orig: filepath.Base(coverFile)})
+
+	args := []string{
+		"compile",
+		"-o", filepath.Join(exportDir, "b002.a"),
+		"-linkobj", filepath.Join(pkgDir, "_go_.o"),
+		"-p", "example.com/util",
+		coverFile,
+	}
+
+	// groupRules resolves the mapped cover file against the work dir, which is
+	// the -linkobj directory, not the shared -o directory.
+	workDir := compileWorkDir(args)
+	require.Equal(t, pkgDir, workDir)
+	_, files := groupRules(workDir, set)
+	assert.Equal(t, []string{coverFile}, files)
+	_, exportFiles := groupRules(filepath.Dir(util.FindFlagValue(args, "-o")), set)
+	assert.Equal(t, []string{filepath.Join(exportDir, "util.cover.go")}, exportFiles)
+
+	compiled := make(map[string]bool)
+	for _, arg := range args {
+		if !util.IsGoFile(arg) {
+			continue
+		}
+		abs, err := filepath.Abs(arg)
+		require.NoError(t, err)
+		compiled[abs] = true
+	}
+	ip := &instrumentPhase{logger: slog.Default(), workDir: workDir}
+	assert.True(t, ip.compilesRuleFiles(set, compiled), "the cover file is in the -linkobj directory")
+	ip.workDir = filepath.Dir(util.FindFlagValue(args, "-o"))
+	assert.False(t, ip.compilesRuleFiles(set, compiled), "the shared -o directory has no cover file")
+
+	// The whole compile intercept sets the same work dir and instruments the
+	// cover file in the package's own directory.
+	data, err := json.Marshal([]*rule.InstRuleSet{set})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), data, 0o644))
+	require.NoError(t, compileindex.Store())
+	ctx := util.ContextWithLogger(t.Context(), slog.Default())
+	got, err := interceptCompile(ctx, args)
+	require.NoError(t, err)
+	assert.Contains(t, got, coverFile)
+	assert.NoFileExists(t, filepath.Join(exportDir, "util.cover.go"))
+	instrumented, err := os.ReadFile(coverFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(instrumented), `println("cover")`)
 }

@@ -23,8 +23,7 @@ import (
 // passes it, and fall back to the directory of -o otherwise.
 //
 // It asserts nothing and returns "" when the compile line carries neither
-// flag: match is called with partial compile lines in tests and must not exit
-// on a missing -o.
+// flag.
 func compileWorkDir(args []string) string {
 	if linkObj := util.FindFlagValue(args, "-linkobj"); linkObj != "" {
 		return filepath.Dir(linkObj)
