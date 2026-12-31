@@ -444,6 +444,12 @@ new_field:
 			errContains: `struct.implements must name an interface type as [pkg.]Name, got ".x.Closer"`,
 		},
 		{
+			name:        "bare leading dot implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \".Closer\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got ".Closer"`,
+		},
+		{
 			name:        "bare keyword implements rejected",
 			yaml:        "target: example.com/lib\nstruct:\n  implements: interface\n",
 			wantErr:     true,
@@ -454,6 +460,12 @@ new_field:
 			yaml:        "target: example.com/lib\nstruct:\n  implements: \"pkg..Name\"\n",
 			wantErr:     true,
 			errContains: `struct.implements must name an interface type as [pkg.]Name, got "pkg..Name"`,
+		},
+		{
+			name:        "interior double dot package implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \"example.com/a..b.Closer\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got "example.com/a..b.Closer"`,
 		},
 		{
 			name:        "empty path segment implements rejected",

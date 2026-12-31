@@ -20,6 +20,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	toolruntime "go.opentelemetry.io/otelc/tool/internal/runtime"
@@ -3724,6 +3725,159 @@ func TestFilterLinknameStructsImplementingWithoutLoadedPackage(t *testing.T) {
 	got, err := filterLinknameStructsImplementing(loaded, rs, nil, nil, "io.Closer")
 	require.NoError(t, err)
 	assert.Nil(t, got)
+}
+
+func TestFilterLinknameStructsImplementingAddFileEdges(t *testing.T) {
+	parseGo := func(t *testing.T, src string) *goast.File {
+		t.Helper()
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "rule.go", src, 0)
+		require.NoError(t, err)
+		return file
+	}
+
+	t.Run("filesForRuleSet handles nil and empty inputs", func(t *testing.T) {
+		var nilSyms *linknameRuleSymbols
+		rs := rule.NewInstRuleSet("example.com/p")
+		assert.Nil(t, nilSyms.filesForRuleSet(rs))
+
+		syms := &linknameRuleSymbols{}
+		assert.Nil(t, syms.filesForRuleSet(nil))
+		assert.Nil(t, syms.filesForRuleSet(&rule.InstRuleSet{}))
+	})
+
+	t.Run("addedFileMayDeclareInterface edge paths", func(t *testing.T) {
+		fileWithDecls := parseGo(t, `package ignored
+
+import _ "unsafe"
+
+var helperVar = 1
+
+type unrelated struct{}
+
+type localIface interface {
+	Ping()
+}
+
+func helperFunc() {}
+`)
+		files := []*goast.File{fileWithDecls}
+
+		assert.False(t, addedFileMayDeclareInterface(nil, "example.com/p", "localIface"))
+		assert.False(t, addedFileMayDeclareInterface(files, "example.com/p", "bad.Name[T]"))
+		assert.False(t, addedFileMayDeclareInterface(files, "example.com/p", "example.com/other.localIface"))
+		assert.False(t, addedFileMayDeclareInterface(files, "example.com/p", "missingIface"))
+		assert.True(t, addedFileMayDeclareInterface(files, "example.com/p", "localIface"))
+		assert.True(t, addedFileMayDeclareInterface(files, "example.com/p", "example.com/p.localIface"))
+	})
+
+	t.Run("addedFileMethodReceivers and receiverIdentName shapes", func(t *testing.T) {
+		methodFile := parseGo(t, `package ignored
+
+type declOnly struct{}
+
+func TopLevelFunc() {}
+func (ValRecv) M1() {}
+func (*PtrRecv) M2() {}
+func ((*ParenRecv)) M3() {}
+func (OneArg[T]) M4() {}
+func (TwoArgs[A, B]) M5() {}
+`)
+		receivers := addedFileMethodReceivers([]*goast.File{
+			methodFile,
+			{
+				Decls: []goast.Decl{
+					&goast.FuncDecl{
+						Recv: &goast.FieldList{
+							List: []*goast.Field{{Type: &goast.StructType{}}},
+						},
+					},
+				},
+			},
+		})
+		assert.Equal(t, map[string]bool{
+			"ValRecv":   true,
+			"PtrRecv":   true,
+			"ParenRecv": true,
+			"OneArg":    true,
+			"TwoArgs":   true,
+		}, receivers)
+	})
+
+	t.Run("filter branches when add_file has no methods or excluded files", func(t *testing.T) {
+		targetPath := filepath.Join(t.TempDir(), "target.go")
+		writeFile(t, targetPath, `package p
+
+type Match struct{}
+
+func (Match) Error() string { return "ok" }
+
+type LaterMatch struct{}
+
+type Plain struct{}
+`)
+		parsedTarget, err := ast.ParseFileFast(targetPath)
+		require.NoError(t, err)
+		decls := nonGenericStructDecls(ast.FindStructTypeSpecs(parsedTarget, new(true)))
+		tpkg := typeCheckSyntheticPackage(t, "example.com/p", `package p
+
+type Match struct{}
+
+func (Match) Error() string { return "ok" }
+
+type LaterMatch struct{}
+
+type Plain struct{}
+`, nil)
+		hostPkg := &packages.Package{PkgPath: "example.com/p", Types: tpkg}
+		loaded := &linknameLoadedPackages{
+			byPath: map[string]*packages.Package{"example.com/p": hostPkg},
+		}
+
+		// Active add_file exists, but interface is still missing from target & add_file.
+		rs := rule.NewInstRuleSet("example.com/p")
+		rsNoFiles := rule.NewInstRuleSet("example.com/p")
+		got, err := filterLinknameStructsImplementing(loaded, rsNoFiles, decls, nil, "example.com/p.Missing")
+		require.NoError(t, err)
+		assert.Nil(t, got)
+
+		rs.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "add_helper", Target: rule.NewTarget("example.com/p")},
+			File:         "helper.go",
+		})
+		added := &linknameRuleSymbols{}
+		added.addFile(rs, parseGo(t, `package ignored
+
+func JustAFunction() {}
+`))
+		got, err = filterLinknameStructsImplementing(loaded, rs, decls, added, "example.com/p.Missing")
+		require.NoError(t, err)
+		assert.Nil(t, got)
+
+		// Interface exists (error), add_file is active but defines only free functions.
+		got, err = filterLinknameStructsImplementing(loaded, rs, decls, added, "error")
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, "Match", got[0].Spec.Name.Name)
+
+		// Rule set declares an add_file rule whose build constraints exclude it (addedFiles empty).
+		got, err = filterLinknameStructsImplementing(loaded, rs, decls, &linknameRuleSymbols{}, "error")
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, "Match", got[0].Spec.Name.Name)
+
+		// add_file adds a method on LaterMatch, keeping both Match and LaterMatch but not Plain.
+		methodAdded := &linknameRuleSymbols{}
+		methodAdded.addFile(rs, parseGo(t, `package ignored
+
+func (*LaterMatch) Error() string { return "added" }
+`))
+		got, err = filterLinknameStructsImplementing(loaded, rs, decls, methodAdded, "error")
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+		assert.Equal(t, "Match", got[0].Spec.Name.Name)
+		assert.Equal(t, "LaterMatch", got[1].Spec.Name.Name)
+	})
 }
 
 func TestLookupLinknameInterfaceErrors(t *testing.T) {
