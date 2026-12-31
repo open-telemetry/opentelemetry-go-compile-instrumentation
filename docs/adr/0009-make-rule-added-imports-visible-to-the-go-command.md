@@ -98,8 +98,12 @@ A `gotip` spike (`go1.28-devel_e4ef5a29`, darwin/arm64) checked what works witho
    drop-in build, toolexec computes a stable tool identity before the go command's `-V=full`
    probe returns. The identity covers rule inputs, hook source hashes, and all other inputs
    that affect generated code, without depending on previously matched packages.
-   Toolexec then performs lazy rule matching on cache miss using the shared match cache
-   and build server. Lazy matching emits suppression checks for every instrumented hook, so
+   Drop-in bare toolexec performs stateless, serverless per-compile rule matching in memory with
+   zero background daemons and zero `.otelc-build/` writes (writing only to the compiler's own
+   `$WORK` action directory). Bare `toolexec` reads build configuration from `GOFLAGS`, `$GOENV`,
+   `OTELC_*` environment variables, and pinned workspace/module files; CLI-only build flags
+   (`-tags`, `-overlay`, `-modfile` passed directly on the `go` command line) remain owned by
+   `otelc go`. Lazy matching emits suppression checks for every instrumented hook, so
    `//otelc:ignore` works even when a dependency compiles before its caller. At compile and link
    time, toolexec verifies that required imports and hook
    archives are present in `importcfg` and `importcfg.link`, failing with an actionable error

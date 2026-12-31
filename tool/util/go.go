@@ -151,6 +151,54 @@ func GoEnvGoflags(ctx context.Context) string {
 	return strings.TrimSpace(env.GOFLAGS)
 }
 
+// ReadGoEnvFile reads the Go environment file (`go env -w`) without spawning a
+// go subprocess. It returns an empty map when GOENV is "off", the file path
+// cannot be determined, or the file does not exist or cannot be read.
+func ReadGoEnvFile() map[string]string {
+	envFile := os.Getenv("GOENV")
+	if envFile == "off" {
+		return map[string]string{}
+	}
+	if envFile == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return map[string]string{}
+		}
+		envFile = filepath.Join(dir, "go", "env")
+	}
+	envFile = filepath.Clean(envFile)
+	data, err := os.ReadFile(envFile)
+	if err != nil {
+		return map[string]string{}
+	}
+	env := make(map[string]string)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if trimmed := strings.TrimSpace(line); trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		env[key] = val
+	}
+	return env
+}
+
+// GoEnvValue returns key from the process environment when non-empty, falling
+// back to the parsed GOENV file map.
+func GoEnvValue(key string, goEnv map[string]string) string {
+	if val := os.Getenv(key); val != "" {
+		return val
+	}
+	return goEnv[key]
+}
+
 // StripToolexecFromGoflags returns goflags without any -toolexec entry. In
 // drop-in mode the go commands otelc spawns would inherit the flag and
 // recursively re-invoke otelc; stripping it lets each command choose its
@@ -432,7 +480,7 @@ func IsGoFile(path string) bool {
 func IsTestBuild(sources []string) bool {
 	for _, src := range sources {
 		base := filepath.Base(src)
-		if base == "_testmain.go" || strings.HasSuffix(base, "_test.go") {
+		if base == "_testmain.go" || base == "_testmain.cover.go" || strings.HasSuffix(base, "_test.go") {
 			return true
 		}
 	}

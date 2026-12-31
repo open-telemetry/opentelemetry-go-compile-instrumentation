@@ -104,7 +104,7 @@ func TestMatchDiagnosticsOmitTargetMisses(t *testing.T) {
 	dep := &Dependency{ImportPath: "example.com/p", Version: "v1.0.0", Sources: []string{source}}
 	target := rule.NewTarget("other/*")
 	r := &rule.InstFuncRule{InstBaseRule: rule.InstBaseRule{Name: "candidate", Target: target}, Func: "F"}
-	set, err := newTestSetupPhase().runMatch(t.Context(), dep, nil, []targetRule{{target: &target, rule: r}})
+	set, err := newTestSetupPhase().runMatch(t.Context(), dep, nil, []targetRule{{Target: &target, Rule: r}})
 	require.NoError(t, err)
 	require.True(t, set.IsEmpty())
 	require.NoFileExists(t, filepath.Join(setupDebugDir(dep.ImportPath), "setup.matches.jsonl"))

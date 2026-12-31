@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/internal/compileindex"
 	"go.opentelemetry.io/otelc/tool/internal/configuration"
 	"go.opentelemetry.io/otelc/tool/internal/instrument"
+	"go.opentelemetry.io/otelc/tool/internal/matcher"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	toolruntime "go.opentelemetry.io/otelc/tool/internal/runtime"
@@ -624,22 +625,7 @@ func (sp *setupPhase) activeBuildTags() []string {
 }
 
 func canonicalRuleJSON(r rule.InstRule) (string, error) {
-	val := any(r)
-	switch rt := r.(type) {
-	case *rule.InstFuncRule:
-		cp := *rt
-		cp.ResolvedPath = ""
-		val = &cp
-	case *rule.InstFileRule:
-		cp := *rt
-		cp.ResolvedPath = ""
-		val = &cp
-	}
-	raw, err := json.Marshal(val)
-	if err != nil {
-		return "", ex.Wrapf(err, "marshaling rule %q for digest", r.GetName())
-	}
-	return fmt.Sprintf("%T:%s", r, instrument.WithoutWorkDirPaths(raw)), nil
+	return matcher.CanonicalRuleJSON(r, instrument.WithoutWorkDirPaths)
 }
 
 // resolveFileRuleDirs best-effort resolves the package directories of loaded

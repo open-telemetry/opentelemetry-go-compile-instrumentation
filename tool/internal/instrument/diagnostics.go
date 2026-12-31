@@ -13,6 +13,9 @@ func (ip *instrumentPhase) reportDecision(r rule.InstRule, reason string) {
 }
 
 func (ip *instrumentPhase) reportStructDecision(r rule.InstRule, reason string, structs []string) {
+	if ip.bare {
+		return
+	}
 	err := rule.WriteMatchDecision(ip.debugArtifactDir(), rule.MatchDecision{
 		Phase:   "instrument",
 		Package: util.FindFlagValue(ip.compileArgs, "-p"),

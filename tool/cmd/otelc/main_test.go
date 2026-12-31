@@ -1007,6 +1007,86 @@ func TestExtraRulesEmptyFlagOverridesEnv(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestInitLoggerBareMode(t *testing.T) {
+	runToolexecInit := func(t *testing.T, extraArgs ...string) context.Context {
+		t.Helper()
+		ctxCh := make(chan context.Context, 1)
+		app := &cli.Command{
+			Flags:  rootFlags(),
+			Before: initLogger,
+			Commands: []*cli.Command{
+				{
+					Name:            nameToolexec,
+					SkipFlagParsing: true,
+					Action: func(ctx context.Context, _ *cli.Command) error {
+						ctxCh <- ctx
+						return nil
+					},
+				},
+			},
+			After: func(ctx context.Context, _ *cli.Command) error {
+				return closeLogger(ctx)
+			},
+		}
+		args := append([]string{"otelc"}, extraArgs...)
+		args = append(args, nameToolexec, "compile", "-V=full")
+		require.NoError(t, app.Run(t.Context(), args))
+		return <-ctxCh
+	}
+
+	t.Run("zero filesystem writes and discard logger even with OTELC_DEBUG=1", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		t.Setenv(util.EnvOtelcExperimentalBare, "1")
+		t.Setenv(util.EnvOtelcDebug, "1")
+		t.Setenv(util.EnvOtelcWorkDir, "")
+		t.Setenv(util.EnvOtelcInvocationDir, "")
+		t.Setenv(util.EnvOtelcBuildServer, "")
+
+		ctx := runToolexecInit(t)
+		assert.Empty(t, os.Getenv(util.EnvOtelcWorkDir))
+		assert.False(t, util.PathExists(filepath.Join(dir, util.BuildTempDir)))
+
+		logger := util.LoggerFromContext(ctx)
+		assert.False(t, logger.Enabled(t.Context(), slog.LevelInfo))
+		assert.False(t, logger.Enabled(t.Context(), slog.LevelError))
+	})
+
+	t.Run("empty .otelc-build directory still uses bare mode without writing debug.log", func(t *testing.T) {
+		dir := t.TempDir()
+		buildDir := filepath.Join(dir, util.BuildTempDir)
+		require.NoError(t, os.MkdirAll(buildDir, 0o755))
+		t.Chdir(dir)
+		t.Setenv(util.EnvOtelcExperimentalBare, "1")
+		t.Setenv(util.EnvOtelcDebug, "1")
+		t.Setenv(util.EnvOtelcWorkDir, "")
+		t.Setenv(util.EnvOtelcInvocationDir, "")
+		t.Setenv(util.EnvOtelcBuildServer, "")
+
+		ctx := runToolexecInit(t)
+		assert.Empty(t, os.Getenv(util.EnvOtelcWorkDir))
+		assert.False(t, util.PathExists(filepath.Join(buildDir, debugLogFilename)))
+		assert.False(t, util.PathExists(filepath.Join(buildDir, gitignoreFilename)))
+		assert.False(t, util.LoggerFromContext(ctx).Enabled(t.Context(), slog.LevelInfo))
+	})
+
+	t.Run("prepared matched.json disables bare mode and initializes logger", func(t *testing.T) {
+		dir := t.TempDir()
+		buildDir := filepath.Join(dir, util.BuildTempDir)
+		require.NoError(t, os.MkdirAll(buildDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(buildDir, "matched.json"), []byte("[]"), 0o600))
+		t.Chdir(dir)
+		t.Setenv(util.EnvOtelcExperimentalBare, "1")
+		t.Setenv(util.EnvOtelcWorkDir, "")
+		t.Setenv(util.EnvOtelcInvocationDir, "")
+		t.Setenv(util.EnvOtelcBuildServer, "")
+
+		ctx := runToolexecInit(t)
+		assert.NotEmpty(t, os.Getenv(util.EnvOtelcWorkDir))
+		assert.True(t, util.LoggerFromContext(ctx).Enabled(t.Context(), slog.LevelInfo))
+	})
+}
+
 func BenchmarkOtelcStartup(b *testing.B) {
 	ctx := b.Context()
 	bin := filepath.Join(b.TempDir(), "otelc")

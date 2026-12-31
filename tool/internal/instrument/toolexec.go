@@ -144,7 +144,9 @@ type instrumentPhase struct {
 	// nested is true when this compile runs inside a nested `go list -export`
 	// spawned by an outer otelc process (as passed to Toolexec before
 	// EnableNestedToolexec mutates EnvOtelcNestedToolexec in-process).
-	nested bool
+	nested             bool
+	bare               bool
+	importConfigLoaded bool
 }
 
 func (ip *instrumentPhase) Info(msg string, args ...any)  { ip.logger.Info(msg, args...) }
@@ -174,6 +176,9 @@ func (ip *instrumentPhase) debugArtifactDir() string {
 
 // keepForDebug keeps the the file to .otelc-build directory for debugging
 func (ip *instrumentPhase) keepForDebug(name string) {
+	if ip.bare {
+		return
+	}
 	dest := filepath.Join(ip.debugArtifactDir(), filepath.Base(name))
 	err := util.CopyFile(name, dest)
 	if err != nil { // error is tolerable here as this is only for debugging
@@ -263,6 +268,19 @@ func (ip *instrumentPhase) ensurePackageName(matched *rule.InstRuleSet) error {
 	return nil
 }
 
+func (ip *instrumentPhase) ensureImportConfig() error {
+	if ip.importConfigLoaded || ip.importConfigPath == "" {
+		return nil
+	}
+	cfg, err := imports.ParseImportCfg(ip.importConfigPath)
+	if err != nil {
+		return err
+	}
+	ip.importConfig = cfg
+	ip.importConfigLoaded = true
+	return nil
+}
+
 func (ip *instrumentPhase) loadCompileRuleSets(
 	ctx context.Context,
 	pkgPath string,
@@ -279,6 +297,10 @@ func (ip *instrumentPhase) loadCompileRuleSets(
 		ip.Debug("Load package rule shard", "package", pkgPath)
 		allSet = res.Sets
 		ip.buildUsesIgnoreDirective = res.BuildUsesIgnoreDirective
+	} else if !util.PathExists(util.GetMatchedRuleFile()) && isBareToolexec() {
+		ip.bare = true
+		ip.buildUsesIgnoreDirective = true
+		return ip.loadBareCompileRuleSets(ctx, pkgPath)
 	} else {
 		allSet, err = ip.load()
 		if err != nil {
@@ -324,12 +346,8 @@ func interceptCompileWithNested(ctx context.Context, args []string, nested bool)
 		return ip.compileArgs, nil
 	}
 
-	if importCfgPath != "" {
-		cfg, parseErr := imports.ParseImportCfg(importCfgPath)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		ip.importConfig = cfg
+	if err = ip.ensureImportConfig(); err != nil {
+		return nil, err
 	}
 
 	if err = ip.ensurePackageName(matched); err != nil {
@@ -371,6 +389,14 @@ func (ip *instrumentPhase) updateImportConfig(ctx context.Context, newImports ma
 		ip.importConfig.PackageFile = make(map[string]string)
 	}
 
+	missing := ip.missingImports(newImports)
+	if len(missing) == 0 {
+		return nil
+	}
+	if ip.bare {
+		return ip.bareMissingImportsError(missing)
+	}
+
 	pgoFlags, pgoErr := ip.pgoBuildFlags()
 	if pgoErr != nil {
 		return pgoErr
@@ -393,10 +419,6 @@ func (ip *instrumentPhase) updateImportConfig(ctx context.Context, newImports ma
 		)
 	}()
 	var updated bool
-	missing := ip.missingImports(newImports)
-	if len(missing) == 0 {
-		return nil
-	}
 	candidates = len(missing)
 
 	serverUpdated, serverErr := ip.resolveImportsViaServer(ctx, missing, len(pgoFlags) > 0, &memoHits, &goListCalls)
@@ -450,6 +472,15 @@ func (ip *instrumentPhase) updateImportConfig(ctx context.Context, newImports ma
 	}
 
 	return nil
+}
+
+func (ip *instrumentPhase) bareMissingImportsError(missing []string) error {
+	return ex.Newf(
+		"bare toolexec cannot resolve rule-added imports %v for package %q: "+
+			"use otelc go, pass -overlay=, or pin hook imports",
+		missing,
+		util.FindFlagValue(ip.compileArgs, "-p"),
+	)
 }
 
 // missingImports returns the sorted, deduplicated rule-added imports not yet
@@ -783,6 +814,9 @@ func loadAddedImports(ctx context.Context) (map[string]string, error) {
 
 // interceptLink updates the link-time importcfg with packages added during compilation.
 func interceptLink(ctx context.Context, args []string) ([]string, error) {
+	if isBareToolexec() {
+		return appendToolIdentityLinkerFlags(args), nil
+	}
 	logger := util.LoggerFromContext(ctx)
 	args, err := appendConfigurationSnapshotLinkerFlag(args)
 	if err != nil {
@@ -1824,8 +1858,18 @@ func interceptToolVersion(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	var line string
+	if isBareToolexec() {
+		digest, digestErr := bareRulesDigest(ctx)
+		if digestErr != nil {
+			return digestErr
+		}
+		line = toolVersionLine(strings.TrimSpace(string(out)), digest, identity)
+	} else {
+		line = markedToolVersion(ctx, string(out), identity)
+	}
 	// The line goes to stdout: it is the answer go itself is waiting for.
-	_, err = os.Stdout.WriteString(markedToolVersion(ctx, string(out), identity) + "\n")
+	_, err = os.Stdout.WriteString(line + "\n")
 	if err != nil {
 		return ex.Wrapf(err, "writing tool version")
 	}

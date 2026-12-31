@@ -19,7 +19,14 @@ import (
 	"go.opentelemetry.io/otelc/tool/util"
 )
 
-const version = 2
+const (
+	version = 2
+
+	// IndexFile is the filename of the compile index artifact in the invocation directory.
+	IndexFile = "compile_index.json"
+	// PackagesDir is the directory name of per-package rule shards in the invocation directory.
+	PackagesDir = "packages"
+)
 
 // index is derived data, not a replacement for the matched rule sets. In
 // particular, candidate compiles still use the existing file/test/cgo matcher.
@@ -46,9 +53,9 @@ type document struct {
 	Digest [32]byte        `json:"sha256"`
 }
 
-func filename() string { return util.GetInvocationTemp("compile_index.json") }
+func filename() string { return util.GetInvocationTemp(IndexFile) }
 
-func packagesDir() string { return util.GetInvocationTemp("packages") }
+func packagesDir() string { return util.GetInvocationTemp(PackagesDir) }
 
 func shardFilename(importPath string) string {
 	sum := sha256.Sum256([]byte(importPath))

@@ -34,7 +34,7 @@ func hasExportTool(compileTool string) bool {
 // build symbols only a package's export_test.go declares do not resolve and
 // calls through them do not match; list with -test if that matters.
 func (ip *instrumentPhase) exportDataFiles(ctx context.Context) (map[string]string, error) {
-	if len(ip.compileArgs) == 0 || !hasExportTool(ip.compileArgs[0]) {
+	if ip.bare || len(ip.compileArgs) == 0 || !hasExportTool(ip.compileArgs[0]) {
 		return ip.importConfig.PackageFile, nil
 	}
 

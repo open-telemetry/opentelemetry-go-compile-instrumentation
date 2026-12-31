@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -19,6 +18,7 @@ import (
 	"golang.org/x/mod/module"
 
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/internal/matcher"
 	"go.opentelemetry.io/otelc/tool/internal/session"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -28,23 +28,7 @@ const maxBuildPlanBufferSize = 10 * 1024 * 1024 // 10MB
 //nolint:gochecknoglobals // allows us to mock exec.CommandContext in tests
 var execCommandContext = exec.CommandContext
 
-type Dependency struct {
-	ImportPath string
-	Version    string
-	Sources    []string
-	CgoFiles   map[string]string
-	// IsTest reports whether the compile is part of a test binary. It is read
-	// from the compile command, because the generated _testmain.go does not
-	// exist yet when the build plan is listed and so is not in Sources.
-	IsTest bool
-}
-
-func (d *Dependency) String() string {
-	if d.Version == "" {
-		return fmt.Sprintf("{%s: %v}", d.ImportPath, d.Sources)
-	}
-	return fmt.Sprintf("{%s@%s: %v}", d.ImportPath, d.Version, d.Sources)
-}
+type Dependency = matcher.Dependency
 
 // parseCdDir extracts the directory path from a "cd" command line.
 func parseCdDir(line string) (string, bool) {
