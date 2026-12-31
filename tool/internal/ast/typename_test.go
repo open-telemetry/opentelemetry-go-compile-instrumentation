@@ -677,6 +677,180 @@ func f(c *vault.Client) {}
 		assert.Equal(t, "net/http", imports["http"])
 		assert.NotContains(t, imports, "ignored")
 	})
+
+	t.Run("empty resolvedNames value falls back to guess", func(t *testing.T) {
+		file := &dst.File{Imports: []*dst.ImportSpec{{Path: &dst.BasicLit{Value: `"net/http"`}}}}
+		assert.Equal(t, map[string]string{"http": "net/http"},
+			ImportAliasMap(file, map[string]string{"net/http": ""}))
+		assert.Empty(t, ResolvedImportAliasMap(file, map[string]string{"net/http": ""}))
+	})
+
+	t.Run("two unaliased imports colliding on default alias are omitted", func(t *testing.T) {
+		file := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"text/template"`}},
+				{Path: &dst.BasicLit{Value: `"html/template"`}},
+				{Path: &dst.BasicLit{Value: `"net/http"`}},
+			},
+		}
+
+		imports := ImportAliasMap(file, nil)
+		assert.Equal(t, map[string]string{"http": "net/http"}, imports)
+	})
+
+	t.Run("three unaliased imports colliding on default alias stay omitted", func(t *testing.T) {
+		file := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"example.com/a/foo"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/b/foo"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/c/foo"`}},
+			},
+		}
+
+		imports := ImportAliasMap(file, nil)
+		assert.NotNil(t, imports)
+		assert.Empty(t, imports)
+	})
+
+	t.Run("duplicate unaliased import of the same path is preserved", func(t *testing.T) {
+		file := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"net/http"`}},
+				{Path: &dst.BasicLit{Value: `"net/http"`}},
+			},
+		}
+
+		imports := ImportAliasMap(file, nil)
+		assert.Equal(t, map[string]string{"http": "net/http"}, imports)
+	})
+
+	t.Run("explicit alias wins over colliding guessed default alias in either order", func(t *testing.T) {
+		explicitFirst := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Name: &dst.Ident{Name: "foo"}, Path: &dst.BasicLit{Value: `"example.com/x"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/y/foo"`}},
+			},
+		}
+		assert.Equal(t, map[string]string{"foo": "example.com/x"}, ImportAliasMap(explicitFirst, nil))
+
+		guessedFirst := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"example.com/y/foo"`}},
+				{Name: &dst.Ident{Name: "foo"}, Path: &dst.BasicLit{Value: `"example.com/x"`}},
+			},
+		}
+		assert.Equal(t, map[string]string{"foo": "example.com/x"}, ImportAliasMap(guessedFirst, nil))
+
+		twoGuessedThenExplicit := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"example.com/a/foo"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/b/foo"`}},
+				{Name: &dst.Ident{Name: "foo"}, Path: &dst.BasicLit{Value: `"example.com/x"`}},
+			},
+		}
+		assert.Equal(t, map[string]string{"foo": "example.com/x"}, ImportAliasMap(twoGuessedThenExplicit, nil))
+	})
+
+	t.Run("two colliding explicit aliases are omitted and stay poisoned", func(t *testing.T) {
+		file := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Name: &dst.Ident{Name: "foo"}, Path: &dst.BasicLit{Value: `"example.com/a"`}},
+				{Name: &dst.Ident{Name: "foo"}, Path: &dst.BasicLit{Value: `"example.com/b"`}},
+				{Name: &dst.Ident{Name: "foo"}, Path: &dst.BasicLit{Value: `"example.com/c"`}},
+			},
+		}
+
+		imports := ImportAliasMap(file, nil)
+		assert.NotNil(t, imports)
+		assert.Empty(t, imports)
+	})
+
+	t.Run("guessed entry after resolved conflict does not repopulate alias", func(t *testing.T) {
+		file := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Name: &dst.Ident{Name: "foo"}, Path: &dst.BasicLit{Value: `"example.com/a"`}},
+				{Name: &dst.Ident{Name: "foo"}, Path: &dst.BasicLit{Value: `"example.com/b"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/c/foo"`}},
+			},
+		}
+
+		imports := ImportAliasMap(file, nil)
+		assert.NotNil(t, imports)
+		assert.Empty(t, imports)
+	})
+
+	t.Run("resolvedNames disambiguates imports with identical path tails", func(t *testing.T) {
+		file := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"example.com/a/foo"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/b/foo"`}},
+			},
+		}
+		resolvedNames := map[string]string{
+			"example.com/a/foo": "afoo",
+			"example.com/b/foo": "foo",
+		}
+
+		imports := ImportAliasMap(file, resolvedNames)
+		assert.Equal(t, map[string]string{
+			"afoo": "example.com/a/foo",
+			"foo":  "example.com/b/foo",
+		}, imports)
+	})
+
+	t.Run("resolvedNames wins over colliding guessed default alias in either order", func(t *testing.T) {
+		resolvedNames := map[string]string{
+			"example.com/a/foo": "foo",
+		}
+		resolvedFirst := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"example.com/a/foo"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/b/foo"`}},
+			},
+		}
+		assert.Equal(t, map[string]string{"foo": "example.com/a/foo"}, ImportAliasMap(resolvedFirst, resolvedNames))
+
+		guessedFirst := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"example.com/b/foo"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/a/foo"`}},
+			},
+		}
+		assert.Equal(t, map[string]string{"foo": "example.com/a/foo"}, ImportAliasMap(guessedFirst, resolvedNames))
+	})
+
+	t.Run("parsed source colliding guesses do not match", func(t *testing.T) {
+		file, err := NewAstParser().ParseSource(`package main
+
+import (
+	"text/template"
+	"html/template"
+)
+
+func f(t template.Template) {}
+`)
+		require.NoError(t, err)
+		assert.NotContains(t, ImportAliasMap(file, nil), "template")
+	})
+
+	t.Run("colliding guessed aliases in synthetic AST do not match", func(t *testing.T) {
+		file := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"text/template"`}},
+				{Path: &dst.BasicLit{Value: `"html/template"`}},
+			},
+		}
+		node := &dst.SelectorExpr{X: &dst.Ident{Name: "template"}, Sel: &dst.Ident{Name: "Template"}}
+		imports := ImportAliasMap(file, nil)
+
+		textMatched, err := MatchesTypeName(node, "text/template.Template", imports)
+		require.NoError(t, err)
+		assert.False(t, textMatched)
+
+		htmlMatched, err := MatchesTypeName(node, "html/template.Template", imports)
+		require.NoError(t, err)
+		assert.False(t, htmlMatched)
+	})
 }
 
 func TestResolvedImportAliasMap(t *testing.T) {
@@ -753,6 +927,58 @@ func f(r *http.Request) {}
 		require.NoError(t, err)
 
 		assert.Empty(t, ResolvedImportAliasMap(file, nil))
+	})
+
+	t.Run("colliding resolvedNames entries are omitted and stay poisoned", func(t *testing.T) {
+		file := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"example.com/a"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/b"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/c"`}},
+				{Path: &dst.BasicLit{Value: `"net/http"`}},
+			},
+		}
+		resolvedNames := map[string]string{
+			"example.com/a": "foo",
+			"example.com/b": "foo",
+			"example.com/c": "foo",
+			"net/http":      "http",
+		}
+
+		imports := ResolvedImportAliasMap(file, resolvedNames)
+		assert.Equal(t, map[string]string{"http": "net/http"}, imports)
+	})
+
+	t.Run("explicit alias colliding with resolvedNames on different path is omitted", func(t *testing.T) {
+		resolvedNames := map[string]string{"example.com/b": "foo"}
+
+		explicitFirst := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Name: &dst.Ident{Name: "foo"}, Path: &dst.BasicLit{Value: `"example.com/a"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/b"`}},
+			},
+		}
+		assert.Empty(t, ResolvedImportAliasMap(explicitFirst, resolvedNames))
+
+		resolvedFirst := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"example.com/b"`}},
+				{Name: &dst.Ident{Name: "foo"}, Path: &dst.BasicLit{Value: `"example.com/a"`}},
+			},
+		}
+		assert.Empty(t, ResolvedImportAliasMap(resolvedFirst, resolvedNames))
+	})
+
+	t.Run("duplicate resolved import of the same path is preserved", func(t *testing.T) {
+		file := &dst.File{
+			Imports: []*dst.ImportSpec{
+				{Path: &dst.BasicLit{Value: `"example.com/a"`}},
+				{Path: &dst.BasicLit{Value: `"example.com/a"`}},
+			},
+		}
+		resolvedNames := map[string]string{"example.com/a": "foo"}
+
+		assert.Equal(t, map[string]string{"foo": "example.com/a"}, ResolvedImportAliasMap(file, resolvedNames))
 	})
 }
 
@@ -887,6 +1113,74 @@ import (
 	assert.True(t, imported["strings"])
 	assert.True(t, imported["example.com/custom/v2"])
 	assert.Equal(t, map[string]bool{"strings": true}, dotImported)
+
+	t.Run("colliding resolvedNames entries omit alias on go/ast path", func(t *testing.T) {
+		resolvedFile := &goast.File{Imports: []*goast.ImportSpec{
+			{Path: &goast.BasicLit{Value: `"example.com/a"`}},
+			{Path: &goast.BasicLit{Value: `"example.com/b"`}},
+		}}
+		gotAliases, gotImported, _ := GoASTImportAliasMap(resolvedFile,
+			map[string]string{"example.com/a": "foo", "example.com/b": "foo"})
+		assert.Empty(t, gotAliases)
+		assert.Len(t, gotImported, 2)
+	})
+
+	t.Run("colliding unaliased imports omit alias but keep imported set", func(t *testing.T) {
+		collidingFile := &goast.File{
+			Imports: []*goast.ImportSpec{
+				{Path: &goast.BasicLit{Value: `"text/template"`}},
+				{Path: &goast.BasicLit{Value: `"html/template"`}},
+				{Path: &goast.BasicLit{Value: `"example.com/other/template"`}},
+				{Name: &goast.Ident{Name: "."}, Path: &goast.BasicLit{Value: `"fmt"`}},
+				{Path: &goast.BasicLit{Value: `"net/http"`}},
+			},
+		}
+
+		gotAliases, gotImported, gotDotImported := GoASTImportAliasMap(collidingFile, nil)
+		assert.Equal(t, map[string]string{"http": "net/http"}, gotAliases)
+		assert.Equal(t, map[string]bool{
+			"text/template":              true,
+			"html/template":              true,
+			"example.com/other/template": true,
+			"fmt":                        true,
+			"net/http":                   true,
+		}, gotImported)
+		assert.Equal(t, map[string]bool{"fmt": true}, gotDotImported)
+	})
+
+	t.Run("explicit alias wins over colliding guessed default alias in either order", func(t *testing.T) {
+		explicitFirst := &goast.File{
+			Imports: []*goast.ImportSpec{
+				{Name: &goast.Ident{Name: "foo"}, Path: &goast.BasicLit{Value: `"example.com/x"`}},
+				{Path: &goast.BasicLit{Value: `"example.com/y/foo"`}},
+			},
+		}
+		gotAliases, gotImported, _ := GoASTImportAliasMap(explicitFirst, nil)
+		assert.Equal(t, map[string]string{"foo": "example.com/x"}, gotAliases)
+		assert.Equal(t, map[string]bool{"example.com/x": true, "example.com/y/foo": true}, gotImported)
+
+		guessedFirst := &goast.File{
+			Imports: []*goast.ImportSpec{
+				{Path: &goast.BasicLit{Value: `"example.com/y/foo"`}},
+				{Name: &goast.Ident{Name: "foo"}, Path: &goast.BasicLit{Value: `"example.com/x"`}},
+			},
+		}
+		gotAliases, gotImported, _ = GoASTImportAliasMap(guessedFirst, nil)
+		assert.Equal(t, map[string]string{"foo": "example.com/x"}, gotAliases)
+		assert.Equal(t, map[string]bool{"example.com/x": true, "example.com/y/foo": true}, gotImported)
+	})
+
+	t.Run("duplicate import of same path is preserved", func(t *testing.T) {
+		dupFile := &goast.File{
+			Imports: []*goast.ImportSpec{
+				{Path: &goast.BasicLit{Value: `"net/http"`}},
+				{Path: &goast.BasicLit{Value: `"net/http"`}},
+			},
+		}
+		gotAliases, gotImported, _ := GoASTImportAliasMap(dupFile, nil)
+		assert.Equal(t, map[string]string{"http": "net/http"}, gotAliases)
+		assert.Equal(t, map[string]bool{"net/http": true}, gotImported)
+	})
 }
 
 func TestMatchesTypeName_Parenthesized(t *testing.T) {
@@ -983,4 +1277,33 @@ func TestMatchesTypeName_EmptyInterfacePointer(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, matched)
 	})
+}
+
+func BenchmarkImportAliasMap_CollidingImports(b *testing.B) {
+	file := &dst.File{
+		Imports: []*dst.ImportSpec{
+			{Path: &dst.BasicLit{Value: `"context"`}},
+			{Path: &dst.BasicLit{Value: `"fmt"`}},
+			{Path: &dst.BasicLit{Value: `"net/http"`}},
+			{Path: &dst.BasicLit{Value: `"text/template"`}},
+			{Path: &dst.BasicLit{Value: `"html/template"`}},
+			{Path: &dst.BasicLit{Value: `"example.com/a/foo"`}},
+			{Path: &dst.BasicLit{Value: `"example.com/b/foo"`}},
+			{Name: &dst.Ident{Name: "foo"}, Path: &dst.BasicLit{Value: `"example.com/x"`}},
+			{Path: &dst.BasicLit{Value: `"example.com/r1"`}},
+			{Path: &dst.BasicLit{Value: `"example.com/r2"`}},
+		},
+	}
+	resolvedNames := map[string]string{
+		"example.com/r1": "bar",
+		"example.com/r2": "bar",
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		got := ImportAliasMap(file, resolvedNames)
+		if len(got) != 4 {
+			b.Fatalf("unexpected alias map size: %d", len(got))
+		}
+	}
 }
