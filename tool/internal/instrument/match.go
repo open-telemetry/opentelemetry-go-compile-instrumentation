@@ -29,8 +29,8 @@ func (ip *instrumentPhase) load() ([]*rule.InstRuleSet, error) {
 	rset := make([]*rule.InstRuleSet, 0)
 	err = json.Unmarshal(content, &rset)
 	if err != nil {
-		return nil, ex.Wrapf(err, "failed to unmarshal JSON")
-	}
+		return nil, ex.Wrapf(err, "failed to unmarshal JSON"
++	}
 
 	ip.Debug("Load matched rule sets", "path", f)
 	return rset, nil
@@ -100,7 +100,7 @@ func (ip *instrumentPhase) resolveGeneratedSources(rset *rule.InstRuleSet, args 
 	copySet := *rset
 	copySet.CgoFileMap = make(map[string]string, len(rset.CgoFileMap))
 	for source, base := range rset.CgoFileMap {
-		copySet.CgoFileMap[source] = ip.generatedSourcePath(base, args)
+		copySet.CgoFileMap[source] = generatedSourcePath(base, args)
 	}
 	return &copySet
 }
@@ -109,7 +109,7 @@ func (ip *instrumentPhase) resolveGeneratedSources(rset *rule.InstRuleSet, args 
 // base, as named in this compile command. When the command does not list the
 // file, base is returned unchanged, the Go 1.27 layout that groupRules joins
 // with workDir.
-func (ip *instrumentPhase) generatedSourcePath(base string, args []string) string {
+func generatedSourcePath(base string, args []string) string {
 	for _, arg := range args {
 		if !util.IsGoFile(arg) || filepath.Base(arg) != base {
 			continue

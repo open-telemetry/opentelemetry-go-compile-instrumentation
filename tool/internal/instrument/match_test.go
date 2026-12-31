@@ -155,8 +155,6 @@ func TestLoadImportNames_ReadErrorOtherThanMissing(t *testing.T) {
 func TestGeneratedSourcePath(t *testing.T) {
 	workDir := t.TempDir()
 	cgoDir := t.TempDir()
-	ip := newTestPhase()
-	ip.workDir = workDir
 
 	tests := []struct {
 		name string
@@ -194,7 +192,7 @@ func TestGeneratedSourcePath(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, ip.generatedSourcePath(tt.base, tt.args))
+			assert.Equal(t, tt.want, generatedSourcePath(tt.base, tt.args))
 		})
 	}
 }
