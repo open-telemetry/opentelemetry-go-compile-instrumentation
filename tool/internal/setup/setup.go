@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -532,7 +533,11 @@ func resolveImportPath(ctx context.Context, buildFlags []string, pkgDir string) 
 // under the build lock; when invoked from GoBuild the surrounding lock is
 // reused via the context marker instead of re-acquired.
 func Setup(ctx context.Context, cmd *cli.Command) error {
-	return withBuildLock(ctx, commandBuildDir(cmd), func(ctx context.Context) error {
+	dir := commandBuildDir(cmd)
+	return withBuildLock(ctx, dir, func(ctx context.Context) error {
+		if err := checkGoToolchainVersion(ctx, dir, runtime.Version(), selectedGoVersion); err != nil {
+			return err
+		}
 		return setupLocked(ctx, cmd)
 	})
 }
