@@ -36,5 +36,9 @@ func matchRuntimeGLS(deps []*Dependency) []*rule.InstRuleSet {
 			procFile = src
 		}
 	}
-	return []*rule.InstRuleSet{toolruntime.BuildRuleSet(runtime2File, procFile)}
+	set := toolruntime.BuildRuleSet(runtime2File, procFile)
+	if len(runtimeDep.CgoFiles) > 0 {
+		set.SetCgoFileMap(runtimeDep.CgoFiles)
+	}
+	return []*rule.InstRuleSet{set}
 }

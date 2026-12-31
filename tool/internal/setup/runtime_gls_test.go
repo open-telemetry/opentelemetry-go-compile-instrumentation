@@ -38,7 +38,7 @@ func TestMatchRuntimeGLS_WithRuntimeDep(t *testing.T) {
 	otherFile := filepath.Join(mockRuntimeDir, "other.go")
 
 	require.NoError(t, os.WriteFile(runtime2File, []byte("package runtime\n"), 0o644))
-	require.NoError(t, os.WriteFile(procFile, []byte("package runtime\n"), 0o644))
+	require.NoError(t, os.WriteFile(procFile, []byte("package runtime\n\nvar mainInitDone bool\n"), 0o644))
 	require.NoError(t, os.WriteFile(otherFile, []byte("package runtime\n"), 0o644))
 
 	deps := []*Dependency{
@@ -62,10 +62,11 @@ func TestMatchRuntimeGLS_WithRuntimeDep(t *testing.T) {
 	assert.Equal(t, "goroutine_propagate", rset.RawRules[procFile][0].Name)
 	assert.Equal(t, "goroutine_cleanup", rset.RawRules[procFile][1].Name)
 
-	require.Len(t, rset.FileRules, 3)
-	wantFiles := []string{
-		toolruntime.GLSFileName, toolruntime.InitDoneAtomicFileName, toolruntime.InitDoneLegacyFileName,
-	}
+	// procFile's mock content declares mainInitDone, so only the atomic
+	// variant is added: setup picks between the two by checking the real
+	// proc.go source being compiled, not a go1.27 build constraint.
+	require.Len(t, rset.FileRules, 2)
+	wantFiles := []string{toolruntime.GLSFileName, toolruntime.InitDoneAtomicFileName}
 	for i, fr := range rset.FileRules {
 		assert.Equal(t, wantFiles[i], fr.File)
 		assert.Equal(t, util.InternalPath, fr.Path)

@@ -770,11 +770,17 @@ func (ip *instrumentPhase) callAfterHook(t *rule.InstFuncRule) {
 // that package initialization (including main's) has finished, since a hook
 // running before that point can observe state its own package has not set
 // up yet (see "Package initialization order" in docs/troubleshooting.md).
+// The check is skipped when the target itself is an init function: init
+// functions only ever run before OtelcInitDone reports true, so the gate
+// would silently drop every hook attached to one.
 // Builds that also use //otelc:ignore additionally check that hooks are not
 // suppressed on the current goroutine.
 func (ip *instrumentPhase) hookGuardCond(fnName string) dst.Expr {
 	notNil := &dst.BinaryExpr{X: ast.Ident(fnName), Op: token.NEQ, Y: ast.Nil()}
-	cond := &dst.BinaryExpr{X: notNil, Op: token.LAND, Y: ip.initDoneCond()}
+	cond := dst.Expr(notNil)
+	if !ip.targetFuncIsInit() {
+		cond = &dst.BinaryExpr{X: notNil, Op: token.LAND, Y: ip.initDoneCond()}
+	}
 	if !ip.buildUsesIgnoreDirective {
 		return cond
 	}
@@ -808,6 +814,13 @@ func (ip *instrumentPhase) initDoneCond() dst.Expr {
 // compiled is the runtime package itself
 func (ip *instrumentPhase) isSuppressHooksPackage() bool {
 	return util.FindFlagValue(ip.compileArgs, "-p") == suppressHooksPackage
+}
+
+// targetFuncIsInit reports whether the function being instrumented is a
+// package-level init function. init functions never observe OtelcInitDone
+// as true while they themselves are running.
+func (ip *instrumentPhase) targetFuncIsInit() bool {
+	return ip.targetFunc != nil && !ast.HasReceiver(ip.targetFunc) && ip.targetFunc.Name.Name == "init"
 }
 
 // ensureRuntimeLinknameDecl emits a bodyless //go:linkname declaration linking

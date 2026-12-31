@@ -102,7 +102,7 @@ func OtelBeforeTrampoline_init3635181990() (hookContext *HookContextImpl36351819
 			}
 		}
 	}()
-	if otelc_hook_3220407352_InitBefore != nil && otelc_OtelcInitDone() {
+	if otelc_hook_3220407352_InitBefore != nil {
 		otelc_hook_3220407352_InitBefore(nil)
 	}
 	return nil, false
@@ -126,16 +126,13 @@ func OtelAfterTrampoline_init3635181990(hookContext OtelHookContext) {
 			}
 		}
 	}()
-	if otelc_hook_3220407352_InitAfter != nil && otelc_OtelcInitDone() {
+	if otelc_hook_3220407352_InitAfter != nil {
 		otelc_hook_3220407352_InitAfter(nil)
 	}
 }
 
 //go:linkname otelc_hook_3220407352_InitBefore testdata/golden/func-rule-every-init.InitBefore
 func otelc_hook_3220407352_InitBefore(hookContext OtelHookContext)
-
-//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
-func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_3220407352_InitAfter testdata/golden/func-rule-every-init.InitAfter
 func otelc_hook_3220407352_InitAfter(hookContext OtelHookContext)
@@ -218,7 +215,7 @@ func OtelBeforeTrampoline_init1391953024() (hookContext *HookContextImpl13919530
 			}
 		}
 	}()
-	if otelc_hook_3220407352_InitBefore != nil && otelc_OtelcInitDone() {
+	if otelc_hook_3220407352_InitBefore != nil {
 		otelc_hook_3220407352_InitBefore(nil)
 	}
 	return nil, false
@@ -242,7 +239,7 @@ func OtelAfterTrampoline_init1391953024(hookContext OtelHookContext) {
 			}
 		}
 	}()
-	if otelc_hook_3220407352_InitAfter != nil && otelc_OtelcInitDone() {
+	if otelc_hook_3220407352_InitAfter != nil {
 		otelc_hook_3220407352_InitAfter(nil)
 	}
 }

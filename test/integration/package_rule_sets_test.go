@@ -8,10 +8,12 @@ package test
 import (
 	"encoding/json"
 	"fmt"
+	goversion "go/version"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +28,18 @@ import (
 // namedRule is a rule of matched.json, with only its name.
 type namedRule struct {
 	Name string `json:"name"`
+}
+
+// expectedInitDoneFileRule returns the name of the one gls_initdone_* file
+// rule setup should add for the Go toolchain actually running this test: only
+// one actually exists in the compiled runtime/proc.go, since setup now picks
+// between them by checking that source for mainInitDone (see
+// toolruntime.SupportsInitDoneAtomic), not by otelc's own build Go version.
+func expectedInitDoneFileRule() string {
+	if goversion.Compare(runtime.Version(), "go1.27") >= 0 {
+		return "gls_initdone_atomic"
+	}
+	return "gls_initdone_legacy"
 }
 
 // matchedRuleSet holds the fields of a matched.json rule set that these tests
@@ -225,7 +239,9 @@ hook_answer:
 
 	sets := readMatchedRuleSets(t, moduleDir, "runtime")
 	require.Len(t, sets, 1, "runtime must have one rule set")
-	assert.Equal(t, []namedRule{{Name: "runtime_accessors"}, {Name: "gls_linker"}}, sets[0].FileRules)
+	assert.Equal(t, []namedRule{
+		{Name: "runtime_accessors"}, {Name: "gls_linker"}, {Name: expectedInitDoneFileRule()},
+	}, sets[0].FileRules)
 	assert.Equal(t, []string{"runtime_field", "add_gls_field"}, ruleNames(sets[0].StructRules))
 	assert.Equal(
 		t,
@@ -508,6 +524,7 @@ func main() {
 			{Name: "tracer_accessors"},
 			{Name: "profiler_accessors"},
 			{Name: "gls_linker"},
+			{Name: expectedInitDoneFileRule()},
 		},
 		sets[0].FileRules,
 	)

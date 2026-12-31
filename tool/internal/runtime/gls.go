@@ -4,7 +4,9 @@
 package runtime
 
 import (
+	"bytes"
 	_ "embed"
+	"os"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -26,6 +28,17 @@ var RuntimeInitDoneAtomicSource []byte
 
 //go:embed runtime_initdone_legacy.go
 var RuntimeInitDoneLegacySource []byte
+
+// AllEmbeddedSources returns the concatenated bytes of every embedded
+// internal runtime file BuildRuleSet can add, for callers that need a single
+// hash covering all of them, such as the rules digest cache key.
+func AllEmbeddedSources() []byte {
+	all := make([]byte, 0, len(RuntimeGLSSource)+len(RuntimeInitDoneAtomicSource)+len(RuntimeInitDoneLegacySource))
+	all = append(all, RuntimeGLSSource...)
+	all = append(all, RuntimeInitDoneAtomicSource...)
+	all = append(all, RuntimeInitDoneLegacySource...)
+	return all
+}
 
 // StructRule returns the InstStructRule that adds GLS context and suppression
 // fields to the runtime.g struct.
@@ -162,7 +175,23 @@ func ReadInternalFile(name string) ([]byte, error) {
 	return nil, ex.Newf("unknown internal runtime file %q", name)
 }
 
-// BuildRuleSet creates the matched rule set for stdlib runtime.
+// SupportsInitDoneAtomic reports whether procSource, the real source of the
+// runtime/proc.go being compiled, declares mainInitDone, the atomic.Bool the
+// runtime has exposed since Go 1.27. Older Go versions only expose
+// main_init_done, a chan bool. This is checked against the actual source
+// being compiled, rather than a go1.27 build constraint evaluated against
+// otelc's own build.Default.ReleaseTags: that reflects the Go version that
+// built the otelc binary, which can differ from the toolchain actually
+// compiling the target module (for example, a module pinning an older go
+// directive, or GOTOOLCHAIN selecting a different one).
+func SupportsInitDoneAtomic(procSource []byte) bool {
+	return bytes.Contains(procSource, []byte("mainInitDone"))
+}
+
+// BuildRuleSet creates the matched rule set for stdlib runtime. When procFile
+// names a readable file, only the InitDone file rule matching what that
+// source actually declares is added; otherwise, conservatively, both are
+// added and left for a later, less precise check to narrow down.
 func BuildRuleSet(runtime2File, procFile string) *rule.InstRuleSet {
 	rset := rule.NewInstRuleSet(TargetRuntime)
 	rset.PackageName = TargetRuntime
@@ -176,8 +205,16 @@ func BuildRuleSet(runtime2File, procFile string) *rule.InstRuleSet {
 		rset.AddRawRule(procFile, CleanupRawRule())
 	}
 	rset.AddFileRule(FileRule())
-	rset.AddFileRule(InitDoneAtomicFileRule())
-	rset.AddFileRule(InitDoneLegacyFileRule())
+	if procSource, err := os.ReadFile(procFile); err == nil {
+		if SupportsInitDoneAtomic(procSource) {
+			rset.AddFileRule(InitDoneAtomicFileRule())
+		} else {
+			rset.AddFileRule(InitDoneLegacyFileRule())
+		}
+	} else {
+		rset.AddFileRule(InitDoneAtomicFileRule())
+		rset.AddFileRule(InitDoneLegacyFileRule())
+	}
 
 	return rset
 }

@@ -1804,6 +1804,20 @@ func TestHookGuardCond_WithBuildWideIgnoreUsage(t *testing.T) {
 	assert.NotContains(t, secondSrc, `"unsafe"`)
 }
 
+func TestHookGuardCond_TargetFuncIsInitSkipsInitDoneCheck(t *testing.T) {
+	file, initDecl := parseFileFunc(t, "package main\n\nfunc init() {}\n")
+	ip := &instrumentPhase{target: file, targetFunc: initDecl}
+
+	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
+	require.True(t, ok, "the hook var check alone must still be a binary expression")
+	assert.Equal(t, token.NEQ, cond.Op, "an init target must not be ANDed with OtelcInitDone, "+
+		"since init functions never observe it as true while they themselves run")
+
+	src := renderFile(t, ip.target)
+	assert.NotContains(t, src, "OtelcInitDone",
+		"no linkname declaration for OtelcInitDone should be emitted for an init-only target")
+}
+
 func TestHookGuardCond_InsideRuntimePackageItselfIsUnqualified(t *testing.T) {
 	ip := &instrumentPhase{
 		target:                   parseFile(t, "package runtime\n"),

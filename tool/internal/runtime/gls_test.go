@@ -4,9 +4,11 @@
 package runtime
 
 import (
+	"bytes"
 	goast "go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,20 +60,22 @@ func TestGLSEmbeddedSource(t *testing.T) {
 }
 
 func TestInitDoneEmbeddedSources(t *testing.T) {
+	// Neither variant carries a go1.27 constraint: setup picks between them
+	// by checking the real runtime/proc.go source being compiled (see
+	// SupportsInitDoneAtomic), not otelc's own build Go version.
 	for _, tc := range []struct {
-		name    string
-		source  []byte
-		wantTag string
+		name   string
+		source []byte
 	}{
-		{"atomic", RuntimeInitDoneAtomicSource, "go1.27"},
-		{"legacy", RuntimeInitDoneLegacySource, "!go1.27"},
+		{"atomic", RuntimeInitDoneAtomicSource},
+		{"legacy", RuntimeInitDoneLegacySource},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NotEmpty(t, tc.source)
-			assert.Contains(t, string(tc.source), "//go:build ignore && "+tc.wantTag)
+			assert.Contains(t, string(tc.source), "//go:build ignore")
 
 			stripped := ast.StripBuildIgnoreTag(string(tc.source))
-			assert.Contains(t, stripped, "//go:build "+tc.wantTag)
+			assert.NotContains(t, stripped, "//go:build", "stripping the sole ignore tag must leave no build line")
 
 			fset := token.NewFileSet()
 			file, err := parser.ParseFile(fset, "runtime_initdone.go", stripped, 0)
@@ -88,6 +92,24 @@ func TestInitDoneEmbeddedSources(t *testing.T) {
 			assert.Contains(t, stripped, "//go:linkname OtelcInitDone")
 		})
 	}
+}
+
+func TestSupportsInitDoneAtomic(t *testing.T) {
+	assert.True(t, SupportsInitDoneAtomic([]byte("var mainInitDone atomic.Bool")),
+		"Go 1.27+ proc.go declares mainInitDone")
+	assert.False(t, SupportsInitDoneAtomic([]byte("var main_init_done chan bool")),
+		"pre-1.27 proc.go only declares main_init_done, not mainInitDone")
+	assert.False(t, SupportsInitDoneAtomic(nil))
+}
+
+func TestAllEmbeddedSources(t *testing.T) {
+	all := AllEmbeddedSources()
+	wantLen := len(RuntimeGLSSource) + len(RuntimeInitDoneAtomicSource) + len(RuntimeInitDoneLegacySource)
+	require.Len(t, all, wantLen, "must concatenate every embedded source BuildRuleSet can add, "+
+		"so an edit to any of them changes the rules digest built from it")
+	assert.True(t, bytes.HasPrefix(all, RuntimeGLSSource))
+	assert.Contains(t, string(all), string(RuntimeInitDoneAtomicSource))
+	assert.True(t, bytes.HasSuffix(all, RuntimeInitDoneLegacySource))
 }
 
 func TestRules(t *testing.T) {
@@ -264,6 +286,9 @@ func TestReadInternalFile(t *testing.T) {
 }
 
 func TestBuildRuleSet(t *testing.T) {
+	// procFile does not exist, so its content cannot settle which InitDone
+	// variant applies: both are conservatively added, same as before setup
+	// could check the real proc.go source.
 	runtime2File := filepath.Join(t.TempDir(), "runtime2.go")
 	procFile := filepath.Join(t.TempDir(), "proc.go")
 
@@ -283,4 +308,28 @@ func TestBuildRuleSet(t *testing.T) {
 		assert.Empty(t, fr.ResolvedPath)
 	}
 	assert.Equal(t, []string{"gls_linker", "gls_initdone_atomic", "gls_initdone_legacy"}, names)
+}
+
+func TestBuildRuleSet_PicksInitDoneVariantFromRealProcSource(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		procSource string
+		want       string
+	}{
+		{"atomic", "package runtime\n\nvar mainInitDone atomic.Bool\n", "gls_initdone_atomic"},
+		{"legacy", "package runtime\n\nvar main_init_done chan bool\n", "gls_initdone_legacy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			procFile := filepath.Join(t.TempDir(), "proc.go")
+			require.NoError(t, os.WriteFile(procFile, []byte(tc.procSource), 0o600))
+
+			rset := BuildRuleSet("", procFile)
+
+			names := make([]string, len(rset.FileRules))
+			for i, fr := range rset.FileRules {
+				names[i] = fr.Name
+			}
+			assert.Equal(t, []string{"gls_linker", tc.want}, names)
+		})
+	}
 }

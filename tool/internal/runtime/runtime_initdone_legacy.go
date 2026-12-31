@@ -1,4 +1,4 @@
-//go:build ignore && !go1.27
+//go:build ignore
 
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
@@ -10,6 +10,10 @@
 // runtime_initdone_atomic.go for the variant used on Go 1.27+, and
 // runtime_gls.go for the API stability policy that also applies to this
 // file.
+//
+// Setup picks between this file and runtime_initdone_atomic.go by checking
+// the actual runtime/proc.go source being compiled for mainInitDone, not by
+// a go1.27 build constraint (see SupportsInitDoneAtomic).
 
 package runtime
 

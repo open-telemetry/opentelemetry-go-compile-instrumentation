@@ -1683,9 +1683,10 @@ func rulesDigest(content []byte, tags []string, cgoEnabled bool, glsSource, inje
 		content = append(content, "\ntags="+strings.Join(tags, ",")...)
 	}
 	content = append(content, "\ncgo="+strconv.FormatBool(cgoEnabled)...)
-	// Internal file rules (runtime_gls.go) leave ResolvedPath empty so
-	// matched.json stays work-dir independent; include the embedded GLS source
-	// hash so edits to it still invalidate the build cache.
+	// Internal file rules (runtime_gls.go, and the OtelcInitDone sources it
+	// now also adds) leave ResolvedPath empty so matched.json stays work-dir
+	// independent; glsSource carries all of their concatenated bytes so an
+	// edit to any of them still invalidates the build cache.
 	glsSum := sha256.Sum256(glsSource)
 	content = append(content, "\ngls="+hex.EncodeToString(glsSum[:])...)
 	// go never sees the packages rules add, so their hash stands in. The
@@ -1793,7 +1794,7 @@ func RulesDigestFromDiskForFlags(buildFlags []string) string {
 	if inj, injErr := os.ReadFile(util.GetInjectedHashFile()); injErr == nil {
 		injected = inj
 	}
-	return rulesDigest(mBytes, tags, build.Default.CgoEnabled, toolruntime.RuntimeGLSSource, injected)
+	return rulesDigest(mBytes, tags, build.Default.CgoEnabled, toolruntime.AllEmbeddedSources(), injected)
 }
 
 // WithoutWorkDirPaths gives invocation-owned files stable names in cache
