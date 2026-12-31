@@ -121,10 +121,15 @@ func removeAfterTrampolineCall(tjump *tJump) error {
 	return nil
 }
 
-// newHookContextImpl constructs a new HookContextImpl structure literal and
-// populates its Params && ReturnValues field with addresses of all arguments.
-// The HookContextImpl structure is used to pass arguments to the exit trampoline
-func newHookContextImpl(tjump *tJump) dst.Expr {
+// newHookContextImpl constructs the HookContextImpl structure literal that is
+// passed to the After trampoline of a rule that has no Before hook.
+//
+// For a typed context the literal is empty: the After trampoline fills in the
+// fields, and GetFuncName and GetPackageName return constants. The context of a
+// generic target keeps the addresses of all arguments and return values, and
+// both names, in fields. Only the Before trampoline sets those otherwise, and
+// such a rule has none, so they are all set here.
+func newHookContextImpl(targetFile *dst.File, tjump *tJump) dst.Expr {
 	targetFunc := tjump.target
 	structName := trampolineHookContextImplType + tjump.rule.Identity()
 	if tjump.typedContext {
@@ -151,11 +156,14 @@ func newHookContextImpl(tjump *tJump) dst.Expr {
 		returnExprs,
 	)
 
-	// Build the struct literal: &HookContextImpl{params:..., returnVals:...}
+	// Build the struct literal:
+	// &HookContextImpl{params:..., returnVals:..., funcName:..., packageName:...}
 	return ast.StructLit(
 		structName,
 		ast.KeyValueExpr(trampolineParamsIdentifier, paramsSlice),
 		ast.KeyValueExpr(trampolineReturnValsIdentifier, returnValsSlice),
+		ast.KeyValueExpr(trampolineFuncNameIdentifier, ast.StringLit(targetFunc.Name.Name)),
+		ast.KeyValueExpr(trampolinePackageNameIdentifier, ast.StringLit(targetFile.Name.Name)),
 	)
 }
 
@@ -163,7 +171,7 @@ func removeBeforeTrampolineCall(targetFile *dst.File, tjump *tJump) error {
 	// Construct HookContext on the fly and pass to After trampoline defer call
 	var hookContextExpr dst.Expr = ast.Nil()
 	if !tjump.unusedContext {
-		hookContextExpr = newHookContextImpl(tjump)
+		hookContextExpr = newHookContextImpl(targetFile, tjump)
 	}
 	// Find defer call to After and replace its call context with new one
 	found := false

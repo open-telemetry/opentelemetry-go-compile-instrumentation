@@ -35,6 +35,12 @@ func PanicTarget(int) int { panic("target panic") }
 
 func AfterOnlyName() string { return "" }
 
+func GenericAfterOnlyName[T any](v T) (T, string) { return v, "" }
+
+type Box[T any] struct{ Value T }
+
+func (b *Box[T]) AfterOnlyMethodName() string { return "" }
+
 func Concurrent(n int) int { return n }
 
 func RetsReady(n int) int { return n }
@@ -88,6 +94,9 @@ func main() {
 	fmt.Println("HelperNoinline:", HelperNoinline(1))
 	fmt.Println("PanicTarget recovered:", recoverPanicTarget())
 	fmt.Println("AfterOnlyName:", AfterOnlyName())
+	_, genericName := GenericAfterOnlyName(1)
+	fmt.Println("GenericAfterOnlyName:", genericName)
+	fmt.Println("GenericAfterOnlyMethodName:", (&Box[int]{Value: 1}).AfterOnlyMethodName())
 	fmt.Println("Concurrent:", concurrentResultsOK())
 	_ = RetsReady(13)
 	fmt.Println("PanicAfterSetResult:", PanicAfterSetResult(1))

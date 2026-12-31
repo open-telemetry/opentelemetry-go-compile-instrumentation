@@ -56,6 +56,8 @@ func TestTypedHookContextSemantics(t *testing.T) {
 		"PanicTarget after hook ran",
 		"PanicTarget recovered: target panic",
 		"AfterOnlyName: main.AfterOnlyName",
+		"GenericAfterOnlyName: main.GenericAfterOnlyName",
+		"GenericAfterOnlyMethodName: main.AfterOnlyMethodName",
 		"Concurrent: true",
 		"RetsReady: before=0/<nil> after=1/13",
 		"PanicAfterSetResult: 88",
