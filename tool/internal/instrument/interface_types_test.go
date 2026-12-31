@@ -996,7 +996,7 @@ func AfterVariadicEmbed(ctx HookContext, xs ...interface{ (Marker) }) {}
 		assert.Nil(t, emptyPkg)
 		assert.Contains(t, emptyCause, "target import config unavailable")
 		assert.Equal(t, "interface type resolution failed", firstCause(""))
-		_ = hookDirBuildFlags()
+		_ = ip.hookDirBuildFlags()
 
 		_, _, declErr := ip.resolveHookDeclAndFile(&rule.InstFuncRule{
 			Before:       "F",

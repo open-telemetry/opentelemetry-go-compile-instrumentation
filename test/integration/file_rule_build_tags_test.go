@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -134,17 +135,31 @@ add_nonrace_file:
 	})
 
 	t.Run("with race", func(t *testing.T) {
-		if !build.Default.CgoEnabled {
-			t.Skip("race detector requires cgo")
-		}
-		switch runtime.GOOS + "/" + runtime.GOARCH {
-		case "linux/amd64", "linux/arm64", "linux/loong64", "linux/ppc64le", "linux/riscv64", "linux/s390x",
-			"darwin/amd64", "darwin/arm64", "freebsd/amd64", "netbsd/amd64", "windows/amd64":
-		default:
-			t.Skip("race detector is not supported on this platform")
-		}
+		skipIfFileRuleRaceUnsupported(t)
 		output := runOtelcCommand(t, moduleDir, env, otelcPath, "go", "test", "-race", "-count=1", "-v", ".")
 		require.Contains(t, output, "RACE_FILE")
 		require.NotContains(t, output, "NORACE_FILE")
 	})
+
+	t.Run("drop-in with race", func(t *testing.T) {
+		skipIfFileRuleRaceUnsupported(t)
+		runOtelcCommand(t, moduleDir, env, otelcPath, "setup", "-race", ".")
+		output := runOtelcCommand(t, moduleDir, env, "go", "test", "-race", "-count=1", "-v",
+			"-toolexec="+strconv.Quote(otelcPath)+" toolexec", ".")
+		require.Contains(t, output, "RACE_FILE")
+		require.NotContains(t, output, "NORACE_FILE")
+	})
+}
+
+func skipIfFileRuleRaceUnsupported(t *testing.T) {
+	t.Helper()
+	if !build.Default.CgoEnabled {
+		t.Skip("race detector requires cgo")
+	}
+	switch runtime.GOOS + "/" + runtime.GOARCH {
+	case "linux/amd64", "linux/arm64", "linux/loong64", "linux/ppc64le", "linux/riscv64", "linux/s390x",
+		"darwin/amd64", "darwin/arm64", "freebsd/amd64", "netbsd/amd64", "windows/amd64":
+	default:
+		t.Skip("race detector is not supported on this platform")
+	}
 }
