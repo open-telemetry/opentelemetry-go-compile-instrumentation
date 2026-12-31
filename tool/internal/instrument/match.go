@@ -78,7 +78,7 @@ func (ip *instrumentPhase) match(allSet []*rule.InstRuleSet, args []string) *rul
 		if rset.ModulePath != importPath || rset.IsTest != isTest {
 			continue
 		}
-		resolved := ip.resolveGeneratedSources(rset, args)
+		resolved := resolveGeneratedSources(rset, args)
 		if ip.compilesRuleFiles(resolved, compiled) {
 			ip.Debug("Match rule set", "set", resolved)
 			return resolved
@@ -93,7 +93,7 @@ func (ip *instrumentPhase) match(allSet []*rule.InstRuleSet, args []string) *rul
 // workDir itself. Go 1.28 runs cgo as a separate action with its own -objdir,
 // so its *.cgo1.go lives in a sibling directory. groupRules joins workDir only
 // with the relative names setup left in the map.
-func (ip *instrumentPhase) resolveGeneratedSources(rset *rule.InstRuleSet, args []string) *rule.InstRuleSet {
+func resolveGeneratedSources(rset *rule.InstRuleSet, args []string) *rule.InstRuleSet {
 	if len(rset.CgoFileMap) == 0 {
 		return rset
 	}

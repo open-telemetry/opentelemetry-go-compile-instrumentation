@@ -215,7 +215,7 @@ func TestResolveGeneratedSourcesPointsAtCompileArgument(t *testing.T) {
 	ip := newTestPhase()
 	ip.workDir = workDir
 
-	resolved := ip.resolveGeneratedSources(rset, args)
+	resolved := resolveGeneratedSources(rset, args)
 
 	// The original set is not changed, and the resolved path is the file the
 	// compiler is given.
