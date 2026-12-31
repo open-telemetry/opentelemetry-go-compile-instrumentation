@@ -43,6 +43,12 @@ func TestMainVersion(t *testing.T) {
 	assert.Equal(t, 0, code)
 }
 
+func TestMainHelpUnknownReturnsCode(t *testing.T) {
+	isolateMainEnv(t)
+	code := Main(t.Context(), []string{"otelc", "help", "not-a-command"}, Distribution{})
+	assert.Equal(t, 3, code)
+}
+
 func TestMainZeroDistribution(t *testing.T) {
 	isolateMainEnv(t)
 	code := Main(t.Context(), []string{"otelc", "version"}, Distribution{})

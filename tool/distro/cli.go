@@ -127,7 +127,10 @@ func run(ctx context.Context, args []string) int {
 			&commandToolexec,
 			&commandVersion,
 		},
-		Before: initRoot,
+		// A no-op handler stops urfave/cli from calling os.Exit for ExitCoder
+		// errors such as `help <unknown>`. Main returns that code instead.
+		ExitErrHandler: func(context.Context, *cli.Command, error) {},
+		Before:         initRoot,
 		After: func(ctx context.Context, cmd *cli.Command) error {
 			deadlineCause = deadlineCauseIfExceeded(ctx)
 			// Deferred: stopProfiling's --profile-summary merge step runs
@@ -166,6 +169,13 @@ func exitCode(err error) int {
 	}
 	if exitErr, ok := errors.AsType[*setup.ExitCodeError](err); ok {
 		return exitErr.Code
+	}
+	if coded, ok := errors.AsType[cli.ExitCoder](err); ok {
+		// Match urfave/cli's default ExitErrHandler text, without os.Exit.
+		if msg := err.Error(); msg != "" {
+			_, _ = fmt.Fprintln(cli.ErrWriter, err)
+		}
+		return coded.ExitCode()
 	}
 	ex.Report(err)
 	return 1

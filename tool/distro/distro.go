@@ -18,8 +18,13 @@ import (
 type Option func(*Distribution) error
 
 // Distribution holds the settings of one otelc-compatible binary.
-// Fields are unexported so new options can be added without breaking callers.
-type Distribution struct{}
+// Fields stay unexported so new options can be added without breaking callers.
+//
+// The unexported func field makes Distribution incomparable. Later options can
+// add slices and maps without changing whether v1 callers can compare values.
+type Distribution struct {
+	_ [0]func()
+}
 
 // NewDistribution returns a Distribution configured by opts.
 // With no options, the result matches the default otelc binary.
