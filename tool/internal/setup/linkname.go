@@ -2182,7 +2182,7 @@ func checkTargetMatch(ch *linknameCheck, bridgeObj types.Object, env linknameTar
 		)
 	}
 
-	if err := checkObjectKindAndType(ch, bridgeObj, targetObj); err != nil {
+	if err := checkObjectKindAndType(ch, bridgeObj, targetObj, linknameTypesSizes(extPkg)); err != nil {
 		return err
 	}
 
@@ -2217,7 +2217,8 @@ func checkRuleAddedTargetMatch(
 		)
 	}
 
-	if err := checkObjectKindAndType(ch, bridgeObj, targetObj); err != nil {
+	hostPkg := resolveRuleAddedHostPkg(ch, extPkg, env.byPath, decl)
+	if err := checkObjectKindAndType(ch, bridgeObj, targetObj, linknameTypesSizes(hostPkg)); err != nil {
 		return err
 	}
 
@@ -2401,12 +2402,12 @@ func findStructSyntaxFile(extPkg *packages.Package, structFile string) *goast.Fi
 	return nil
 }
 
-func checkObjectKindAndType(ch *linknameCheck, bridgeObj, targetObj types.Object) error {
+func checkObjectKindAndType(ch *linknameCheck, bridgeObj, targetObj types.Object, sizes types.Sizes) error {
 	if err := checkTargetKind(ch, describeTargetKind(targetObj)); err != nil {
 		return err
 	}
 
-	if !types.Identical(bridgeObj.Type(), targetObj.Type()) {
+	if !linknameTypesMatch(bridgeObj.Type(), targetObj.Type(), sizes) {
 		return ex.Newf(
 			"rule %q (%s:%d): //go:linkname %s signature mismatch with %s.%s: got %s, want %s",
 			ch.ruleName, ch.sourceFile, ch.line, ch.localName, ch.target.pkg, ch.target.sym,
