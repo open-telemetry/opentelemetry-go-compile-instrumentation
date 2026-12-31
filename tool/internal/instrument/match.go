@@ -75,12 +75,50 @@ func (ip *instrumentPhase) match(allSet []*rule.InstRuleSet, args []string) *rul
 		}
 	}
 	for _, rset := range allSet {
-		if rset.ModulePath == importPath && rset.IsTest == isTest && ip.compilesRuleFiles(rset, compiled) {
-			ip.Debug("Match rule set", "set", rset)
-			return rset
+		if rset.ModulePath != importPath || rset.IsTest != isTest {
+			continue
+		}
+		resolved := resolveGeneratedSources(rset, args)
+		if ip.compilesRuleFiles(resolved, compiled) {
+			ip.Debug("Match rule set", "set", resolved)
+			return resolved
 		}
 	}
 	return nil
+}
+
+// resolveGeneratedSources returns a copy of rset whose generated-source
+// mapping points at the generated files of this compile command, by the
+// absolute path the command names. Up to Go 1.27 a generated file is in
+// workDir itself. Go 1.28 runs cgo as a separate action with its own -objdir,
+// so its *.cgo1.go lives in a sibling directory. groupRules joins workDir only
+// with the relative names setup left in the map.
+func resolveGeneratedSources(rset *rule.InstRuleSet, args []string) *rule.InstRuleSet {
+	if len(rset.CgoFileMap) == 0 {
+		return rset
+	}
+	copySet := *rset
+	copySet.CgoFileMap = make(map[string]string, len(rset.CgoFileMap))
+	for source, base := range rset.CgoFileMap {
+		copySet.CgoFileMap[source] = generatedSourcePath(base, args)
+	}
+	return &copySet
+}
+
+// generatedSourcePath returns the absolute path of the generated source file
+// base, as named in this compile command. When the command does not list the
+// file, base is returned unchanged, the Go 1.27 layout that groupRules joins
+// with workDir.
+func generatedSourcePath(base string, args []string) string {
+	for _, arg := range args {
+		if !util.IsGoFile(arg) || filepath.Base(arg) != base {
+			continue
+		}
+		if abs, err := filepath.Abs(arg); err == nil {
+			return abs
+		}
+	}
+	return base
 }
 
 // compilesRuleFiles reports whether every file rset has rules for is in
