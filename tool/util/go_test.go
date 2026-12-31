@@ -933,6 +933,33 @@ func TestStripToolexecFromGoflags(t *testing.T) {
 	}
 }
 
+func TestLastToolexecFromGoflags(t *testing.T) {
+	tests := []struct {
+		name     string
+		goflags  string
+		expected string
+	}{
+		{name: "empty"},
+		{name: "no toolexec flag", goflags: "-mod=mod -race"},
+		{name: "joined value", goflags: "-toolexec=/tmp/wrap", expected: "/tmp/wrap"},
+		{name: "single-quoted token", goflags: "'-toolexec=otelc toolexec'", expected: "otelc toolexec"},
+		{name: "double-quoted token", goflags: `"-toolexec=otelc toolexec"`, expected: "otelc toolexec"},
+		{name: "double-dash flag", goflags: "--toolexec=/tmp/wrap", expected: "/tmp/wrap"},
+		{name: "value with an equals sign", goflags: "'-toolexec=wrap -a=b'", expected: "wrap -a=b"},
+		{name: "last entry wins", goflags: "'-toolexec=otelc toolexec' --toolexec=/tmp/wrap", expected: "/tmp/wrap"},
+		{name: "empty last entry resets", goflags: "-toolexec=/tmp/wrap -toolexec="},
+		{name: "mixed with other flags", goflags: "-mod=mod -toolexec=/tmp/wrap -race", expected: "/tmp/wrap"},
+		{name: "flag without a value", goflags: "-toolexec"},
+		{name: "similar flag name", goflags: "-toolexecutor=/tmp/wrap"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, LastToolexecFromGoflags(tt.goflags))
+		})
+	}
+}
+
 func TestStripJSONFromGoflags(t *testing.T) {
 	tests := []struct {
 		name       string

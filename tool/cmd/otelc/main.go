@@ -271,6 +271,9 @@ func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error)
 	if goflags == "" {
 		return ctx, nil
 	}
+	if !toolexec {
+		ctx = setup.ContextWithGoflagsToolexec(ctx, util.LastToolexecFromGoflags(goflags))
+	}
 	stripped, jsonOutput := util.StripJSONFromGoflags(util.StripToolexecFromGoflags(goflags))
 	if jsonOutput {
 		ctx = setup.ContextWithJSONOutput(ctx)
