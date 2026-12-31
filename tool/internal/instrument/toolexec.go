@@ -304,7 +304,7 @@ func interceptCompileWithNested(ctx context.Context, args []string, nested bool)
 
 	ip := &instrumentPhase{
 		logger:           util.LoggerFromContext(ctx),
-		workDir:          filepath.Dir(target),
+		workDir:          compileWorkDir(args),
 		compileArgs:      args,
 		importConfigPath: importCfgPath,
 		nested:           nested,
