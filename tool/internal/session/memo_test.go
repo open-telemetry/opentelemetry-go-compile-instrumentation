@@ -73,6 +73,23 @@ func TestMemoSeparatesScopesAndFlags(t *testing.T) {
 	assert.False(t, ok, "another resolution scope must not reuse the entry")
 }
 
+func TestMemoSeparatesArchitectureFeatures(t *testing.T) {
+	setupSession(t)
+	for _, name := range []string{
+		"GO386", "GOAMD64", "GOARM", "GOARM64", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "first")
+			Open(nil).Store("example.com/a", map[string]string{"example.com/a": archive(t, "a")}, nil)
+			_, _, hit := Open(nil).Lookup("example.com/a", nil)
+			require.True(t, hit)
+			t.Setenv(name, "second")
+			_, _, hit = Open(nil).Lookup("example.com/a", nil)
+			assert.False(t, hit)
+		})
+	}
+}
+
 func TestMemoPGOProfileContentIsPartOfFlags(t *testing.T) {
 	setupSession(t)
 	profile := filepath.Join(t.TempDir(), "default.pgo")

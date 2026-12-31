@@ -102,7 +102,10 @@ func currentScope() (string, bool) {
 // one build, and setup may be skipped, so a later build for another target
 // would otherwise read entries resolved for the first.
 func buildEnvVars() []string {
-	return []string{"GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOFLAGS", "GOTOOLCHAIN", "GOWORK"}
+	return []string{
+		"GOOS", "GOARCH", "GO386", "GOAMD64", "GOARM", "GOARM64", "GOMIPS", "GOMIPS64",
+		"GOPPC64", "GORISCV64", "GOWASM", "CGO_ENABLED", "GOEXPERIMENT", "GOFLAGS", "GOTOOLCHAIN", "GOWORK",
+	}
 }
 
 // flagsDigest hashes the build environment, the build flags, plus the content of any PGO profile they
