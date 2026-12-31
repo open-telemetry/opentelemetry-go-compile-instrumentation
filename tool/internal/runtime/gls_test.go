@@ -57,6 +57,39 @@ func TestGLSEmbeddedSource(t *testing.T) {
 	assert.Contains(t, stripped, "type OtelContextCloner interface")
 }
 
+func TestInitDoneEmbeddedSources(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		source  []byte
+		wantTag string
+	}{
+		{"atomic", RuntimeInitDoneAtomicSource, "go1.27"},
+		{"legacy", RuntimeInitDoneLegacySource, "!go1.27"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NotEmpty(t, tc.source)
+			assert.Contains(t, string(tc.source), "//go:build ignore && "+tc.wantTag)
+
+			stripped := ast.StripBuildIgnoreTag(string(tc.source))
+			assert.Contains(t, stripped, "//go:build "+tc.wantTag)
+
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "runtime_initdone.go", stripped, 0)
+			require.NoError(t, err)
+			assert.Equal(t, "runtime", file.Name.Name)
+
+			var foundOtelcInitDone bool
+			for _, decl := range file.Decls {
+				if fn, ok := decl.(*goast.FuncDecl); ok && fn.Name.Name == "OtelcInitDone" {
+					foundOtelcInitDone = true
+				}
+			}
+			assert.True(t, foundOtelcInitDone, "OtelcInitDone must be declared")
+			assert.Contains(t, stripped, "//go:linkname OtelcInitDone")
+		})
+	}
+}
+
 func TestRules(t *testing.T) {
 	sr := StructRule()
 	require.NotNil(t, sr)
@@ -93,6 +126,20 @@ func TestRules(t *testing.T) {
 	assert.Equal(t, GLSFileName, fr.File)
 	assert.Equal(t, util.InternalPath, fr.Path)
 	assert.Empty(t, fr.ResolvedPath)
+
+	afr := InitDoneAtomicFileRule()
+	require.NotNil(t, afr)
+	assert.Equal(t, "gls_initdone_atomic", afr.Name)
+	assert.Equal(t, InitDoneAtomicFileName, afr.File)
+	assert.Equal(t, util.InternalPath, afr.Path)
+	assert.Empty(t, afr.ResolvedPath)
+
+	lfr := InitDoneLegacyFileRule()
+	require.NotNil(t, lfr)
+	assert.Equal(t, "gls_initdone_legacy", lfr.Name)
+	assert.Equal(t, InitDoneLegacyFileName, lfr.File)
+	assert.Equal(t, util.InternalPath, lfr.Path)
+	assert.Empty(t, lfr.ResolvedPath)
 }
 
 func TestRawRuleGatesDeferOnNilCheckAndClonesBeforeDefer(t *testing.T) {
@@ -192,13 +239,24 @@ func TestCleanupRawRuleParsesAndGuardsWrites(t *testing.T) {
 }
 
 func TestGLSRules(t *testing.T) {
-	assert.Equal(t, []rule.InstRule{StructRule(), RawRule(), CleanupRawRule(), FileRule()}, Rules())
+	assert.Equal(t, []rule.InstRule{
+		StructRule(), RawRule(), CleanupRawRule(),
+		FileRule(), InitDoneAtomicFileRule(), InitDoneLegacyFileRule(),
+	}, Rules())
 }
 
 func TestReadInternalFile(t *testing.T) {
 	content, err := ReadInternalFile(GLSFileName)
 	require.NoError(t, err)
 	assert.Equal(t, RuntimeGLSSource, content)
+
+	atomicContent, err := ReadInternalFile(InitDoneAtomicFileName)
+	require.NoError(t, err)
+	assert.Equal(t, RuntimeInitDoneAtomicSource, atomicContent)
+
+	legacyContent, err := ReadInternalFile(InitDoneLegacyFileName)
+	require.NoError(t, err)
+	assert.Equal(t, RuntimeInitDoneLegacySource, legacyContent)
 
 	_, err = ReadInternalFile("unknown.go")
 	require.Error(t, err)
@@ -218,6 +276,11 @@ func TestBuildRuleSet(t *testing.T) {
 	assert.Len(t, rset.RawRules[procFile], 2)
 	assert.Equal(t, "goroutine_propagate", rset.RawRules[procFile][0].Name)
 	assert.Equal(t, "goroutine_cleanup", rset.RawRules[procFile][1].Name)
-	require.Len(t, rset.FileRules, 1)
-	assert.Empty(t, rset.FileRules[0].ResolvedPath)
+	require.Len(t, rset.FileRules, 3)
+	names := make([]string, len(rset.FileRules))
+	for i, fr := range rset.FileRules {
+		names[i] = fr.Name
+		assert.Empty(t, fr.ResolvedPath)
+	}
+	assert.Equal(t, []string{"gls_linker", "gls_initdone_atomic", "gls_initdone_legacy"}, names)
 }

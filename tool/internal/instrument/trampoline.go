@@ -74,6 +74,8 @@ const (
 	suppressHooksLinkName           = "otelc_SuppressHooks"
 	unsuppressHooksLinkName         = "otelc_UnsuppressHooks"
 	hooksSuppressedLinkName         = "otelc_HooksSuppressed"
+	otelcInitDoneFuncName           = "OtelcInitDone"
+	otelcInitDoneLinkName           = "otelc_OtelcInitDone"
 )
 
 // @@ Modification on this trampoline template should be cautious, as it imposes
@@ -764,11 +766,17 @@ func (ip *instrumentPhase) callAfterHook(t *rule.InstFuncRule) {
 }
 
 // hookGuardCond builds the condition that gates a trampoline's call to its
-// real hook function
+// real hook function. Every build checks the hook var and, unconditionally,
+// that package initialization (including main's) has finished, since a hook
+// running before that point can observe state its own package has not set
+// up yet (see "Package initialization order" in docs/troubleshooting.md).
+// Builds that also use //otelc:ignore additionally check that hooks are not
+// suppressed on the current goroutine.
 func (ip *instrumentPhase) hookGuardCond(fnName string) dst.Expr {
 	notNil := &dst.BinaryExpr{X: ast.Ident(fnName), Op: token.NEQ, Y: ast.Nil()}
+	cond := &dst.BinaryExpr{X: notNil, Op: token.LAND, Y: ip.initDoneCond()}
 	if !ip.buildUsesIgnoreDirective {
-		return notNil
+		return cond
 	}
 	callName := hooksSuppressedLinkName
 	if ip.isSuppressHooksPackage() {
@@ -780,7 +788,20 @@ func (ip *instrumentPhase) hookGuardCond(fnName string) dst.Expr {
 		Op: token.NOT,
 		X:  ast.CallTo(callName, nil, nil),
 	}
-	return &dst.BinaryExpr{X: notNil, Op: token.LAND, Y: notSuppressed}
+	return &dst.BinaryExpr{X: cond, Op: token.LAND, Y: notSuppressed}
+}
+
+// initDoneCond builds a call to the linknamed runtime.OtelcInitDone, which
+// reports whether every package's init functions, including main's, have
+// finished running.
+func (ip *instrumentPhase) initDoneCond() dst.Expr {
+	callName := otelcInitDoneLinkName
+	if ip.isSuppressHooksPackage() {
+		callName = otelcInitDoneFuncName
+	} else {
+		ip.ensureRuntimeLinknameDecl(ip.target, otelcInitDoneLinkName, otelcInitDoneFuncName, true)
+	}
+	return ast.CallTo(callName, nil, nil)
 }
 
 // isSuppressHooksPackage reports whether the package currently being

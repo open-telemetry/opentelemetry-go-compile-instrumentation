@@ -59,9 +59,14 @@ func TestMergeRuleSetsKeepsRuntimeGLSWithRuntimeRules(t *testing.T) {
 	assert.Equal(t, "user_goexit1", runtimeSet.RawRules[procFile][0].Name)
 	assert.Equal(t, toolruntime.RawRule().Name, runtimeSet.RawRules[procFile][1].Name)
 	assert.Equal(t, toolruntime.CleanupRawRule().Name, runtimeSet.RawRules[procFile][2].Name)
-	require.Len(t, runtimeSet.FileRules, 1)
-	assert.Equal(t, toolruntime.GLSFileName, runtimeSet.FileRules[0].File)
-	assert.Equal(t, util.InternalPath, runtimeSet.FileRules[0].Path)
+	require.Len(t, runtimeSet.FileRules, 3)
+	wantFiles := []string{
+		toolruntime.GLSFileName, toolruntime.InitDoneAtomicFileName, toolruntime.InitDoneLegacyFileName,
+	}
+	for i, fr := range runtimeSet.FileRules {
+		assert.Equal(t, wantFiles[i], fr.File)
+		assert.Equal(t, util.InternalPath, fr.Path)
+	}
 }
 
 func TestMergeRuleSetsMergesSetsOfOnePackage(t *testing.T) {

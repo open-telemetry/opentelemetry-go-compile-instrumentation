@@ -12,12 +12,20 @@ import (
 )
 
 const (
-	TargetRuntime = "runtime"
-	GLSFileName   = "runtime_gls.go"
+	TargetRuntime          = "runtime"
+	GLSFileName            = "runtime_gls.go"
+	InitDoneAtomicFileName = "runtime_initdone_atomic.go"
+	InitDoneLegacyFileName = "runtime_initdone_legacy.go"
 )
 
 //go:embed runtime_gls.go
 var RuntimeGLSSource []byte
+
+//go:embed runtime_initdone_atomic.go
+var RuntimeInitDoneAtomicSource []byte
+
+//go:embed runtime_initdone_legacy.go
+var RuntimeInitDoneLegacySource []byte
 
 // StructRule returns the InstStructRule that adds GLS context and suppression
 // fields to the runtime.g struct.
@@ -111,10 +119,45 @@ func FileRule() *rule.InstFileRule {
 	}
 }
 
+// InitDoneAtomicFileRule returns the InstFileRule that injects the Go 1.27+
+// variant of OtelcInitDone into stdlib runtime. Its go1.27 build constraint
+// is evaluated against the target's own build context when the rule is
+// applied, so only this or InitDoneLegacyFileRule actually lands in the
+// build.
+func InitDoneAtomicFileRule() *rule.InstFileRule {
+	return &rule.InstFileRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "gls_initdone_atomic",
+			Target: rule.NewTarget(TargetRuntime),
+		},
+		File: InitDoneAtomicFileName,
+		Path: util.InternalPath,
+	}
+}
+
+// InitDoneLegacyFileRule returns the InstFileRule that injects the
+// pre-Go-1.27 variant of OtelcInitDone into stdlib runtime. See
+// InitDoneAtomicFileRule.
+func InitDoneLegacyFileRule() *rule.InstFileRule {
+	return &rule.InstFileRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "gls_initdone_legacy",
+			Target: rule.NewTarget(TargetRuntime),
+		},
+		File: InitDoneLegacyFileName,
+		Path: util.InternalPath,
+	}
+}
+
 // ReadInternalFile returns the embedded source bytes for an internal runtime file.
 func ReadInternalFile(name string) ([]byte, error) {
-	if name == GLSFileName {
+	switch name {
+	case GLSFileName:
 		return RuntimeGLSSource, nil
+	case InitDoneAtomicFileName:
+		return RuntimeInitDoneAtomicSource, nil
+	case InitDoneLegacyFileName:
+		return RuntimeInitDoneLegacySource, nil
 	}
 	return nil, ex.Newf("unknown internal runtime file %q", name)
 }
@@ -133,11 +176,16 @@ func BuildRuleSet(runtime2File, procFile string) *rule.InstRuleSet {
 		rset.AddRawRule(procFile, CleanupRawRule())
 	}
 	rset.AddFileRule(FileRule())
+	rset.AddFileRule(InitDoneAtomicFileRule())
+	rset.AddFileRule(InitDoneLegacyFileRule())
 
 	return rset
 }
 
 // Rules returns the built-in GLS instrumentation rules.
 func Rules() []rule.InstRule {
-	return []rule.InstRule{StructRule(), RawRule(), CleanupRawRule(), FileRule()}
+	return []rule.InstRule{
+		StructRule(), RawRule(), CleanupRawRule(),
+		FileRule(), InitDoneAtomicFileRule(), InitDoneLegacyFileRule(),
+	}
 }

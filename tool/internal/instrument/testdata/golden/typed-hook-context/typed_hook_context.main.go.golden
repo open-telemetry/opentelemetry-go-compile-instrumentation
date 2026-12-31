@@ -178,7 +178,7 @@ func OtelBeforeTrampoline_Handle2266783812(recv0 *server, param0 *state, param1 
 			}
 		}
 	}()
-	if otelc_hook_2587737669_HandleBefore != nil {
+	if otelc_hook_2587737669_HandleBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_2587737669_HandleBefore(hookContext, *recv0, *param0, *param1, *param2...)
 	}
 	return hookContext, hookContext.skipCall
@@ -207,13 +207,16 @@ func OtelAfterTrampoline_Handle2266783812(hookContext OtelHookContext, recv0 *se
 			}
 		}
 	}()
-	if otelc_hook_2587737669_HandleAfter != nil {
+	if otelc_hook_2587737669_HandleAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_2587737669_HandleAfter(hookContext, *arg0, *arg1)
 	}
 }
 
 //go:linkname otelc_hook_2587737669_HandleBefore testdata/golden/typed-hook-context.HandleBefore
 func otelc_hook_2587737669_HandleBefore(hookContext OtelHookContext, recv0 interface{}, param0 interface{}, param1 string, param2 ...int)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_2587737669_HandleAfter testdata/golden/typed-hook-context.HandleAfter
 func otelc_hook_2587737669_HandleAfter(hookContext OtelHookContext, arg0 interface{}, arg1 error)
@@ -337,7 +340,7 @@ func OtelBeforeTrampoline_Skip3470234841(recv0 **server, param0 **state) (hookCo
 			}
 		}
 	}()
-	if otelc_hook_2587737669_SkipBefore != nil {
+	if otelc_hook_2587737669_SkipBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_2587737669_SkipBefore(hookContext, *recv0, *param0)
 	}
 	return hookContext, hookContext.skipCall
@@ -366,7 +369,7 @@ func OtelAfterTrampoline_Skip3470234841(hookContext OtelHookContext, recv0 **ser
 			}
 		}
 	}()
-	if otelc_hook_2587737669_SkipAfter != nil {
+	if otelc_hook_2587737669_SkipAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_2587737669_SkipAfter(hookContext, *arg0)
 	}
 }

@@ -1731,17 +1731,37 @@ func TestExtractReceiverTypeParamsNestedPointer(t *testing.T) {
 	assert.Equal(t, []string{"T"}, typeParamNames(t, params))
 }
 
+// requireInitDoneCond asserts that cond is a call to the linknamed
+// OtelcInitDone helper (or the unqualified func, inside package runtime
+// itself) and returns the call's function identifier name.
+func requireInitDoneCond(t *testing.T, cond dst.Expr) string {
+	t.Helper()
+	call, ok := cond.(*dst.CallExpr)
+	require.True(t, ok, "expects a call to the init-done helper, got %T", cond)
+	ident, ok := call.Fun.(*dst.Ident)
+	require.True(t, ok, "expects a call to the linknamed helper, got %T", call.Fun)
+	return ident.Name
+}
+
 func TestHookGuardCond_WithoutBuildWideIgnoreUsage(t *testing.T) {
 	ip := &instrumentPhase{target: parseFile(t, "package main\n")}
 
 	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
-	require.True(t, ok)
-	assert.Equal(
-		t,
-		token.NEQ,
-		cond.Op,
-		"with no //otelc:ignore usage in this build, the guard checks only the hook var",
+	require.True(
+		t, ok,
+		"with no //otelc:ignore usage in this build, the guard still checks the hook var and init-done",
 	)
+	assert.Equal(t, token.LAND, cond.Op)
+
+	notNil, ok := cond.X.(*dst.BinaryExpr)
+	require.True(t, ok)
+	assert.Equal(t, token.NEQ, notNil.Op)
+
+	assert.Equal(t, "otelc_OtelcInitDone", requireInitDoneCond(t, cond.Y))
+
+	src := renderFile(t, ip.target)
+	assert.Contains(t, src, "//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone")
+	assert.Contains(t, src, "func otelc_OtelcInitDone() bool")
 }
 
 func TestHookGuardCond_WithBuildWideIgnoreUsage(t *testing.T) {
@@ -1750,6 +1770,11 @@ func TestHookGuardCond_WithBuildWideIgnoreUsage(t *testing.T) {
 	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
 	require.True(t, ok)
 	require.Equal(t, token.LAND, cond.Op)
+
+	inner, ok := cond.X.(*dst.BinaryExpr)
+	require.True(t, ok, "expects the hook-var/init-done pair nested on the left")
+	require.Equal(t, token.LAND, inner.Op)
+	assert.Equal(t, "otelc_OtelcInitDone", requireInitDoneCond(t, inner.Y))
 
 	notSuppressed, ok := cond.Y.(*dst.UnaryExpr)
 	require.True(t, ok)
@@ -1765,14 +1790,17 @@ func TestHookGuardCond_WithBuildWideIgnoreUsage(t *testing.T) {
 	assert.Contains(t, src, `_ "unsafe"`)
 	assert.Contains(t, src, "//go:linkname otelc_HooksSuppressed runtime.HooksSuppressed")
 	assert.Contains(t, src, "func otelc_HooksSuppressed() bool")
+	assert.Contains(t, src, "//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone")
+	assert.Contains(t, src, "func otelc_OtelcInitDone() bool")
 	assert.NotContains(t, src, `"runtime"`)
 
-	// A second file in the same package must reuse otelc_HooksSuppressed without
-	// emitting a duplicate package-level declaration.
+	// A second file in the same package must reuse the linknamed helpers
+	// without emitting duplicate package-level declarations.
 	ip.target = parseFile(t, "package main\n")
 	_ = ip.hookGuardCond("HAfter")
 	secondSrc := renderFile(t, ip.target)
 	assert.NotContains(t, secondSrc, "func otelc_HooksSuppressed() bool")
+	assert.NotContains(t, secondSrc, "func otelc_OtelcInitDone() bool")
 	assert.NotContains(t, secondSrc, `"unsafe"`)
 }
 
@@ -1785,6 +1813,11 @@ func TestHookGuardCond_InsideRuntimePackageItselfIsUnqualified(t *testing.T) {
 
 	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
 	require.True(t, ok)
+
+	inner, ok := cond.X.(*dst.BinaryExpr)
+	require.True(t, ok)
+	assert.Equal(t, "OtelcInitDone", requireInitDoneCond(t, inner.Y))
+
 	notSuppressed, ok := cond.Y.(*dst.UnaryExpr)
 	require.True(t, ok)
 
@@ -1898,6 +1931,10 @@ func applyHookRule(t *testing.T, ip *instrumentPhase, root *dst.File, funcName s
 	require.NoError(t, err)
 }
 
+// linknameStubs collects go:linkname hook stubs declared in root, excluding
+// the runtime package's own helper stubs (HooksSuppressed, OtelcInitDone)
+// that hookGuardCond emits alongside them; callers of this helper care about
+// hook-rule stubs specifically.
 func linknameStubs(root *dst.File) [][2]string {
 	var stubs [][2]string
 	for _, decl := range root.Decls {
@@ -1911,7 +1948,7 @@ func linknameStubs(root *dst.File) [][2]string {
 				continue
 			}
 			fields := strings.Fields(rest)
-			if len(fields) == 2 {
+			if len(fields) == 2 && !strings.HasPrefix(fields[1], suppressHooksPackage+".") {
 				stubs = append(stubs, [2]string{fields[0], fields[1]})
 			}
 		}

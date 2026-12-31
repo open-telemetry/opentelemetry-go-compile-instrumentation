@@ -134,7 +134,7 @@ func OtelBeforeTrampoline_Connect671999535(param0 *string) (hookContext *HookCon
 			}
 		}
 	}()
-	if otelc_hook_833968721_BeforeConnect != nil {
+	if otelc_hook_833968721_BeforeConnect != nil && otelc_OtelcInitDone() {
 		otelc_hook_833968721_BeforeConnect(nil, *param0)
 	}
 	return nil, false
@@ -158,13 +158,16 @@ func OtelAfterTrampoline_Connect671999535(hookContext OtelHookContext, arg0 *err
 			}
 		}
 	}()
-	if otelc_hook_833968721_AfterConnect != nil {
+	if otelc_hook_833968721_AfterConnect != nil && otelc_OtelcInitDone() {
 		otelc_hook_833968721_AfterConnect(nil, *arg0)
 	}
 }
 
 //go:linkname otelc_hook_833968721_BeforeConnect testdata/golden/all-of-filter-match.BeforeConnect
 func otelc_hook_833968721_BeforeConnect(hookContext OtelHookContext, param0 string)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_833968721_AfterConnect testdata/golden/all-of-filter-match.AfterConnect
 func otelc_hook_833968721_AfterConnect(hookContext OtelHookContext, arg0 error)

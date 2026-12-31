@@ -62,10 +62,15 @@ func TestMatchRuntimeGLS_WithRuntimeDep(t *testing.T) {
 	assert.Equal(t, "goroutine_propagate", rset.RawRules[procFile][0].Name)
 	assert.Equal(t, "goroutine_cleanup", rset.RawRules[procFile][1].Name)
 
-	require.Len(t, rset.FileRules, 1)
-	assert.Equal(t, toolruntime.GLSFileName, rset.FileRules[0].File)
-	assert.Equal(t, util.InternalPath, rset.FileRules[0].Path)
-	assert.Empty(t, rset.FileRules[0].ResolvedPath)
+	require.Len(t, rset.FileRules, 3)
+	wantFiles := []string{
+		toolruntime.GLSFileName, toolruntime.InitDoneAtomicFileName, toolruntime.InitDoneLegacyFileName,
+	}
+	for i, fr := range rset.FileRules {
+		assert.Equal(t, wantFiles[i], fr.File)
+		assert.Equal(t, util.InternalPath, fr.Path)
+		assert.Empty(t, fr.ResolvedPath)
+	}
 }
 
 func TestMatchRuntimeGLS_StoreIsWorkDirIndependent(t *testing.T) {
