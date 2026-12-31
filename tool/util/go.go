@@ -457,17 +457,18 @@ func ActiveBuildTags() []string {
 
 // BuildContext applies the build's user and sanitizer flags to build.Default.
 func BuildContext(goflags, flags []string) build.Context {
+	const asanTag = "asan"
 	bctx := build.Default
 	bctx.BuildTags = UserBuildTags(goflags, flags)
 	bctx.ToolTags = slices.DeleteFunc(slices.Clone(bctx.ToolTags), func(tag string) bool {
-		return tag == "race" || tag == "msan" || tag == "asan"
+		return tag == "race" || tag == "msan" || tag == asanTag
 	})
 	enabled := map[string]bool{}
 	for _, flag := range slices.Concat(goflags, flags) {
 		name, value, hasValue := strings.Cut(UnquoteGoflagsToken(flag), "=")
 		name = strings.TrimPrefix(name, "-")
 		name = strings.TrimPrefix(name, "-")
-		if name != "race" && name != "msan" && name != "asan" {
+		if name != "race" && name != "msan" && name != asanTag {
 			continue
 		}
 		if !hasValue {
@@ -476,7 +477,7 @@ func BuildContext(goflags, flags []string) build.Context {
 			enabled[name] = v
 		}
 	}
-	for _, tag := range []string{"race", "msan", "asan"} {
+	for _, tag := range []string{"race", "msan", asanTag} {
 		if enabled[tag] {
 			bctx.ToolTags = append(bctx.ToolTags, tag)
 		}
