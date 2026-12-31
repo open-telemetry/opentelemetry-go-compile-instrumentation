@@ -611,4 +611,145 @@ func TestCheckUnresolvedAddedImportsRejectsMissingPackage(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "missing_rule")
 	assert.Contains(t, err.Error(), "example.com/unresolvedtest/doesnotexist")
+
+	t.Run("known import skips package load", func(t *testing.T) {
+		sp.pkgImports[pkgImportKey{importPath: "example.com/known"}] = map[string]struct{}{}
+		require.NoError(t, sp.checkUnresolvedAddedImports(t.Context(), nil, []newImportRecord{{
+			ruleName:   "known_rule",
+			targetPkg:  "main",
+			targetDir:  appDir,
+			pkgName:    "main",
+			importPath: "example.com/known",
+		}}))
+	})
+
+	t.Run("resolvable stdlib import succeeds", func(t *testing.T) {
+		require.NoError(t, sp.checkUnresolvedAddedImports(t.Context(), nil, []newImportRecord{{
+			ruleName:   "stdlib_rule",
+			targetPkg:  "main",
+			targetDir:  appDir,
+			pkgName:    "main",
+			importPath: "fmt",
+		}}))
+	})
+
+	t.Run("invalid build chdir surfaces LoadPackages error", func(t *testing.T) {
+		badSP := &setupPhase{
+			buildFlags: []string{"-C", filepath.Join(appDir, "nonexistent-chdir")},
+			pkgImports: make(map[pkgImportKey]map[string]struct{}),
+		}
+		loadErr := badSP.checkUnresolvedAddedImports(t.Context(), nil, []newImportRecord{{
+			ruleName:   "bad_chdir_rule",
+			targetPkg:  "main",
+			targetDir:  appDir,
+			pkgName:    "main",
+			importPath: "fmt",
+		}})
+		require.ErrorContains(t, loadErr, "bad_chdir_rule")
+	})
+}
+
+func TestOverlayResolutionHelpersAndPlanErrors(t *testing.T) {
+	workDir := t.TempDir()
+	pkgDir := filepath.Join(workDir, "dep")
+	srcFile := filepath.Join(pkgDir, "dep.go")
+	mustWriteFile(t, srcFile, "package dep\n")
+	overlayCopy := filepath.Join(workDir, "copy", "dep.go")
+
+	allPkgs := []*packages.Package{{
+		PkgPath: "example.com/app/dep",
+		Name:    "dep",
+		GoFiles: []string{srcFile},
+	}}
+
+	t.Run("resolveRuleSetDir checks loaded packages and reverse overlay", func(t *testing.T) {
+		assert.Equal(t, pkgDir, resolveRuleSetDir(&rule.InstRuleSet{
+			ModulePath: "example.com/app/dep",
+		}, allPkgs, nil))
+		assert.Equal(t, pkgDir, resolveRuleSetDir(&rule.InstRuleSet{
+			ModulePath: mainPackagePath,
+			FuncRules:  map[string][]*rule.InstFuncRule{overlayCopy: {{}}},
+		}, nil, map[string]string{overlayCopy: srcFile}))
+		assert.Empty(t, resolveRuleSetDir(&rule.InstRuleSet{ModulePath: mainPackagePath}, nil, nil))
+	})
+
+	t.Run("existingDirectImports merges pkgImports and dirImports", func(t *testing.T) {
+		merged := existingDirectImports(
+			map[pkgImportKey]map[string]struct{}{
+				{importPath: "example.com/app/dep", dir: pkgDir}: {"strings": {}},
+			},
+			map[pkgDirVariantKey]map[string]struct{}{
+				{dir: pkgDir, pkgName: "dep"}: {"fmt": {}},
+			},
+			&rule.InstRuleSet{ModulePath: "example.com/app/dep", PackageName: "dep"},
+			pkgDir,
+		)
+		assert.Contains(t, merged, "strings")
+		assert.Contains(t, merged, "fmt")
+	})
+
+	t.Run("ruleImportApplies allows match rules with empty call graph", func(t *testing.T) {
+		sp := &setupPhase{}
+		applies, err := sp.ruleImportApplies(
+			t.Context(),
+			&importCollectState{graph: map[string][]string{}},
+			"example.com/app/dep",
+			&addedImport{match: &fileMatch{}},
+		)
+		require.NoError(t, err)
+		assert.True(t, applies)
+	})
+
+	t.Run("planRuleAddedImports handles empty, modcache, and unresolved paths", func(t *testing.T) {
+		sp := &setupPhase{}
+		t.Setenv(util.EnvOtelcWorkDir, workDir)
+		plan, err := sp.planRuleAddedImports(t.Context(), nil, nil, nil)
+		require.NoError(t, err)
+		assert.Empty(t, plan.overlayTargets)
+		assert.Empty(t, plan.fileTargetImports)
+
+		modCache := filepath.Join(workDir, "modcache")
+		cachedDir := filepath.Join(modCache, "example.com", "cached@v1.0.0")
+		mustWriteFile(t, filepath.Join(cachedDir, "c.go"), "package cached\n")
+		t.Setenv("GOMODCACHE", modCache)
+
+		cachedSet := &rule.InstRuleSet{
+			ModulePath:  "example.com/cached",
+			PackageName: "cached",
+			PackageDir:  cachedDir,
+			FuncRules: map[string][]*rule.InstFuncRule{
+				filepath.Join(cachedDir, "c.go"): {{
+					InstBaseRule: rule.InstBaseRule{
+						Name:    "cached_rule",
+						Imports: map[string]string{"_": "fmt"},
+					},
+				}},
+			},
+		}
+		_, err = sp.planRuleAddedImports(t.Context(), nil, nil, []*rule.InstRuleSet{cachedSet})
+		require.ErrorContains(t, err, "module cache")
+
+		appDir := t.TempDir()
+		mustWriteFile(t, filepath.Join(appDir, "go.mod"), "module example.com/planerr\n\ngo 1.25.0\n")
+		mustWriteFile(t, filepath.Join(appDir, "main.go"), "package main\nfunc main() {}\n")
+		spUnresolved := &setupPhase{
+			buildFlags: []string{"-C", appDir},
+			pkgImports: make(map[pkgImportKey]map[string]struct{}),
+		}
+		unresolvedSet := &rule.InstRuleSet{
+			ModulePath:  mainPackagePath,
+			PackageName: "main",
+			PackageDir:  appDir,
+			FuncRules: map[string][]*rule.InstFuncRule{
+				filepath.Join(appDir, "main.go"): {{
+					InstBaseRule: rule.InstBaseRule{
+						Name:    "unresolved_plan_rule",
+						Imports: map[string]string{"_": "example.com/planerr/missing"},
+					},
+				}},
+			},
+		}
+		_, err = spUnresolved.planRuleAddedImports(t.Context(), nil, nil, []*rule.InstRuleSet{unresolvedSet})
+		require.ErrorContains(t, err, "unresolved_plan_rule")
+	})
 }
