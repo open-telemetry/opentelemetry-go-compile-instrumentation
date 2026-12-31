@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -81,6 +82,8 @@ good_rule:
 
 		out, err := runRulesCLI(t, "lint", dir)
 		require.ErrorContains(t, err, "found 1 rule schema issue(s)")
+		var usageErr *util.UsageError
+		require.ErrorAs(t, err, &usageErr, "findings are reported without a stack trace")
 		assert.Contains(t, out, ":4:5:")
 		assert.Contains(t, out, `did you mean "func"?`)
 	})
@@ -100,6 +103,8 @@ good_rule:
 
 		out, err := runRulesCLI(t, "lint", "--format", "json", rulePath)
 		require.ErrorContains(t, err, "found 1 rule schema issue(s)")
+		var usageErr *util.UsageError
+		require.ErrorAs(t, err, &usageErr, "findings are reported without a stack trace")
 
 		var diags []rule.Diagnostic
 		require.NoError(t, json.Unmarshal([]byte(out), &diags))
@@ -125,16 +130,19 @@ good_rule:
 	})
 
 	t.Run("rejects empty directory, missing path, and unsupported format", func(t *testing.T) {
+		var usageErr *util.UsageError
 		emptyDir := t.TempDir()
 		_, err := runRulesCLI(t, "lint", emptyDir)
 		require.ErrorContains(t, err, "no rule YAML files found")
+		require.ErrorAs(t, err, &usageErr, "an empty directory is reported without a stack trace")
 
-		_, err = runRulesCLI(t, "lint", filepath.Join(emptyDir, "missing.yaml"))
-		require.ErrorContains(t, err, "accessing")
+		missing := filepath.Join(emptyDir, "missing.yaml")
+		_, err = runRulesCLI(t, "lint", missing)
+		require.ErrorContains(t, err, fmt.Sprintf("accessing %q", missing))
+		require.ErrorAs(t, err, &usageErr, "a missing path is reported without a stack trace")
 
 		_, err = runRulesCLI(t, "lint", "--format", "xml", emptyDir)
 		require.ErrorContains(t, err, "unsupported --format")
-		var usageErr *util.UsageError
 		require.ErrorAs(t, err, &usageErr, "a bad flag is reported without a stack trace")
 	})
 

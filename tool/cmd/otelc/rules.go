@@ -66,7 +66,7 @@ func lintRulesAction(_ context.Context, cmd *cli.Command) error {
 		return err
 	}
 	if len(paths) == 0 {
-		return ex.New("no rule YAML files found")
+		return util.UsageErrorf("no rule YAML files found")
 	}
 
 	var allDiags []rule.Diagnostic
@@ -83,7 +83,9 @@ func lintRulesAction(_ context.Context, cmd *cli.Command) error {
 		return writeErr
 	}
 	if len(allDiags) > 0 {
-		return ex.Newf("found %d rule schema issue(s)", len(allDiags))
+		// The diagnostics above already say what is wrong and where, so a
+		// stack trace would only push them off the screen.
+		return util.UsageErrorf("found %d rule schema issue(s)", len(allDiags))
 	}
 	return nil
 }
@@ -124,7 +126,7 @@ func collectRuleFiles(targets []string) ([]string, error) {
 	for _, target := range targets {
 		info, err := os.Stat(target)
 		if err != nil {
-			return nil, ex.Wrapf(err, "accessing %q", target)
+			return nil, util.UsageErrorf("accessing %q: %v", target, err)
 		}
 		if !info.IsDir() {
 			addFile(target)
