@@ -2455,3 +2455,53 @@ func (b *Box[A, B]) Compare(a A, bVal B) int { return 0 }
 		}
 	})
 }
+
+func TestArrayTypeName_NonLiteralLength(t *testing.T) {
+	src := `package lib
+func Process(a [1 + 1]byte, b [1 << 4]int, c [pkg.Size]byte, d [1 + 1]any, e []byte) {}
+`
+	root := parseFile(t, src)
+	fn := findFuncDeclInFile(t, root, "Process")
+	params := fn.Type.Params.List
+	require.Len(t, params, 5)
+
+	assert.Equal(t, "[1 + 1]byte", baseTypeName(params[0].Type))
+	assert.Equal(t, "[1 << 4]int", baseTypeName(params[1].Type))
+	assert.Equal(t, "[pkg.Size]byte", baseTypeName(params[2].Type))
+	assert.Equal(t, "[1 + 1]interface{}", baseTypeName(params[3].Type))
+	assert.Equal(t, "[]byte", baseTypeName(params[4].Type))
+
+	assert.False(t, matchBaseType(baseTypeName(params[0].Type), "[]byte"))
+	assert.False(t, matchBaseType(baseTypeName(params[2].Type), "[]byte"))
+	assert.False(t, hasAnyElement(params[3].Type))
+
+	hookSrc := `package hooks
+func BeforeSlice(ctx HookContext, buf []byte) {}
+func BeforeAnySlice(ctx HookContext, vals []any) {}
+`
+	hookFile := parseFile(t, hookSrc)
+	sliceHook := findFuncDeclInFile(t, hookFile, "BeforeSlice")
+	anySliceHook := findFuncDeclInFile(t, hookFile, "BeforeAnySlice")
+
+	trampByte := parseFunc(t, `package hooks
+func Tramp(buf *[1 + 1]byte) (ctx OtelHookContext, skip bool) { return nil, false }
+`)
+	ipByte := newTestPhase()
+	ipByte.beforeTrampFunc = trampByte
+	require.Error(t, ipByte.checkHookDecl(
+		sliceHook,
+		&dst.FieldList{List: []*dst.Field{params[0]}},
+		true,
+	))
+
+	trampAny := parseFunc(t, `package hooks
+func Tramp(vals *[1 + 1]any) (ctx OtelHookContext, skip bool) { return nil, false }
+`)
+	ipAny := newTestPhase()
+	ipAny.beforeTrampFunc = trampAny
+	require.Error(t, ipAny.checkHookDecl(
+		anySliceHook,
+		&dst.FieldList{List: []*dst.Field{params[3]}},
+		true,
+	))
+}

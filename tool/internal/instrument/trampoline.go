@@ -286,7 +286,11 @@ func arrayTypeName(t *dst.ArrayType) string {
 		case *dst.Ident:
 			lenStr = l.Name
 		default:
-			lenStr = ""
+			rendered, err := ast.RenderExpr(t.Len)
+			if err != nil || rendered == "" {
+				return ""
+			}
+			lenStr = rendered
 		}
 	}
 	return "[" + lenStr + "]" + baseTypeName(t.Elt)
