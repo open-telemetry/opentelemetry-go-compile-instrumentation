@@ -408,7 +408,8 @@ func (ip *instrumentPhase) instrument(ctx context.Context, rset *rule.InstRuleSe
 	// it unless some file's bytes can actually match one, since a glob
 	// target can attach method_call rules to a package without any file
 	// ever matching.
-	needsExprTypes := rsetUsesImplements(rset) || ip.rsetHasEmbeddedInterfaceHook(rset) || needsTypesForAppendArgs(file2rules)
+	needsExprTypes := rsetUsesImplements(rset) || ip.rsetHasEmbeddedInterfaceHook(rset) ||
+		needsTypesForAppendArgs(file2rules)
 	methodCallOnly := !needsExprTypes && rsetHasMethodCallRule(rset) && methodCallMayMatch(file2rules)
 	if needsExprTypes || methodCallOnly {
 		ip.methodCallInfoSkipExprTypes = methodCallOnly

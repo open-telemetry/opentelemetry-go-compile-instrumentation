@@ -822,7 +822,10 @@ func TestMethodCallMayMatch(t *testing.T) {
 		noMatch := filepath.Join(dir, "no_match.go")
 		match := filepath.Join(dir, "match.go")
 		require.NoError(t, os.WriteFile(noMatch, []byte("package p\n\nfunc F() {}\n"), 0o600))
-		require.NoError(t, os.WriteFile(match, []byte("package p\n\nfunc G(b *bytes.Buffer) { b.Write(nil) }\n"), 0o600))
+		require.NoError(
+			t,
+			os.WriteFile(match, []byte("package p\n\nfunc G(b *bytes.Buffer) { b.Write(nil) }\n"), 0o600),
+		)
 		assert.True(t, methodCallMayMatch(map[string][]rule.InstRule{
 			noMatch: {&rule.InstCallRule{MethodCall: "example.com/p.*Buffer.Write", FuncName: "Write"}},
 			match:   {&rule.InstCallRule{MethodCall: "example.com/p.*Buffer.Write", FuncName: "Write"}},

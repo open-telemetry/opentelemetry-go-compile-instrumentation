@@ -4420,7 +4420,8 @@ func TestPreciseMatching_MixingMethodAndFunctionCalls(t *testing.T) {
 	// kept when its method name appears in the file's bytes, same as
 	// function_call rules already require their function name to appear.
 	src := writeGoSource(t, "mix.go",
-		"package app\n\nimport \"net/http\"\n\nfunc F(c *http.Client) {\n\thttp.Get(\"x\")\n\tc.Do(nil)\n\thttp.Post(\"x\", \"\", nil)\n}\n")
+		"package app\n\nimport \"net/http\"\n\nfunc F(c *http.Client) {\n\thttp.Get(\"x\")\n\tc.Do(nil)\n\t"+
+			"http.Post(\"x\", \"\", nil)\n}\n")
 	dep := &Dependency{ImportPath: "example.com/app", Sources: []string{src}}
 
 	funcCall1 := &rule.InstCallRule{
