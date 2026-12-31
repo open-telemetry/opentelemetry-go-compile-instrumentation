@@ -400,8 +400,18 @@ func TestNeedsTypesForAppendArgs(t *testing.T) {
 		want  bool
 	}{
 		{"sole call argument", write("a.go", "var _ = lib.New(defaults())"), []rule.InstRule{appendRule}, true},
-		{"dot import sole call argument", write("a_dot.go", "var _ = New(defaults())"), []rule.InstRule{appendRule}, true},
-		{"dot import type arguments", write("b_dot.go", "var _ = New[T](defaults())"), []rule.InstRule{appendRule}, true},
+		{
+			"dot import sole call argument",
+			write("a_dot.go", "var _ = New(defaults())"),
+			[]rule.InstRule{appendRule},
+			true,
+		},
+		{
+			"dot import type arguments",
+			write("b_dot.go", "var _ = New[T](defaults())"),
+			[]rule.InstRule{appendRule},
+			true,
+		},
 		{"type arguments", write("b.go", "var _ = lib.New[T](defaults())"), []rule.InstRule{appendRule}, true},
 		{"parenthesized", write("c.go", "var _ = lib.New((defaults()))"), []rule.InstRule{appendRule}, true},
 		{"two arguments", write("d.go", "var _ = lib.New(a(), b())"), []rule.InstRule{appendRule}, false},
@@ -431,7 +441,9 @@ func TestInstrumentTypeChecksForMultiValueAppendArgs(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			src := filepath.Join(t.TempDir(), "p.go")
-			require.NoError(t, os.WriteFile(src, []byte("package p\n\n"+tt.imp+"\n\nfunc pair() (any, any) { return 1, 2 }\n\n"+tt.body+"\n"), 0o600))
+			content := "package p\n\n" + tt.imp +
+				"\n\nfunc pair() (any, any) { return 1, 2 }\n\n" + tt.body + "\n"
+			require.NoError(t, os.WriteFile(src, []byte(content), 0o600))
 			rset := rule.NewInstRuleSet("example.com/p")
 			rset.PackageName = "p"
 			rset.AddCallRule(src, appendArgsRule("fmt", "Println", `"traced"`))
