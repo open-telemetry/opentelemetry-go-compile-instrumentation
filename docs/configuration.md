@@ -353,7 +353,9 @@ code it applies to — annotate the source directly. These directives are line c
 
   This form covers a call to a function you do not own — for example a library's `sql.Open` —
   as it annotates your own call site, not the library's declaration. It works for both a
-  `wrap_call` rule and an `inject_hooks` rule.
+  `wrap_call` rule and an `inject_hooks` rule. The panic-safety guard is installed once at the
+  top of the enclosing function, so a marked call inside a loop does not add a deferred call on
+  every iteration.
 
 Keep in mind:
 
@@ -369,6 +371,10 @@ Keep in mind:
   whole statement, so a statement with more than one call, such as `combine(a(), b())`, would
   suppress hooks for every call in it. Give each other call its own statement first, then use
   its result in the annotated statement.
+- The annotated statement must not be a `go` or `defer` statement. `go f()` starts a new
+  goroutine that runs with hooks on, and `defer f()` runs after the suppression is lifted, so
+  `otelc` fails the build with an error when `//otelc:ignore` is placed above either one. For a
+  deferred call, put `//otelc:ignore` above the enclosing function declaration instead.
 
 ## Runtime Tuning
 

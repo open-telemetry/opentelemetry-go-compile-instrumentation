@@ -12,18 +12,19 @@ func Wrapper(size uintptr) uintptr {
 }
 
 func main() {
-	x := 42
-	/*line /<generated>:1*/ otelc_SuppressHooks()
-	otelcIgnoreDone0 := false
+	/*line /<generated>:1*/ otelcIgnoreActive0 := false
 	defer func() {
-		if !otelcIgnoreDone0 {
+		if otelcIgnoreActive0 {
 			otelc_UnsuppressHooks()
 		}
 	}()
+	/*line /golden/work/main.go:14*/ x := 42
+	/*line /<generated>:1*/ otelc_SuppressHooks()
+	otelcIgnoreActive0 = true
 	//otelc:ignore
 	/*line /golden/work/main.go:15*/
 	ignored := unsafe.Sizeof(x)
-	/*line /<generated>:1*/ otelcIgnoreDone0 = true
+	/*line /<generated>:1*/ otelcIgnoreActive0 = false
 	otelc_UnsuppressHooks()
 	/*line /golden/work/main.go:17*/ _ = ignored
 
