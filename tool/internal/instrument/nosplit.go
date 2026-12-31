@@ -135,6 +135,24 @@ type scopeStackFrame struct {
 	names map[string]bool
 }
 
+// checkFuncNosplitSafety rejects inject_hooks rules targeting a //go:nosplit
+// function. Trampolines call non-nosplit helpers and insert defer statements
+// that violate //go:nosplit constraints.
+func checkFuncNosplitSafety(r *rule.InstFuncRule, funcDecl *dst.FuncDecl) error {
+	if !toolast.FuncLeadHasDirective(funcDecl, util.DirectiveGoNosplit) {
+		return nil
+	}
+	targetName := funcDecl.Name.Name
+	if r.Recv != "" {
+		targetName = "(" + r.Recv + ")." + targetName
+	}
+	return ex.Newf(
+		"inject_hooks rule %q cannot instrument //go:nosplit function %s: "+
+			"trampolines and defer violate //go:nosplit constraints; use inject_code with //go:nosplit helpers instead",
+		r.Name, targetName,
+	)
+}
+
 // checkRawNosplitSafety rejects calls from a //go:nosplit target function to
 // same-package or add_file functions/methods that carry Go bodies without
 // //go:nosplit.

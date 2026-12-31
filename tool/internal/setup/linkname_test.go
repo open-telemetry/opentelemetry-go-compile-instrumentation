@@ -121,7 +121,24 @@ type linknameFixture struct {
 	rulesDir string
 }
 
+// setupLinknameFixture writes a test module whose hooks package imports
+// net/http and context. Use it when a test needs hook signatures that name
+// those packages.
 func setupLinknameFixture(t *testing.T) linknameFixture {
+	t.Helper()
+	return setupLinknameFixtureWith(t, false)
+}
+
+// setupLeanLinknameFixture writes the same test module with a hooks package
+// that imports only io. Each linkname validation call type-checks the module,
+// and loading net/http dominates that cost. Tests that do not need the
+// net/http hook signatures are about three times faster with this fixture.
+func setupLeanLinknameFixture(t *testing.T) linknameFixture {
+	t.Helper()
+	return setupLinknameFixtureWith(t, true)
+}
+
+func setupLinknameFixtureWith(t *testing.T, lean bool) linknameFixture {
 	t.Helper()
 
 	modDir := t.TempDir()
@@ -171,7 +188,44 @@ func mainTarget(m mainHelper) string {
 func main() {}
 `)
 
-	writeFile(t, filepath.Join(modDir, "hooks", "hooks.go"), `package hooks
+	if lean {
+		writeFile(t, filepath.Join(modDir, "hooks", "hooks.go"), `package hooks
+
+import "io"
+
+const ConstVal = 1
+
+type GenericBox[T any] struct {
+	V T
+}
+
+type Config struct {
+	Name string
+}
+
+var SharedVar int
+
+var HookVarFunc = func(int) {}
+
+func HookConfig(c Config) {}
+
+func HookVariadic(args ...any) {}
+
+func HookReader(r io.Reader) {}
+
+func HookFunc() {}
+
+func HookWithBody(p *int) {
+	*p = 42
+}
+
+//go:noescape
+func AsmSafe(p *int)
+
+func AsmUnmarked(p *int)
+`)
+	} else {
+		writeFile(t, filepath.Join(modDir, "hooks", "hooks.go"), `package hooks
 
 import (
 	"context"
@@ -214,6 +268,7 @@ func AsmSafe(p *int)
 
 func AsmUnmarked(p *int)
 `)
+	}
 	// Declare an assembly companion file so go/packages treats bodyless stubs as valid assembly declarations.
 	writeFile(t, filepath.Join(modDir, "hooks", "asm.s"), "// assembly stubs for test\n")
 
@@ -1306,6 +1361,8 @@ func callTarget(x int) string
 }
 
 func TestValidateAddFileLinknames_RuleAddedSymbols(t *testing.T) {
+	t.Parallel()
+
 	t.Run("internal runtime GLS symbols", func(t *testing.T) {
 		f := setupLinknameFixture(t)
 		writeFile(t, filepath.Join(f.rulesDir, "gls_pull.go"), `//go:build ignore
@@ -1395,7 +1452,7 @@ func setTrace(*hooks.Config, string)
 				Name:   "add_config_field",
 				Target: rule.NewTarget("example.com/linktest/hooks"),
 			},
-			Struct: "Config",
+			Struct: rule.NewStructSelector("Config"),
 			NewField: []*rule.InstStructField{
 				{Name: "otelTrace", Type: "string", Accessors: true},
 				{Name: "internalOnly", Type: "int", Accessors: false},
@@ -1428,6 +1485,716 @@ func getInternal(*hooks.Config) int
 		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{disabledRS, hooksRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target symbol "otelcGet_Config_internalOnly" not found`)
+	})
+
+	t.Run("struct pattern accessors register non-generic matched structs only", func(t *testing.T) {
+		t.Parallel()
+		f := setupLeanLinknameFixture(t)
+		patternFile := filepath.Join(f.modDir, "hooks", "pattern_structs.go")
+		writeFile(t, patternFile, `package hooks
+
+type Conn struct {
+	Addr string
+}
+
+type hidden struct {
+	id int
+}
+
+type Box[T any] struct {
+	V T
+}
+`)
+		hooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksRS.PackageName = "hooks"
+		hooksRS.AddStructRule(patternFile, &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "tag_exported_structs",
+				Target: rule.NewTarget("example.com/linktest/hooks"),
+			},
+			Struct: rule.StructSelector{Exported: new(true)},
+			NewField: []*rule.InstStructField{
+				{Name: "otelState", Type: "any", Accessors: true},
+			},
+		})
+
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+
+		added, err := sp.collectRuleAddedSymbols([]*rule.InstRuleSet{hooksRS})
+		require.NoError(t, err)
+		assert.True(t, added.allows("example.com/linktest/hooks", "", "otelcGet_Conn_otelState", true))
+		assert.True(t, added.allows("example.com/linktest/hooks", "", "otelcSet_Conn_otelState", true))
+		assert.False(t, added.allows("example.com/linktest/hooks", "", "otelcGet_hidden_otelState", false))
+		assert.False(t, added.allows("example.com/linktest/hooks", "", "otelcGet_Box_otelState", false))
+
+		writeFile(t, filepath.Join(f.rulesDir, "pattern_conn_pull.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getConnState example.com/linktest/hooks.otelcGet_Conn_otelState
+func getConnState(*hooks.Conn) any
+
+//go:linkname setConnState example.com/linktest/hooks.otelcSet_Conn_otelState
+func setConnState(*hooks.Conn, any)
+`)
+		connRS := rule.NewInstRuleSet("example.com/linktest/app")
+		connRS.PackageName = "app"
+		connRS.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pattern_conn_pull", Target: rule.NewTarget("**")},
+			File:         "pattern_conn_pull.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		})
+		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{connRS, hooksRS}, nil))
+
+		for _, tc := range []struct {
+			fileName string
+			target   string
+			content  string
+		}{
+			{
+				fileName: "pattern_hidden_pull.go",
+				target:   "otelcGet_hidden_otelState",
+				content: `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getHidden example.com/linktest/hooks.otelcGet_hidden_otelState
+func getHidden(any) any
+`,
+			},
+			{
+				fileName: "pattern_box_pull.go",
+				target:   "otelcGet_Box_otelState",
+				content: `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getBox example.com/linktest/hooks.otelcGet_Box_otelState
+func getBox(any) any
+`,
+			},
+		} {
+			writeFile(t, filepath.Join(f.rulesDir, tc.fileName), tc.content)
+			rejectRS := rule.NewInstRuleSet("example.com/linktest/app")
+			rejectRS.PackageName = "app"
+			rejectRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "reject_" + tc.target, Target: rule.NewTarget("**")},
+				File:         tc.fileName,
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: f.rulesDir,
+			})
+			rejectErr := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{rejectRS, hooksRS}, nil)
+			require.Error(t, rejectErr)
+			assert.Contains(t, rejectErr.Error(), `target symbol "`+tc.target+`" not found`)
+		}
+	})
+
+	t.Run("pattern struct accessor symbols filtered by implements", func(t *testing.T) {
+		t.Parallel()
+		f := setupLeanLinknameFixture(t)
+		implFile := filepath.Join(f.modDir, "hooks", "implements_structs.go")
+		writeFile(t, implFile, `package hooks
+
+import "io"
+
+var _ io.Closer = (*PtrCloser)(nil)
+
+type ValCloser struct{}
+
+func (ValCloser) Close() error { return nil }
+
+type PtrCloser struct{}
+
+func (*PtrCloser) Close() error { return nil }
+
+type Plain struct{}
+
+type hiddenCloser struct{}
+
+func (hiddenCloser) Close() error { return nil }
+`)
+		hooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksRS.PackageName = "hooks"
+		hooksRS.AddStructRule(implFile, &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "tag_exported_closers",
+				Target: rule.NewTarget("example.com/linktest/hooks"),
+			},
+			Struct: rule.StructSelector{Exported: new(true), Implements: "io.Closer"},
+			NewField: []*rule.InstStructField{
+				{Name: "otelState", Type: "any", Accessors: true},
+			},
+		})
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+
+		t.Run("allows value-receiver and pointer-receiver structs implementing io.Closer", func(t *testing.T) {
+			writeFile(t, filepath.Join(f.rulesDir, "impl_closers_pull.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getValCloser example.com/linktest/hooks.otelcGet_ValCloser_otelState
+func getValCloser(*hooks.ValCloser) any
+
+//go:linkname setValCloser example.com/linktest/hooks.otelcSet_ValCloser_otelState
+func setValCloser(*hooks.ValCloser, any)
+
+//go:linkname getPtrCloser example.com/linktest/hooks.otelcGet_PtrCloser_otelState
+func getPtrCloser(*hooks.PtrCloser) any
+
+//go:linkname setPtrCloser example.com/linktest/hooks.otelcSet_PtrCloser_otelState
+func setPtrCloser(*hooks.PtrCloser, any)
+`)
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "impl_closers_pull", Target: rule.NewTarget("**")},
+				File:         "impl_closers_pull.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: f.rulesDir,
+			})
+			require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil))
+		})
+
+		t.Run("rejects exported struct not implementing io.Closer", func(t *testing.T) {
+			writeFile(t, filepath.Join(f.rulesDir, "impl_plain_pull.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getPlain example.com/linktest/hooks.otelcGet_Plain_otelState
+func getPlain(*hooks.Plain) any
+`)
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "impl_plain_pull", Target: rule.NewTarget("**")},
+				File:         "impl_plain_pull.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: f.rulesDir,
+			})
+			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil)
+			require.ErrorContains(t, err, `target symbol "otelcGet_Plain_otelState" not found`)
+		})
+
+		t.Run("rejects unexported struct even when implementing io.Closer", func(t *testing.T) {
+			writeFile(t, filepath.Join(f.rulesDir, "impl_hidden_pull.go"), `//go:build ignore
+
+package ignored
+
+import _ "unsafe"
+
+//go:linkname getHiddenCloser example.com/linktest/hooks.otelcGet_hiddenCloser_otelState
+func getHiddenCloser(any) any
+`)
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "impl_hidden_pull", Target: rule.NewTarget("**")},
+				File:         "impl_hidden_pull.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: f.rulesDir,
+			})
+			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil)
+			require.ErrorContains(t, err, `target symbol "otelcGet_hiddenCloser_otelState" not found`)
+		})
+
+		t.Run("does not match interface from indirect-only import", func(t *testing.T) {
+			t.Parallel()
+			fInd := setupLeanLinknameFixture(t)
+			writeFile(t, filepath.Join(fInd.modDir, "ifacepkg", "iface.go"), `package ifacepkg
+
+type Pinger interface {
+	Ping() error
+}
+`)
+			writeFile(t, filepath.Join(fInd.modDir, "mid", "mid.go"), `package mid
+
+import "example.com/linktest/ifacepkg"
+
+type Dummy struct{}
+
+func (*Dummy) Ping() error { return nil }
+
+func Touch() {
+	var _ ifacepkg.Pinger = (*Dummy)(nil)
+}
+`)
+			indFile := filepath.Join(fInd.modDir, "hooks", "indirect.go")
+			writeFile(t, indFile, `package hooks
+
+import _ "example.com/linktest/mid"
+
+type IndirectPinger struct{}
+
+func (*IndirectPinger) Ping() error { return nil }
+`)
+			writeFile(t, filepath.Join(fInd.rulesDir, "pull_indirect.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getIndirectPinger example.com/linktest/hooks.otelcGet_IndirectPinger_otelState
+func getIndirectPinger(*hooks.IndirectPinger) any
+`)
+			indHooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+			indHooksRS.PackageName = "hooks"
+			indHooksRS.AddStructRule(indFile, &rule.InstStructRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "tag_indirect_pingers",
+					Target: rule.NewTarget("example.com/linktest/hooks"),
+				},
+				Struct: rule.StructSelector{Exported: new(true), Implements: "example.com/linktest/ifacepkg.Pinger"},
+				NewField: []*rule.InstStructField{
+					{Name: "otelState", Type: "any", Accessors: true},
+				},
+			})
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "pull_indirect", Target: rule.NewTarget("**")},
+				File:         "pull_indirect.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: fInd.rulesDir,
+			})
+			spInd := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fInd.modDir}}
+			err := spInd.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, indHooksRS}, nil)
+			require.ErrorContains(t, err, `target symbol "otelcGet_IndirectPinger_otelState" not found`)
+		})
+
+		t.Run("skips implements filter when rule set also has add_file rules", func(t *testing.T) {
+			t.Parallel()
+			fAdd := setupLeanLinknameFixture(t)
+			targetFile := filepath.Join(fAdd.modDir, "hooks", "later_closer.go")
+			writeFile(t, targetFile, `package hooks
+
+import "io"
+
+var _ io.Closer = (*ExistingCloser)(nil)
+
+type ExistingCloser struct{}
+
+func (*ExistingCloser) Close() error { return nil }
+
+type LaterCloser struct{}
+`)
+			writeFile(t, filepath.Join(fAdd.rulesDir, "add_close_method.go"), `//go:build ignore
+
+package ignored
+
+func (*LaterCloser) Close() error { return nil }
+`)
+			writeFile(t, filepath.Join(fAdd.rulesDir, "pull_later_closer.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getLaterCloser example.com/linktest/hooks.otelcGet_LaterCloser_otelState
+func getLaterCloser(*hooks.LaterCloser) any
+`)
+			addHooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+			addHooksRS.PackageName = "hooks"
+			addHooksRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "add_close_method",
+					Target: rule.NewTarget("example.com/linktest/hooks"),
+				},
+				File:         "add_close_method.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: fAdd.rulesDir,
+			})
+			addHooksRS.AddStructRule(targetFile, &rule.InstStructRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "tag_later_closers",
+					Target: rule.NewTarget("example.com/linktest/hooks"),
+				},
+				Struct: rule.StructSelector{Exported: new(true), Implements: "io.Closer"},
+				NewField: []*rule.InstStructField{
+					{Name: "otelState", Type: "any", Accessors: true},
+				},
+			})
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "pull_later_closer", Target: rule.NewTarget("**")},
+				File:         "pull_later_closer.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: fAdd.rulesDir,
+			})
+			spAdd := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fAdd.modDir}}
+			require.NoError(
+				t,
+				spAdd.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, addHooksRS}, nil),
+			)
+		})
+
+		t.Run("matches interface reachable via exported API of direct import", func(t *testing.T) {
+			t.Parallel()
+			fAPI := setupLeanLinknameFixture(t)
+			writeFile(t, filepath.Join(fAPI.modDir, "ifacepkg", "marker.go"), `package ifacepkg
+
+type Marker interface {
+	Mark()
+}
+`)
+			writeFile(t, filepath.Join(fAPI.modDir, "mid", "mid.go"), `package mid
+
+import "example.com/linktest/ifacepkg"
+
+func Get() ifacepkg.Marker { return nil }
+`)
+			apiFile := filepath.Join(fAPI.modDir, "hooks", "exported_api.go")
+			writeFile(t, apiFile, `package hooks
+
+import "example.com/linktest/mid"
+
+var _ = mid.Get
+
+type ExportedAPIMarker struct{}
+
+func (*ExportedAPIMarker) Mark() {}
+`)
+			writeFile(t, filepath.Join(fAPI.rulesDir, "pull_exported_api.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getExportedAPIMarker example.com/linktest/hooks.otelcGet_ExportedAPIMarker_otelState
+func getExportedAPIMarker(*hooks.ExportedAPIMarker) any
+`)
+			apiHooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+			apiHooksRS.PackageName = "hooks"
+			apiHooksRS.AddStructRule(apiFile, &rule.InstStructRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "tag_exported_api_markers",
+					Target: rule.NewTarget("example.com/linktest/hooks"),
+				},
+				Struct: rule.StructSelector{
+					Exported:   new(true),
+					Implements: "example.com/linktest/ifacepkg.Marker",
+				},
+				NewField: []*rule.InstStructField{
+					{Name: "otelState", Type: "any", Accessors: true},
+				},
+			})
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "pull_exported_api", Target: rule.NewTarget("**")},
+				File:         "pull_exported_api.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: fAPI.rulesDir,
+			})
+			spAPI := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fAPI.modDir}}
+			require.NoError(
+				t,
+				spAPI.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, apiHooksRS}, nil),
+			)
+		})
+
+		t.Run("does not match unreferenced sibling interface from exported-API package", func(t *testing.T) {
+			t.Parallel()
+			fSib := setupLeanLinknameFixture(t)
+			writeFile(t, filepath.Join(fSib.modDir, "ifacepkg", "ifaces.go"), `package ifacepkg
+
+type Other interface {
+	Other()
+}
+
+type Pinger interface {
+	Ping() error
+}
+`)
+			writeFile(t, filepath.Join(fSib.modDir, "mid", "mid.go"), `package mid
+
+import "example.com/linktest/ifacepkg"
+
+func Get() ifacepkg.Other { return nil }
+`)
+			sibFile := filepath.Join(fSib.modDir, "hooks", "sibling.go")
+			writeFile(t, sibFile, `package hooks
+
+import "example.com/linktest/mid"
+
+var _ = mid.Get
+
+type SiblingPinger struct{}
+
+func (*SiblingPinger) Ping() error { return nil }
+`)
+			writeFile(t, filepath.Join(fSib.rulesDir, "pull_sibling.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getSiblingPinger example.com/linktest/hooks.otelcGet_SiblingPinger_otelState
+func getSiblingPinger(*hooks.SiblingPinger) any
+`)
+			sibHooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+			sibHooksRS.PackageName = "hooks"
+			sibHooksRS.AddStructRule(sibFile, &rule.InstStructRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "tag_sibling_pingers",
+					Target: rule.NewTarget("example.com/linktest/hooks"),
+				},
+				Struct: rule.StructSelector{
+					Exported:   new(true),
+					Implements: "example.com/linktest/ifacepkg.Pinger",
+				},
+				NewField: []*rule.InstStructField{
+					{Name: "otelState", Type: "any", Accessors: true},
+				},
+			})
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "pull_sibling", Target: rule.NewTarget("**")},
+				File:         "pull_sibling.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: fSib.rulesDir,
+			})
+			spSib := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fSib.modDir}}
+			err := spSib.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, sibHooksRS}, nil)
+			require.ErrorContains(t, err, `target symbol "otelcGet_SiblingPinger_otelState" not found`)
+		})
+
+		t.Run("matches interface referenced by unexported method on exported named type", func(t *testing.T) {
+			t.Parallel()
+			fUnexp := setupLeanLinknameFixture(t)
+			writeFile(t, filepath.Join(fUnexp.modDir, "ifacepkg", "pinger.go"), `package ifacepkg
+
+type Pinger interface {
+	Ping() error
+}
+`)
+			writeFile(t, filepath.Join(fUnexp.modDir, "mid", "mid.go"), `package mid
+
+import "example.com/linktest/ifacepkg"
+
+type T struct{}
+
+func (*T) use(ifacepkg.Pinger) {}
+`)
+			unexpFile := filepath.Join(fUnexp.modDir, "hooks", "unexp_method.go")
+			writeFile(t, unexpFile, `package hooks
+
+import "example.com/linktest/mid"
+
+var _ mid.T
+
+type UnexpMethodPinger struct{}
+
+func (*UnexpMethodPinger) Ping() error { return nil }
+`)
+			writeFile(t, filepath.Join(fUnexp.rulesDir, "pull_unexp_method.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getUnexpMethodPinger example.com/linktest/hooks.otelcGet_UnexpMethodPinger_otelState
+func getUnexpMethodPinger(*hooks.UnexpMethodPinger) any
+`)
+			unexpHooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+			unexpHooksRS.PackageName = "hooks"
+			unexpHooksRS.AddStructRule(unexpFile, &rule.InstStructRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "tag_unexp_method_pingers",
+					Target: rule.NewTarget("example.com/linktest/hooks"),
+				},
+				Struct: rule.StructSelector{
+					Exported:   new(true),
+					Implements: "example.com/linktest/ifacepkg.Pinger",
+				},
+				NewField: []*rule.InstStructField{
+					{Name: "otelState", Type: "any", Accessors: true},
+				},
+			})
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "pull_unexp_method", Target: rule.NewTarget("**")},
+				File:         "pull_unexp_method.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: fUnexp.rulesDir,
+			})
+			spUnexp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fUnexp.modDir}}
+			require.NoError(
+				t,
+				spUnexp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, unexpHooksRS}, nil),
+			)
+		})
+
+		t.Run("wraps rule name when implements names non-interface type", func(t *testing.T) {
+			t.Parallel()
+			fBad := setupLeanLinknameFixture(t)
+			badFile := filepath.Join(fBad.modDir, "hooks", "non_iface.go")
+			writeFile(t, badFile, `package hooks
+
+type AnyStruct struct{}
+`)
+			writeFile(t, filepath.Join(fBad.rulesDir, "pull_non_iface.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getAnyStruct example.com/linktest/hooks.otelcGet_AnyStruct_otelState
+func getAnyStruct(*hooks.AnyStruct) any
+`)
+			badHooksRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+			badHooksRS.PackageName = "hooks"
+			badHooksRS.AddStructRule(badFile, &rule.InstStructRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:   "bad_impl_rule",
+					Target: rule.NewTarget("example.com/linktest/hooks"),
+				},
+				Struct: rule.StructSelector{Exported: new(true), Implements: "int"},
+				NewField: []*rule.InstStructField{
+					{Name: "otelState", Type: "any", Accessors: true},
+				},
+			})
+			pullRS := rule.NewInstRuleSet("example.com/linktest/app")
+			pullRS.PackageName = "app"
+			pullRS.AddFileRule(&rule.InstFileRule{
+				InstBaseRule: rule.InstBaseRule{Name: "pull_non_iface", Target: rule.NewTarget("**")},
+				File:         "pull_non_iface.go",
+				Path:         "example.com/linktest/rules",
+				ResolvedPath: fBad.rulesDir,
+			})
+			spBad := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fBad.modDir}}
+			err := spBad.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, badHooksRS}, nil)
+			require.ErrorContains(t, err, `struct rule "bad_impl_rule": resolving implements "int"`)
+			require.ErrorContains(t, err, `"int" is not an interface type`)
+		})
+	})
+
+	t.Run("test-only pattern struct accessor rule scoped to own test binary", func(t *testing.T) {
+		t.Parallel()
+		f := setupLeanLinknameFixture(t)
+		implFile := filepath.Join(f.modDir, "hooks", "implements_test_scoped.go")
+		writeFile(t, implFile, `package hooks
+
+import "io"
+
+var _ io.Closer = (*TestCloser)(nil)
+
+type TestCloser struct{}
+
+func (*TestCloser) Close() error { return nil }
+`)
+		writeFile(t, filepath.Join(f.modDir, "hooks", "hooks_ext_test.go"), `package hooks_test
+
+import "testing"
+
+func TestHooksExt(t *testing.T) {}
+`)
+		writeFile(t, filepath.Join(f.modDir, "app", "app_test.go"), `package app
+
+import "testing"
+
+func TestApp(t *testing.T) {}
+`)
+		writeFile(t, filepath.Join(f.rulesDir, "pull_test_closer.go"), `//go:build ignore
+
+package ignored
+
+import (
+	"example.com/linktest/hooks"
+	_ "unsafe"
+)
+
+//go:linkname getTestCloser example.com/linktest/hooks.otelcGet_TestCloser_otelState
+func getTestCloser(*hooks.TestCloser) any
+`)
+		hooksTestRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		hooksTestRS.PackageName = "hooks"
+		hooksTestRS.IsTest = true
+		hooksTestRS.AddStructRule(implFile, &rule.InstStructRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "test_only_exported_closers",
+				Target: rule.NewTarget("example.com/linktest/hooks"),
+			},
+			Struct: rule.StructSelector{Exported: new(true), Implements: "io.Closer"},
+			NewField: []*rule.InstStructField{
+				{Name: "otelState", Type: "any", Accessors: true},
+			},
+		})
+		pullFR := &rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "pull_test_closer", Target: rule.NewTarget("**")},
+			File:         "pull_test_closer.go",
+			Path:         "example.com/linktest/rules",
+			ResolvedPath: f.rulesDir,
+		}
+		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
+
+		t.Run("rejects non-test consumer", func(t *testing.T) {
+			appNonTestRS := rule.NewInstRuleSet("example.com/linktest/app")
+			appNonTestRS.PackageName = "app"
+			appNonTestRS.AddFileRule(pullFR)
+			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appNonTestRS}, nil)
+			require.ErrorContains(t, err, `target symbol "otelcGet_TestCloser_otelState" not found`)
+		})
+
+		t.Run("rejects different-package test consumer", func(t *testing.T) {
+			appTestRS := rule.NewInstRuleSet("example.com/linktest/app")
+			appTestRS.PackageName = "app"
+			appTestRS.IsTest = true
+			appTestRS.AddFileRule(pullFR)
+			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appTestRS}, nil)
+			require.ErrorContains(t, err, `target symbol "otelcGet_TestCloser_otelState" not found`)
+		})
+
+		t.Run("allows same-package external test consumer", func(t *testing.T) {
+			hooksExtTestRS := rule.NewInstRuleSet("example.com/linktest/hooks_test")
+			hooksExtTestRS.PackageName = "hooks_test"
+			hooksExtTestRS.IsTest = true
+			hooksExtTestRS.AddFileRule(pullFR)
+			require.NoError(
+				t,
+				sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, hooksExtTestRS}, nil),
+			)
+		})
 	})
 
 	t.Run("cross-package add_file push symbols", func(t *testing.T) {
@@ -1691,7 +2458,7 @@ func getSoloField(*soloStruct) string
 		})
 		mainRS.AddStructRule(singleFile, &rule.InstStructRule{
 			InstBaseRule: rule.InstBaseRule{Name: "main_struct_accessor", Target: rule.NewTarget("main")},
-			Struct:       "soloStruct",
+			Struct:       rule.NewStructSelector("soloStruct"),
 			NewField:     []*rule.InstStructField{{Name: "traceID", Type: "string", Accessors: true}},
 		})
 
@@ -1817,7 +2584,7 @@ func bodylessIgnored()
 		hooksRS.AddFileRule(frMixed)
 		hooksRS.AddStructRule(filepath.Join(f.modDir, "hooks", "hooks.go"), nil)
 		hooksRS.AddStructRule(filepath.Join(f.modDir, "hooks", "hooks.go"), &rule.InstStructRule{
-			Struct:   "Config",
+			Struct:   rule.NewStructSelector("Config"),
 			NewField: []*rule.InstStructField{nil},
 		})
 
@@ -1839,6 +2606,17 @@ func bodylessIgnored()
 		})
 		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{missingRS})
 		require.Error(t, err)
+
+		missingPatternStructRS := rule.NewInstRuleSet("example.com/linktest/hooks")
+		missingPatternStructRS.AddStructRule(
+			filepath.Join(f.modDir, "hooks", "does_not_exist.go"),
+			&rule.InstStructRule{
+				Struct:   rule.StructSelector{Exported: new(true)},
+				NewField: []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+			},
+		)
+		_, err = sp.collectRuleAddedSymbols([]*rule.InstRuleSet{missingPatternStructRS})
+		require.ErrorContains(t, err, "parsing target source file")
 
 		writeFile(t, filepath.Join(f.rulesDir, "bad_rule_constr.go"), "//go:build (broken\n\npackage ignored\n")
 		badConstrRS := rule.NewInstRuleSet("example.com/linktest/hooks")
@@ -1949,7 +2727,7 @@ func pullTestOnly()
 		hooksTestRS.IsTest = true
 		hooksTestRS.AddFileRule(testOnlyDefFR)
 		hooksTestRS.AddStructRule(filepath.Join(f.modDir, "hooks", "hooks.go"), &rule.InstStructRule{
-			Struct: "Config",
+			Struct: rule.StructSelector{Name: "Config"},
 			NewField: []*rule.InstStructField{
 				{Name: "testTag", Type: "string", Accessors: true},
 			},
@@ -2333,7 +3111,7 @@ func hooksSuppressed() bool
 				Name:   "add_config_fields",
 				Target: rule.NewTarget("example.com/linktest/hooks"),
 			},
-			Struct: "Config",
+			Struct: rule.NewStructSelector("Config"),
 			NewField: []*rule.InstStructField{
 				{Name: "otelTrace", Type: "string", Accessors: true},
 				{Name: "rawPtr", Type: "unsafe.Pointer", Accessors: true},
@@ -2462,7 +3240,7 @@ type CtxHolder struct {
 					Target:  rule.NewTarget("example.com/linktest/hooks"),
 					Imports: ruleImports,
 				},
-				Struct: "CtxHolder",
+				Struct: rule.NewStructSelector("CtxHolder"),
 				NewField: []*rule.InstStructField{
 					{Name: "otelCtx", Type: "ctxpkg.Context", Accessors: true},
 					{Name: "initOnce", Type: "*sync.Once", Accessors: true},
@@ -2686,5 +3464,350 @@ func ExcludedFn() {}
 		decl, ok := added.lookup("example.com/linktest/app", "", "EagerHelper", false)
 		require.True(t, ok)
 		assert.Same(t, sharedFset, decl.fset)
+	})
+}
+
+type mapImporter map[string]*types.Package
+
+func (m mapImporter) Import(path string) (*types.Package, error) {
+	if pkg, ok := m[path]; ok {
+		return pkg, nil
+	}
+	return nil, ex.Newf("cannot import %q", path)
+}
+
+func typeCheckSyntheticPackage(
+	t *testing.T,
+	path, src string,
+	deps map[string]*types.Package,
+) *types.Package {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path+".go", src, 0)
+	require.NoError(t, err)
+	conf := types.Config{Importer: mapImporter(deps)}
+	pkg, err := conf.Check(path, fset, []*goast.File{file}, nil)
+	require.NoError(t, err)
+	return pkg
+}
+
+func TestLinknameLoadedPackageSelection(t *testing.T) {
+	newPkg := func(path, name string) *packages.Package {
+		return &packages.Package{PkgPath: path, Types: types.NewPackage(path, name)}
+	}
+	testPkg := newPkg("example.com/app_test", "app")
+	basePkg := newPkg("example.com/legacy_test", "legacy")
+	mainPkg := newPkg(mainPackagePath, "main")
+	plainPkg := newPkg("example.com/plain", "plain")
+	loaded := &linknameLoadedPackages{
+		byPath: map[string]*packages.Package{
+			"example.com/plain": plainPkg,
+			mainPackagePath:     mainPkg,
+		},
+		hostPkgs: map[linknameHostKey]*packages.Package{
+			{importPath: "example.com/app_test", isTest: true}: testPkg,
+		},
+		testBasePkgs: map[string]*packages.Package{"example.com/legacy_test": basePkg},
+	}
+
+	t.Run("nil inputs", func(t *testing.T) {
+		var nilLoaded *linknameLoadedPackages
+		assert.Nil(t, nilLoaded.packageForRuleSet(rule.NewInstRuleSet("example.com/plain")))
+		assert.Nil(t, loaded.packageForRuleSet(nil))
+	})
+
+	t.Run("test host package wins for test rule sets", func(t *testing.T) {
+		rs := rule.NewInstRuleSet("example.com/app_test")
+		rs.IsTest = true
+		assert.Same(t, testPkg, loaded.packageForRuleSet(rs))
+	})
+
+	t.Run("test base package is the fallback for test rule sets", func(t *testing.T) {
+		rs := rule.NewInstRuleSet("example.com/legacy_test")
+		rs.IsTest = true
+		assert.Same(t, basePkg, loaded.packageForRuleSet(rs))
+	})
+
+	t.Run("non-test rule set uses the loaded package", func(t *testing.T) {
+		assert.Same(t, plainPkg, loaded.packageForRuleSet(rule.NewInstRuleSet("example.com/plain")))
+	})
+
+	t.Run("main package rule set falls back to command-line-arguments", func(t *testing.T) {
+		rs := rule.NewInstRuleSet("example.com/cmd")
+		rs.PackageName = mainPackagePath
+		assert.Same(t, mainPkg, loaded.packageForRuleSet(rs))
+	})
+
+	t.Run("unknown package yields nil", func(t *testing.T) {
+		assert.Nil(t, loaded.packageForRuleSet(rule.NewInstRuleSet("example.com/missing")))
+	})
+}
+
+func TestFilterLinknameStructsImplementingWithoutLoadedPackage(t *testing.T) {
+	loaded := &linknameLoadedPackages{}
+	rs := rule.NewInstRuleSet("example.com/missing")
+	got, err := filterLinknameStructsImplementing(loaded, rs, nil, "io.Closer")
+	require.NoError(t, err)
+	assert.Nil(t, got)
+}
+
+func TestLookupLinknameInterfaceErrors(t *testing.T) {
+	pkg := &packages.Package{PkgPath: "example.com/p", Types: types.NewPackage("example.com/p", "p")}
+
+	t.Run("malformed name", func(t *testing.T) {
+		_, _, err := lookupLinknameInterface(pkg, nil, "io.Closer[T]")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid type name")
+	})
+
+	t.Run("missing object", func(t *testing.T) {
+		iface, found, err := lookupLinknameInterface(pkg, nil, "example.com/p.Missing")
+		require.NoError(t, err)
+		assert.False(t, found)
+		assert.Nil(t, iface)
+	})
+
+	t.Run("object is not a type", func(t *testing.T) {
+		vpkg := types.NewPackage("example.com/v", "v")
+		vpkg.Scope().Insert(types.NewVar(token.NoPos, vpkg, "V", types.Typ[types.Int]))
+		host := &packages.Package{PkgPath: "example.com/v", Types: vpkg}
+		_, _, err := lookupLinknameInterface(host, nil, "example.com/v.V")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is not a type")
+	})
+
+	t.Run("universe lookup for unqualified names", func(t *testing.T) {
+		// error is a predeclared interface, so the universe lookup finds it.
+		iface, found, err := lookupLinknameInterface(pkg, nil, "error")
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.NotNil(t, iface)
+	})
+}
+
+func TestLookupLoadedObjectEdgeCases(t *testing.T) {
+	pkg := types.NewPackage("example.com/p", "p")
+	obj := types.NewTypeName(token.NoPos, pkg, "T", nil)
+	types.NewNamed(obj, types.NewStruct(nil, nil), nil)
+	pkg.Scope().Insert(obj)
+	host := &packages.Package{PkgPath: "example.com/p", Types: pkg}
+
+	assert.Nil(t, lookupLoadedObject(nil, nil, "", "T"))
+	assert.Nil(t, lookupLoadedObject(&packages.Package{PkgPath: "example.com/p"}, nil, "", "T"))
+	assert.Equal(t, obj, lookupLoadedObject(host, nil, "", "T"))
+	assert.Equal(t, obj, lookupLoadedObject(host, nil, "example.com/p", "T"))
+}
+
+func TestCollectDirectImportPackagesUsesLoadedFallback(t *testing.T) {
+	root := types.NewPackage("example.com/root", "root")
+	imported := types.NewPackage("example.com/imported", "imported")
+	root.SetImports([]*types.Package{imported})
+
+	lazyTypes := types.NewPackage("example.com/lazy", "lazy")
+	// The syntax-only entry carries no type information, so the helper must
+	// take the types from byPath instead.
+	host := &packages.Package{
+		PkgPath: "example.com/root",
+		Types:   root,
+		Imports: map[string]*packages.Package{
+			"example.com/imported": nil,
+			"example.com/lazy":     {PkgPath: "example.com/lazy"},
+		},
+	}
+
+	got := collectDirectImportPackages(host, map[string]*packages.Package{
+		"example.com/lazy": {PkgPath: "example.com/lazy", Types: lazyTypes},
+	})
+	assert.Contains(t, got, imported)
+	assert.Contains(t, got, lazyTypes)
+	assert.NotContains(t, got, nil)
+}
+
+func TestExportedTypeFinderWalksEveryTypeShape(t *testing.T) {
+	target := typeCheckSyntheticPackage(t, "example.com/target", `package target
+
+type Marker struct{}
+`, nil)
+
+	for _, tc := range []struct {
+		name   string
+		midSrc string
+	}{
+		{
+			name: "named",
+			midSrc: `package mid
+
+import "example.com/target"
+
+var V target.Marker
+`,
+		},
+		{
+			name: "alias",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type A = target.Marker
+`,
+		},
+		{
+			name: "array",
+			midSrc: `package mid
+
+import "example.com/target"
+
+var V [2]target.Marker
+`,
+		},
+		{
+			name: "chan",
+			midSrc: `package mid
+
+import "example.com/target"
+
+var V chan target.Marker
+`,
+		},
+		{
+			name: "map",
+			midSrc: `package mid
+
+import "example.com/target"
+
+var V map[string]target.Marker
+`,
+		},
+		{
+			name: "struct field",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type S struct{ F target.Marker }
+`,
+		},
+		{
+			name: "interface method",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type I interface{ M(target.Marker) }
+`,
+		},
+		{
+			name: "signature results",
+			midSrc: `package mid
+
+import "example.com/target"
+
+func F() (int, target.Marker) { return 0, target.Marker{} }
+`,
+		},
+		{
+			name: "type parameter constraint",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type Box[T interface{ M(target.Marker) }] struct{}
+`,
+		},
+		{
+			name: "instantiated type arguments",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type Box[T any] struct{ V T }
+
+var V Box[target.Marker]
+`,
+		},
+		{
+			name: "union term",
+			midSrc: `package mid
+
+import "example.com/target"
+
+type U interface{ ~int | target.Marker }
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mid := typeCheckSyntheticPackage(t, "example.com/mid", tc.midSrc,
+				map[string]*types.Package{"example.com/target": target})
+			host := typeCheckSyntheticPackage(t, "example.com/host", "package host\n\nimport _ \"example.com/mid\"\n",
+				map[string]*types.Package{"example.com/mid": mid})
+			hostPkg := &packages.Package{PkgPath: "example.com/host", Types: host}
+
+			found := lookupLoadedObject(
+				hostPkg,
+				map[string]*packages.Package{"example.com/host": hostPkg},
+				"example.com/target",
+				"Marker",
+			)
+			require.NotNil(t, found, "finder did not reach the target type")
+			assert.Equal(t, "Marker", found.Name())
+			require.NotNil(t, found.Pkg())
+			assert.Equal(t, "example.com/target", found.Pkg().Path())
+		})
+	}
+}
+
+func TestRefineStructAccessorSymbolsReportsParseErrors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.go")
+	rs := rule.NewInstRuleSet("example.com/p")
+	rs.AddStructRule(missing, &rule.InstStructRule{
+		InstBaseRule: rule.InstBaseRule{Name: "tag_closers", Target: rule.NewTarget("example.com/p")},
+		Struct:       rule.StructSelector{Implements: "io.Closer"},
+		NewField:     []*rule.InstStructField{{Name: "otelState", Type: "any", Accessors: true}},
+	})
+
+	err := refineStructAccessorSymbols(
+		[]*rule.InstRuleSet{nil, rs},
+		&linknameRuleSymbols{},
+		&linknameLoadedPackages{},
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "missing.go")
+}
+
+func TestExportedTypeFinderDirectCases(t *testing.T) {
+	target := types.NewPackage("example.com/target", "target")
+	markerObj := types.NewTypeName(token.NoPos, target, "Marker", nil)
+	types.NewNamed(markerObj, types.NewStruct(nil, nil), nil)
+	newFinder := func() *exportedTypeFinder {
+		return &exportedTypeFinder{
+			pkgPath:  "example.com/target",
+			typeName: "Marker",
+			visited:  make(map[types.Type]bool),
+		}
+	}
+
+	t.Run("tuple entry", func(t *testing.T) {
+		tuple := types.NewTuple(
+			types.NewVar(token.NoPos, nil, "A", types.Typ[types.Int]),
+			types.NewVar(token.NoPos, nil, "B", markerObj.Type()),
+		)
+		assert.Equal(t, markerObj, newFinder().inType(tuple))
+	})
+
+	t.Run("map without a match", func(t *testing.T) {
+		m := types.NewMap(types.Typ[types.Int], types.Typ[types.String])
+		assert.Nil(t, newFinder().inType(m))
+	})
+
+	t.Run("nil type parameter and type argument lists", func(t *testing.T) {
+		f := newFinder()
+		assert.Nil(t, f.inTypeParams(nil))
+		assert.Nil(t, f.inTypeList(nil))
+	})
+
+	t.Run("alias declared in the target package matches by object", func(t *testing.T) {
+		aliasName := types.NewTypeName(token.NoPos, target, "Marker", nil)
+		alias := types.NewAlias(aliasName, types.Typ[types.Int])
+		assert.Equal(t, aliasName, newFinder().inAlias(alias))
 	})
 }

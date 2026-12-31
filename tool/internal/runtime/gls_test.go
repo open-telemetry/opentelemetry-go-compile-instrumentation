@@ -61,7 +61,7 @@ func TestRules(t *testing.T) {
 	sr := StructRule()
 	require.NotNil(t, sr)
 	assert.Equal(t, "add_gls_field", sr.Name)
-	assert.Equal(t, "g", sr.Struct)
+	assert.Equal(t, rule.NewStructSelector("g"), sr.Struct)
 	assert.Len(t, sr.NewField, 3)
 
 	fields := make(map[string]string)

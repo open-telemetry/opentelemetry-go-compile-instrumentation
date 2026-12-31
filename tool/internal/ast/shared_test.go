@@ -4,7 +4,10 @@
 package ast
 
 import (
+	goast "go/ast"
+	"go/parser"
 	"go/token"
+	"go/types"
 	"testing"
 
 	"github.com/dave/dst"
@@ -1719,4 +1722,162 @@ func Touch(p unsafe.Pointer) {
 	)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"lit in Touch"}, funcBodyNames(t, bodies))
+}
+
+func TestFindStructTypeSpecs(t *testing.T) {
+	file := parseSource(t, `package p
+
+type ExportedOne struct{ X int }
+type unexportedOne struct{ y int }
+type Iface interface{ Close() error }
+type NamedInt int
+type Alias = struct{ Z int }
+type _ struct{}
+
+type (
+	ExportedTwo struct{}
+	unexportedTwo struct{}
+)
+
+func f() {
+	type LocalExported struct{}
+	_ = LocalExported{}
+}
+`)
+
+	namesOf := func(decls []StructDecl) []string {
+		out := make([]string, 0, len(decls))
+		for _, d := range decls {
+			out = append(out, d.Spec.Name.Name)
+		}
+		return out
+	}
+
+	assert.Equal(t,
+		[]string{"ExportedOne", "unexportedOne", "ExportedTwo", "unexportedTwo"},
+		namesOf(FindStructTypeSpecs(file, nil)),
+	)
+	assert.Equal(t,
+		[]string{"ExportedOne", "ExportedTwo"},
+		namesOf(FindStructTypeSpecs(file, new(true))),
+	)
+	assert.Equal(t,
+		[]string{"unexportedOne", "unexportedTwo"},
+		namesOf(FindStructTypeSpecs(file, new(false))),
+	)
+}
+
+func TestIsGenericTypeSpec(t *testing.T) {
+	file := parseSource(t, `package p
+
+type Plain struct{}
+type Generic[T any] struct{ V T }
+`)
+	decls := FindStructTypeSpecs(file, nil)
+	require.Len(t, decls, 2)
+	assert.False(t, IsGenericTypeSpec(nil))
+	assert.False(t, IsGenericTypeSpec(decls[0].Spec))
+	assert.True(t, IsGenericTypeSpec(decls[1].Spec))
+}
+
+func TestTopLevelNames(t *testing.T) {
+	file := parseSource(t, `package p
+
+var V1, V2 = 1, 2
+const C1 = "a"
+type S struct{}
+func TopFunc() {}
+func (S) MethodOnly() {}
+`)
+	got := TopLevelNames(file)
+	assert.True(t, got["V1"])
+	assert.True(t, got["V2"])
+	assert.True(t, got["C1"])
+	assert.True(t, got["S"])
+	assert.True(t, got["TopFunc"])
+	assert.False(t, got["MethodOnly"])
+}
+
+func TestFilterStructsImplementing(t *testing.T) {
+	src := `package p
+
+type Closer interface{ Close() error }
+type ValCloser struct{}
+func (ValCloser) Close() error { return nil }
+type PtrCloser struct{}
+func (*PtrCloser) Close() error { return nil }
+type Plain struct{}
+type GenCloser[T any] struct{}
+func (*GenCloser[T]) Close() error { return nil }
+`
+	dstFile := parseSource(t, src)
+	decls := FindStructTypeSpecs(dstFile, nil)
+
+	fset := token.NewFileSet()
+	goFile, err := parser.ParseFile(fset, "p.go", src, 0)
+	require.NoError(t, err)
+	var conf types.Config
+	pkg, err := conf.Check("example.com/p", fset, []*goast.File{goFile}, nil)
+	require.NoError(t, err)
+
+	iface, ok := pkg.Scope().Lookup("Closer").Type().Underlying().(*types.Interface)
+	require.True(t, ok)
+
+	matched := FilterStructsImplementing(pkg.Scope(), decls, iface)
+	names := make([]string, 0, len(matched))
+	for _, d := range matched {
+		names = append(names, d.Spec.Name.Name)
+	}
+	assert.Equal(t, []string{"ValCloser", "PtrCloser"}, names)
+	assert.Nil(t, FilterStructsImplementing(nil, decls, iface))
+	assert.Nil(t, FilterStructsImplementing(pkg.Scope(), decls, nil))
+}
+
+func TestTopLevelNamesIgnoresImportDecls(t *testing.T) {
+	file := parseSource(t, `package p
+
+import "fmt"
+
+var V = 1
+
+func F() { _ = fmt.Sprint(V) }
+`)
+	got := TopLevelNames(file)
+	assert.True(t, got["V"])
+	assert.True(t, got["F"])
+	assert.False(t, got["fmt"])
+}
+
+func TestTopLevelNamesSkipsNonValueSpecsInVarBlock(t *testing.T) {
+	// A var block can only hold value specs in valid Go source, so build the
+	// node by hand to keep the guard covered.
+	file := &dst.File{Decls: []dst.Decl{&dst.GenDecl{
+		Tok: token.VAR,
+		Specs: []dst.Spec{
+			&dst.TypeSpec{Name: dst.NewIdent("NotAValue")},
+			&dst.ValueSpec{Names: []*dst.Ident{dst.NewIdent("V")}},
+		},
+	}}}
+	got := TopLevelNames(file)
+	assert.True(t, got["V"])
+	assert.False(t, got["NotAValue"])
+}
+
+func TestFilterStructsImplementingSkipsUnknownAndInvalidTypes(t *testing.T) {
+	dstFile := parseSource(t, `package p
+
+type Ghost struct{}
+type Bad struct{}
+`)
+	decls := FindStructTypeSpecs(dstFile, nil)
+	require.Len(t, decls, 2)
+
+	// "Ghost" is missing from the scope and "Bad" has a nil type, so both
+	// declarations are skipped.
+	pkg := types.NewPackage("example.com/p", "p")
+	pkg.Scope().Insert(types.NewVar(token.NoPos, pkg, "Bad", nil))
+	iface := types.NewInterfaceType(nil, nil).Complete()
+
+	assert.Empty(t, FilterStructsImplementing(pkg.Scope(), decls, iface))
+	assert.False(t, isValidTypesType(nil))
 }

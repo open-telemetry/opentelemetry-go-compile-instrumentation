@@ -37,7 +37,7 @@ func selectAll(imports map[string]string) []string {
 // structRuleWithImports returns a struct rule whose new fields use each named
 // import in imports.
 func structRuleWithImports(name string, imports map[string]string) *rule.InstStructRule {
-	r := &rule.InstStructRule{InstBaseRule: baseRule(name, imports), Struct: "T"}
+	r := &rule.InstStructRule{InstBaseRule: baseRule(name, imports), Struct: rule.NewStructSelector("T")}
 	for i, typ := range selectAll(imports) {
 		r.NewField = append(r.NewField, &rule.InstStructField{Name: fmt.Sprintf("F%d", i), Type: typ})
 	}
@@ -84,6 +84,29 @@ func writeGoFile(t *testing.T, content string) string {
 	path := filepath.Join(t.TempDir(), "a.go")
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	return path
+}
+
+func TestUnicodeSelectorsFindRuleImports(t *testing.T) {
+	file := writeGoFile(t, `package p
+import "example.com/lib"
+func f(x lib.Type) {
+	lib.写()
+	x.写()
+	_ = lib.类型{}
+}
+`)
+	call := &rule.InstCallRule{ImportPath: "example.com/lib", FuncName: "写"}
+	found, err := callMatch(call, false).changesFile(file, nil)
+	require.NoError(t, err)
+	assert.True(t, found)
+	positions, err := newMethodMatch(call, false).callPositions(file)
+	require.NoError(t, err)
+	assert.Len(t, positions, 2)
+
+	literal := &rule.InstLitRule{ImportPath: "example.com/lib", TypeName: "类型", Value: "wrap({{ . }})"}
+	found, err = litMatch(literal, "").changesFile(file, nil)
+	require.NoError(t, err)
+	assert.True(t, found)
 }
 
 func TestCollectRuleImports(t *testing.T) {

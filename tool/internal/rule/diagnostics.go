@@ -10,13 +10,15 @@ import (
 )
 
 // MatchDecision is one matcher decision about a rule. An empty Reason means
-// the rule matched.
+// the rule matched. Structs records the struct declaration names matched by a
+// struct rule when available.
 type MatchDecision struct {
 	Phase   string
 	Package string
 	Source  string
 	Rule    InstRule
 	Reason  string
+	Structs []string
 }
 
 // WriteMatchDecision appends a real matcher decision to the experimental debug
@@ -24,13 +26,14 @@ type MatchDecision struct {
 // appends; toolexec processes use separate streams per source file.
 func WriteMatchDecision(dir string, d MatchDecision) error {
 	row := struct {
-		Package string `json:"package"`
-		Rule    string `json:"rule"`
-		Phase   string `json:"phase"`
-		Source  string `json:"source,omitempty"`
-		Matched bool   `json:"matched"`
-		Reason  string `json:"reason,omitempty"`
-	}{d.Package, d.Rule.GetName(), d.Phase, d.Source, d.Reason == "", d.Reason}
+		Package string   `json:"package"`
+		Rule    string   `json:"rule"`
+		Phase   string   `json:"phase"`
+		Source  string   `json:"source,omitempty"`
+		Matched bool     `json:"matched"`
+		Reason  string   `json:"reason,omitempty"`
+		Structs []string `json:"structs,omitempty"`
+	}{d.Package, d.Rule.GetName(), d.Phase, d.Source, d.Reason == "", d.Reason, d.Structs}
 	data, err := json.Marshal(row)
 	if err != nil {
 		return err

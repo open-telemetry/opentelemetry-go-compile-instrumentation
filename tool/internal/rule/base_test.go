@@ -96,8 +96,8 @@ func TestInstRuleSetAdders(t *testing.T) {
 	irs.AddFuncRule(fileA, &InstFuncRule{Func: "F1"})
 	irs.AddFuncRule(fileA, &InstFuncRule{Func: "F2"})
 	irs.AddFuncRule(fileB, &InstFuncRule{Func: "F3"})
-	irs.AddStructRule(fileA, &InstStructRule{Struct: "S1"})
-	irs.AddStructRule(fileB, &InstStructRule{Struct: "S2"})
+	irs.AddStructRule(fileA, &InstStructRule{Struct: NewStructSelector("S1")})
+	irs.AddStructRule(fileB, &InstStructRule{Struct: NewStructSelector("S2")})
 	irs.AddCallRule(fileA, &InstCallRule{})
 	irs.AddDirectiveRule(fileA, &InstDirectiveRule{})
 	irs.AddDeclRule(fileA, &InstDeclRule{})
@@ -177,7 +177,7 @@ func TestInstRuleSetAllRulesStableOrder(t *testing.T) {
 		for _, file := range files {
 			name := strings.TrimSuffix(filepath.Base(file), ".go")
 			irs.AddFuncRule(file, &InstFuncRule{Func: name})
-			irs.AddStructRule(file, &InstStructRule{Struct: strings.ToUpper(name)})
+			irs.AddStructRule(file, &InstStructRule{Struct: NewStructSelector(strings.ToUpper(name))})
 		}
 
 		gotFuncs := make([]string, 0, len(files))
@@ -186,7 +186,7 @@ func TestInstRuleSetAllRulesStableOrder(t *testing.T) {
 		}
 		gotStructs := make([]string, 0, len(files))
 		for _, r := range irs.AllStructRules() {
-			gotStructs = append(gotStructs, r.Struct)
+			gotStructs = append(gotStructs, r.Struct.Name)
 		}
 
 		require.Equal(t, wantFuncs, gotFuncs, "AllFuncRules order must not depend on map iteration")
@@ -201,7 +201,7 @@ func TestInstRuleSetAllRulesIncludesEveryKindInStableOrder(t *testing.T) {
 	rawA := &InstRawRule{Raw: "a"}
 	rawB := &InstRawRule{Raw: "b"}
 	funcRule := &InstFuncRule{Func: "f"}
-	structRule := &InstStructRule{Struct: "s"}
+	structRule := &InstStructRule{Struct: NewStructSelector("s")}
 	callRule := &InstCallRule{}
 	litRule := &InstLitRule{}
 	directiveRule := &InstDirectiveRule{}
@@ -307,7 +307,7 @@ func TestInstRuleSetMerge(t *testing.T) {
 
 	first := NewInstRuleSet("example.com/lib")
 	first.SetPackageName("lib")
-	first.AddStructRule(fileA, &InstStructRule{InstBaseRule: base("first_field"), Struct: "S"})
+	first.AddStructRule(fileA, &InstStructRule{InstBaseRule: base("first_field"), Struct: NewStructSelector("S")})
 	first.AddFuncRule(fileA, &InstFuncRule{InstBaseRule: base("first_hook"), Func: "F", Before: "BeforeF"})
 	first.AddFileRule(&InstFileRule{InstBaseRule: base("first_file"), File: "first.go", Path: "example.com/a"})
 	first.AddIgnoredCallFile(fileA)
@@ -316,8 +316,8 @@ func TestInstRuleSetMerge(t *testing.T) {
 	second.SetPackageName("lib")
 	second.SetCgoFileMap(map[string]string{cgoFile: "c.cgo1.go"})
 	// The same rule as in first, in another object: it must not be added again.
-	second.AddStructRule(fileA, &InstStructRule{InstBaseRule: base("first_field"), Struct: "S"})
-	second.AddStructRule(fileA, &InstStructRule{InstBaseRule: base("second_field"), Struct: "S"})
+	second.AddStructRule(fileA, &InstStructRule{InstBaseRule: base("first_field"), Struct: NewStructSelector("S")})
+	second.AddStructRule(fileA, &InstStructRule{InstBaseRule: base("second_field"), Struct: NewStructSelector("S")})
 	second.AddRawRule(fileB, &InstRawRule{InstBaseRule: base("second_raw"), Func: "G", Raw: "_ = 1"})
 	second.AddCallRule(fileB, &InstCallRule{InstBaseRule: base("second_call"), FunctionCall: "net/http.Get"})
 	second.AddLitRule(fileB, &InstLitRule{InstBaseRule: base("second_lit"), StructLiteral: "net/http.Client"})
