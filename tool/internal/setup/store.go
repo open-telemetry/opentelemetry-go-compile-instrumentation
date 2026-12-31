@@ -34,7 +34,8 @@ import (
 const applicationConfigurationSnapshotFileMode os.FileMode = 0o600
 
 // resolveRulePaths resolves the import paths referenced by function and file rules
-// to absolute filesystem paths.
+// to absolute filesystem paths. Candidate-only paths are resolved best-effort
+// and must not introduce build prerequisites or modify go.mod.
 func resolveRulePaths(
 	ctx context.Context,
 	matched []*rule.InstRuleSet,
@@ -42,54 +43,40 @@ func resolveRulePaths(
 	buildFlags ...string,
 ) error {
 	dirs := normalizeModuleDirs(moduleDirs)
-	pending := collectPendingRulePaths(matched)
 	forwarded, flagErr := forwardRulePathFlags(buildFlags)
 	if flagErr != nil {
 		return flagErr
 	}
 
-	resolved := make(map[string]string, len(pending))
-	var lastErr error
+	required := collectPendingRulePaths(matched)
+	candidates := collectCandidateRulePaths(matched)
 
-	for _, moduleDir := range dirs {
-		if len(pending) == 0 {
-			break
-		}
-
-		pkgs, loadErr := packages.Load(&packages.Config{
-			Mode:       packages.NeedName | packages.NeedFiles,
-			Context:    ctx,
-			Dir:        moduleDir,
-			BuildFlags: forwarded,
-		}, pending...)
-		if loadErr != nil {
-			lastErr = loadErr
-			continue
-		}
-
-		next := pending[:0]
-		for _, p := range pending {
-			pkg, err := findMatchingPackage(pkgs, p)
-			switch {
-			case err != nil:
-				return err
-			case pkg == nil:
-				next = append(next, p)
-			default:
-				resolved[p] = pkg.Dir
-			}
-		}
-		pending = next
-	}
-
+	resolved, pending, err := resolvePaths(ctx, required, dirs, forwarded, false)
 	if len(pending) > 0 {
-		return ex.Wrapf(lastErr, "failed to resolve import path %q", pending[0])
+		return ex.Wrapf(err, "failed to resolve import path %q", pending[0])
 	}
+	if err != nil {
+		return err
+	}
+
+	// Resolve candidate-only paths best-effort. Paths already resolved as
+	// mandatory paths do not need to be loaded again.
+	var optional []string
+	for _, p := range candidates {
+		if _, ok := resolved[p]; !ok {
+			optional = append(optional, p)
+		}
+	}
+
+	optionalResolved, _, _ := resolvePaths(ctx, optional, dirs, forwarded, true)
+	maps.Copy(resolved, optionalResolved)
 
 	assignResolvedPaths(matched, resolved)
 	return nil
 }
 
+// collectPendingRulePaths returns the deduplicated import paths referenced by
+// matched file and function rules.
 func collectPendingRulePaths(matched []*rule.InstRuleSet) []string {
 	var pending []string
 	for _, ruleset := range matched {
@@ -108,6 +95,30 @@ func collectPendingRulePaths(matched []*rule.InstRuleSet) []string {
 	return slices.Compact(pending)
 }
 
+// collectCandidateRulePaths returns the deduplicated import paths referenced
+// by package-level candidates.
+func collectCandidateRulePaths(matched []*rule.InstRuleSet) []string {
+	var paths []string
+	for _, ruleset := range matched {
+		if c := ruleset.Candidates; c != nil {
+			for _, fileRule := range c.FileRules {
+				if fileRule.Path != util.InternalPath {
+					paths = append(paths, fileRule.Path)
+				}
+			}
+			for _, funcRule := range c.FuncRules {
+				if funcRule.Path != util.InternalPath {
+					paths = append(paths, funcRule.Path)
+				}
+			}
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
+// assignResolvedPaths embeds the resolved local directory of each rule's import
+// path back into the rules, candidates included.
 func assignResolvedPaths(matched []*rule.InstRuleSet, resolved map[string]string) {
 	for _, ruleset := range matched {
 		for _, fileRule := range ruleset.FileRules {
@@ -120,7 +131,97 @@ func assignResolvedPaths(matched []*rule.InstRuleSet, resolved map[string]string
 				funcRule.ResolvedPath = resolved[funcRule.Path]
 			}
 		}
+		if c := ruleset.Candidates; c != nil {
+			for _, fileRule := range c.FileRules {
+				if fileRule.Path != util.InternalPath {
+					fileRule.ResolvedPath = resolved[fileRule.Path]
+				}
+			}
+			for _, funcRule := range c.FuncRules {
+				if funcRule.Path != util.InternalPath {
+					funcRule.ResolvedPath = resolved[funcRule.Path]
+				}
+			}
+		}
 	}
+}
+
+// resolvePaths resolves import paths to absolute filesystem paths.
+// Unresolved paths are returned to the caller.
+func resolvePaths(
+	ctx context.Context,
+	paths []string,
+	dirs []string,
+	forwarded []string,
+	readOnly bool,
+) (map[string]string, []string, error) {
+	resolved := make(map[string]string, len(paths))
+	pending := slices.Clone(paths)
+	var lastErr error
+
+	flags := forwarded
+	if readOnly {
+		flags = readonlyBuildFlags(forwarded)
+	}
+
+	for _, moduleDir := range dirs {
+		if len(pending) == 0 {
+			break
+		}
+
+		pkgs, loadErr := loadPackagesInDir(ctx, moduleDir, flags, pending, readOnly)
+		if loadErr != nil {
+			lastErr = loadErr
+			continue
+		}
+
+		next := pending[:0]
+		for _, p := range pending {
+			pkg, err := findMatchingPackage(pkgs, p)
+			switch {
+			case err != nil:
+				return resolved, pending, err
+			case pkg == nil:
+				next = append(next, p)
+			default:
+				resolved[p] = pkg.Dir
+			}
+		}
+		pending = next
+	}
+
+	if len(pending) == 0 {
+		return resolved, nil, nil
+	}
+
+	return resolved, pending, lastErr
+}
+
+func loadPackagesInDir(
+	ctx context.Context,
+	moduleDir string,
+	flags []string,
+	paths []string,
+	splitOnError bool,
+) ([]*packages.Package, error) {
+	cfg := &packages.Config{
+		Mode:       packages.NeedName | packages.NeedFiles,
+		Context:    ctx,
+		Dir:        moduleDir,
+		BuildFlags: flags,
+	}
+	pkgs, err := packages.Load(cfg, paths...)
+	if err == nil || !splitOnError || len(paths) <= 1 || !pkgload.IsLoadFailure(err) {
+		return pkgs, err
+	}
+	const halves = 2
+	mid := len(paths) / halves
+	left, leftErr := loadPackagesInDir(ctx, moduleDir, flags, paths[:mid], true)
+	right, rightErr := loadPackagesInDir(ctx, moduleDir, flags, paths[mid:], true)
+	if leftErr != nil && rightErr != nil {
+		return nil, leftErr
+	}
+	return append(left, right...), nil
 }
 
 // findMatchingPackage returns the single package in pkgs matching importPath, nil if

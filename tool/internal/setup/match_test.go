@@ -1885,6 +1885,95 @@ func Target(value string) error { return nil }
 	assert.Equal(t, "matching", matchedFuncRules[0].Name)
 }
 
+func TestRunMatch_RecordsVersionAndCandidates(t *testing.T) {
+	srcFile := writeGoSource(t, "mypkg.go", `package mypkg
+
+func Target(value string) error { return nil }
+`)
+
+	const importPath = "example.com/mypkg"
+	matchingSig := rule.FuncSignature{Args: []string{"string"}, Returns: []string{"error"}}
+	nonMatchingSig := rule.FuncSignature{Args: []string{"int"}, Returns: []string{"error"}}
+	matchingRule := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "matching", Target: rule.NewTarget(importPath)},
+		Func:         "Target",
+		Before:       "BeforeTarget",
+		Signature:    &matchingSig,
+	}
+	nonMatchingRule := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "non-matching", Target: rule.NewTarget(importPath)},
+		Func:         "Target",
+		Before:       "BeforeTarget",
+		Signature:    &nonMatchingSig,
+	}
+
+	dep := &Dependency{
+		ImportPath: importPath,
+		Version:    "v1.4.2",
+		Sources:    []string{srcFile},
+		CgoFiles:   make(map[string]string),
+	}
+	wrongVersionRule := *matchingRule
+	wrongVersionRule.Name = "wrong-version"
+	wrongVersionRule.Version = "v2.0.0"
+	rulesByTarget := map[string][]rule.InstRule{
+		importPath: {matchingRule, nonMatchingRule, &wrongVersionRule},
+	}
+
+	sp := newTestSetupPhase()
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
+	require.NoError(t, err)
+	require.NotNil(t, set)
+
+	assert.Equal(t, "v1.4.2", set.Version)
+	require.NotNil(t, set.Candidates)
+	require.Len(t, set.Candidates.FuncRules, 2,
+		"candidates keep target+version matches, including rules the AST later rejects")
+	names := []string{set.Candidates.FuncRules[0].Name, set.Candidates.FuncRules[1].Name}
+	assert.ElementsMatch(t, []string{"matching", "non-matching"}, names)
+
+	matchedFuncRules := set.AllFuncRules()
+	require.Len(t, matchedFuncRules, 1)
+	assert.Equal(t, "matching", matchedFuncRules[0].Name)
+}
+
+func TestRunMatch_CapturesMethodCallCandidateWhenReceiverNotInDeps(t *testing.T) {
+	srcFile := writeGoSource(t, "caller.go", "package caller\n\nfunc Use() {}\n")
+	const importPath = "example.com/caller"
+
+	callRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "method-call", Target: rule.NewTarget(importPath)},
+		MethodCall:   "example.com/missing.Client.Do",
+		ImportPath:   "example.com/missing",
+		FuncName:     "Do",
+		RecvType:     "Client",
+	}
+
+	dep := &Dependency{
+		ImportPath: importPath,
+		Version:    "v1.0.0",
+		Sources:    []string{srcFile},
+		CgoFiles:   make(map[string]string),
+	}
+	rulesByTarget := map[string][]rule.InstRule{
+		importPath: {callRule},
+	}
+
+	sp := newTestSetupPhase()
+	sp.imports = &importGraph{}
+	sp.imports.add([]*packages.Package{{
+		PkgPath: importPath,
+		GoFiles: []string{srcFile},
+	}})
+	set, err := sp.runMatch(t.Context(), dep, rulesByTarget, nil)
+	require.NoError(t, err)
+	require.NotNil(t, set)
+	require.NotNil(t, set.Candidates)
+	require.Len(t, set.Candidates.CallRules, 1)
+	assert.Equal(t, "method-call", set.Candidates.CallRules[0].Name)
+	assert.Empty(t, set.CallRules)
+}
+
 func TestRunMatch_RecordsCandidateRules(t *testing.T) {
 	srcFile := writeGoSource(t, "mypkg.go", "package mypkg\n\nfunc Target() {}\n")
 
@@ -1942,7 +2031,7 @@ func TestRunMatch_RecordsCandidateRules(t *testing.T) {
 	assert.ElementsMatch(t, []string{"matching", "in-range"}, matchedNames)
 }
 
-func TestFilterCandidateRules_TestRunnerIsNotACandidate(t *testing.T) {
+func TestFilterByMethodReceiver_TestRunnerIsNotACandidate(t *testing.T) {
 	srcFile := writeGoSource(t, "main.go", "package main\n\nfunc main() {}\n")
 	tests := []struct {
 		name string
@@ -1980,7 +2069,7 @@ func TestFilterCandidateRules_TestRunnerIsNotACandidate(t *testing.T) {
 			sp := newTestSetupPhase()
 			sp.candidateRules = newCandidateRules()
 
-			filtered := sp.filterCandidateRules(tt.dep, []rule.InstRule{r})
+			filtered := sp.filterByMethodReceiver(tt.dep, []rule.InstRule{r})
 
 			assert.Equal(t, tt.want, sp.candidateRules.contains(r))
 			assert.Len(t, filtered, 1, "the rule must still be matched against the package")
@@ -2585,6 +2674,47 @@ func TestMatchDeps_GlobTargetSplit(t *testing.T) {
 	require.True(t, matchedPaths["example.com/svc/users"], "users package should match the glob target")
 	require.True(t, matchedPaths["example.com/svc/orders"], "orders package should match the glob target")
 	require.False(t, matchedPaths["example.com/other"], "unrelated package must not match")
+}
+
+func TestMatchDeps_RetainsASTRejectedCandidates(t *testing.T) {
+	dir := t.TempDir()
+	ruleFile := filepath.Join(dir, "candidate.yaml")
+
+	err := os.WriteFile(ruleFile, []byte(`absent_hook:
+  target: example.com/svc
+  func: Absent
+  before: BeforeAbsent
+  path: "example.com/hooks"
+`), 0o644)
+	require.NoError(t, err)
+
+	srcFile := writeGoSource(t, "svc.go", "package svc\n\nfunc Present() {}\n")
+
+	sp := newTestSetupPhase()
+	sp.ruleConfig = ruleFile
+
+	deps := []*Dependency{
+		{
+			ImportPath: "example.com/svc",
+			Sources:    []string{srcFile},
+			CgoFiles:   map[string]string{},
+		},
+	}
+
+	idx, err := sp.loadRuleIndex(t.Context(), nil)
+	require.NoError(t, err)
+	matched, err := sp.matchDeps(t.Context(), deps, idx)
+	require.NoError(t, err)
+
+	require.Len(t, matched, 1, "candidate-bearing package must be retained")
+
+	set := matched[0]
+	require.NotNil(t, set.Candidates)
+	require.Len(t, set.Candidates.FuncRules, 1)
+	assert.Equal(t, "Absent", set.Candidates.FuncRules[0].Func)
+
+	assert.Empty(t, set.FuncRules, "AST-rejected function must not become an applied rule")
+	assert.True(t, set.IsEmpty(), "candidate-only set must remain empty under legacy instrumentation semantics")
 }
 
 func TestMatchDeps_RootTargetExpandsToRootModuleGlob(t *testing.T) {
