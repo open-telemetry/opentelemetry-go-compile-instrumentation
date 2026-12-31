@@ -29,8 +29,8 @@ func (ip *instrumentPhase) load() ([]*rule.InstRuleSet, error) {
 	rset := make([]*rule.InstRuleSet, 0)
 	err = json.Unmarshal(content, &rset)
 	if err != nil {
-		return nil, ex.Wrapf(err, "failed to unmarshal JSON"
-+	}
+		return nil, ex.Wrapf(err, "failed to unmarshal JSON")
+	}
 
 	ip.Debug("Load matched rule sets", "path", f)
 	return rset, nil
