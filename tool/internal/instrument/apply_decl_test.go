@@ -6,6 +6,7 @@ package instrument
 import (
 	"go/token"
 	"log/slog"
+	"regexp"
 	"testing"
 
 	"github.com/dave/dst"
@@ -394,6 +395,58 @@ func TestDeclRuleReplaceHandlesConstIotaImplicitRepeat(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Contains(t, renderFile(t, file), "B = 99")
+}
+
+func TestDeclRuleReplaceKeepsImplicitConstType(t *testing.T) {
+	tests := []struct {
+		name  string
+		specs string
+		want  string
+	}{
+		{
+			name:  "type from the previous spec",
+			specs: "\tA Level = iota\n\tB\n",
+			want:  "\tB Level = 99\n",
+		},
+		{
+			name:  "type from an earlier spec",
+			specs: "\tA Level = iota\n\t_\n\tB\n",
+			want:  "\tB Level = 99\n",
+		},
+		{
+			name:  "qualified type",
+			specs: "\tA time.Duration = iota\n\tB\n",
+			want:  "\tB time.Duration = 99\n",
+		},
+		{
+			name:  "closest initializer is untyped",
+			specs: "\tA Level = iota\n\tU = 7\n\tB\n",
+			want:  "\tB = 99\n",
+		},
+		{
+			name:  "own initializer is untyped",
+			specs: "\tA Level = iota\n\tB = 7\n",
+			want:  "\tB = 99\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file := parseTestFile(t, "package main\n\nconst (\n"+tt.specs+")\n")
+			r := &rule.InstDeclRule{
+				InstBaseRule: rule.InstBaseRule{Name: "replace_b"},
+				Kind:         "const",
+				Identifier:   "B",
+				Replace:      "99",
+			}
+
+			err := newTestPhase().applyDeclRule(t.Context(), r, file)
+
+			require.NoError(t, err)
+			// gofmt aligns const specs with padding, so compare single-spaced.
+			got := regexp.MustCompile(` +`).ReplaceAllString(renderFile(t, file), " ")
+			assert.Contains(t, got, tt.want)
+		})
+	}
 }
 
 func TestDeclRuleReplaceRejectsIotaCascadeIntoLaterSibling(t *testing.T) {
