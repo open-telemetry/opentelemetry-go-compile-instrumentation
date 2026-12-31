@@ -2488,7 +2488,7 @@ func Tramp(buf *[1 + 1]byte) (ctx OtelHookContext, skip bool) { return nil, fals
 `)
 	ipByte := newTestPhase()
 	ipByte.beforeTrampFunc = trampByte
-	assert.Error(t, ipByte.checkHookDecl(
+	require.Error(t, ipByte.checkHookDecl(
 		sliceHook,
 		&dst.FieldList{List: []*dst.Field{params[0]}},
 		true,
@@ -2499,7 +2499,7 @@ func Tramp(vals *[1 + 1]any) (ctx OtelHookContext, skip bool) { return nil, fals
 `)
 	ipAny := newTestPhase()
 	ipAny.beforeTrampFunc = trampAny
-	assert.Error(t, ipAny.checkHookDecl(
+	require.Error(t, ipAny.checkHookDecl(
 		anySliceHook,
 		&dst.FieldList{List: []*dst.Field{params[3]}},
 		true,
