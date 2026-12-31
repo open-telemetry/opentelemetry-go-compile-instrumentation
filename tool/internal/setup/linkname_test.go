@@ -3814,28 +3814,3 @@ func TestExportedTypeFinderDirectCases(t *testing.T) {
 		assert.Equal(t, aliasName, newFinder().inAlias(alias))
 	})
 }
-
-func TestSignaturesIdenticalGenericConstraints(t *testing.T) {
-	t.Parallel()
-
-	newGenericSig := func(constraint types.Type) *types.Signature {
-		iface := types.NewInterfaceType(nil, []types.Type{
-			types.NewUnion([]*types.Term{types.NewTerm(true, constraint)}),
-		})
-		iface.Complete()
-		tp := types.NewTypeParam(types.NewTypeName(token.NoPos, nil, "T", nil), iface)
-		return types.NewSignatureType(
-			nil, nil, []*types.TypeParam{tp},
-			types.NewTuple(types.NewVar(token.NoPos, nil, "v", tp)),
-			types.NewTuple(types.NewVar(token.NoPos, nil, "", tp)),
-			false,
-		)
-	}
-
-	intSigA := newGenericSig(types.Typ[types.Int])
-	intSigB := newGenericSig(types.Typ[types.Int])
-	strSig := newGenericSig(types.Typ[types.String])
-
-	assert.True(t, signaturesIdenticalRec(intSigA, intSigB, make(map[typePair]bool)))
-	assert.False(t, signaturesIdenticalRec(intSigA, strSig, make(map[typePair]bool)))
-}

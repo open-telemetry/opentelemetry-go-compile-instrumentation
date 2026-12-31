@@ -386,7 +386,7 @@ func readVal(s mirrorState) bool
 			logger:     slog.New(slog.DiscardHandler),
 			buildFlags: []string{"-C", f.modDir},
 		}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{validRS}, nil))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{validRS}, nil))
 
 		writeFile(t, filepath.Join(f.rulesDir, "invalid.go"), `//go:build ignore
 
@@ -410,7 +410,7 @@ func badPtr(s *wrongState) int32
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		invalidErr := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{invalidRS}, nil)
+		invalidErr := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{invalidRS}, nil)
 		require.Error(t, invalidErr)
 		assert.Contains(t, invalidErr.Error(), "signature mismatch")
 	})
