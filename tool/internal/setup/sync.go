@@ -136,6 +136,15 @@ const maxTidyRetries = 5
 // after it fails does runModTidy run it again to read its errors.
 func runModTidy(ctx context.Context, moduleDir string) error {
 	goModFile := modFilePath(ctx, moduleDir)
+	beforeGoVersion := ""
+	if mf, parseErr := parseGoMod(goModFile); parseErr == nil {
+		if mf.Go != nil {
+			beforeGoVersion = mf.Go.Version
+		} else {
+			// A go.mod without a go directive defaults to Go 1.16.
+			beforeGoVersion = "1.16"
+		}
+	}
 	// original is go.mod before the first edit, nil until then.
 	var original []byte
 	// added are the modules runModTidy required, and requiredAll the
@@ -148,14 +157,14 @@ func runModTidy(ctx context.Context, moduleDir string) error {
 	for retry := 0; ; retry++ {
 		err := util.RunCmdInDir(ctx, moduleDir, "go", "mod", "tidy", modfileFlag(ctx, true))
 		if err == nil {
-			return nil
+			return preserveGodebugDefaults(ctx, goModFile, beforeGoVersion)
 		}
 		if ctx.Err() != nil || retry == maxTidyRetries {
 			return giveUp(err)
 		}
 		output, rerunErr := tidyErrors(ctx, moduleDir)
 		if rerunErr == nil {
-			return nil
+			return preserveGodebugDefaults(ctx, goModFile, beforeGoVersion)
 		}
 		if ctx.Err() != nil || len(innerAmbiguousModules(output)) == 0 {
 			return giveUp(err)
@@ -183,6 +192,48 @@ func runModTidy(ctx context.Context, moduleDir string) error {
 			"go mod tidy found packages in more than one module; requiring the inner modules",
 			"modules", required)
 	}
+}
+
+// preserveGodebugDefaults writes "godebug default=go<beforeGoVersion>" when
+// go mod tidy raised the module's go directive to 1.23 or newer and the
+// module does not already declare a godebug default. This keeps runtime
+// GODEBUG defaults (such as httpmuxgo121 and containermaxprocs) matching the
+// module's original go line instead of silently flipping them (#2143).
+func preserveGodebugDefaults(ctx context.Context, goModFile, beforeGoVersion string) error {
+	if beforeGoVersion == "" {
+		return nil
+	}
+	after, err := parseGoMod(goModFile)
+	if err != nil || after.Go == nil {
+		return err
+	}
+	beforeGo := "go" + beforeGoVersion
+	afterGo := "go" + after.Go.Version
+	if !goversion.IsValid(beforeGo) || goversion.Compare(afterGo, beforeGo) <= 0 {
+		return nil
+	}
+	// "godebug default=" was introduced in Go 1.23.
+	if goversion.Compare(afterGo, "go1.23") < 0 {
+		return nil
+	}
+	for _, gd := range after.Godebug {
+		if gd.Key == "default" {
+			return nil
+		}
+	}
+	if err = after.AddGodebug("default", beforeGo); err != nil {
+		return ex.Wrapf(err, "adding godebug default=%s to %s", beforeGo, goModFile)
+	}
+	if err = writeGoMod(goModFile, after); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "Preserved GODEBUG defaults (godebug default=%s)\n", beforeGo)
+	util.LoggerFromContext(ctx).InfoContext(ctx,
+		"preserved GODEBUG defaults after go version bump",
+		"default", beforeGo,
+		"old", beforeGoVersion,
+		"new", after.Go.Version)
+	return nil
 }
 
 // tidyErrors runs go mod tidy in moduleDir again and returns what it prints to
