@@ -95,6 +95,10 @@ func SpecPath(spec *dst.ImportSpec) string {
 	return strings.Trim(spec.Path.Value, `"`)
 }
 
+// stdVendorPrefix starts the resolvedNames key of each package vendored in the
+// standard library. The standard library sources import it without the prefix.
+const stdVendorPrefix = "vendor/"
+
 // specAlias returns the name that spec binds in the file: its explicit alias,
 // or else the package name of its path. See parseFile for how the package
 // name is resolved.
@@ -106,6 +110,12 @@ func specAlias(
 	}
 	importPath := SpecPath(spec)
 	if name, resolved := resolvedNames[importPath]; resolved {
+		return name, nil
+	}
+	// A standard library file can import a package that only the standard
+	// library vendors, such as golang.org/x/net/http/httpguts. The user's module
+	// cannot resolve it.
+	if name, resolved := resolvedNames[stdVendorPrefix+importPath]; resolved {
 		return name, nil
 	}
 	return pkgload.ResolvePackageName(ctx, importPath, buildFlags...)
