@@ -284,7 +284,7 @@ func requireTypeChecksWith(t *testing.T, source string, archives map[string]stri
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "main.go")
 	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
-	pi, err := checkPackageForMethodCalls("main", []string{path}, imports.ImportConfig{PackageFile: archives})
+	pi, err := checkPackageForMethodCalls("main", []string{path}, imports.ImportConfig{PackageFile: archives}, false)
 	require.NoError(t, err)
 	require.NoError(t, pi.firstTypeError, "generated code does not type-check:\n%s", source)
 }

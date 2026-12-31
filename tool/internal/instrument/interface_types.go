@@ -866,10 +866,12 @@ func (ip *instrumentPhase) tryCheckHookFromExportConfig(
 	if pkgPath == "" {
 		pkgPath = "hookpkg"
 	}
+	// Only pkgInfo.pkg and pkgInfo.firstTypeError are read below, so this
+	// check never needs the types.Info.Types map.
 	pkgInfo, checkErr := checkPackageForMethodCalls(pkgPath, filePaths, imports.ImportConfig{
 		PackageFile: exportFiles,
 		ImportMap:   ip.importConfig.ImportMap,
-	})
+	}, false)
 	if checkErr != nil {
 		return nil, checkErr
 	}

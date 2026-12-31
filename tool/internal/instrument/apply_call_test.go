@@ -2390,7 +2390,7 @@ func run() {
 `
 	path := writeTempGoFile(t, dir, "sample.go", src)
 
-	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{})
+	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{}, false)
 	require.NoError(t, err)
 
 	line, col := selectorPosition(t, path, "Info", 1) // l.Info("hi")
@@ -2426,7 +2426,7 @@ func run() {
 `
 	path := writeTempGoFile(t, dir, "sample.go", src)
 
-	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{})
+	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{}, false)
 	require.NoError(t, err)
 
 	line, col := selectorPosition(t, path, "X", 1) // p.X
@@ -2451,7 +2451,7 @@ func run() {
 `
 	path := writeTempGoFile(t, dir, "sample.go", src)
 
-	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{})
+	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{}, false)
 	require.NoError(t, err)
 
 	line, col := selectorPosition(t, path, "Info", 1) // Logger.Info(l, "hi")
@@ -2492,7 +2492,7 @@ func run() {
 	})
 	require.NotZero(t, line, "did not find Info selector via dst")
 
-	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{})
+	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{}, false)
 	require.NoError(t, err)
 
 	_, recvType, ok := pi.methodReceiver(filepath.Base(path), line, col)
@@ -2986,7 +2986,7 @@ func TestCheckPackageForMethodCalls_NonexistentFileFails(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "missing.go")
 
-	_, err := checkPackageForMethodCalls("example.com/sample", []string{missing}, imports.ImportConfig{})
+	_, err := checkPackageForMethodCalls("example.com/sample", []string{missing}, imports.ImportConfig{}, false)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "opening")
@@ -2999,7 +2999,7 @@ func TestCheckPackageForMethodCalls_SyntaxErrorFails(t *testing.T) {
 func run( {
 `)
 
-	_, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{})
+	_, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{}, false)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "parsing")
@@ -3021,7 +3021,7 @@ func run() {
 }
 `)
 
-	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{})
+	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{}, false)
 	require.NoError(t, err)
 
 	line, col := selectorPosition(t, path, "Info", 1)
@@ -3049,7 +3049,7 @@ func run() {
 }
 `)
 
-	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{})
+	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{}, false)
 	require.NoError(t, err)
 
 	line, col := selectorPosition(t, path, "M", 1)
@@ -3075,7 +3075,7 @@ func run() {
 }
 `)
 
-	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{})
+	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{}, false)
 	require.NoError(t, err)
 
 	line, col := selectorPosition(t, path, "Write", 1)
@@ -3083,6 +3083,40 @@ func run() {
 	assert.False(t, ok,
 		"a call through a named interface-typed receiver must not resolve, since go/types reports "+
 			"the interface as the receiver, not the concrete *Buffer behind it")
+}
+
+func TestCheckPackageForMethodCalls_NeedsExprTypesControlsTypesMap(t *testing.T) {
+	dir := t.TempDir()
+	path := writeTempGoFile(t, dir, "sample.go", `package sample
+
+type Logger struct{}
+
+func (l Logger) Info(msg string) {}
+
+func run() {
+	var l Logger
+	l.Info("hi")
+	f := func() {}
+	f()
+}
+`)
+
+	// method_call matching only reads selByPos and firstTypeError, both
+	// still populated when needsExprTypes is false.
+	pi, err := checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{}, false)
+	require.NoError(t, err)
+	line, col := selectorPosition(t, path, "Info", 1)
+	_, recvType, ok := pi.methodReceiver(filepath.Base(path), line, col)
+	require.True(t, ok)
+	assert.Equal(t, "Logger", recvType)
+	assert.Empty(t, pi.sigByPos, "sigByPos must stay empty when needsExprTypes is false")
+	assert.Empty(t, pi.soleCallArgs, "soleCallArgs must stay empty when needsExprTypes is false")
+
+	// With needsExprTypes true, the function-literal signature is also
+	// resolved, which requires the types.Info.Types map.
+	pi, err = checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{}, true)
+	require.NoError(t, err)
+	assert.NotEmpty(t, pi.sigByPos, "sigByPos must be populated when needsExprTypes is true")
 }
 
 // buildFakeArchive writes a minimal cmd/compile-style archive file

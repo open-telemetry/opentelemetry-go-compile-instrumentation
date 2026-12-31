@@ -373,11 +373,12 @@ func TestMatchInjectedDeps_MethodCallRuleNeedsReceiverPackage(t *testing.T) {
 	mustWriteFile(t, filepath.Join(dir, "hook", "hook.go"), `package hook
 
 import (
+	"example.com/repro/clients"
 	_ "example.com/repro/plain"
 	_ "example.com/repro/user"
 )
 
-func Hook() {}
+func Hook() { (&clients.Client{}).Do() }
 `)
 	mustWriteFile(t, filepath.Join(dir, "clients", "clients.go"),
 		"package clients\n\ntype Client struct{}\n\nfunc (*Client) Do() {}\n")
@@ -422,7 +423,9 @@ wrapDo:
 			withCallRules = append(withCallRules, set.ModulePath)
 		}
 	}
-	// hook depends on clients through user. plain has its own Do method.
+	// hook calls clients.Client.Do directly and also depends on clients
+	// through user. plain has its own, unrelated Do method and no call to
+	// clients.Client.Do, so it stays excluded.
 	assert.ElementsMatch(t, []string{
 		"example.com/repro/clients", "example.com/repro/hook", "example.com/repro/user",
 	}, withCallRules)

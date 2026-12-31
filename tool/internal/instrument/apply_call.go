@@ -798,7 +798,7 @@ func (ip *instrumentPhase) ensureMethodCallInfo(ctx context.Context) *methodCall
 		info, err = checkPackageForMethodCalls(pkgPath, files, imports.ImportConfig{
 			PackageFile: exportFiles,
 			ImportMap:   ip.importConfig.ImportMap,
-		})
+		}, !ip.methodCallInfoSkipExprTypes)
 	}
 	if err != nil {
 		ip.Warn("type-checking failed; method_call rules will not match in this package, "+
@@ -860,11 +860,18 @@ type methodCallPackageInfo struct {
 	firstTypeError error
 }
 
-// checkPackageForMethodCalls type-checks files in pkgPath.
+// checkPackageForMethodCalls type-checks files in pkgPath. needsExprTypes
+// controls whether the types.Info.Types map is populated: it is needed only
+// for function-literal signatures (*_implements, ThatImplements, embedded
+// interface hooks) and for append_args multi-value detection. Plain
+// method_call matching only needs Selections and Defs, so skipping Types
+// saves go/types the work of recording a TypeAndValue for every expression
+// in the package when no feature needs it.
 func checkPackageForMethodCalls(
 	pkgPath string,
 	files []string,
 	cfg imports.ImportConfig,
+	needsExprTypes bool,
 ) (*methodCallPackageInfo, error) {
 	fset := token.NewFileSet()
 	astFiles := make([]*goast.File, 0, len(files))
@@ -879,7 +886,9 @@ func checkPackageForMethodCalls(
 	info := &types.Info{
 		Selections: make(map[*goast.SelectorExpr]*types.Selection),
 		Defs:       make(map[*goast.Ident]types.Object),
-		Types:      make(map[goast.Expr]types.TypeAndValue),
+	}
+	if needsExprTypes {
+		info.Types = make(map[goast.Expr]types.TypeAndValue)
 	}
 	var firstTypeError error
 	// Sizes is nil, so go/types uses SizesFor("gc", "amd64") — unsafe sizing
@@ -909,6 +918,13 @@ func checkPackageForMethodCalls(
 	for sel, selection := range info.Selections {
 		pos := fset.Position(sel.Sel.Pos())
 		pi.selByPos[methodCallPosition{file: pos.Filename, line: pos.Line, col: pos.Column}] = selection
+	}
+	// sigByPos and soleCallArgs only serve *_implements/ThatImplements
+	// helpers, embedded interface hooks, and append_args multi-value
+	// detection, all of which require needsExprTypes; plain method_call
+	// matching never reads either map, so the walk is skipped otherwise.
+	if !needsExprTypes {
+		return pi, nil
 	}
 	for _, astFile := range astFiles {
 		goast.Inspect(astFile, func(node goast.Node) bool {

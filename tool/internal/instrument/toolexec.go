@@ -131,6 +131,14 @@ type instrumentPhase struct {
 	// methodCallInfo is built lazily by ensureMethodCallInfo.
 	methodCallInfo       *methodCallPackageInfo
 	methodCallInfoLoaded bool
+	// methodCallInfoSkipExprTypes is set by instrument before the first call
+	// to ensureMethodCallInfo in a package, only once it has confirmed that
+	// nothing but plain method_call matching needs the type-check for that
+	// package. The zero value is false (do not skip), so any call path that
+	// reaches ensureMethodCallInfo without this being set first, such as a
+	// test that drives type-checking directly, gets the full type-check
+	// rather than a silently degraded one.
+	methodCallInfoSkipExprTypes bool
 	// nosplitFileCache caches function nosplit metadata per Go file path in
 	// compileArgs across files instrumented in this compile phase.
 	nosplitFileCache map[string]fileNosplitSummary

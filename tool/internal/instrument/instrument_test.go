@@ -801,6 +801,130 @@ func TestRsetHasMethodCallRule(t *testing.T) {
 	})
 }
 
+func TestMethodCallMayMatch(t *testing.T) {
+	t.Run("no method_call rules", func(t *testing.T) {
+		assert.False(t, methodCallMayMatch(map[string][]rule.InstRule{
+			"/f.go": {&rule.InstCallRule{FunctionCall: "net/http.Get", FuncName: "Get"}},
+		}))
+	})
+
+	t.Run("method name absent from every file", func(t *testing.T) {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "f.go")
+		require.NoError(t, os.WriteFile(file, []byte("package p\n\nfunc F() {}\n"), 0o600))
+		assert.False(t, methodCallMayMatch(map[string][]rule.InstRule{
+			file: {&rule.InstCallRule{MethodCall: "example.com/p.*Buffer.Write", FuncName: "Write"}},
+		}))
+	})
+
+	t.Run("method name present in one file", func(t *testing.T) {
+		dir := t.TempDir()
+		noMatch := filepath.Join(dir, "no_match.go")
+		match := filepath.Join(dir, "match.go")
+		require.NoError(t, os.WriteFile(noMatch, []byte("package p\n\nfunc F() {}\n"), 0o600))
+		require.NoError(t, os.WriteFile(match, []byte("package p\n\nfunc G(b *bytes.Buffer) { b.Write(nil) }\n"), 0o600))
+		assert.True(t, methodCallMayMatch(map[string][]rule.InstRule{
+			noMatch: {&rule.InstCallRule{MethodCall: "example.com/p.*Buffer.Write", FuncName: "Write"}},
+			match:   {&rule.InstCallRule{MethodCall: "example.com/p.*Buffer.Write", FuncName: "Write"}},
+		}))
+	})
+
+	t.Run("unreadable file falls back to true", func(t *testing.T) {
+		assert.True(t, methodCallMayMatch(map[string][]rule.InstRule{
+			filepath.Join(t.TempDir(), "missing.go"): {
+				&rule.InstCallRule{MethodCall: "example.com/p.*Buffer.Write", FuncName: "Write"},
+			},
+		}))
+	})
+}
+
+// TestInstrumentDefersMethodCallTypeCheck checks that instrument() skips the
+// eager type-check ensureMethodCallInfo runs when no file in the package can
+// match any method_call rule, and still runs it once a file plausibly can.
+func TestInstrumentDefersMethodCallTypeCheck(t *testing.T) {
+	methodRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "buffer_write"},
+		MethodCall:   "bytes.Buffer.Write",
+		ImportPath:   "bytes",
+		FuncName:     "Write",
+	}
+
+	t.Run("no file can match: type-check is skipped", func(t *testing.T) {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "f.go")
+		require.NoError(t, os.WriteFile(file, []byte("package p\n\nfunc F() {}\n"), 0o600))
+
+		rset := rule.NewInstRuleSet("example.com/p")
+		rset.PackageName = "p"
+		rset.AddCallRule(file, methodRule)
+
+		ip := newTestPhase()
+		ip.workDir = t.TempDir()
+		ip.compileArgs = []string{"compile", "-p", "example.com/p", file}
+		require.NoError(t, ip.instrument(t.Context(), rset))
+
+		assert.False(t, ip.methodCallInfoLoaded, "the type-check must not run when no file can match")
+	})
+
+	t.Run("a file can match: type-check still runs", func(t *testing.T) {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "f.go")
+		require.NoError(t, os.WriteFile(
+			file, []byte("package p\n\nimport \"bytes\"\n\nfunc F(b *bytes.Buffer) { b.Write(nil) }\n"), 0o600,
+		))
+
+		rset := rule.NewInstRuleSet("example.com/p")
+		rset.PackageName = "p"
+		rset.AddCallRule(file, methodRule)
+
+		ip := newTestPhase()
+		ip.workDir = t.TempDir()
+		ip.compileArgs = []string{"compile", "-p", "example.com/p", file}
+		require.NoError(t, ip.instrument(t.Context(), rset))
+
+		assert.True(t, ip.methodCallInfoLoaded, "the type-check must run when a file can match")
+		assert.True(t, ip.methodCallInfoSkipExprTypes,
+			"a plain method_call rule with no implements/embedded-hook/append_args rule in the "+
+				"rule set does not need types.Info.Types, so the type-check can skip it")
+	})
+
+	t.Run("a method_call rule alongside an append_args rule: expr types are not skipped", func(t *testing.T) {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "f.go")
+		require.NoError(t, os.WriteFile(file, []byte(`package p
+
+import "bytes"
+
+func G() []byte { return nil }
+
+func F(b *bytes.Buffer) { b.Write(nil) }
+
+func H() { bytes.NewBuffer(G()) }
+`), 0o600))
+
+		appendArgsRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "wrap_newbuffer"},
+			FunctionCall: "bytes.NewBuffer",
+			ImportPath:   "bytes",
+			FuncName:     "NewBuffer",
+			AppendArgs:   []string{"nil"},
+		}
+		rset := rule.NewInstRuleSet("example.com/p")
+		rset.PackageName = "p"
+		rset.AddCallRule(file, methodRule)
+		rset.AddCallRule(file, appendArgsRule)
+
+		ip := newTestPhase()
+		ip.workDir = t.TempDir()
+		ip.compileArgs = []string{"compile", "-p", "example.com/p", file}
+		require.NoError(t, ip.instrument(t.Context(), rset))
+
+		assert.True(t, ip.methodCallInfoLoaded)
+		assert.False(t, ip.methodCallInfoSkipExprTypes,
+			"an append_args rule in the same rule set still needs types.Info.Types")
+	})
+}
+
 // TestInstrumentSkipsFilesNoRuleChanged checks that a file a call rule is
 // attached to, but that has no matching call, stays in the compile command as
 // it is. Setup attaches call rules to every file of a target package, so with
