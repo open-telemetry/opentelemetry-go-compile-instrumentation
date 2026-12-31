@@ -2576,6 +2576,29 @@ func TestRuleAddedImportsIgnoresMalformedMatchedRules(t *testing.T) {
 // TestFileRuleImportsSkipsUnusableSources checks every add_file source the
 // link cannot use: no resolved path, a missing file, a malformed build
 // constraint, and a file without a valid package clause.
+func TestToolBuildFlagsSanitizers(t *testing.T) {
+	t.Setenv("GOFLAGS", "-race")
+	t.Setenv(util.EnvOtelcBuildFlags, "")
+	for _, tc := range []struct {
+		name             string
+		args             []string
+		race, msan, asan bool
+	}{
+		{name: "no tool arguments uses environment", race: true},
+		{name: "compiler race", args: []string{"compile", "-race"}, race: true},
+		{name: "compiler disables environment race", args: []string{"compile"}},
+		{name: "linker sanitizers", args: []string{"link", "-msan", "-asan"}, msan: true, asan: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ip := &instrumentPhase{compileArgs: tc.args}
+			bctx := ip.getBuildContext()
+			assert.Equal(t, tc.race, slices.Contains(bctx.ToolTags, "race"))
+			assert.Equal(t, tc.msan, slices.Contains(bctx.ToolTags, "msan"))
+			assert.Equal(t, tc.asan, slices.Contains(bctx.ToolTags, "asan"))
+		})
+	}
+}
+
 func TestFileRuleImportsSkipsUnusableSources(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "badconstraint.go"),

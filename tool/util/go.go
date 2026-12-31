@@ -7,9 +7,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"go/build"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -451,6 +453,71 @@ func NewFileScanner(file *os.File, size int) (*bufio.Scanner, error) {
 // ActiveBuildTags returns the build tags of the current go build.
 func ActiveBuildTags() []string {
 	return UserBuildTags(SplitGoflags(os.Getenv("GOFLAGS")), GetBuildFlags())
+}
+
+// IsBuildFlagWithValue reports whether a Go build flag consumes a separate value.
+func IsBuildFlagWithValue(name string) bool {
+	if strings.Contains(name, "=") {
+		return false
+	}
+	if strings.HasPrefix(name, "--") {
+		name = name[1:]
+	}
+	switch name {
+	case "-C", "-o", "-p", "-covermode", "-coverpkg",
+		"-asmflags", "-buildmode", "-compiler",
+		"-debug-actiongraph", "-debug-runtime-trace", "-debug-trace",
+		"-gccgoflags", "-gcflags", "-installsuffix", "-ldflags",
+		"-mod", "-modfile", "-overlay", "-pgo", "-pkgdir",
+		"-tags", "-toolexec":
+		return true
+	default:
+		return false
+	}
+}
+
+// BuildContext applies the build's user and sanitizer flags to build.Default.
+func BuildContext(goflags, flags []string) build.Context {
+	const (
+		raceTag = "race"
+		msanTag = "msan"
+		asanTag = "asan"
+	)
+	bctx := build.Default
+	bctx.BuildTags = UserBuildTags(goflags, flags)
+	bctx.ToolTags = slices.DeleteFunc(slices.Clone(bctx.ToolTags), func(tag string) bool {
+		return tag == raceTag || tag == msanTag || tag == asanTag
+	})
+	enabled := map[string]bool{}
+	unquoted := make([]string, len(goflags))
+	for i, flag := range goflags {
+		unquoted[i] = UnquoteGoflagsToken(flag)
+	}
+	allFlags := slices.Concat(unquoted, flags)
+	for i := 0; i < len(allFlags); i++ {
+		flag := allFlags[i]
+		if IsBuildFlagWithValue(flag) {
+			i++
+			continue
+		}
+		name, value, hasValue := strings.Cut(flag, "=")
+		name = strings.TrimPrefix(name, "-")
+		name = strings.TrimPrefix(name, "-")
+		if name != raceTag && name != msanTag && name != asanTag {
+			continue
+		}
+		if !hasValue {
+			enabled[name] = true
+		} else if v, err := strconv.ParseBool(value); err == nil {
+			enabled[name] = v
+		}
+	}
+	for _, tag := range []string{raceTag, msanTag, asanTag} {
+		if enabled[tag] {
+			bctx.ToolTags = append(bctx.ToolTags, tag)
+		}
+	}
+	return bctx
 }
 
 // UserBuildTags returns the build tags of the effective -tags flag. Flags from

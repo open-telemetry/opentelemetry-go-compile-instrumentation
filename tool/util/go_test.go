@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -983,6 +984,31 @@ func TestStripModfileFromGoflags(t *testing.T) {
 			got, modfile := StripModfileFromGoflags(tt.goflags)
 			assert.Equal(t, tt.expected, got)
 			assert.Equal(t, tt.modfile, modfile)
+		})
+	}
+}
+
+func TestBuildContextSanitizerTags(t *testing.T) {
+	for _, tc := range []struct {
+		name, tag  string
+		env, flags []string
+		want       bool
+	}{
+		{name: "race", tag: "race", flags: []string{"-race"}, want: true},
+		{name: "msan", tag: "msan", flags: []string{"-msan"}, want: true},
+		{name: "asan", tag: "asan", flags: []string{"-asan"}, want: true},
+		{name: "override", tag: "race", env: []string{"-race"}, flags: []string{"-race=false"}},
+		{name: "enable override", tag: "race", env: []string{"-race=false"}, flags: []string{"--race=true"}, want: true},
+		{name: "unrelated flag", tag: "race", flags: []string{"-trimpath"}},
+		{name: "invalid boolean", tag: "race", env: []string{"-race"}, flags: []string{"-race=invalid"}, want: true},
+		{name: "tag value", tag: "race", flags: []string{"-tags", "-race"}},
+		{name: "directory value", tag: "race", flags: []string{"-C", "-race"}},
+		{name: "literal quoted flag", tag: "race", flags: []string{`"-race"`}},
+		{name: "quoted goflags", tag: "race", env: []string{`"-race"`}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bctx := BuildContext(tc.env, tc.flags)
+			assert.Equal(t, tc.want, slices.Contains(bctx.ToolTags, tc.tag))
 		})
 	}
 }

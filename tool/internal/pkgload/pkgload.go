@@ -175,23 +175,7 @@ func loadDirFromBuildFlags(buildFlags []string) (string, []string, error) {
 // IsBuildFlagWithValue reports whether name is a Go build flag token (single- or
 // double-dash form without a joined "=value") that consumes a separate value argument.
 func IsBuildFlagWithValue(name string) bool {
-	if strings.Contains(name, "=") {
-		return false
-	}
-	if strings.HasPrefix(name, "--") {
-		name = name[1:]
-	}
-	switch name {
-	case "-C", "-o", "-p", "-covermode", "-coverpkg",
-		"-asmflags", "-buildmode", "-compiler",
-		"-debug-actiongraph", "-debug-runtime-trace", "-debug-trace",
-		"-gccgoflags", "-gcflags", "-installsuffix", "-ldflags",
-		"-mod", "-modfile", "-overlay", "-pgo", "-pkgdir",
-		"-tags", "-toolexec":
-		return true
-	default:
-		return false
-	}
+	return util.IsBuildFlagWithValue(name)
 }
 
 // ResolvePackageName returns the declared package name for an import path.

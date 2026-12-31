@@ -6,6 +6,7 @@ package instrument
 import (
 	"context"
 	"go/types"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -822,14 +823,14 @@ func (ip *instrumentPhase) loadHookGoTypes(
 		causes = append(causes, exportErr.Error())
 	}
 	if t.ResolvedPath != "" {
-		dirPkg, dirErr := loadSinglePackageTypes(ctx, mode, t.ResolvedPath, hookDirBuildFlags(), ".")
+		dirPkg, dirErr := loadSinglePackageTypes(ctx, mode, t.ResolvedPath, ip.hookDirBuildFlags(), ".")
 		if dirPkg != nil {
 			return dirPkg, ""
 		}
 		causes = append(causes, dirErr.Error())
 	}
 	if t.Path != "" {
-		pkgs, loadErr := pkgload.LoadPackages(ctx, mode, util.GetBuildFlags(), false, t.Path)
+		pkgs, loadErr := pkgload.LoadPackages(ctx, mode, toolBuildFlags(ip.compileArgs), false, t.Path)
 		if loadErr != nil {
 			causes = append(causes, loadErr.Error())
 		} else {
@@ -894,12 +895,21 @@ func missingHookImport(files []*dst.File, exportFiles map[string]string) string 
 	return ""
 }
 
-func hookDirBuildFlags() []string {
-	tags := util.ActiveBuildTags()
-	if len(tags) == 0 {
-		return nil
+func (ip *instrumentPhase) hookDirBuildFlags() []string {
+	flags := toolBuildFlags(ip.compileArgs)
+	tags := util.UserBuildTags(util.SplitGoflags(os.Getenv("GOFLAGS")), flags)
+	var result []string
+	if len(tags) > 0 {
+		result = append(result, "-tags="+strings.Join(tags, ","))
 	}
-	return []string{"-tags=" + strings.Join(tags, ",")}
+	for _, flag := range flags {
+		if flag == "-race" || flag == "-msan" || flag == "-asan" ||
+			flag == "-race=true" || flag == "-msan=true" || flag == "-asan=true" ||
+			flag == "-race=false" || flag == "-msan=false" || flag == "-asan=false" {
+			result = append(result, flag)
+		}
+	}
+	return result
 }
 
 func loadSinglePackageTypes(

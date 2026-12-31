@@ -158,10 +158,23 @@ func (ip *instrumentPhase) getBuildContext() *build.Context {
 	}
 	// The go command does not forward -tags to the compiler, so start from
 	// build.Default and apply the tags the user passed to the build.
-	bctx := build.Default
-	bctx.BuildTags = util.ActiveBuildTags()
+	bctx := util.BuildContext(util.SplitGoflags(os.Getenv("GOFLAGS")), toolBuildFlags(ip.compileArgs))
 	ip.buildContext = &bctx
 	return ip.buildContext
+}
+
+// toolBuildFlags combines forwarded flags with sanitizer modes of the actual
+// compiler or linker invocation, including when otelc runs as a bare toolexec.
+func toolBuildFlags(args []string) []string {
+	flags := slices.Clone(util.GetBuildFlags())
+	if len(args) == 0 {
+		return flags
+	}
+	for _, mode := range []string{"race", "msan", "asan"} {
+		flag := "-" + mode
+		flags = append(flags, flag+"="+strconv.FormatBool(slices.Contains(args, flag)))
+	}
+	return flags
 }
 
 // debugArtifactDir returns the directory under .otelc-build holding this
@@ -1313,8 +1326,7 @@ func parseLinkRuleImports(ctx context.Context, linkArgs []string) *linkRuleImpor
 	// with the tags the user passed to the build, so add_file sources the
 	// active constraints exclude are skipped exactly as the compile skips
 	// them. See instrumentPhase.getBuildContext.
-	bctx := build.Default
-	bctx.BuildTags = util.ActiveBuildTags()
+	bctx := util.BuildContext(util.SplitGoflags(os.Getenv("GOFLAGS")), toolBuildFlags(linkArgs))
 
 	parsed := &linkRuleImports{binary: linkedBinaryName(linkArgs)}
 	for _, set := range sets {

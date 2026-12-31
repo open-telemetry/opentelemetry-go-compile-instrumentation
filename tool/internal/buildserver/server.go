@@ -12,7 +12,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"go/build"
 	"io/fs"
 	"maps"
 	"net"
@@ -1018,8 +1017,7 @@ func collectRuleImportsByPkg(sets []*rule.InstRuleSet, baseBuildFlags []string) 
 	if len(sets) == 0 {
 		return nil, nil
 	}
-	bctx := build.Default
-	bctx.BuildTags = util.UserBuildTags(util.SplitGoflags(os.Getenv("GOFLAGS")), baseBuildFlags)
+	bctx := util.BuildContext(util.SplitGoflags(os.Getenv("GOFLAGS")), baseBuildFlags)
 
 	byPkgSeen := make(map[string]map[string]struct{})
 	allSeen := make(map[string]struct{})
