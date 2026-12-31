@@ -378,6 +378,95 @@ func TestLookupFallsBackOnCorruptOrStaleArtifacts(t *testing.T) {
 	})
 }
 
+func TestStoreFromArtifactsWithImportsAndLoadPackageImportNames(t *testing.T) {
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+	libSet := rule.NewInstRuleSet("example.com/lib")
+	emptySet := rule.NewInstRuleSet("example.com/empty")
+	unscopedSet := rule.NewInstRuleSet("example.com/unscoped")
+	sets := []*rule.InstRuleSet{libSet, emptySet, unscopedSet}
+
+	matched, err := json.Marshal(sets)
+	require.NoError(t, err)
+	fullNames := map[string]string{
+		"example.com/dep":       "dep",
+		"example.com/unrelated": "unrelated",
+	}
+	namesBytes, err := json.Marshal(fullNames)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), matched, 0o600))
+	require.NoError(t, os.WriteFile(util.GetImportNamesFile(), namesBytes, 0o600))
+
+	scoped := map[string]map[string]string{
+		"example.com/lib":   {"example.com/dep": "dep"},
+		"example.com/empty": {},
+	}
+	require.NoError(t, StoreFromArtifactsWithImports(matched, namesBytes, sets, scoped))
+
+	gotLib, ok := Lookup("example.com/lib")
+	require.True(t, ok)
+	assert.True(t, gotLib.HasImportNames)
+	assert.Equal(t, map[string]string{"example.com/dep": "dep"}, gotLib.ImportNames)
+
+	gotEmpty, ok := Lookup("example.com/empty")
+	require.True(t, ok)
+	assert.True(t, gotEmpty.HasImportNames)
+	require.NotNil(t, gotEmpty.ImportNames)
+	assert.Empty(t, gotEmpty.ImportNames)
+
+	gotUnscoped, ok := Lookup("example.com/unscoped")
+	require.True(t, ok)
+	assert.False(t, gotUnscoped.HasImportNames)
+	assert.Nil(t, gotUnscoped.ImportNames)
+
+	// LoadPackageImportNames requires all candidate shards to have scoped ImportNames.
+	_, allOK := LoadPackageImportNames(sets)
+	assert.False(t, allOK)
+
+	// Store only scoped shards and verify LoadPackageImportNames succeeds.
+	coveredSets := []*rule.InstRuleSet{libSet, emptySet}
+	coveredMatched, err := json.Marshal(coveredSets)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(util.GetMatchedRuleFile(), coveredMatched, 0o600))
+	require.NoError(t, StoreFromArtifactsWithImports(coveredMatched, namesBytes, coveredSets, scoped))
+
+	loaded, allOK := LoadPackageImportNames(coveredSets)
+	require.True(t, allOK)
+	assert.Equal(t, scoped, loaded)
+
+	emptyLoaded, emptyOK := LoadPackageImportNames(nil)
+	require.True(t, emptyOK)
+	assert.Empty(t, emptyLoaded)
+
+	t.Run("tampered shard import_names falls back", func(t *testing.T) {
+		shardPath := shardFilename("example.com/lib")
+		raw, readErr := os.ReadFile(shardPath)
+		require.NoError(t, readErr)
+		var shard shardDocument
+		require.NoError(t, json.Unmarshal(raw, &shard))
+		shard.ImportNames = []byte(`{"example.com/evil":"evil"}`)
+		updated, marshalErr := json.Marshal(shard)
+		require.NoError(t, marshalErr)
+		require.NoError(t, os.WriteFile(shardPath, updated, 0o600))
+
+		_, lookupOK := Lookup("example.com/lib")
+		assert.False(t, lookupOK)
+		_, loadOK := LoadPackageImportNames(coveredSets)
+		assert.False(t, loadOK)
+	})
+
+	t.Run("modified import_names.json invalidates scoped shard", func(t *testing.T) {
+		require.NoError(t, StoreFromArtifactsWithImports(coveredMatched, namesBytes, coveredSets, scoped))
+		require.NoError(t, os.WriteFile(util.GetImportNamesFile(), []byte("not JSON"), 0o600))
+
+		_, lookupOK := Lookup("example.com/lib")
+		assert.False(t, lookupOK)
+		_, loadOK := LoadPackageImportNames(coveredSets)
+		assert.False(t, loadOK)
+	})
+}
+
 func BenchmarkCompileIndexStoreFromArtifacts(b *testing.B) {
 	b.Setenv(util.EnvOtelcWorkDir, b.TempDir())
 	if err := os.MkdirAll(util.GetBuildTempDir(), 0o755); err != nil {
