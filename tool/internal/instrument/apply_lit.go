@@ -33,10 +33,17 @@ func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule
 		if pointerTmpl, err = newCallTemplate(r.Pointer); err != nil {
 			return false, ex.Wrapf(err, "failed to compile pointer template for %s", r.StructLiteral)
 		}
+		pointerTmpl.file = root
 	}
 	if r.Value != "" {
 		if valueTmpl, err = newCallTemplate(r.Value); err != nil {
 			return false, ex.Wrapf(err, "failed to compile value template for %s", r.StructLiteral)
+		}
+		valueTmpl.file = root
+	}
+	for _, setter := range setters {
+		if setter.wrap != nil {
+			setter.wrap.file = root
 		}
 	}
 

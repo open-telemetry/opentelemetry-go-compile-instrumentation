@@ -254,6 +254,8 @@ func prepareRawStmts(
 	decl *dst.FuncDecl,
 	name string,
 	aliases rawAliasContext,
+	root *dst.File,
+	scopeDecl *dst.FuncDecl,
 ) ([]dst.Stmt, map[string]bool, error) {
 	if !strings.Contains(r.Raw, "{{") {
 		stmts, err := ast.NewAstParser().ParseSnippet(r.Raw)
@@ -267,7 +269,10 @@ func prepareRawStmts(
 	if err != nil {
 		return nil, nil, ex.Wrapf(err, "rendering template for func %s", name)
 	}
-	data := newFuncTemplateData(decl, nil, aliases.imports, r.Identity())
+	data := newFuncTemplateData(decl, nil, aliases.imports, r.Identity(), root)
+	if scopeDecl != nil {
+		data.scope = ast.NewTypeNameScope(scopeDecl, root)
+	}
 	data.typeInfo = aliases.typeInfo
 	return renderFuncTemplateStmts(
 		tmpl,
@@ -296,7 +301,11 @@ func insertRawCollecting(
 	// Rename the unnamed return values so that the raw code can reference them
 	renameReturnValues(decl)
 
-	stmts, ruleAliases, err := prepareRawStmts(r, decl, target.name, aliases)
+	scopeDecl := decl
+	if target.body.Lit != nil {
+		scopeDecl = target.body.OuterFunc()
+	}
+	stmts, ruleAliases, err := prepareRawStmts(r, decl, target.name, aliases, root, scopeDecl)
 	if err != nil {
 		return nil, err
 	}

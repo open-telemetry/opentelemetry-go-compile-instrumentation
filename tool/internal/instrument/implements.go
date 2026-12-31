@@ -141,7 +141,9 @@ func typedSlots(fields *dst.FieldList, vars *types.Tuple) []typedSlot {
 // firstImplementing returns the index of the first slot whose type is the
 // interface name or implements it, or -1. A slot without a valid type, or any
 // slot when the interface is not found, matches by type name.
-func (ft *funcTypes) firstImplementing(slots []typedSlot, name string, imports map[string]string) (int, error) {
+func (ft *funcTypes) firstImplementing(
+	slots []typedSlot, name string, imports map[string]string, scope *ast.TypeNameScope,
+) (int, error) {
 	iface, err := ft.lookupInterface(name)
 	if err != nil {
 		return -1, err
@@ -153,7 +155,7 @@ func (ft *funcTypes) firstImplementing(slots []typedSlot, name string, imports m
 			}
 			continue
 		}
-		matched, matchErr := ast.MatchesTypeName(slot.expr, name, imports)
+		matched, matchErr := ast.MatchesTypeNameScoped(slot.expr, name, imports, scope)
 		if matchErr != nil {
 			return -1, matchErr
 		}
@@ -203,11 +205,12 @@ func (ip *instrumentPhase) matchesImplementsFilters(
 	}
 
 	imports := ast.ImportAliasMap(root, ip.importNames)
+	scope := ast.NewTypeNameScope(decl, root)
 	for _, c := range checks {
 		if c.name == "" {
 			continue
 		}
-		idx, err := ft.firstImplementing(c.slots, c.name, imports)
+		idx, err := ft.firstImplementing(c.slots, c.name, imports, scope)
 		if err != nil || idx < 0 {
 			return false, err
 		}

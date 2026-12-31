@@ -50,7 +50,12 @@ func (ip *instrumentPhase) applyDirectiveRule(
 		if err = requireFuncBody(r.Name, funcDecl); err != nil {
 			return false, err
 		}
-		data := newFuncTemplateData(funcDecl, match.Args, imports, r.Identity())
+		data := newFuncTemplateData(funcDecl, match.Args, imports, r.Identity(), root)
+		if match.Lit != nil {
+			if enclosing, ok := match.Enclosing.(*dst.FuncDecl); ok {
+				data.scope = ast.NewTypeNameScope(enclosing, root)
+			}
+		}
 		data.typeInfo = ip.fileTypes()
 		stmts, ruleAliases, renderErr := renderFuncTemplateStmts(
 			tmpl,

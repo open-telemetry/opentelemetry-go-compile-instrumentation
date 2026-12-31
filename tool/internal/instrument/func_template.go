@@ -19,6 +19,7 @@ type funcTemplateData struct {
 	funcDecl      *dst.FuncDecl
 	directiveArgs []ast.DirectiveArg
 	imports       map[string]string
+	scope         *ast.TypeNameScope
 	hash          string
 	// typeInfo gives the go/types view of funcDecl for the ThatImplements
 	// helpers. When nil, they match the type name only.
@@ -47,8 +48,16 @@ type funcTemplateData struct {
 // so multiple rules touching the same function never generate colliding names.
 func newFuncTemplateData(
 	funcDecl *dst.FuncDecl, directiveArgs []ast.DirectiveArg, imports map[string]string, hash string,
+	roots ...*dst.File,
 ) *funcTemplateData {
-	return &funcTemplateData{funcDecl: funcDecl, directiveArgs: directiveArgs, imports: imports, hash: hash}
+	var root *dst.File
+	if len(roots) > 0 {
+		root = roots[0]
+	}
+	return &funcTemplateData{
+		funcDecl: funcDecl, directiveArgs: directiveArgs, imports: imports,
+		scope: ast.NewTypeNameScope(funcDecl, root), hash: hash,
+	}
 }
 
 // funcLitDecl returns a FuncDecl view of lit, so that funcTemplateData and
@@ -173,7 +182,7 @@ func (d *funcTemplateData) FuncArgumentOfType(typeStr string) (string, error) {
 	args := d.arguments() // ensures synthetic names are assigned first
 	idx := 0
 	for _, field := range d.funcDecl.Type.Params.List {
-		matched, err := ast.MatchesTypeName(field.Type, typeStr, d.imports)
+		matched, err := ast.MatchesTypeNameScoped(field.Type, typeStr, d.imports, d.scope)
 		if err != nil {
 			return "", err
 		}
@@ -195,7 +204,7 @@ func (d *funcTemplateData) FuncReturnOfType(typeStr string) (string, error) {
 	}
 	idx := 0
 	for _, field := range d.funcDecl.Type.Results.List {
-		matched, err := ast.MatchesTypeName(field.Type, typeStr, d.imports)
+		matched, err := ast.MatchesTypeNameScoped(field.Type, typeStr, d.imports, d.scope)
 		if err != nil {
 			return "", err
 		}
@@ -217,7 +226,7 @@ func (d *funcTemplateData) FuncArgumentThatImplements(iface string) (string, err
 	if sig := d.typeInfo.signature(d.funcDecl); sig != nil {
 		vars = sig.Params()
 	}
-	idx, err := d.typeInfo.firstImplementing(typedSlots(d.funcDecl.Type.Params, vars), iface, d.imports)
+	idx, err := d.typeInfo.firstImplementing(typedSlots(d.funcDecl.Type.Params, vars), iface, d.imports, d.scope)
 	if err != nil || idx < 0 {
 		return "", err
 	}
@@ -233,7 +242,7 @@ func (d *funcTemplateData) FuncReturnThatImplements(iface string) (string, error
 	if sig := d.typeInfo.signature(d.funcDecl); sig != nil {
 		vars = sig.Results()
 	}
-	idx, err := d.typeInfo.firstImplementing(typedSlots(d.funcDecl.Type.Results, vars), iface, d.imports)
+	idx, err := d.typeInfo.firstImplementing(typedSlots(d.funcDecl.Type.Results, vars), iface, d.imports, d.scope)
 	if err != nil || idx < 0 {
 		return "", err
 	}

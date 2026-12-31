@@ -267,6 +267,7 @@ func FindFuncBodiesReporting(
 
 	filters := rawRuleFilters(r)
 	imports := ImportAliasMap(root, resolvedNames)
+	pkgScope := packageTypeNameScope(root)
 	var (
 		bodies     []FuncBody
 		candidates int
@@ -278,8 +279,9 @@ func FindFuncBodiesReporting(
 			return false
 		}
 		var (
-			body FuncBody
-			ft   *dst.FuncType
+			body  FuncBody
+			ft    *dst.FuncType
+			scope *TypeNameScope
 		)
 		switch fn := n.(type) {
 		case *dst.FuncDecl:
@@ -287,17 +289,22 @@ func FindFuncBodiesReporting(
 				return true
 			}
 			body, ft = FuncBody{Decl: fn}, fn.Type
+			scope = pkgScope.withFunc(fn)
 		case *dst.FuncLit:
 			if !r.MatchesLiterals() || isCgoCallWrapper(fn) {
 				return true
 			}
 			body, ft = FuncBody{Lit: fn, Enclosing: enclosing}, fn.Type
+			scope = pkgScope
+			if outer, ok := enclosing.(*dst.FuncDecl); ok {
+				scope = scope.withFunc(outer)
+			}
 		default:
 			return true
 		}
 		candidates++
 		var ok bool
-		ok, err = funcTypeMatchesFilters(ft, filters, imports)
+		ok, err = funcTypeMatchesFilters(ft, filters, imports, scope)
 		if ok {
 			bodies = append(bodies, body)
 		}
@@ -678,7 +685,9 @@ func funcDeclMatchesFilters(
 	if !hasSignatureFilters(r) {
 		return true, nil
 	}
-	return funcTypeMatchesFilters(funcDecl.Type, r, ImportAliasMap(root, resolvedNames))
+	return funcTypeMatchesFilters(
+		funcDecl.Type, r, ImportAliasMap(root, resolvedNames), NewTypeNameScope(funcDecl, root),
+	)
 }
 
 // hasSignatureFilters reports whether r sets any of the signature sub-filters
@@ -689,10 +698,13 @@ func hasSignatureFilters(r *rule.InstFuncRule) bool {
 
 // funcTypeMatchesFilters reports whether ft satisfies all signature
 // sub-filters in r, as funcDeclMatchesFilters does. imports is the
-// ImportAliasMap of the file that declares ft.
-func funcTypeMatchesFilters(ft *dst.FuncType, r *rule.InstFuncRule, imports map[string]string) (bool, error) {
+// ImportAliasMap of the file that declares ft. scope holds declarations that
+// hide predeclared types from ft.
+func funcTypeMatchesFilters(
+	ft *dst.FuncType, r *rule.InstFuncRule, imports map[string]string, scope *TypeNameScope,
+) (bool, error) {
 	if r.Signature != nil {
-		ok, err := matchesExactSignature(ft, r.Signature, imports)
+		ok, err := matchesExactSignature(ft, r.Signature, imports, scope)
 		if err != nil {
 			return false, err
 		}
@@ -701,7 +713,7 @@ func funcTypeMatchesFilters(ft *dst.FuncType, r *rule.InstFuncRule, imports map[
 		}
 	}
 	if r.SignatureContains != nil {
-		ok, err := matchesSignatureContains(ft, r.SignatureContains, imports)
+		ok, err := matchesSignatureContains(ft, r.SignatureContains, imports, scope)
 		if err != nil {
 			return false, err
 		}
@@ -710,7 +722,7 @@ func funcTypeMatchesFilters(ft *dst.FuncType, r *rule.InstFuncRule, imports map[
 		}
 	}
 	if r.Result != "" {
-		ok, err := fieldListContainsType(ft.Results, r.Result, imports)
+		ok, err := fieldListContainsTypeScoped(ft.Results, r.Result, imports, scope)
 		if err != nil {
 			return false, err
 		}
@@ -719,7 +731,7 @@ func funcTypeMatchesFilters(ft *dst.FuncType, r *rule.InstFuncRule, imports map[
 		}
 	}
 	if r.LastResult != "" {
-		ok, err := matchesLastResult(ft.Results, r.LastResult, imports)
+		ok, err := matchesLastResult(ft.Results, r.LastResult, imports, scope)
 		if err != nil {
 			return false, err
 		}
@@ -728,7 +740,7 @@ func funcTypeMatchesFilters(ft *dst.FuncType, r *rule.InstFuncRule, imports map[
 		}
 	}
 	if r.Param != "" {
-		ok, err := fieldListContainsType(ft.Params, r.Param, imports)
+		ok, err := fieldListContainsTypeScoped(ft.Params, r.Param, imports, scope)
 		if err != nil {
 			return false, err
 		}
@@ -741,19 +753,23 @@ func funcTypeMatchesFilters(ft *dst.FuncType, r *rule.InstFuncRule, imports map[
 
 // matchesExactSignature returns true when funcType has exactly the parameter
 // and result types listed in sig, compared field-by-field in order.
-func matchesExactSignature(ft *dst.FuncType, sig *rule.FuncSignature, imports map[string]string) (bool, error) {
-	ok, err := matchesFieldList(sig.Args, ft.Params, imports)
+func matchesExactSignature(
+	ft *dst.FuncType, sig *rule.FuncSignature, imports map[string]string, scope *TypeNameScope,
+) (bool, error) {
+	ok, err := matchesFieldList(sig.Args, ft.Params, imports, scope)
 	if err != nil || !ok {
 		return ok, err
 	}
-	return matchesFieldList(sig.Returns, ft.Results, imports)
+	return matchesFieldList(sig.Returns, ft.Results, imports, scope)
 }
 
 // matchesFieldList returns true when expected type strings match the types in
 // fields exactly (same count, same order).
 // Multi-name fields (e.g. "a, b int") are expanded inline so each name maps
 // to exactly one type slot — without cloning AST nodes.
-func matchesFieldList(expected []string, fields *dst.FieldList, imports map[string]string) (bool, error) {
+func matchesFieldList(
+	expected []string, fields *dst.FieldList, imports map[string]string, scope *TypeNameScope,
+) (bool, error) {
 	if len(expected) == 0 {
 		return fields == nil || len(fields.List) == 0, nil
 	}
@@ -777,7 +793,7 @@ func matchesFieldList(expected []string, fields *dst.FieldList, imports map[stri
 		if err != nil {
 			return false, err
 		}
-		if !tn.matches(types[i], imports) {
+		if !tn.matchesScoped(types[i], imports, scope) {
 			return false, nil
 		}
 	}
@@ -787,9 +803,11 @@ func matchesFieldList(expected []string, fields *dst.FieldList, imports map[stri
 // matchesSignatureContains returns true when funcType contains any of the
 // expected argument types among its parameters OR any of the expected return
 // types among its results.
-func matchesSignatureContains(ft *dst.FuncType, sig *rule.FuncSignature, imports map[string]string) (bool, error) {
+func matchesSignatureContains(
+	ft *dst.FuncType, sig *rule.FuncSignature, imports map[string]string, scope *TypeNameScope,
+) (bool, error) {
 	for _, expected := range sig.Args {
-		ok, err := fieldListContainsType(ft.Params, expected, imports)
+		ok, err := fieldListContainsTypeScoped(ft.Params, expected, imports, scope)
 		if err != nil {
 			return false, err
 		}
@@ -798,7 +816,7 @@ func matchesSignatureContains(ft *dst.FuncType, sig *rule.FuncSignature, imports
 		}
 	}
 	for _, expected := range sig.Returns {
-		ok, err := fieldListContainsType(ft.Results, expected, imports)
+		ok, err := fieldListContainsTypeScoped(ft.Results, expected, imports, scope)
 		if err != nil {
 			return false, err
 		}
@@ -810,7 +828,9 @@ func matchesSignatureContains(ft *dst.FuncType, sig *rule.FuncSignature, imports
 }
 
 // matchesLastResult returns true when the last entry in fields matches typeStr.
-func matchesLastResult(fields *dst.FieldList, typeStr string, imports map[string]string) (bool, error) {
+func matchesLastResult(
+	fields *dst.FieldList, typeStr string, imports map[string]string, scope *TypeNameScope,
+) (bool, error) {
 	if fields == nil || len(fields.List) == 0 {
 		return false, nil
 	}
@@ -818,7 +838,7 @@ func matchesLastResult(fields *dst.FieldList, typeStr string, imports map[string
 	if err != nil {
 		return false, err
 	}
-	return tn.matches(fields.List[len(fields.List)-1].Type, imports), nil
+	return tn.matchesScoped(fields.List[len(fields.List)-1].Type, imports, scope), nil
 }
 
 // SplitMultiNameFields splits fields that have multiple names into separate fields.

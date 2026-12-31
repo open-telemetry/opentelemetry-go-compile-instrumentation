@@ -993,6 +993,176 @@ raw_with_matching_signature:
 	}
 }
 
+// TestFindFuncDeclPredeclaredTypeShadow covers issue #2167: a predeclared type
+// name that a type parameter, receiver type parameter, or package-level
+// declaration hides must not match a filter naming the predeclared type.
+func TestFindFuncDeclPredeclaredTypeShadow(t *testing.T) {
+	const direct = `package p
+
+func shadow[error any](v error) error { return v }
+
+func real() error { return nil }
+`
+	const slice = `package p
+
+func shadowSlice[error any]() []error { return nil }
+`
+	const recv = `package p
+
+type box[T any] struct{ v T }
+
+func (b box[error]) get(v error) error { return v }
+
+func (b box[T]) getReal() error { return nil }
+`
+	const pkg = `package p
+
+type error int
+
+func own() error { return 0 }
+`
+
+	tests := []struct {
+		name string
+		src  string
+		rule *rule.InstFuncRule
+		want bool
+	}{
+		{
+			name: "direct type param result does not match signature_contains",
+			src:  direct,
+			rule: &rule.InstFuncRule{Func: "shadow", SignatureContains: &rule.FuncSignature{Returns: []string{"error"}}},
+		},
+		{
+			name: "direct type param arg does not match signature_contains",
+			src:  direct,
+			rule: &rule.InstFuncRule{Func: "shadow", SignatureContains: &rule.FuncSignature{Args: []string{"error"}}},
+		},
+		{
+			name: "direct type param result does not match result",
+			src:  direct,
+			rule: &rule.InstFuncRule{Func: "shadow", Result: "error"},
+		},
+		{
+			name: "direct type param result does not match last_result",
+			src:  direct,
+			rule: &rule.InstFuncRule{Func: "shadow", LastResult: "error"},
+		},
+		{
+			name: "direct type param arg does not match param",
+			src:  direct,
+			rule: &rule.InstFuncRule{Func: "shadow", Param: "error"},
+		},
+		{
+			name: "direct type param does not match exact signature",
+			src:  direct,
+			rule: &rule.InstFuncRule{Func: "shadow", Signature: &rule.FuncSignature{Args: []string{"error"}, Returns: []string{"error"}}},
+		},
+		{
+			name: "real predeclared error still matches signature_contains",
+			src:  direct,
+			rule: &rule.InstFuncRule{Func: "real", SignatureContains: &rule.FuncSignature{Returns: []string{"error"}}},
+			want: true,
+		},
+		{
+			name: "real predeclared error still matches result",
+			src:  direct,
+			rule: &rule.InstFuncRule{Func: "real", Result: "error"},
+			want: true,
+		},
+		{
+			name: "real predeclared error still matches last_result",
+			src:  direct,
+			rule: &rule.InstFuncRule{Func: "real", LastResult: "error"},
+			want: true,
+		},
+		{
+			name: "type param in composite does not match []error",
+			src:  slice,
+			rule: &rule.InstFuncRule{Func: "shadowSlice", SignatureContains: &rule.FuncSignature{Returns: []string{"[]error"}}},
+		},
+		{
+			name: "receiver type param result does not match signature_contains",
+			src:  recv,
+			rule: &rule.InstFuncRule{Func: "get", Recv: "box", SignatureContains: &rule.FuncSignature{Returns: []string{"error"}}},
+		},
+		{
+			name: "receiver type param arg does not match signature_contains",
+			src:  recv,
+			rule: &rule.InstFuncRule{Func: "get", Recv: "box", SignatureContains: &rule.FuncSignature{Args: []string{"error"}}},
+		},
+		{
+			name: "receiver type param result does not match result",
+			src:  recv,
+			rule: &rule.InstFuncRule{Func: "get", Recv: "box", Result: "error"},
+		},
+		{
+			name: "receiver type param arg does not match param",
+			src:  recv,
+			rule: &rule.InstFuncRule{Func: "get", Recv: "box", Param: "error"},
+		},
+		{
+			name: "method returning predeclared error still matches",
+			src:  recv,
+			rule: &rule.InstFuncRule{Func: "getReal", Recv: "box", SignatureContains: &rule.FuncSignature{Returns: []string{"error"}}},
+			want: true,
+		},
+		{
+			name: "package type does not match signature_contains",
+			src:  pkg,
+			rule: &rule.InstFuncRule{Func: "own", SignatureContains: &rule.FuncSignature{Returns: []string{"error"}}},
+		},
+		{
+			name: "package type does not match result",
+			src:  pkg,
+			rule: &rule.InstFuncRule{Func: "own", Result: "error"},
+		},
+		{
+			name: "package type does not match last_result",
+			src:  pkg,
+			rule: &rule.InstFuncRule{Func: "own", LastResult: "error"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file := parseSource(t, tt.src)
+			_, ok, err := FindFuncDecl(file, tt.rule, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, ok)
+		})
+	}
+}
+
+// TestFindFuncBodiesReportingPredeclaredTypeShadow checks the body matcher
+// used by raw rules skips functions whose predeclared type name is shadowed.
+func TestFindFuncBodiesReportingPredeclaredTypeShadow(t *testing.T) {
+	file := parseSource(t, `package p
+
+func shadow[error any]() error { return nil }
+
+func real() error { return nil }
+
+type box[T any] struct{ v T }
+
+func (b box[error]) get() error { return b.v }
+
+func (b box[T]) getReal() error { return nil }
+`)
+
+	bodies, err := FindFuncBodiesReporting(
+		file,
+		&rule.InstRawRule{
+			Kind:              rule.FuncKindDecl,
+			SignatureContains: &rule.FuncSignature{Returns: []string{"error"}},
+		},
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"real", "getReal"}, funcBodyNames(t, bodies))
+}
+
 func TestFindFuncDeclRawRuleMissing(t *testing.T) {
 	file := parseSharedFixture(t)
 

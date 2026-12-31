@@ -6,6 +6,7 @@ package ast
 import (
 	goast "go/ast"
 	"go/token"
+	"go/types"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,6 +15,148 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 )
+
+// TypeNameScope records the names declared where a type name is written.
+// Such a name hides a predeclared universe type of the same name, so a
+// type-name filter naming that predeclared type must not match it. A nil
+// scope hides nothing.
+type TypeNameScope struct {
+	names map[string]bool
+}
+
+// NewTypeNameScope returns the scope for decl's signature. It includes the
+// type parameters of decl, the type parameters of its receiver, and, when
+// root is not nil, the package-level declarations and imports of root. It
+// returns nil when none of those names are declared.
+func NewTypeNameScope(decl *dst.FuncDecl, root *dst.File) *TypeNameScope {
+	scope := packageTypeNameScope(root)
+	if decl == nil {
+		return scope
+	}
+	return scope.withFunc(decl)
+}
+
+func packageTypeNameScope(root *dst.File) *TypeNameScope {
+	if root == nil {
+		return nil
+	}
+	names := TopLevelNames(root)
+	for alias := range ImportAliasMap(root, nil) {
+		names[alias] = true
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return &TypeNameScope{names: names}
+}
+
+// withFunc returns a scope that adds decl's type parameters and receiver type
+// parameters to s.
+func (s *TypeNameScope) withFunc(decl *dst.FuncDecl) *TypeNameScope {
+	if decl == nil || decl.Type == nil {
+		return s
+	}
+	var own []string
+	own = appendTypeParamNames(own, decl.Type.TypeParams)
+	own = appendReceiverTypeParamNames(own, decl.Recv)
+	if len(own) == 0 {
+		return s
+	}
+	names := make(map[string]bool, len(own))
+	if s != nil {
+		for name := range s.names {
+			names[name] = true
+		}
+	}
+	for _, name := range own {
+		names[name] = true
+	}
+	return &TypeNameScope{names: names}
+}
+
+func appendTypeParamNames(names []string, list *dst.FieldList) []string {
+	if list == nil {
+		return names
+	}
+	for _, field := range list.List {
+		for _, name := range field.Names {
+			if name != nil {
+				names = append(names, name.Name)
+			}
+		}
+	}
+	return names
+}
+
+// appendReceiverTypeParamNames appends the receiver type parameters of a
+// method. A receiver such as box[error] declares error as a type parameter of
+// the method, even though it is written as a type argument of the receiver
+// base type.
+func appendReceiverTypeParamNames(names []string, recv *dst.FieldList) []string {
+	if recv == nil {
+		return names
+	}
+	for _, field := range recv.List {
+		expr := field.Type
+		for {
+			switch e := expr.(type) {
+			case *dst.ParenExpr:
+				expr = e.X
+				continue
+			case *dst.StarExpr:
+				expr = e.X
+				continue
+			}
+			break
+		}
+		switch e := expr.(type) {
+		case *dst.IndexExpr:
+			if name, ok := typeParamName(e.Index); ok {
+				names = append(names, name)
+			}
+		case *dst.IndexListExpr:
+			for _, index := range e.Indices {
+				if name, ok := typeParamName(index); ok {
+					names = append(names, name)
+				}
+			}
+		}
+	}
+	return names
+}
+
+func typeParamName(expr dst.Expr) (string, bool) {
+	for {
+		paren, ok := expr.(*dst.ParenExpr)
+		if !ok {
+			break
+		}
+		expr = paren.X
+	}
+	ident, ok := expr.(*dst.Ident)
+	if !ok {
+		return "", false
+	}
+	return ident.Name, true
+}
+
+// shadows reports whether an unqualified reference ident to name resolves to
+// a declaration other than the predeclared type name.
+func (s *TypeNameScope) shadows(name string, ident *dst.Ident) bool {
+	if s != nil && s.names[name] {
+		return true
+	}
+	// A parser that resolved objects leaves Obj nil for a universe identifier
+	// and sets it when a local or package declaration hides the universe name.
+	return ident != nil && ident.Obj != nil
+}
+
+// predeclaredTypeName reports whether name is a type declared in the universe
+// scope, such as error or int.
+func predeclaredTypeName(name string) bool {
+	_, ok := types.Universe.Lookup(name).(*types.TypeName)
+	return ok
+}
 
 // typeNameRe parses type-name strings of the form [*][pkg.]Name.
 // It handles identifiers, qualified identifiers, and pointers to those.
@@ -54,15 +197,28 @@ func parseTypeName(s string) (parsedTypeName, error) {
 // tests that have no backing *dst.File, in which case matching falls back to
 // comparing against importPath's last segment.
 func (t parsedTypeName) matches(node dst.Expr, imports map[string]string) bool {
+	return t.matchesScoped(node, imports, nil)
+}
+
+// matchesScoped is matches with scope, which reports declarations that hide
+// predeclared universe types from the type expression's scope. A nil scope
+// hides nothing.
+func (t parsedTypeName) matchesScoped(node dst.Expr, imports map[string]string, scope *TypeNameScope) bool {
 	if t.composite != nil {
-		return t.composite.matches(node, imports)
+		return t.composite.matchesScoped(node, imports, scope)
 	}
 	if paren, ok := node.(*dst.ParenExpr); ok {
-		return t.matches(paren.X, imports)
+		return t.matchesScoped(paren.X, imports, scope)
 	}
 	switch n := node.(type) {
 	case *dst.Ident:
-		return !t.pointer && t.importPath == n.Path && t.name == n.Name
+		if t.pointer || t.importPath != n.Path || t.name != n.Name {
+			return false
+		}
+		if t.importPath == "" && predeclaredTypeName(t.name) && scope.shadows(t.name, n) {
+			return false
+		}
+		return true
 
 	case *dst.SelectorExpr:
 		ident, ok := n.X.(*dst.Ident)
@@ -88,15 +244,15 @@ func (t parsedTypeName) matches(node dst.Expr, imports map[string]string) bool {
 
 	case *dst.StarExpr:
 		inner := parsedTypeName{importPath: t.importPath, name: t.name}
-		return t.pointer && inner.matches(n.X, imports)
+		return t.pointer && inner.matchesScoped(n.X, imports, scope)
 
 	case *dst.IndexExpr:
 		// Generic type with a single type parameter (e.g. Seq[T]).
-		return !t.pointer && t.matches(n.X, imports)
+		return !t.pointer && t.matchesScoped(n.X, imports, scope)
 
 	case *dst.IndexListExpr:
 		// Generic type with multiple type parameters (e.g. Map[K, V]).
-		return !t.pointer && t.matches(n.X, imports)
+		return !t.pointer && t.matchesScoped(n.X, imports, scope)
 
 	case *dst.InterfaceType:
 		// Only the empty interface matches "any".
@@ -120,6 +276,14 @@ func (t parsedTypeName) matches(node dst.Expr, imports map[string]string) bool {
 // matches typeStr.
 // Returns an error when typeStr cannot be parsed.
 func fieldListContainsType(fields *dst.FieldList, typeStr string, imports map[string]string) (bool, error) {
+	return fieldListContainsTypeScoped(fields, typeStr, imports, nil)
+}
+
+// fieldListContainsTypeScoped is fieldListContainsType with scope, which
+// reports declarations that hide predeclared universe types.
+func fieldListContainsTypeScoped(
+	fields *dst.FieldList, typeStr string, imports map[string]string, scope *TypeNameScope,
+) (bool, error) {
 	if fields == nil || len(fields.List) == 0 {
 		return false, nil
 	}
@@ -128,7 +292,7 @@ func fieldListContainsType(fields *dst.FieldList, typeStr string, imports map[st
 		return false, err
 	}
 	for _, field := range fields.List {
-		if tn.matches(field.Type, imports) {
+		if tn.matchesScoped(field.Type, imports, scope) {
 			return true, nil
 		}
 	}
@@ -141,11 +305,20 @@ func fieldListContainsType(fields *dst.FieldList, typeStr string, imports map[st
 // is available
 // Returns an error when typeStr cannot be parsed.
 func MatchesTypeName(node dst.Expr, typeStr string, imports map[string]string) (bool, error) {
+	return MatchesTypeNameScoped(node, typeStr, imports, nil)
+}
+
+// MatchesTypeNameScoped is MatchesTypeName with scope, which reports
+// declarations that hide predeclared universe types from the type
+// expression's scope. A nil scope hides nothing.
+func MatchesTypeNameScoped(
+	node dst.Expr, typeStr string, imports map[string]string, scope *TypeNameScope,
+) (bool, error) {
 	tn, err := parseTypeName(typeStr)
 	if err != nil {
 		return false, err
 	}
-	return tn.matches(node, imports), nil
+	return tn.matchesScoped(node, imports, scope), nil
 }
 
 // ParseInterfaceName splits an interface type name of the form [pkg.]Name into
