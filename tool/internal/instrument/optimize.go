@@ -368,6 +368,9 @@ func usesContextMethod(hookFunc *dst.FuncDecl, method string) bool {
 // contextEscapes reports whether hookFunc uses its HookContext parameter for
 // anything but selecting a method on it, such as passing it to a helper.
 func contextEscapes(hookFunc *dst.FuncDecl) bool {
+	if hookFunc == nil || hookFunc.Body == nil {
+		return true
+	}
 	param := hookContextParam(hookFunc)
 	if param == "" {
 		return false

@@ -860,3 +860,15 @@ func TestFlattenTJump(t *testing.T) {
 		})
 	}
 }
+
+func TestContextEscapes_BodylessHook(t *testing.T) {
+	hookFunc := parseFunc(t, `package hooks
+func BeforeHook(ctx HookContext, x int)
+`)
+	require.Nil(t, hookFunc.Body)
+
+	assert.True(t, contextEscapes(hookFunc))
+	assert.False(t, canFlattenTJump(hookFunc))
+	assert.True(t, mayReplaceCall(hookFunc))
+	assert.True(t, contextEscapes(nil))
+}
