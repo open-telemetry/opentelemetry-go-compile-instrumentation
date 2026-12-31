@@ -316,6 +316,24 @@ func TestInitGoflags(t *testing.T) {
 			assert.Equal(t, strings.TrimSpace(tt.expected), strings.TrimSpace(string(out)))
 		})
 	}
+
+	t.Run("rejects external toolexec in GOFLAGS", func(t *testing.T) {
+		t.Setenv("GOENV", filepath.Join(t.TempDir(), "env"))
+		t.Setenv("GOFLAGS", "-p=2 -toolexec=/tmp/wrap.sh")
+
+		_, err := initGoflags(t.Context(), nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "-toolexec")
+	})
+
+	t.Run("allows otelc toolexec in GOFLAGS", func(t *testing.T) {
+		t.Setenv("GOENV", filepath.Join(t.TempDir(), "env"))
+		t.Setenv("GOFLAGS", "'-toolexec=/usr/local/bin/otelc toolexec' -p=2")
+
+		_, err := initGoflags(t.Context(), nil)
+		require.NoError(t, err)
+		assert.Equal(t, "-p=2", os.Getenv("GOFLAGS"))
+	})
 }
 
 func TestInitRoot(t *testing.T) {

@@ -271,6 +271,11 @@ func initGoflags(ctx context.Context, cmd *cli.Command) (context.Context, error)
 	if goflags == "" {
 		return ctx, nil
 	}
+	if !toolexec {
+		if ext := util.FindExternalToolexecInGoflags(goflags); ext != "" {
+			return ctx, ex.Newf("otelc cannot run with %q in GOFLAGS: only otelc's own -toolexec is supported", ext)
+		}
+	}
 	stripped, jsonOutput := util.StripJSONFromGoflags(util.StripToolexecFromGoflags(goflags))
 	if jsonOutput {
 		ctx = setup.ContextWithJSONOutput(ctx)

@@ -810,3 +810,10 @@ func TestForwardRulePathFlags_MissingWorkingDir(t *testing.T) {
 	_, err := forwardRulePathFlags([]string{"-overlay", "overlay.json"})
 	require.Error(t, err)
 }
+
+func TestRejectExternalToolexecFlag(t *testing.T) {
+	require.Error(t, rejectExternalToolexecFlag(subcmdBuild, []string{"-toolexec=/tmp/wrap.sh", "."}))
+	require.Error(t, rejectExternalToolexecFlag(subcmdBuild, []string{"-toolexec", "/tmp/wrap.sh", "."}))
+	require.NoError(t, rejectExternalToolexecFlag(subcmdTest, []string{".", "-args", "-toolexec=/tmp/wrap.sh"}))
+	require.NoError(t, rejectExternalToolexecFlag(subcmdBuild, []string{"-o", "out", "."}))
+}

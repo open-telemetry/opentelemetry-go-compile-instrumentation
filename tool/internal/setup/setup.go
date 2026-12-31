@@ -526,6 +526,9 @@ func resolveImportPath(ctx context.Context, buildFlags []string, pkgDir string) 
 // under the build lock; when invoked from GoBuild the surrounding lock is
 // reused via the context marker instead of re-acquired.
 func Setup(ctx context.Context, cmd *cli.Command) error {
+	if err := rejectExternalToolexecFlag(subcmdBuild, cmd.Args().Slice()); err != nil {
+		return err
+	}
 	dir := commandBuildDir(cmd)
 	return withBuildLock(ctx, dir, func(ctx context.Context) error {
 		if err := checkGoToolchainVersion(ctx, dir, runtime.Version(), selectedGoVersion); err != nil {
@@ -1336,6 +1339,19 @@ func stripBuildServerEnv(env []string) []string {
 	})
 }
 
+func rejectExternalToolexecFlag(subcommand string, args []string) error {
+	for _, arg := range args {
+		if arg == "--" || (subcommand == subcmdTest && arg == "-args") {
+			break
+		}
+		if arg == "-toolexec" || arg == "--toolexec" ||
+			strings.HasPrefix(arg, "-toolexec=") || strings.HasPrefix(arg, "--toolexec=") {
+			return util.UsageErrorf("otelc cannot run with %q: only otelc's own -toolexec is supported", arg)
+		}
+	}
+	return nil
+}
+
 func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 	// Validate the invocation before taking the build lock: a bad command
 	// line must fail immediately, not wait behind a running build.
@@ -1353,6 +1369,9 @@ func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 			"unsupported command: %s. Only 'go build', 'go install', 'go run' and 'go test' are supported",
 			cmd.Args().First(),
 		)
+	}
+	if err := rejectExternalToolexecFlag(cmd.Args().First(), cmd.Args().Tail()); err != nil {
+		return err
 	}
 
 	// Serialize with other otelc invocations in this module before touching
