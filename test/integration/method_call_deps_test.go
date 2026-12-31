@@ -46,6 +46,13 @@ wrap_local_do:
   do:
     - wrap_call:
         replace: "({{ . }} + 1000)"
+wrap_unicode:
+  target: "**"
+  where:
+    method_call: example.com/otelc-mcdeps/p.*T.Écrire
+  do:
+    - wrap_call:
+        replace: "({{ . }} + 1000)"
 `,
 	"p/p.go": `package p
 
@@ -54,6 +61,7 @@ type T struct{ n int }
 func New(n int) *T { return &T{n: n} }
 
 func (t *T) Do() int { return t.n }
+func (t *T) Écrire() int { return t.n }
 
 type G[V any] struct{ n int }
 
@@ -200,6 +208,7 @@ func (l *Local) Do() int { return l.n }
 
 func main() {
 	fmt.Println("main:", p.New(12).Do())
+	fmt.Println("unicode:", p.New(16).Écrire())
 	fmt.Println("local:", (&Local{n: 13}).Do())
 	fmt.Println("parenthesized:", (p.New(14).Do)(), ((&Local{n: 15}).Do)())
 	fmt.Println("self:", p.Self())
@@ -242,6 +251,7 @@ func TestMethodCallRulesFollowPackageDependencies(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), bin).CombinedOutput()
 	require.NoError(t, err, "running %s:\n%s", bin, out)
 	assert.Equal(t, `main: 1012
+unicode: 1016
 local: 1013
 parenthesized: 1014 1015
 self: 1001
