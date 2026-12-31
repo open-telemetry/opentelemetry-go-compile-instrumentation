@@ -301,6 +301,12 @@ func CompositeLit(t dst.Expr, elts []dst.Expr) *dst.CompositeLit {
 	}
 }
 
+// ZeroValue returns [1]t{}[0], since the target package can declare its own new.
+func ZeroValue(t dst.Expr) dst.Expr {
+	arr := &dst.ArrayType{Len: IntLit(1), Elt: t}
+	return IndexExpr(CompositeLit(arr, nil), IntLit(0))
+}
+
 func StructLit(typeName string, fields ...*dst.KeyValueExpr) dst.Expr {
 	exprs := make([]dst.Expr, len(fields))
 	for i, field := range fields {

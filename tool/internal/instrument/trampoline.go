@@ -1245,8 +1245,7 @@ func setValue(field string, idx int, t dst.Expr) *dst.CaseClause {
 		return ast.DereferenceOf(ast.ParenExpr(te))
 	}
 	nonNilAssign := ast.AssignStmt(target(), ast.TypeAssertExpr(ast.Ident(trampolineValIdentifier), t))
-	tClone := util.AssertType[dst.Expr](dst.Clone(t))
-	nilAssign := ast.AssignStmt(target(), ast.DereferenceOf(ast.CallTo("new", nil, ast.Exprs(tClone))))
+	nilAssign := ast.AssignStmt(target(), ast.ZeroValue(t))
 
 	ifStmt := &dst.IfStmt{
 		Cond: &dst.BinaryExpr{X: ast.Ident(trampolineValIdentifier), Op: token.EQL, Y: ast.Nil()},

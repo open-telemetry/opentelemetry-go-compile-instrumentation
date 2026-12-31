@@ -83,7 +83,7 @@ func (c *HookContextImpl1210741185) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.p0 = *new(*ReqCtx)
+			c.p0 = [1]*ReqCtx{}[0]
 		} else {
 			c.p0 = val.(*ReqCtx)
 		}
@@ -108,7 +108,7 @@ func (c *HookContextImpl1210741185) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.r0 = *new(*MyErr)
+			c.r0 = [1]*MyErr{}[0]
 		} else {
 			c.r0 = val.(*MyErr)
 		}
