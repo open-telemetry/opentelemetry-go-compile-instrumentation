@@ -87,10 +87,7 @@ type setupPhase struct {
 }
 
 func (sp *setupPhase) getBuildContext() *gobuild.Context {
-	bctx := gobuild.Default
-	bctx.BuildTags = append(
-		slices.Clone(gobuild.Default.BuildTags),
-		util.UserBuildTags(util.SplitGoflags(os.Getenv("GOFLAGS")), sp.buildFlags)...)
+	bctx := util.BuildContext(util.SplitGoflags(os.Getenv("GOFLAGS")), sp.buildFlags)
 	return &bctx
 }
 func (sp *setupPhase) Info(msg string, args ...any)  { sp.logger.Info(msg, args...) }

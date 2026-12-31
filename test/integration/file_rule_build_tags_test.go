@@ -81,11 +81,35 @@ func init() {
 	fmt.Println("enterprise file added")
 }
 `)
+	writeTestFile(t, moduleDir, filepath.Join("extra", "race.go"), `//go:build ignore && race
+
+package extra
+
+func init() { println("RACE_FILE") }
+`)
+	writeTestFile(t, moduleDir, filepath.Join("extra", "norace.go"), `//go:build ignore && !race
+
+package extra
+
+func init() { println("NORACE_FILE") }
+`)
 	writeTestFile(t, moduleDir, "rules.yml", `add_enterprise_file:
   target: example.com/otelc-buildtags
   do:
     - add_file:
         file: enterprise.go
+        path: example.com/otelc-buildtags/extra
+add_race_file:
+  target: example.com/otelc-buildtags
+  do:
+    - add_file:
+        file: race.go
+        path: example.com/otelc-buildtags/extra
+add_nonrace_file:
+  target: example.com/otelc-buildtags
+  do:
+    - add_file:
+        file: norace.go
         path: example.com/otelc-buildtags/extra
 `)
 
@@ -103,5 +127,13 @@ func init() {
 	t.Run("without tag", func(t *testing.T) {
 		output := runOtelcCommand(t, moduleDir, env, otelcPath, "go", "test", "-count=1", "-v", ".")
 		require.NotContains(t, output, "enterprise file added")
+		require.Contains(t, output, "NORACE_FILE")
+		require.NotContains(t, output, "\nRACE_FILE\n")
+	})
+
+	t.Run("with race", func(t *testing.T) {
+		output := runOtelcCommand(t, moduleDir, env, otelcPath, "go", "test", "-race", "-count=1", "-v", ".")
+		require.Contains(t, output, "RACE_FILE")
+		require.NotContains(t, output, "NORACE_FILE")
 	})
 }

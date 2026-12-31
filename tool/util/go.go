@@ -7,9 +7,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"go/build"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -451,6 +453,35 @@ func NewFileScanner(file *os.File, size int) (*bufio.Scanner, error) {
 // ActiveBuildTags returns the build tags of the current go build.
 func ActiveBuildTags() []string {
 	return UserBuildTags(SplitGoflags(os.Getenv("GOFLAGS")), GetBuildFlags())
+}
+
+// BuildContext applies the build's user and sanitizer flags to build.Default.
+func BuildContext(goflags, flags []string) build.Context {
+	bctx := build.Default
+	bctx.BuildTags = UserBuildTags(goflags, flags)
+	bctx.ToolTags = slices.DeleteFunc(slices.Clone(bctx.ToolTags), func(tag string) bool {
+		return tag == "race" || tag == "msan" || tag == "asan"
+	})
+	enabled := map[string]bool{}
+	for _, flag := range slices.Concat(goflags, flags) {
+		name, value, hasValue := strings.Cut(UnquoteGoflagsToken(flag), "=")
+		name = strings.TrimPrefix(name, "-")
+		name = strings.TrimPrefix(name, "-")
+		if name != "race" && name != "msan" && name != "asan" {
+			continue
+		}
+		if !hasValue {
+			enabled[name] = true
+		} else if v, err := strconv.ParseBool(value); err == nil {
+			enabled[name] = v
+		}
+	}
+	for _, tag := range []string{"race", "msan", "asan"} {
+		if enabled[tag] {
+			bctx.ToolTags = append(bctx.ToolTags, tag)
+		}
+	}
+	return bctx
 }
 
 // UserBuildTags returns the build tags of the effective -tags flag. Flags from

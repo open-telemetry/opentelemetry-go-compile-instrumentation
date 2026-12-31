@@ -158,8 +158,7 @@ func (ip *instrumentPhase) getBuildContext() *build.Context {
 	}
 	// The go command does not forward -tags to the compiler, so start from
 	// build.Default and apply the tags the user passed to the build.
-	bctx := build.Default
-	bctx.BuildTags = util.ActiveBuildTags()
+	bctx := util.BuildContext(util.SplitGoflags(os.Getenv("GOFLAGS")), util.GetBuildFlags())
 	ip.buildContext = &bctx
 	return ip.buildContext
 }
@@ -1313,8 +1312,7 @@ func parseLinkRuleImports(ctx context.Context, linkArgs []string) *linkRuleImpor
 	// with the tags the user passed to the build, so add_file sources the
 	// active constraints exclude are skipped exactly as the compile skips
 	// them. See instrumentPhase.getBuildContext.
-	bctx := build.Default
-	bctx.BuildTags = util.ActiveBuildTags()
+	bctx := util.BuildContext(util.SplitGoflags(os.Getenv("GOFLAGS")), util.GetBuildFlags())
 
 	parsed := &linkRuleImports{binary: linkedBinaryName(linkArgs)}
 	for _, set := range sets {
