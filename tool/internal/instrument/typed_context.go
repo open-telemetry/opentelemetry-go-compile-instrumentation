@@ -144,10 +144,9 @@ func typedSetBody(fieldName func(int) string, types []dst.Expr, guardRetsReady b
 	clauses := make([]dst.Stmt, 0, len(types))
 	for i, t := range types {
 		field := func() dst.Expr { return ctxField(trampolineCtxIdentifier, fieldName(i)) }
-		zero := ast.DereferenceOf(ast.CallTo("new", nil, ast.Exprs(cloneExpr(t))))
 		ifStmt := &dst.IfStmt{
 			Cond: &dst.BinaryExpr{X: ast.Ident(trampolineValIdentifier), Op: token.EQL, Y: ast.Nil()},
-			Body: ast.Block(ast.AssignStmt(field(), zero)),
+			Body: ast.Block(ast.AssignStmt(field(), ast.ZeroValue(t))),
 			Else: ast.Block(ast.AssignStmt(field(),
 				ast.TypeAssertExpr(ast.Ident(trampolineValIdentifier), cloneExpr(t)))),
 		}

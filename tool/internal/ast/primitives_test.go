@@ -324,6 +324,19 @@ func TestCompositeLit(t *testing.T) {
 	assert.Len(t, cl.Elts, 2)
 }
 
+func TestZeroValue(t *testing.T) {
+	zero, ok := ZeroValue(Ident("T")).(*dst.IndexExpr)
+	require.True(t, ok)
+	cl, ok := zero.X.(*dst.CompositeLit)
+	require.True(t, ok)
+	assert.Empty(t, cl.Elts)
+	arr, ok := cl.Type.(*dst.ArrayType)
+	require.True(t, ok)
+	elt, ok := arr.Elt.(*dst.Ident)
+	require.True(t, ok)
+	assert.Equal(t, "T", elt.Name)
+}
+
 func TestStructLit(t *testing.T) {
 	lit := StructLit("MyStruct", KeyValueExpr("A", IntLit(1)), KeyValueExpr("B", IntLit(2)))
 	require.NotNil(t, lit)

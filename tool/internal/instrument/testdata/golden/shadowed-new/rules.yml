@@ -1,0 +1,9 @@
+hook_shadowed_new:
+  target: main
+  where:
+    func: Start
+  do:
+    - inject_hooks:
+        before: StartBefore
+        after: StartAfter
+        path: testdata/golden/shadowed-new

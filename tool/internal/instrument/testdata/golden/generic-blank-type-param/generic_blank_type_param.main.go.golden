@@ -223,7 +223,7 @@ func (c *HookContextImpl2080245203) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			*(c.returnVals[0].(*int)) = *new(int)
+			*(c.returnVals[0].(*int)) = [1]int{}[0]
 		} else {
 			*(c.returnVals[0].(*int)) = val.(int)
 		}

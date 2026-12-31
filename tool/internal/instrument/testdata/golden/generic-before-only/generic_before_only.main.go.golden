@@ -68,7 +68,7 @@ func (c *HookContextImpl3330034316) SetParam(idx int, val interface{}) {
 		panic("SetParam is unsupported for generic parameter at index 0")
 	case 1:
 		if val == nil {
-			*(c.params[1].(*int)) = *new(int)
+			*(c.params[1].(*int)) = [1]int{}[0]
 		} else {
 			*(c.params[1].(*int)) = val.(int)
 		}

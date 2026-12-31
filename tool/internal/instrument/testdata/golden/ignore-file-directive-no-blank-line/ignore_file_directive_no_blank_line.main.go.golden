@@ -67,7 +67,7 @@ func (c *HookContextImpl3499725793) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.p0 = *new(string)
+			c.p0 = [1]string{}[0]
 		} else {
 			c.p0 = val.(string)
 		}

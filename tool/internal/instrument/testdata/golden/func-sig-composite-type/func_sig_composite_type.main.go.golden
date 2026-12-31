@@ -72,13 +72,13 @@ func (c *HookContextImpl2153428811) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.p0 = *new([]byte)
+			c.p0 = [1][]byte{}[0]
 		} else {
 			c.p0 = val.([]byte)
 		}
 	case 1:
 		if val == nil {
-			c.p1 = *new(map[string]any)
+			c.p1 = [1]map[string]any{}[0]
 		} else {
 			c.p1 = val.(map[string]any)
 		}
@@ -105,13 +105,13 @@ func (c *HookContextImpl2153428811) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.r0 = *new(chan struct{})
+			c.r0 = [1]chan struct{}{}[0]
 		} else {
 			c.r0 = val.(chan struct{})
 		}
 	case 1:
 		if val == nil {
-			c.r1 = *new(error)
+			c.r1 = [1]error{}[0]
 		} else {
 			c.r1 = val.(error)
 		}

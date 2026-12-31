@@ -90,25 +90,25 @@ func (c *HookContextImpl2266783812) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.p0 = *new(server)
+			c.p0 = [1]server{}[0]
 		} else {
 			c.p0 = val.(server)
 		}
 	case 1:
 		if val == nil {
-			c.p1 = *new(state)
+			c.p1 = [1]state{}[0]
 		} else {
 			c.p1 = val.(state)
 		}
 	case 2:
 		if val == nil {
-			c.p2 = *new(string)
+			c.p2 = [1]string{}[0]
 		} else {
 			c.p2 = val.(string)
 		}
 	case 3:
 		if val == nil {
-			c.p3 = *new([]int)
+			c.p3 = [1][]int{}[0]
 		} else {
 			c.p3 = val.([]int)
 		}
@@ -135,13 +135,13 @@ func (c *HookContextImpl2266783812) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.r0 = *new(result)
+			c.r0 = [1]result{}[0]
 		} else {
 			c.r0 = val.(result)
 		}
 	case 1:
 		if val == nil {
-			c.r1 = *new(error)
+			c.r1 = [1]error{}[0]
 		} else {
 			c.r1 = val.(error)
 		}
@@ -269,13 +269,13 @@ func (c *HookContextImpl3470234841) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.p0 = *new(*server)
+			c.p0 = [1]*server{}[0]
 		} else {
 			c.p0 = val.(*server)
 		}
 	case 1:
 		if val == nil {
-			c.p1 = *new(*state)
+			c.p1 = [1]*state{}[0]
 		} else {
 			c.p1 = val.(*state)
 		}
@@ -300,7 +300,7 @@ func (c *HookContextImpl3470234841) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.r0 = *new(result)
+			c.r0 = [1]result{}[0]
 		} else {
 			c.r0 = val.(result)
 		}

@@ -101,7 +101,7 @@ func (c *HookContextImpl1523734358) SetReturnVal(idx int, val interface{}) {
 		panic("SetReturnVal is unsupported for generic return value at index 0")
 	case 1:
 		if val == nil {
-			*(c.returnVals[1].(*error)) = *new(error)
+			*(c.returnVals[1].(*error)) = [1]error{}[0]
 		} else {
 			*(c.returnVals[1].(*error)) = val.(error)
 		}
@@ -223,7 +223,7 @@ func (c *HookContextImpl1139503255) SetParam(idx int, val interface{}) {
 		panic("SetParam is unsupported for generic parameter at index 1")
 	case 2:
 		if val == nil {
-			*(c.params[2].(*string)) = *new(string)
+			*(c.params[2].(*string)) = [1]string{}[0]
 		} else {
 			*(c.params[2].(*string)) = val.(string)
 		}
@@ -246,7 +246,7 @@ func (c *HookContextImpl1139503255) SetReturnVal(idx int, val interface{}) {
 		panic("SetReturnVal is unsupported for generic return value at index 0")
 	case 1:
 		if val == nil {
-			*(c.returnVals[1].(*error)) = *new(error)
+			*(c.returnVals[1].(*error)) = [1]error{}[0]
 		} else {
 			*(c.returnVals[1].(*error)) = val.(error)
 		}

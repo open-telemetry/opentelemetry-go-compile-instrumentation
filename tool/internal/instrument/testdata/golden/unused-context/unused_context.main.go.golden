@@ -99,7 +99,7 @@ func (c *HookContextImpl4237239717) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.p0 = *new(int)
+			c.p0 = [1]int{}[0]
 		} else {
 			c.p0 = val.(int)
 		}
@@ -124,7 +124,7 @@ func (c *HookContextImpl4237239717) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.r0 = *new(int)
+			c.r0 = [1]int{}[0]
 		} else {
 			c.r0 = val.(int)
 		}
@@ -214,7 +214,7 @@ func (c *HookContextImpl1226803491) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.p0 = *new(int)
+			c.p0 = [1]int{}[0]
 		} else {
 			c.p0 = val.(int)
 		}
@@ -239,7 +239,7 @@ func (c *HookContextImpl1226803491) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.r0 = *new(int)
+			c.r0 = [1]int{}[0]
 		} else {
 			c.r0 = val.(int)
 		}
@@ -362,7 +362,7 @@ func (c *HookContextImpl1412719616) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.p0 = *new(int)
+			c.p0 = [1]int{}[0]
 		} else {
 			c.p0 = val.(int)
 		}
@@ -450,7 +450,7 @@ func (c *HookContextImpl956811467) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.p0 = *new(int)
+			c.p0 = [1]int{}[0]
 		} else {
 			c.p0 = val.(int)
 		}
@@ -475,7 +475,7 @@ func (c *HookContextImpl956811467) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.r0 = *new(int)
+			c.r0 = [1]int{}[0]
 		} else {
 			c.r0 = val.(int)
 		}
@@ -597,7 +597,7 @@ func (c *HookContextImpl1986096774) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.p0 = *new(int)
+			c.p0 = [1]int{}[0]
 		} else {
 			c.p0 = val.(int)
 		}
@@ -622,7 +622,7 @@ func (c *HookContextImpl1986096774) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			c.r0 = *new(int)
+			c.r0 = [1]int{}[0]
 		} else {
 			c.r0 = val.(int)
 		}
