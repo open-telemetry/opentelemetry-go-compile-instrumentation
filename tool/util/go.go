@@ -151,6 +151,41 @@ func GoEnvGoflags(ctx context.Context) string {
 	return strings.TrimSpace(env.GOFLAGS)
 }
 
+func isOtelcToolexecValue(value string) bool {
+	parts := SplitGoflags(value)
+	if len(parts) == 0 {
+		return false
+	}
+	exe := strings.TrimSuffix(strings.ToLower(filepath.Base(UnquoteGoflagsToken(parts[0]))), ".exe")
+	if exe != "otelc" {
+		return false
+	}
+	return len(parts) == 1 || UnquoteGoflagsToken(parts[1]) == "toolexec"
+}
+
+// FindExternalToolexecInGoflags returns the first -toolexec entry in goflags
+// that is not otelc's own `otelc toolexec` invocation, or "" if none is found.
+func FindExternalToolexecInGoflags(goflags string) string {
+	for _, token := range SplitGoflags(goflags) {
+		unquoted := UnquoteGoflagsToken(token)
+		var value string
+		switch {
+		case unquoted == "-toolexec" || unquoted == "--toolexec":
+			return unquoted
+		case strings.HasPrefix(unquoted, "-toolexec="):
+			value = strings.TrimPrefix(unquoted, "-toolexec=")
+		case strings.HasPrefix(unquoted, "--toolexec="):
+			value = strings.TrimPrefix(unquoted, "--toolexec=")
+		default:
+			continue
+		}
+		if !isOtelcToolexecValue(value) {
+			return unquoted
+		}
+	}
+	return ""
+}
+
 // StripToolexecFromGoflags returns goflags without any -toolexec entry. In
 // drop-in mode the go commands otelc spawns would inherit the flag and
 // recursively re-invoke otelc; stripping it lets each command choose its
