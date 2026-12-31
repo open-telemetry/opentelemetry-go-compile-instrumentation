@@ -31,6 +31,8 @@ func TestParseTypeName(t *testing.T) {
 		{input: "*http.Request", wantImport: "http", wantName: "Request", wantPtr: true},
 		{input: "*T", wantName: "T", wantPtr: true},
 		{input: "example.com/pkg.Type", wantImport: "example.com/pkg", wantName: "Type"},
+		{input: "*git.sr.ht/~user/pkg.Type", wantImport: "git.sr.ht/~user/pkg", wantName: "Type", wantPtr: true},
+		{input: "example.com/c++/pkg.Type", wantImport: "example.com/c++/pkg", wantName: "Type"},
 		{input: "", wantErr: true},
 		{input: "[]", wantErr: true},
 		{input: "map", wantErr: true},

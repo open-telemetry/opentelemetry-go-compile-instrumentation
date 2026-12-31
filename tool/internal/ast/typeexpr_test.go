@@ -33,6 +33,7 @@ func TestTypeExprMatches(t *testing.T) {
 		"context": "context",
 		"http":    "net/http",
 		"sql":     "database/sql",
+		"pkg":     "git.sr.ht/~user/pkg",
 	}
 	tests := []struct {
 		filter string
@@ -48,6 +49,7 @@ func TestTypeExprMatches(t *testing.T) {
 		{"[]*net/http.Request", "[]*http.Request", true},
 		{"[]*net/http.Request", "[]http.Request", false},
 		{"[]net/http.Request", "[]http.Request", true},
+		{"[]*git.sr.ht/~user/pkg.Type", "[]*pkg.Type", true},
 		{"[][]byte", "[][]byte", true},
 		{"[][]byte", "[]byte", false},
 		{"*[]byte", "*[]byte", true},
