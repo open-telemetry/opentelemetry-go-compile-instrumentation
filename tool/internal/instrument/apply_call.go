@@ -172,6 +172,7 @@ func (ip *instrumentPhase) applyCallReplace(
 		return false, nil, err
 	}
 	tmpl.typeInfo = ip.fileTypes()
+	tmpl.file = root
 
 	stmts := ast.CallEnclosingStmts(root)
 

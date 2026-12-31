@@ -185,6 +185,51 @@ func TestFuncTemplateData_FuncReturnOfTypeInvalidType(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestFuncTemplateData_PredeclaredTypeShadow covers issue #2167 for the
+// FuncReturnOfType helper: a return type that only shares its name with a
+// predeclared type must not be selected.
+func TestFuncTemplateData_PredeclaredTypeShadow(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		funcName string
+		want     string
+	}{
+		{
+			name:     "direct type parameter",
+			src:      "package main\nfunc shadow[error any](v error) error { return v }",
+			funcName: "shadow",
+		},
+		{
+			name:     "receiver type parameter",
+			src:      "package main\ntype box[T any] struct{ v T }\nfunc (b box[error]) get() error { return b.v }",
+			funcName: "get",
+		},
+		{
+			name:     "package declared type",
+			src:      "package main\ntype error int\nfunc own() error { return 0 }",
+			funcName: "own",
+		},
+		{
+			name:     "real predeclared error",
+			src:      "package main\nfunc real() error { return nil }",
+			funcName: "real",
+			want:     "_unnamedRetVal_h1_0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := parseFile(t, tt.src)
+			funcDecl := findFuncDeclInFile(t, root, tt.funcName)
+			data := newFuncTemplateData(funcDecl, nil, nil, "h1", root)
+			got, err := data.FuncReturnOfType("error")
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestFuncTemplateData_DirectiveArgs(t *testing.T) {
 	funcDecl := parseFunc(t, "package main\nfunc Foo() {}")
 	args := []ast.DirectiveArg{{Key: "span.name", Value: "my-op"}, {Key: "tag", Value: "v1"}}

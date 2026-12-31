@@ -55,6 +55,9 @@ type callTemplate struct {
 	// typeInfo gives the go/types view of the enclosing function for the
 	// ThatImplements helpers. When nil, they match the type name only.
 	typeInfo *funcTypes
+	// file is the source file the template is applied to. Its package-level
+	// declarations hide predeclared type names in Func*OfType helpers.
+	file *dst.File
 }
 
 // newCallTemplate creates a new callTemplate from the provided template text.
@@ -460,13 +463,16 @@ func (t *callTemplate) newCallTemplateData(
 		data.clone = func(expr dst.Expr) dst.Expr { return util.AssertType[dst.Expr](dst.Clone(expr)) }
 	}
 	if enclosing != nil {
-		data.declaring = newFuncTemplateData(enclosing, nil, imports, "")
+		data.declaring = newFuncTemplateData(enclosing, nil, imports, "", t.file)
 		data.declaring.typeInfo = t.typeInfo
 		data.enclosing = data.declaring
 	}
 	if site.lit != nil {
-		data.enclosing = newFuncTemplateData(funcLitDecl(site.lit), nil, imports, "")
+		data.enclosing = newFuncTemplateData(funcLitDecl(site.lit), nil, imports, "", t.file)
 		data.enclosing.typeInfo = t.typeInfo
+		if enclosing != nil {
+			data.enclosing.scope = toolast.NewTypeNameScope(enclosing, t.file)
+		}
 	}
 	if call, ok := toolast.UnwrapExpr(node).(*dst.CallExpr); ok {
 		data.isCall = true
