@@ -313,7 +313,7 @@ func runLinknameCheck(t *testing.T, f linknameFixture, fileNames []string, build
 		logger:     slog.New(slog.DiscardHandler),
 		buildFlags: flags,
 	}
-	return sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{rs}, nil)
+	return sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, nil)
 }
 
 func TestValidateAddFileLinknames(t *testing.T) {
@@ -721,7 +721,7 @@ func callMainFn(m mainHelper) string
 		})
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
 		allPkgs := []*packages.Package{{Name: mainPackagePath, PkgPath: "example.com/linktest/cmd"}}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs))
 	})
 
 	t.Run("command-line-arguments file target", func(t *testing.T) {
@@ -768,7 +768,7 @@ func callSoloTime(t time.Time) int
 			PkgPath: pkgload.CommandLineArgumentsPackage,
 			GoFiles: []string{singleFile},
 		}}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs))
 
 		// Verify a real mismatch on an imported named type still fails cleanly.
 		writeFile(t, filepath.Join(f.rulesDir, "solo_bridge.go"), `//go:build ignore
@@ -780,7 +780,7 @@ import _ "unsafe"
 //go:linkname callSoloTime main.soloTimeTarget
 func callSoloTime(t string) int
 `)
-		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs)
+		err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rs}, allPkgs)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "signature mismatch")
 	})
@@ -829,7 +829,7 @@ func callExt(c hooks.Config)
 		})
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
-		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{intRS, extRS}, nil)
+		err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{intRS, extRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "signature mismatch")
 	})
@@ -885,7 +885,7 @@ func callExtAlias(c extConfig)
 		})
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{intRS, extRS}, nil))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{intRS, extRS}, nil))
 	})
 
 	t.Run("external test host sees export_test declarations and test vars", func(t *testing.T) {
@@ -944,7 +944,7 @@ func callExtBytes(b extArg)
 		})
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{extRS}, nil))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{extRS}, nil))
 
 		// Also verify internal test host using inferred-type var dependency (TestArg).
 		writeFile(t, filepath.Join(f.rulesDir, "int_bytes_bridge.go"), `//go:build ignore
@@ -964,7 +964,7 @@ func callIntBytes(b TestArg)
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{intRS}, nil))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{intRS}, nil))
 	})
 
 	t.Run("importer Import delegates and errors cleanly on missing pkg", func(t *testing.T) {
@@ -1020,7 +1020,7 @@ func validBlankSibling(x int) string
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		require.Error(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{nil, missingRS}, nil))
+		require.Error(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{nil, missingRS}, nil))
 
 		// 2. Linkname file with invalid //go:build constraint.
 		writeFile(t, filepath.Join(f.rulesDir, "bad_constraint.go"), `//go:build (broken
@@ -1037,7 +1037,7 @@ func callBad(x int) string
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		require.Error(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{badConstrRS}, nil))
+		require.Error(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{badConstrRS}, nil))
 
 		// 3. Linkname file with Go syntax error.
 		writeFile(t, filepath.Join(f.rulesDir, "bad_syntax.go"), `package ignored
@@ -1052,7 +1052,7 @@ func callSyntax(
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		require.Error(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{badSyntaxRS}, nil))
+		require.Error(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{badSyntaxRS}, nil))
 
 		// 4. Deferred sibling with bad build constraint & bad syntax on a host that has linknames.
 		writeFile(t, filepath.Join(f.rulesDir, "bad_sibling_constr.go"), "//go:build (broken\n\npackage ignored\n")
@@ -1070,7 +1070,7 @@ func callSyntax(
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		require.Error(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hostRS}, nil))
+		require.Error(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hostRS}, nil))
 
 		hostRS2 := rule.NewInstRuleSet("example.com/linktest/app")
 		hostRS2.AddFileRule(&rule.InstFileRule{
@@ -1085,7 +1085,7 @@ func callSyntax(
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		require.Error(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hostRS2}, nil))
+		require.Error(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hostRS2}, nil))
 
 		// 5. Valid bundle with empty first PackageName, non-empty second, ignored sibling, and non-linkname second host.
 		otherHostRS := rule.NewInstRuleSet("example.com/linktest/hooks")
@@ -1199,7 +1199,7 @@ func okFunc()
 		err = validateBundleLinknames(bundle, &linknameLoadedPackages{
 			byPath:   map[string]*packages.Package{},
 			hostPkgs: map[linknameHostKey]*packages.Package{},
-		}, types.NewContext(), nil)
+		}, types.NewContext(), nil, nil)
 		require.Error(t, err)
 
 		// checkTargetMatch when target pkg is missing in byPath.
@@ -1257,7 +1257,7 @@ func callTarget(x int) string
 		})
 		_, err := spBadFlag.collectLinknameBundles([]*rule.InstRuleSet{rs})
 		require.NoError(t, err)
-		err = spBadFlag.validateAddFileLinknames(cancelledCtx, []*rule.InstRuleSet{rs}, nil)
+		err = spBadFlag.resolveAndValidateLinknames(cancelledCtx, []*rule.InstRuleSet{rs}, nil)
 		require.Error(t, err)
 
 		// Cover loadCmdLineHostSyntax, typeCheckCmdLineHostPackage, and resolveMainPackageTargets fallback branches.
@@ -1391,9 +1391,9 @@ func unsuppressHooks()
 		runtimeRS := toolruntime.BuildRuleSet("", "")
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{appRS, runtimeRS}, nil))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{appRS, runtimeRS}, nil))
 
-		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{appRS}, nil)
+		err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{appRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target symbol "HooksSuppressed" not found`)
 
@@ -1414,7 +1414,7 @@ func getTraceCtx() any
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{unmarkedRS, runtimeRS}, nil)
+		err = sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{unmarkedRS, runtimeRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target symbol "GetTraceContextFromGLS" not found`)
 	})
@@ -1460,7 +1460,7 @@ func setTrace(*hooks.Config, string)
 		})
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{appRS, hooksRS}, nil))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{appRS, hooksRS}, nil))
 
 		writeFile(t, filepath.Join(f.rulesDir, "accessor_disabled_pull.go"), `//go:build ignore
 
@@ -1482,7 +1482,7 @@ func getInternal(*hooks.Config) int
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{disabledRS, hooksRS}, nil)
+		err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{disabledRS, hooksRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target symbol "otelcGet_Config_internalOnly" not found`)
 	})
@@ -1550,7 +1550,7 @@ func setConnState(*hooks.Conn, any)
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{connRS, hooksRS}, nil))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{connRS, hooksRS}, nil))
 
 		for _, tc := range []struct {
 			fileName string
@@ -1593,7 +1593,7 @@ func getBox(any) any
 				Path:         "example.com/linktest/rules",
 				ResolvedPath: f.rulesDir,
 			})
-			rejectErr := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{rejectRS, hooksRS}, nil)
+			rejectErr := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{rejectRS, hooksRS}, nil)
 			require.Error(t, rejectErr)
 			assert.Contains(t, rejectErr.Error(), `target symbol "`+tc.target+`" not found`)
 		}
@@ -1667,7 +1667,7 @@ func setPtrCloser(*hooks.PtrCloser, any)
 				Path:         "example.com/linktest/rules",
 				ResolvedPath: f.rulesDir,
 			})
-			require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil))
+			require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil))
 		})
 
 		t.Run("rejects exported struct not implementing io.Closer", func(t *testing.T) {
@@ -1691,7 +1691,7 @@ func getPlain(*hooks.Plain) any
 				Path:         "example.com/linktest/rules",
 				ResolvedPath: f.rulesDir,
 			})
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil)
 			require.ErrorContains(t, err, `target symbol "otelcGet_Plain_otelState" not found`)
 		})
 
@@ -1713,7 +1713,7 @@ func getHiddenCloser(any) any
 				Path:         "example.com/linktest/rules",
 				ResolvedPath: f.rulesDir,
 			})
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pullRS, hooksRS}, nil)
 			require.ErrorContains(t, err, `target symbol "otelcGet_hiddenCloser_otelState" not found`)
 		})
 
@@ -1780,7 +1780,7 @@ func getIndirectPinger(*hooks.IndirectPinger) any
 				ResolvedPath: fInd.rulesDir,
 			})
 			spInd := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fInd.modDir}}
-			err := spInd.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, indHooksRS}, nil)
+			err := spInd.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pullRS, indHooksRS}, nil)
 			require.ErrorContains(t, err, `target symbol "otelcGet_IndirectPinger_otelState" not found`)
 		})
 
@@ -1850,7 +1850,7 @@ func getLaterCloser(*hooks.LaterCloser) any
 			spAdd := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fAdd.modDir}}
 			require.NoError(
 				t,
-				spAdd.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, addHooksRS}, nil),
+				spAdd.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pullRS, addHooksRS}, nil),
 			)
 		})
 
@@ -1918,7 +1918,7 @@ func getExportedAPIMarker(*hooks.ExportedAPIMarker) any
 			spAPI := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fAPI.modDir}}
 			require.NoError(
 				t,
-				spAPI.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, apiHooksRS}, nil),
+				spAPI.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pullRS, apiHooksRS}, nil),
 			)
 		})
 
@@ -1988,7 +1988,7 @@ func getSiblingPinger(*hooks.SiblingPinger) any
 				ResolvedPath: fSib.rulesDir,
 			})
 			spSib := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fSib.modDir}}
-			err := spSib.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, sibHooksRS}, nil)
+			err := spSib.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pullRS, sibHooksRS}, nil)
 			require.ErrorContains(t, err, `target symbol "otelcGet_SiblingPinger_otelState" not found`)
 		})
 
@@ -2058,7 +2058,7 @@ func getUnexpMethodPinger(*hooks.UnexpMethodPinger) any
 			spUnexp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fUnexp.modDir}}
 			require.NoError(
 				t,
-				spUnexp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, unexpHooksRS}, nil),
+				spUnexp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pullRS, unexpHooksRS}, nil),
 			)
 		})
 
@@ -2103,7 +2103,7 @@ func getAnyStruct(*hooks.AnyStruct) any
 				ResolvedPath: fBad.rulesDir,
 			})
 			spBad := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", fBad.modDir}}
-			err := spBad.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pullRS, badHooksRS}, nil)
+			err := spBad.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pullRS, badHooksRS}, nil)
 			require.ErrorContains(t, err, `struct rule "bad_impl_rule": resolving implements "int"`)
 			require.ErrorContains(t, err, `"int" is not an interface type`)
 		})
@@ -2172,7 +2172,7 @@ func getTestCloser(*hooks.TestCloser) any
 			appNonTestRS := rule.NewInstRuleSet("example.com/linktest/app")
 			appNonTestRS.PackageName = "app"
 			appNonTestRS.AddFileRule(pullFR)
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appNonTestRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appNonTestRS}, nil)
 			require.ErrorContains(t, err, `target symbol "otelcGet_TestCloser_otelState" not found`)
 		})
 
@@ -2181,7 +2181,7 @@ func getTestCloser(*hooks.TestCloser) any
 			appTestRS.PackageName = "app"
 			appTestRS.IsTest = true
 			appTestRS.AddFileRule(pullFR)
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appTestRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appTestRS}, nil)
 			require.ErrorContains(t, err, `target symbol "otelcGet_TestCloser_otelState" not found`)
 		})
 
@@ -2192,7 +2192,7 @@ func getTestCloser(*hooks.TestCloser) any
 			hooksExtTestRS.AddFileRule(pullFR)
 			require.NoError(
 				t,
-				sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, hooksExtTestRS}, nil),
+				sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, hooksExtTestRS}, nil),
 			)
 		})
 	})
@@ -2268,7 +2268,7 @@ func callTwoArg()
 		})
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pkgARS, pkgBRS}, nil))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pkgARS, pkgBRS}, nil))
 
 		writeFile(t, filepath.Join(f.rulesDir, "pull_excluded.go"), `//go:build ignore
 
@@ -2290,7 +2290,7 @@ func callExcluded()
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pkgARS, pullExcludedRS}, nil)
+		err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pkgARS, pullExcludedRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target symbol "ExcludedPushFunc" not found`)
 
@@ -2314,7 +2314,7 @@ func callRenamedLocal()
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{pkgARS, pullRenamedRS}, nil)
+		err = sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{pkgARS, pullRenamedRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target symbol "localTwoArgPush" not found`)
 	})
@@ -2363,7 +2363,7 @@ func missingFn()
 		})
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
-		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
+		err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target symbol "StillMissing" not found`)
 
@@ -2384,7 +2384,7 @@ func SelfMissingFunc()
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{selfFuncRS}, nil)
+		err = sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{selfFuncRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target symbol "SelfMissingFunc" not found`)
 
@@ -2405,7 +2405,7 @@ var SelfMissingVar int
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{selfVarRS}, nil)
+		err = sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{selfVarRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target symbol "SelfMissingVar" not found`)
 	})
@@ -2468,7 +2468,7 @@ func getSoloField(*soloStruct) string
 			PkgPath: pkgload.CommandLineArgumentsPackage,
 			GoFiles: []string{singleFile},
 		}}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{mainRS}, allPkgs))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{mainRS}, allPkgs))
 	})
 
 	t.Run("dotless non-stdlib module accepts unmarked rule-added symbols", func(t *testing.T) {
@@ -2512,7 +2512,7 @@ func callUnmarked() int
 		})
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", modDir}}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil))
 	})
 
 	t.Run("collectRuleAddedSymbols edge and error paths", func(t *testing.T) {
@@ -2665,7 +2665,7 @@ func callBasic()
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{validAppRS, badOtherRS}, nil)
+		err = sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{validAppRS, badOtherRS}, nil)
 		require.ErrorContains(t, err, "parsing rule source file")
 	})
 
@@ -2752,17 +2752,17 @@ func pullTestOnly()
 		hooksExtTestPullRS.AddFileRule(pullHooksFR)
 
 		t.Run("rejects non-test pull of test-only symbol", func(t *testing.T) {
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appNonTestRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appNonTestRS}, nil)
 			require.ErrorContains(t, err, `target symbol "TestOnlyRuleHelper" not found`)
 		})
 
 		t.Run("rejects different-package test pull of test-only symbol", func(t *testing.T) {
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appTestRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksTestRS, appTestRS}, nil)
 			require.ErrorContains(t, err, `target symbol "TestOnlyRuleHelper" not found`)
 		})
 
 		t.Run("allows same-package external test pull of test-only symbol", func(t *testing.T) {
-			err := sp.validateAddFileLinknames(
+			err := sp.resolveAndValidateLinknames(
 				t.Context(),
 				[]*rule.InstRuleSet{hooksTestRS, hooksExtTestPullRS},
 				nil,
@@ -2771,7 +2771,7 @@ func pullTestOnly()
 		})
 
 		t.Run("records non-test entry even when test rule set is visited first", func(t *testing.T) {
-			err := sp.validateAddFileLinknames(
+			err := sp.resolveAndValidateLinknames(
 				t.Context(),
 				[]*rule.InstRuleSet{hooksTestRS, hooksNonTestRS, appNonTestRS},
 				nil,
@@ -2780,7 +2780,7 @@ func pullTestOnly()
 		})
 
 		t.Run("allows test pull of non-test symbol", func(t *testing.T) {
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksNonTestRS, appTestRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksNonTestRS, appTestRS}, nil)
 			require.NoError(t, err)
 		})
 
@@ -2856,7 +2856,7 @@ func callProdTestSuffix() int
 		})
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{fooTestRS, appRS}, nil))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{fooTestRS, appRS}, nil))
 	})
 
 	t.Run("file-mode main allows unmarked rule-added symbol", func(t *testing.T) {
@@ -2906,7 +2906,7 @@ func callUnmarkedMain() int
 			PkgPath: pkgload.CommandLineArgumentsPackage,
 			GoFiles: []string{singleFile},
 		}}
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{mainRS, appRS}, allPkgs))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{mainRS, appRS}, allPkgs))
 	})
 
 	t.Run("validates kind, signature, and noescape on rule-added add_file symbols", func(t *testing.T) {
@@ -2977,7 +2977,7 @@ func callAddedWithCtx(ctx context.Context) context.Context
 //go:linkname addedFuncLit example.com/linktest/hooks.AddedFuncLitVar
 var addedFuncLit func(int) int
 `)
-			require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil))
+			require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil))
 		})
 
 		t.Run("rejects var pulling rule-added func", func(t *testing.T) {
@@ -2993,7 +2993,7 @@ import (
 //go:linkname wrongVar example.com/linktest/hooks.AddedWithCtx
 var wrongVar func(context.Context) context.Context
 `)
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
 			require.ErrorContains(t, err, "declares a var, but example.com/linktest/hooks.AddedWithCtx is a func")
 		})
 
@@ -3007,7 +3007,7 @@ import _ "unsafe"
 //go:linkname wrongFunc example.com/linktest/hooks.AddedCounter
 func wrongFunc() int
 `)
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
 			require.ErrorContains(t, err, "declares a func, but example.com/linktest/hooks.AddedCounter is a var")
 		})
 
@@ -3057,7 +3057,7 @@ import _ "unsafe"
 
 //go:linkname pullInvalidTarget example.com/linktest/hooks.InvalidTarget
 `+tc.decl+"\n")
-					err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{invalidRS, appRS}, nil)
+					err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{invalidRS, appRS}, nil)
 					require.ErrorContains(t, err, tc.want)
 					if tc.wantDetail != "" {
 						assert.ErrorContains(t, err, tc.wantDetail)
@@ -3076,7 +3076,7 @@ import _ "unsafe"
 //go:linkname hooksSuppressed runtime.HooksSuppressed
 func hooksSuppressed() int
 `)
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{runtimeRS, appRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{runtimeRS, appRS}, nil)
 			require.ErrorContains(
 				t,
 				err,
@@ -3095,7 +3095,7 @@ import _ "unsafe"
 //go:linkname hooksSuppressed runtime.HooksSuppressed
 func hooksSuppressed() bool
 `)
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{runtimeRS, appRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{runtimeRS, appRS}, nil)
 			require.ErrorContains(t, err, "targets Go function runtime.HooksSuppressed which has a body")
 		})
 	})
@@ -3147,7 +3147,7 @@ func getPtr(*hooks.Config) unsafe.Pointer
 //go:linkname setPtr example.com/linktest/hooks.otelcSet_Config_rawPtr
 func setPtr(*hooks.Config, unsafe.Pointer)
 `)
-			require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil))
+			require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil))
 		})
 
 		t.Run("rejects kind mismatch on struct accessor", func(t *testing.T) {
@@ -3163,7 +3163,7 @@ import (
 //go:linkname wrongVar example.com/linktest/hooks.otelcGet_Config_otelTrace
 var wrongVar func(*hooks.Config) string
 `)
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
 			require.ErrorContains(
 				t,
 				err,
@@ -3184,7 +3184,7 @@ import (
 //go:linkname badGet example.com/linktest/hooks.otelcGet_Config_otelTrace
 func badGet(*hooks.Config) int
 `)
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
 			require.ErrorContains(
 				t,
 				err,
@@ -3206,7 +3206,7 @@ import (
 //go:linkname noescGet example.com/linktest/hooks.otelcGet_Config_otelTrace
 func noescGet(*hooks.Config) string
 `)
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, appRS}, nil)
 			require.ErrorContains(
 				t,
 				err,
@@ -3264,7 +3264,10 @@ func getCtx(*hooks.CtxHolder) context.Context
 //go:linkname getOnce example.com/linktest/hooks.otelcGet_CtxHolder_initOnce
 func getOnce(*hooks.CtxHolder) *sync.Once
 `)
-			require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{ctxHooksRS, validRS}, nil))
+			require.NoError(
+				t,
+				sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{ctxHooksRS, validRS}, nil),
+			)
 
 			mismatchRS := newAppRS("mismatch_ctx_accessor", "mismatch_ctx_accessor.go", `//go:build ignore
 
@@ -3278,7 +3281,7 @@ import (
 //go:linkname getCtx example.com/linktest/hooks.otelcGet_CtxHolder_otelCtx
 func getCtx(*hooks.CtxHolder) string
 `)
-			err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{ctxHooksRS, mismatchRS}, nil)
+			err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{ctxHooksRS, mismatchRS}, nil)
 			require.ErrorContains(
 				t,
 				err,
@@ -3349,7 +3352,7 @@ func getID() string
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, okAppRS}, nil))
+		require.NoError(t, sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, okAppRS}, nil))
 
 		writeFile(t, filepath.Join(f.rulesDir, "pull_sibling_bad.go"), `//go:build ignore
 
@@ -3371,7 +3374,7 @@ func getID() int
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, badAppRS}, nil)
+		err := sp.resolveAndValidateLinknames(t.Context(), []*rule.InstRuleSet{hooksRS, badAppRS}, nil)
 		require.ErrorContains(t, err, "signature mismatch with example.com/linktest/hooks.GetID")
 	})
 

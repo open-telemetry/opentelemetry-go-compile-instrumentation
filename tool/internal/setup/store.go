@@ -442,8 +442,21 @@ func collectMatchedRuleInfo(matched []*rule.InstRuleSet) matchedRuleInfo {
 				info.resolvedFilePaths[filepath.Join(fr.ResolvedPath, fr.File)] = true
 			}
 		}
+		addVarRuleImports(info.imports, rs.VarRules)
 	}
 	return info
+}
+
+func addVarRuleImports(dst map[string]bool, varRules []*rule.InstVarRule) {
+	for _, vr := range varRules {
+		for _, rv := range vr.ResolvedVars {
+			for _, imp := range rv.Imports {
+				if imp != "" {
+					dst[imp] = true
+				}
+			}
+		}
+	}
 }
 
 type addFileEntry struct {

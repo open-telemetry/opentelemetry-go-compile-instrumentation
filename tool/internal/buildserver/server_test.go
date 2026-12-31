@@ -1343,3 +1343,24 @@ func TestErrUnavailableCannotBeMutated(t *testing.T) {
 	assert.Equal(t, original, ErrUnavailable.Error())
 	require.ErrorIs(t, ex.Wrapf(ErrUnavailable, "second caller"), ErrUnavailable)
 }
+
+func TestCollectRuleImportsByPkg_VarRules(t *testing.T) {
+	t.Parallel()
+
+	set := rule.NewInstRuleSet("example.com/lib")
+	set.AddVarRule(&rule.InstVarRule{
+		InstBaseRule: rule.InstBaseRule{Name: "expose_mu"},
+		Names:        []string{"mu", "cnt", "ptr"},
+		ResolvedVars: []rule.ResolvedVar{
+			{Name: "mu", Type: "otelcVarImp0.Mutex", Imports: map[string]string{"otelcVarImp0": "sync"}},
+			{Name: "cnt", Type: "otelcVarImp1.Int64", Imports: map[string]string{"otelcVarImp1": "sync/atomic"}},
+			{Name: "ptr", Type: "otelcVarImp2.Pointer", Imports: map[string]string{"otelcVarImp2": "unsafe"}},
+		},
+	})
+
+	byPkg, allImports := collectRuleImportsByPkg([]*rule.InstRuleSet{set}, nil)
+	assert.Equal(t, map[string][]string{
+		"example.com/lib": {"sync", "sync/atomic"},
+	}, byPkg)
+	assert.Equal(t, []string{"sync", "sync/atomic"}, allImports)
+}

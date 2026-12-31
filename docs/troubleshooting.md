@@ -179,6 +179,8 @@ showing all source modifications and source additions introduced into the Go com
   - `otelc.runtime.go.diff`: Added file generated during setup to hold runtime imports,
     linkage, and helper declarations required by matched instrumentation rules, listing the
     contributing rules responsible for requiring the runtime file.
+  - `otelc.vars.go.diff`: Added file generated for `expose_vars` variable getters,
+    listing the contributing rules responsible for requiring the getters file.
 - **Stale diff management**:
   - `otelc --debug go build/test/install` automatically resets the `.otelc-build/debug`
     directory at the beginning of each build before setup and compilation begin.

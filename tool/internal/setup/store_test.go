@@ -1564,3 +1564,27 @@ func TestResolveRulePaths_MissingWorkingDir(t *testing.T) {
 	err := resolveRulePaths(t.Context(), []*rule.InstRuleSet{rs}, []string{t.TempDir()}, "-overlay", "overlay.json")
 	require.Error(t, err)
 }
+
+func TestCollectMatchedRuleInfo_VarRules(t *testing.T) {
+	t.Parallel()
+
+	rs := rule.NewInstRuleSet("example.com/lib")
+	rs.AddVarRule(&rule.InstVarRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "expose_mu",
+			Imports: map[string]string{"unused": "example.com/not-injected"},
+		},
+		Names: []string{"mu"},
+		ResolvedVars: []rule.ResolvedVar{
+			{
+				Name:    "mu",
+				Type:    "otelcVarImp0.Mutex",
+				Imports: map[string]string{"otelcVarImp0": "sync"},
+			},
+		},
+	})
+
+	info := collectMatchedRuleInfo([]*rule.InstRuleSet{rs})
+	assert.True(t, info.imports["sync"])
+	assert.False(t, info.imports["example.com/not-injected"])
+}

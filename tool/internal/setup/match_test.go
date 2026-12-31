@@ -3610,6 +3610,49 @@ func TestRunMatch_FileRuleWhere(t *testing.T) {
 			}
 		})
 	}
+	t.Run("skips expose_vars for generated _testmain", func(t *testing.T) {
+		varRule := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{Name: "expose_main", Target: rule.NewTarget("main")},
+			Names:        []string{"mainCount"},
+		}
+		rules := map[string][]rule.InstRule{"main": {varRule}}
+		sp := newTestSetupPhase()
+		set, err := sp.runMatch(t.Context(), &Dependency{ImportPath: "main", IsTest: true}, rules, nil)
+		require.NoError(t, err)
+		assert.Empty(t, set.VarRules)
+	})
+	t.Run("skips expose_vars when where clause does not match", func(t *testing.T) {
+		varRule := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "expose_missing_func",
+				Target: rule.NewTarget("main"),
+				Where:  hasFunc("Missing"),
+			},
+			Names: []string{"mainCount"},
+		}
+		rules := map[string][]rule.InstRule{"main": {varRule}}
+		sp := newTestSetupPhase()
+		set, err := sp.runMatch(t.Context(), &Dependency{ImportPath: "main", Sources: []string{prod}}, rules, nil)
+		require.NoError(t, err)
+		assert.Empty(t, set.VarRules)
+	})
+	t.Run("matches expose_vars and sets TargetFile from first source", func(t *testing.T) {
+		varRule := &rule.InstVarRule{
+			InstBaseRule: rule.InstBaseRule{
+				Name:   "expose_setup",
+				Target: rule.NewTarget("main"),
+				Where:  hasFunc("Setup"),
+			},
+			Names: []string{"mainCount"},
+		}
+		rules := map[string][]rule.InstRule{"main": {varRule}}
+		sp := newTestSetupPhase()
+		set, err := sp.runMatch(t.Context(), &Dependency{ImportPath: "main", Sources: []string{prod, test}}, rules, nil)
+		require.NoError(t, err)
+		require.Len(t, set.VarRules, 1)
+		assert.Equal(t, prod, set.VarRules[0].TargetFile)
+		assert.Empty(t, varRule.TargetFile)
+	})
 }
 
 func TestRunMatch_FileRuleWhereBuildError(t *testing.T) {
