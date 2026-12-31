@@ -106,8 +106,8 @@ func TestInterceptCompileKeepsPackagesWithSameFileNameApart(t *testing.T) {
 		dir    string
 		source string
 	}
-	var pkgs []pkg
-	var sets []*rule.InstRuleSet
+	pkgs := make([]pkg, 0, 2)
+	sets := make([]*rule.InstRuleSet, 0, 2)
 	for i, name := range []string{"a", "b"} {
 		dir := filepath.Join(work, fmt.Sprintf("b%03d", i+1))
 		require.NoError(t, os.MkdirAll(dir, 0o755))
@@ -137,7 +137,8 @@ func TestInterceptCompileKeepsPackagesWithSameFileNameApart(t *testing.T) {
 			"-p", p.path,
 			p.source,
 		}
-		got, err := interceptCompile(ctx, args)
+		var got []string
+		got, err = interceptCompile(ctx, args)
 		require.NoError(t, err)
 		want := filepath.Join(p.dir, "util.go")
 		assert.Contains(t, got, want)
