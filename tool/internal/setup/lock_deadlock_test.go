@@ -30,7 +30,7 @@ type deadlockTestModules struct {
 func deadlockTestLocks(t *testing.T) deadlockTestModules {
 	t.Helper()
 	lockTestDir(t)
-	m := deadlockTestModules{lockA: lockPathIn(t.TempDir()), lockB: lockPathIn(t.TempDir())}
+	m := deadlockTestModules{lockA: lockPathFor(t.TempDir()), lockB: lockPathFor(t.TempDir())}
 	var err error
 	m.releaseA, _, err = acquireBuildLocksUnder(t.Context(), []string{m.lockA}, nil)
 	require.NoError(t, err)
@@ -192,7 +192,7 @@ func TestAcquireBuildLockFindsDeadlockWhileWaiting(t *testing.T) {
 
 func TestAcquireBuildLockWithoutHeldLocksWritesNoWaitFile(t *testing.T) {
 	lockTestDir(t)
-	lock := lockPathIn(t.TempDir())
+	lock := lockPathFor(t.TempDir())
 	release, _, err := acquireBuildLocksUnder(t.Context(), []string{lock}, nil)
 	require.NoError(t, err)
 
@@ -215,11 +215,11 @@ func TestAcquireBuildLockWithoutHeldLocksWritesNoWaitFile(t *testing.T) {
 
 func TestAcquireBuildLockRemovesLeftoverWaitFiles(t *testing.T) {
 	lockTestDir(t)
-	lock := lockPathIn(t.TempDir())
+	lock := lockPathFor(t.TempDir())
 	// A process that was killed while it waited left its wait file.
 	leftover := writeTestWait(t, lock, time.Now())
 	// An invocation that still waits keeps its wait file.
-	holdTestWait(t, lock, time.Now(), lockPathIn(t.TempDir()))
+	holdTestWait(t, lock, time.Now(), lockPathFor(t.TempDir()))
 
 	release, _, err := acquireBuildLocksUnder(t.Context(), []string{lock}, nil)
 	require.NoError(t, err)

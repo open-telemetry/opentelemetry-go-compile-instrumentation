@@ -151,6 +151,22 @@ func TestConcurrentBuildsInOneModule(t *testing.T) {
 		assertBuildsTookTurns(t, moduleDir, runConcurrently(t, cmds))
 	})
 
+	// These builds also share the directory of their build files, which each
+	// one removes when it is done.
+	t.Run("from one dir", func(t *testing.T) {
+		t.Parallel()
+		moduleDir := concurrentBuildsModule(t, apps)
+		cmds := make([]*exec.Cmd, 0, len(apps))
+		for _, app := range apps {
+			cmd := exec.CommandContext(t.Context(), otelcPath, "go", "build", "-o", "app-"+app, "./cmd/"+app)
+			cmd.Dir = moduleDir
+			cmd.Env = env
+			cmds = append(cmds, cmd)
+		}
+		assertBuildsTookTurns(t, moduleDir, runConcurrently(t, cmds))
+		assert.NoDirExists(t, filepath.Join(moduleDir, ".otelc-build"))
+	})
+
 	t.Run("with -C and separate work dirs", func(t *testing.T) {
 		t.Parallel()
 		moduleDir := concurrentBuildsModule(t, apps)

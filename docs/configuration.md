@@ -15,7 +15,8 @@ The invocation directory is removed when the command finishes; abrupt terminatio
 may leave a temporary directory behind.
 
 This is opt-in. Tests, named-file builds, vendored projects, debug builds,
-inherited sessions, user-supplied `-overlay`/`-modfile` flags or non-`readonly`
+coverage builds (`-cover`, `-covermode`, `-coverpkg`), inherited sessions,
+user-supplied `-overlay`/`-modfile` flags or non-`readonly`
 `-mod` flags (including quoted tokens in `GOFLAGS`), builds tracking
 `go.work.sum`, and builds where setup's `go.mod` edits make the go command
 select a different Go version (for example, setup raises the `go` line above
@@ -84,9 +85,11 @@ mode with a warm cache in the other.
 
 `otelc` uses advisory file locks to protect state during setup and build execution. Understanding what each lock coordinates helps distinguish expected contention from build failures:
 
-- **Work-directory lock:** `.otelc-build.lock` in the work directory protects the `.otelc-build` directory and generated build artifacts. When the work directory is located at the module root, this and the module lock share the same underlying path.
-- **Module lock:** `.otelc-build.lock` in the module root protects `go.mod`, `go.sum`, and temporary tool requirements during setup and teardown. Because `otelc` temporarily mutates module files, invocations targeting the same Go module contend on this lock even if distinct `--work-dir` directories are provided.
-- **Workspace lock:** In Go workspace mode, `.otelc-build.lock` in the `go.work` directory coordinates updates to `go.work.sum` across member modules.
+- **Work-directory lock:** Protects the `.otelc-build` directory and generated build artifacts. When the work directory is located at the module root, this and the module lock are the same lock.
+- **Module lock:** Protects `go.mod`, `go.sum`, and temporary tool requirements during setup and teardown. Because `otelc` temporarily mutates module files, invocations targeting the same Go module contend on this lock even if distinct `--work-dir` directories are provided.
+- **Workspace lock:** In Go workspace mode, a lock for the `go.work` directory coordinates updates to `go.work.sum` across member modules.
+
+The lock files are not in your project, where git would list them. They are in `otelc/locks` in the user cache directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches` on macOS, `%LocalAppData%` on Windows), or in a directory for the current user in the system's temporary directory when the cache directory cannot be used. Builds only wait for each other when they use the same lock directory. Do not build one checkout at the same time as two users, from two containers with separate cache directories, or with an `otelc` version that still writes `.otelc-build.lock` in the project.
 
 In standard mode (`OTELC_UNLOCKED_COMPILE=0`), `otelc` holds these locks across the setup phase, the invoked Go compiler subprocess, and cleanup. Note that while `otelc` serializes separate command invocations targeting the same module, Go itself compiles packages in parallel within each subprocess using its configured worker threads (`GOMAXPROCS`).
 
@@ -95,6 +98,30 @@ When evaluating concurrency gains:
 - **Use representative multi-target workloads:** Synthetic single-package builds do not reflect real compilation bottlenecks.
 - **Isolate disk I/O and cache effects:** Verify that compiler outputs can be cached across invocations by keeping `GOCACHE` pointed to a persistent directory outside `.otelc-build`.
 - **Monitor lock wait logs:** If concurrent commands spend significant time waiting on locks, check whether they share a Go module root before considering decoupled build targets or opt-in unlocked compilation.
+
+## Version control stamping
+
+`go build` and `go install` record in a binary whether it was built from a modified checkout
+(`vcs.modified`, and `+dirty` in the module version). `otelc` gives the same result as the go
+command: it restores `go.mod`, `go.sum` and the files it generates before the go command runs, and
+passes its own versions of them with `-overlay`. A build from a committed checkout therefore
+records `vcs.modified=false`:
+
+```bash
+otelc go build -o app .
+go version -m app | grep vcs.modified
+```
+
+Some builds need the edited files on disk while they compile. Their binaries record
+`vcs.modified=true`, and the files are restored afterwards:
+
+- coverage builds (`-cover`, `-covermode`, `-coverpkg`)
+- builds with your own `-overlay` or `-modfile`, or with `-mod=mod`
+- builds where setup's `go.mod` edits make the go command select a different Go version
+- `otelc` builds that run under another `otelc` build, for example from a test
+
+This also applies when the flag is in `GOFLAGS`. The go command does not stamp the binaries of
+`go run`, `go test`, and builds of named files.
 
 ## Selecting Instrumentations
 
@@ -421,11 +448,12 @@ Run-time behavior can also be controlled using the two `otelc`-specific environm
 
 ## Verifying Your Configuration
 
-After a build, the file `.otelc-build/matched.json` lists every rule that matched a dependency
-and the locations it was applied. Inspect it to confirm that the instrumentations you expect
-are active:
+With `--debug`, a build keeps the file `.otelc-build/matched.json`. It lists every rule that matched
+a dependency and the locations it was applied. Inspect it to confirm that the instrumentations you
+expect are active:
 
 ```bash
+otelc --debug go build .
 cat .otelc-build/matched.json | jq '.[].Name'
 ```
 
@@ -445,9 +473,11 @@ Common causes:
 
 For a structured diagnosis workflow, see [Troubleshooting](troubleshooting.md).
 
-The `.otelc-build/` directory is retained after every build and removed only when you run
-`otelc cleanup`. It also contains `debug.log`, `debug/main/otelc.runtime.go`, and other
-artifacts described in [Inspecting Build Artifacts](troubleshooting.md#inspecting-build-artifacts).
+`otelc go build` and `otelc go install` leave no `.otelc-build/` directory in your project, unless
+you ask for it, for example with `--debug`. See
+[Inspecting Build Artifacts](troubleshooting.md#inspecting-build-artifacts) for the details. When the
+directory is there, it is removed only when you run `otelc cleanup`. It also contains `debug.log`,
+`debug/main/otelc.runtime.go`, and other artifacts.
 `otelc` writes a `.gitignore` into it that ignores everything, so git does not list the directory
 as untracked, and `git clean -fd` keeps it. Use `otelc cleanup` or `git clean -fdx` to remove it.
 

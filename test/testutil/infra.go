@@ -45,9 +45,6 @@ func releaseBuild(appDir, output string) {
 		delete(appDirRefs, appDir)
 		_ = os.Remove(filepath.Join(appDir, output))
 		_ = os.RemoveAll(filepath.Join(appDir, ".otelc-build"))
-		// Left behind only when the otelc subprocess was killed mid-run
-		// (release removes it on every normal exit).
-		_ = os.Remove(filepath.Join(appDir, ".otelc-build.lock"))
 	}
 }
 

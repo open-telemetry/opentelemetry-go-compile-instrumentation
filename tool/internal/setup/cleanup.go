@@ -17,8 +17,8 @@ import (
 // but do not stop the overall cleanup.
 //
 // When cleanAll is false, backed-up files are restored and the generated runtime
-// file is removed, but .otelc-build/ is kept for debugging. When cleanAll is
-// true, .otelc-build/ is also removed.
+// file is removed, but the build files are kept for debugging. When cleanAll is
+// true, they are also removed.
 //
 // Cleanup runs under the build lock; GoBuild's deferred call reuses the
 // surrounding lock via the context marker instead of re-acquiring it.
@@ -62,20 +62,25 @@ func cleanupLocked(ctx context.Context, cleanAll bool) error {
 		// the tree with replace directives pointing at removed directories.
 		_, _ = fmt.Fprintf(os.Stderr, "Warning: state could not be fully reverted; "+
 			"original file snapshots remain available for recovery at: %s\n",
-			util.GetBuildTemp(stateDir))
+			util.GetWorkTemp(stateDir))
 		if !cleanAll {
 			return ex.Wrapf(revertErr, "reverting modified project files (snapshots kept at %s)",
-				util.GetBuildTemp(stateDir))
+				util.GetWorkTemp(stateDir))
 		}
 		return nil
 	}
 
 	if cleanAll {
-		// Remove the entire .otelc-build/ temp directory last.
-		// The extracted instrumentation package lives inside .otelc-build/pkg/,
-		// so this also covers removing it.
-		if err := os.RemoveAll(util.GetBuildTempDir()); err != nil {
-			logger.WarnContext(ctx, "failed to remove build temp dir", "error", err)
+		// Remove the build files last, both the ones in the project and the
+		// ones a go build or go install keeps in the user cache directory.
+		dirs := []string{util.GetWorkTempDir()}
+		if cached, err := util.CachedBuildDir(); err == nil {
+			dirs = append(dirs, cached)
+		}
+		for _, dir := range dirs {
+			if err := os.RemoveAll(dir); err != nil {
+				logger.WarnContext(ctx, "failed to remove build temp dir", "error", err)
+			}
 		}
 	} else {
 		logger.InfoContext(ctx, "keeping build working directory for debugging",
@@ -84,6 +89,33 @@ func cleanupLocked(ctx context.Context, cleanAll bool) error {
 	}
 
 	return nil
+}
+
+// removeCachedBuildDir removes the files of a successful build when they are
+// not in the project, where the user would look for them. It must run under the
+// build lock, because builds with the same work directory share the directory.
+// Builds that compile outside the lock can still be using it, so it stays when
+// they are enabled. A failure is ignored: the next build replaces the files.
+func removeCachedBuildDir(ctx context.Context) {
+	if !util.BuildDirInCache() || unlockedCompileEnabled() {
+		return
+	}
+	// Windows cannot delete the open debug.log.
+	if writer := util.LogWriterFromContext(ctx); writer != nil {
+		_ = writer.Close()
+	}
+	_ = os.RemoveAll(util.GetBuildTempDir())
+}
+
+// reportCachedBuildDir tells the user where the files of a failed build are
+// when they are not in the project.
+func reportCachedBuildDir() {
+	dir := util.GetBuildTempDir()
+	if !util.BuildDirInCache() || !util.PathExists(dir) {
+		return
+	}
+	_, _ = fmt.Fprintf(os.Stderr,
+		"otelc: the files of the failed build are in %s; run \"otelc cleanup\" to remove them\n", dir)
 }
 
 // restoreInterruptedBuild restores the files that an earlier build changed
@@ -111,7 +143,7 @@ func restoreInterruptedBuild(ctx context.Context) error {
 
 	if err = stateManager.Revert(); err != nil {
 		return ex.Wrapf(err, "restoring the files of an interrupted build; "+
-			"the snapshots are kept in %s", util.GetBuildTemp(stateDir))
+			"the snapshots are kept in %s", util.GetWorkTemp(stateDir))
 	}
 	if err = stateManager.Discard(); err != nil {
 		logger.WarnContext(ctx, "failed to discard consumed state", "error", err)

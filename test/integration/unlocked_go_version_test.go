@@ -50,7 +50,7 @@ func TestUnlockedBuildUsesSetupGoVersion(t *testing.T) {
 			}
 			env := append(preparedBuildBaseEnvironment(), "GOWORK=off", "GOTOOLCHAIN="+test.toolchain,
 				"OTELC_UNLOCKED_COMPILE=1", "OTEL_SDK_DISABLED=true")
-			runOtelcCommand(t, module, env, otelc, "go", "build", "-o", binary, "./cmd/a")
+			runOtelcCommand(t, module, env, otelc, "--work-dir", ".", "go", "build", "-o", binary, "./cmd/a")
 
 			log := statsLog(t, module)
 			// The build must run the Go that the edited go.mod selects: the

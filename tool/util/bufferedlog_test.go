@@ -62,3 +62,22 @@ func TestBufferedLogWriterTruncateAndFlush(t *testing.T) {
 		})
 	}
 }
+
+// Another build can remove the log while this one waits for the build lock.
+func TestBufferedLogWriterFlushRecreatesRemovedLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "debug.log")
+	file, err := os.Create(path)
+	require.NoError(t, err)
+	writer := NewBufferedLogWriter(file)
+	t.Cleanup(func() { require.NoError(t, writer.Close()) })
+	_, err = writer.Write([]byte("startup\n"))
+	require.NoError(t, err)
+	if err = os.Remove(path); err != nil {
+		t.Skipf("cannot remove an open file: %v", err)
+	}
+
+	require.NoError(t, writer.Flush(true))
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "startup\n", string(content))
+}

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -41,16 +42,50 @@ var lockWaitHintAfter = 10 * time.Second
 //nolint:gochecknoglobals // test seam
 var lockWaitOutput io.Writer = os.Stderr
 
-// workDirLockPath returns the path of the advisory lock file of the work dir.
-// The lock lives next to .otelc-build, not inside it: cleanup removes the
-// directory while holding the lock, and Windows cannot delete an open file.
-func workDirLockPath() string {
-	return lockPathIn(util.GetOtelcWorkDir())
+// lockRoot returns the directory of the lock files. It is a variable so tests
+// can keep their locks out of the user's cache directory.
+//
+//nolint:gochecknoglobals // test seam
+var lockRoot = sync.OnceValues(findLockRoot)
+
+// findLockRoot returns the directory of the lock files and creates it. The
+// lock files are not in the directories they protect: a build holds its locks
+// while the go command runs git status to stamp the binary, and an untracked
+// lock file in the checkout would make it record vcs.modified=true. They are
+// not in .otelc-build either, because cleanup removes it while it holds the
+// lock, and Windows cannot delete an open file.
+//
+// Invocations exclude each other only when they use the same directory, so
+// every command and mode of otelc must get its lock files from here.
+func findLockRoot() (string, error) {
+	// A test can give the otelc command it runs another home directory. Its
+	// parent holds locks, and it must see them.
+	if held := envPathList(util.EnvOtelcHeldBuildLocks); len(held) > 0 {
+		return filepath.Dir(held[0]), nil
+	}
+	dir, err := util.UserCacheDir("locks")
+	if err == nil {
+		return dir, nil
+	}
+	// The go command needs no user cache directory when GOCACHE is set. The
+	// user ID keeps users apart in a temporary directory they share.
+	dir = filepath.Join(os.TempDir(), "otelc-locks-"+strconv.Itoa(os.Getuid()))
+	if tempErr := util.EnsureWritableDir(dir); tempErr != nil {
+		return "", ex.Wrapf(ex.Join(err, tempErr), "finding a directory for the build lock")
+	}
+	return dir, nil
 }
 
-// lockPathIn returns the path of the advisory lock file in dir.
-func lockPathIn(dir string) string {
-	return filepath.Join(canonicalDir(dir), util.BuildLockFile)
+// workDirLockPath returns the path of the advisory lock file of the work dir.
+func workDirLockPath() string {
+	return lockPathFor(util.GetOtelcWorkDir())
+}
+
+// lockPathFor returns the path of the advisory lock file that protects dir.
+// The caller must have checked that lockRoot returns no error.
+func lockPathFor(dir string) string {
+	root, _ := lockRoot()
+	return filepath.Join(root, util.ProjectKey(canonicalDir(dir))+".lock")
 }
 
 // canonicalDir resolves the symlinks in dir, so /tmp/x and /private/tmp/x
@@ -71,7 +106,8 @@ func canonicalDir(dir string) string {
 // protect go.mod, go.sum, the tool file and go.work.sum, which setup edits
 // and which invocations with different work dirs share: builds started from
 // different directories of one module, or with different --work-dir values.
-// When the work dir is the module root, both are the same file.
+// When the work dir is the module root, both are the same file. A work dir
+// that does not exist needs no lock.
 //
 // A lock that a parent otelc invocation holds is replaced by a numbered
 // sibling. An invocation started under the parent's go command, for example
@@ -89,13 +125,18 @@ func canonicalDir(dir string) string {
 func buildLockPaths(ctx context.Context, dir string) []string {
 	held := envPathList(util.EnvOtelcHeldBuildLocks)
 
-	workDirLock := workDirLockPath()
-	if !slices.Contains(envPathList(util.EnvOtelcParentWorkDirs), canonicalDir(util.GetOtelcWorkDir())) {
-		workDirLock = unheldLockPath(ctx, workDirLock, held)
+	var paths []string
+	if workDir := util.GetOtelcWorkDir(); isDir(workDir) {
+		workDirLock := workDirLockPath()
+		if !slices.Contains(envPathList(util.EnvOtelcParentWorkDirs), canonicalDir(workDir)) {
+			workDirLock = unheldLockPath(ctx, workDirLock, held)
+		}
+		paths = append(paths, workDirLock)
+	} else {
+		util.LoggerFromContext(ctx).DebugContext(ctx, "work dir does not exist; nothing to lock", "path", workDir)
 	}
-	paths := []string{workDirLock}
 	for _, lockDir := range moduleLockDirs(ctx, dir) {
-		path := unheldLockPath(ctx, lockPathIn(lockDir), held)
+		path := unheldLockPath(ctx, lockPathFor(lockDir), held)
 		if !slices.Contains(paths, path) {
 			paths = append(paths, path)
 		}
@@ -214,6 +255,9 @@ func withBuildLock(ctx context.Context, dir string, fn func(context.Context) err
 	if buildLockHeld(ctx) {
 		return fn(ctx)
 	}
+	if _, err := lockRoot(); err != nil {
+		return err
+	}
 	release, held, err := acquireBuildLocks(ctx, buildLockPaths(ctx, dir))
 	if err != nil {
 		return err
@@ -240,39 +284,29 @@ func acquireBuildLocksUnder(ctx context.Context, paths, parentLocks []string) (f
 		}
 	}
 	for _, path := range paths {
-		release, ok, err := acquireLockFile(ctx, path, parentLocks, acquired)
+		release, err := acquireLockFile(ctx, path, parentLocks, acquired)
 		if err != nil {
 			releaseAll()
 			return nil, nil, err
 		}
-		if ok {
-			releases = append(releases, release)
-			acquired = append(acquired, path)
-		}
+		releases = append(releases, release)
+		acquired = append(acquired, path)
 	}
 	return releaseAll, acquired, nil
 }
 
-// acquireLockFile waits until it holds the lock file at path. It reports
-// false, and takes nothing, when the directory of path does not exist: there
-// is nothing to protect there. parentLocks are the locks that parent otelc
-// invocations hold, and taken are the locks that the invocation already
-// took.
+// acquireLockFile waits until it holds the lock file at path. parentLocks are
+// the locks that parent otelc invocations hold, and taken are the locks that
+// the invocation already took.
 // Each attempt opens the path afresh and verifies it still names the locked
 // file; the holder removes the file on release so a stale handle must be
 // detected and retried rather than treated as a win.
-func acquireLockFile(ctx context.Context, path string, parentLocks, taken []string) (func(), bool, error) {
+func acquireLockFile(ctx context.Context, path string, parentLocks, taken []string) (func(), error) {
 	logger := util.LoggerFromContext(ctx)
-
-	if !isDir(filepath.Dir(path)) {
-		logger.DebugContext(ctx,
-			"lock dir does not exist; nothing to lock", "path", path)
-		return nil, false, nil
-	}
 
 	lock, acquired, leftover, err := tryAcquire(path)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if acquired {
 		if leftover {
@@ -281,14 +315,14 @@ func acquireLockFile(ctx context.Context, path string, parentLocks, taken []stri
 				"path", path)
 		}
 		removeLeftoverWaits(ctx, path)
-		return releaseFunc(ctx, lock), true, nil
+		return releaseFunc(ctx, lock), nil
 	}
 
 	// A lock that a parent holds is freed only when the parent ends, and the
 	// parent waits for this invocation. It is the work dir lock of a child
 	// that uses the work dir of its parent.
 	if slices.Contains(parentLocks, path) {
-		return nil, false, ex.Newf("build lock %s is held by a parent otelc invocation that waits for this one: "+
+		return nil, ex.Newf("build lock %s is held by a parent otelc invocation that waits for this one: "+
 			"an otelc command started under another otelc command, for example from a test, "+
 			"must use a work dir of its own (--work-dir)", path)
 	}
@@ -309,7 +343,7 @@ func isDir(path string) bool {
 // waitForLockFile retries the lock file at path until it holds it. While the
 // invocation or its parents hold locks, other invocations can see the wait,
 // and the wait fails when it would deadlock (see lock_deadlock.go).
-func waitForLockFile(ctx context.Context, path string, parentLocks, taken []string) (func(), bool, error) {
+func waitForLockFile(ctx context.Context, path string, parentLocks, taken []string) (func(), error) {
 	holds := append(slices.Clone(parentLocks), taken...)
 	checkDeadlock := len(holds) > 0
 	// An invocation started under another otelc command that did not get its
@@ -322,7 +356,7 @@ func waitForLockFile(ctx context.Context, path string, parentLocks, taken []stri
 		self, unregister = registerWait(ctx, waitRecord{lock: path, since: waitStart.UnixNano(), holds: holds})
 		defer unregister()
 		if err := deadlockError(ctx, self); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
 
@@ -331,21 +365,21 @@ func waitForLockFile(ctx context.Context, path string, parentLocks, taken []stri
 	for tick := 1; ; tick++ {
 		select {
 		case <-ctx.Done():
-			return nil, false, ex.Wrapf(ctx.Err(), "waiting for build lock %s", path)
+			return nil, ex.Wrapf(ctx.Err(), "waiting for build lock %s", path)
 		case <-ticker.C:
 			lock, acquired, _, err := tryAcquire(path)
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			if acquired {
 				removeLeftoverWaits(ctx, path)
-				return releaseFunc(ctx, lock), true, nil
+				return releaseFunc(ctx, lock), nil
 			}
 			// A cycle can also close after the wait started, when a lock
 			// changes hands.
 			if checkDeadlock && tick%deadlockCheckTicks == 0 {
 				if err = deadlockError(ctx, self); err != nil {
-					return nil, false, err
+					return nil, err
 				}
 			}
 			if hint && time.Since(waitStart) >= lockWaitHintAfter {

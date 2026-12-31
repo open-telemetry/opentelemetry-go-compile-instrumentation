@@ -37,7 +37,7 @@ import (
 func TestInjectedDependenciesAreMatched(t *testing.T) {
 	const targetPkg = util.OtelcRoot + "/test/apps/injecteddeps/instrumentation/target"
 
-	testutil.Build(t, "", "injecteddeps", "go", "build")
+	testutil.Build(t, "", "injecteddeps", "--work-dir", ".", "go", "build")
 
 	matchedPath := filepath.Join("../", "apps", "injecteddeps", ".otelc-build", "matched.json")
 	require.FileExists(t, matchedPath)
@@ -79,7 +79,7 @@ func TestInjectedDependenciesAreMatched(t *testing.T) {
 func TestInjectedDependenciesRespectBuildFlags(t *testing.T) {
 	const extraPkg = util.OtelcRoot + "/test/apps/injecteddeps/instrumentation/extra"
 
-	testutil.Build(t, "", "injecteddeps", "go", "build", "-tags", "injectedtag")
+	testutil.Build(t, "", "injecteddeps", "--work-dir", ".", "go", "build", "-tags", "injectedtag")
 
 	matchedPath := filepath.Join("../", "apps", "injecteddeps", ".otelc-build", "matched.json")
 	require.FileExists(t, matchedPath)
@@ -110,15 +110,12 @@ func TestInjectedDependenciesRespectChangeDirectory(t *testing.T) {
 	appsDir, err := filepath.Abs(filepath.Join("..", "apps"))
 	require.NoError(t, err)
 	appDir := filepath.Join(appsDir, "injecteddeps")
-	buildDir := filepath.Join(appsDir, util.BuildTempDir)
 	binary := filepath.Join(appDir, "injecteddeps")
 	if util.IsWindows() {
 		binary += ".exe"
 	}
 	t.Cleanup(func() {
 		_ = os.Remove(binary)
-		_ = os.RemoveAll(buildDir)
-		_ = os.Remove(buildDir + ".lock")
 	})
 
 	cmd := exec.CommandContext(t.Context(), otelc, "go", "build", "-C", "injecteddeps", ".")

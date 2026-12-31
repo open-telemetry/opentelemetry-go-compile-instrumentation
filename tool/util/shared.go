@@ -20,6 +20,11 @@ import (
 
 const (
 	EnvOtelcWorkDir = "OTELC_WORK_DIR"
+	// EnvOtelcBuildDir holds the directory for the files of one build when it
+	// is not the build temp directory in the work directory. otelc sets it for
+	// the toolexec processes of a build, and ignores it in every other
+	// command, which chooses its own.
+	EnvOtelcBuildDir = "OTELC_BUILD_DIR"
 	// EnvOtelcInvocationDir holds one build's extracted bundle, metadata,
 	// import tracking files, runtime packages, and session.
 	// otelc sets it for the go command of a build that runs after it
@@ -89,7 +94,6 @@ const (
 	// session directory.
 	SessionTempDir = "session"
 	BuildTempDir   = ".otelc-build"
-	BuildLockFile  = BuildTempDir + ".lock"
 	// HookImportPath is the hook package that exposes link-time embedded values
 	// (such as the normalized configuration snapshot and tool identity) to an
 	// instrumented application.
@@ -291,12 +295,6 @@ func DiscoverWorkDir(dir string) string {
 	}
 }
 
-// GetBuildTempDir returns the path to the build temp directory,
-// $OTELC_WORK_DIR/.otelc-build.
-func GetBuildTempDir() string {
-	return filepath.Join(GetOtelcWorkDir(), BuildTempDir)
-}
-
 // GetInvocationDir returns the directory of the files that belong to one
 // build: $OTELC_INVOCATION_DIR, else the build temp directory.
 func GetInvocationDir() string {
@@ -311,13 +309,8 @@ func GetInvocationTemp(name string) string {
 	return filepath.Join(GetInvocationDir(), name)
 }
 
-// GetBuildTemp returns the path to the build temp directory $BUILD_TEMP/name
-func GetBuildTemp(name string) string {
-	return filepath.Join(GetOtelcWorkDir(), BuildTempDir, name)
-}
-
-// GetDebugLogFile returns the path to the debug log file,
-// $OTELC_WORK_DIR/.otelc-build/debug.log.
+// GetDebugLogFile returns the path to the debug log file in the build temp
+// directory.
 func GetDebugLogFile() string {
 	return GetBuildTemp(DebugLogFilename)
 }

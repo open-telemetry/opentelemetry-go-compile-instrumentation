@@ -181,6 +181,12 @@ func TestForceModMod(t *testing.T) {
 	}
 }
 
+func TestRewriteModVendorReadonly(t *testing.T) {
+	assert.Equal(t,
+		[]string{"-mod=readonly", "-mod", "readonly", "-mod=mod", "vendor"},
+		rewriteModVendor(subcmdBuild, []string{"-mod=vendor", "-mod", "vendor", "-mod=mod", "vendor"}, modReadonly))
+}
+
 func TestRewriteModVendor(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -353,7 +359,7 @@ func TestRewriteModVendor(t *testing.T) {
 			if subcmd == "" {
 				subcmd = subcmdBuild
 			}
-			assert.Equal(t, tt.want, rewriteModVendor(subcmd, tt.args))
+			assert.Equal(t, tt.want, rewriteModVendor(subcmd, tt.args, modMod))
 		})
 	}
 }
