@@ -47,7 +47,7 @@ type methodMatch struct {
 func newMethodMatch(r *rule.InstCallRule, spread bool) *methodMatch {
 	return &methodMatch{
 		rule:   r,
-		text:   regexp.MustCompile(`\.\s*` + regexp.QuoteMeta(r.FuncName) + `\b`),
+		text:   regexp.MustCompile(`\.\s*` + regexp.QuoteMeta(r.FuncName)),
 		spread: spread,
 	}
 }

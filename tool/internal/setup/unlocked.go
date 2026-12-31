@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	goversion "go/version"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -78,6 +79,33 @@ func canBuildUnlocked(ctx context.Context, cmd *cli.Command, vendored bool) bool
 
 // goVersionFunc reports the Go version the go command selects in dir.
 type goVersionFunc func(ctx context.Context, dir string) (string, error)
+
+// checkGoToolchainVersion rejects builds where the selected Go toolchain speaks
+// a newer language version than the Go version otelc itself was built with,
+// because otelc parses target sources with its own compiled go/parser.
+func checkGoToolchainVersion(
+	ctx context.Context,
+	dir, builtVersion string,
+	goVersion goVersionFunc,
+) error {
+	builtLang := goversion.Lang(builtVersion)
+	if builtLang == "" {
+		return nil
+	}
+	selectedVersion, err := goVersion(ctx, dir)
+	if err != nil {
+		util.LoggerFromContext(ctx).DebugContext(ctx, "reading the selected Go version", "error", err)
+		return nil
+	}
+	selectedLang := goversion.Lang(selectedVersion)
+	if selectedLang == "" || goversion.Compare(selectedLang, builtLang) <= 0 {
+		return nil
+	}
+	return ex.Newf(
+		"otelc was built with %s and cannot parse %s sources; rebuild or reinstall otelc with %s or newer",
+		builtVersion, selectedVersion, selectedLang,
+	)
+}
 
 // selectedGoVersion runs go env GOVERSION in dir. The go command selects its
 // toolchain from GOTOOLCHAIN and the go and toolchain lines of the go.mod or

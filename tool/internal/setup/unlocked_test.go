@@ -347,3 +347,69 @@ func TestSelectedGoVersion(t *testing.T) {
 	assert.Equal(t, version, goVersionBeforeSetup(t.Context(), &setupSnapshot{}, dir))
 	assert.Empty(t, goVersionBeforeSetup(t.Context(), &setupSnapshot{}, missing))
 }
+
+func TestCheckGoToolchainVersion(t *testing.T) {
+	stub := func(version string, err error) goVersionFunc {
+		return func(_ context.Context, _ string) (string, error) {
+			return version, err
+		}
+	}
+
+	tests := []struct {
+		name     string
+		built    string
+		selected string
+		selErr   error
+		wantErr  string
+	}{
+		{
+			name:     "same minor version different patch allowed",
+			built:    "go1.26.0",
+			selected: "go1.26.10",
+		},
+		{
+			name:     "older selected toolchain allowed",
+			built:    "go1.27.5",
+			selected: "go1.26.10",
+		},
+		{
+			name:     "newer selected prerelease rejected",
+			built:    "go1.26.10",
+			selected: "go1.28rc1",
+			wantErr:  "otelc was built with go1.26.10 and cannot parse go1.28rc1 sources; rebuild or reinstall otelc with go1.28 or newer",
+		},
+		{
+			name:     "newer selected release rejected",
+			built:    "go1.27.5",
+			selected: "go1.28.0",
+			wantErr:  "otelc was built with go1.27.5 and cannot parse go1.28.0 sources; rebuild or reinstall otelc with go1.28 or newer",
+		},
+		{
+			name:     "unparsable built version skipped",
+			built:    "devel go1.26-abc",
+			selected: "go1.28.0",
+		},
+		{
+			name:     "unparsable selected version skipped",
+			built:    "go1.26.10",
+			selected: "devel go1.28-abc",
+		},
+		{
+			name:     "selected version lookup error skipped",
+			built:    "go1.26.10",
+			selected: "",
+			selErr:   assert.AnError,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkGoToolchainVersion(t.Context(), t.TempDir(), tc.built, stub(tc.selected, tc.selErr))
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.wantErr)
+		})
+	}
+}
