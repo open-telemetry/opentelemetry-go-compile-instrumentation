@@ -1,4 +1,4 @@
-# 10. Typed Generic Hook API
+# 12. Typed Generic Hook API
 
 Date: 2026-12-24
 
