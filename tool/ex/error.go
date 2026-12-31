@@ -195,10 +195,11 @@ func printError(err error) {
 	}
 }
 
-func Fatal(err error) {
+// Report writes err to stderr in the same form Fatal uses, without exiting.
+func Report(err error) {
 	if err == nil {
 		_, _ = fmt.Fprintln(os.Stderr, "Fatal error: unknown")
-		os.Exit(1)
+		return
 	}
 
 	type multiUnwrap interface {
@@ -214,9 +215,13 @@ func Fatal(err error) {
 			_, _ = fmt.Fprintf(os.Stderr, "--- error %d ---\n", i)
 			printError(e)
 		}
-		os.Exit(1)
+		return
 	}
 
 	printError(err)
+}
+
+func Fatal(err error) {
+	Report(err)
 	os.Exit(1)
 }
