@@ -150,8 +150,11 @@ func fileHasSoleCallArg(file string, funcNames map[string]bool) bool {
 		case *goast.IndexListExpr:
 			fun = f.X
 		}
-		if sel, isSel := fun.(*goast.SelectorExpr); isSel && funcNames[sel.Sel.Name] {
-			found = true
+		switch f := fun.(type) {
+		case *goast.SelectorExpr:
+			found = funcNames[f.Sel.Name]
+		case *goast.Ident:
+			found = funcNames[f.Name]
 		}
 		return true
 	})
