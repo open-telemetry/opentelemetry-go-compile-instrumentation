@@ -73,6 +73,10 @@ make benchmark/threshold
 
 # Use a different ceiling, in percent.
 make benchmark/threshold BENCH_MAX_OVERHEAD_PCT=200
+
+
+# Use a different binary size ceiling, in percent.
+make benchmark/threshold BENCH_MAX_SIZE_OVERHEAD_PCT=250
 ```
 
 To benchmark a single scenario, run `go test` from `test/bench` after `make build`:
@@ -94,7 +98,7 @@ Both benchmarks reduce run-to-run noise the same way:
 
 `make benchmark/codspeed` runs `BenchmarkCompile` (`test/bench/bench_test.go`). It has two sub-benchmarks per scenario, `BenchmarkCompile/<scenario>/plain` and `BenchmarkCompile/<scenario>/otelc`, and each runs `BENCH_TIME` builds (default `5x`).
 
-`make benchmark/threshold` runs `TestOverheadCeiling` (`test/bench/overhead_test.go`, behind the `overhead_check` build tag). For each scenario it does one warmup build with each tool, then three timed builds with each, and uses the fastest. A build cannot finish faster than its real cost, so slower runs are treated as noise. The overhead is `(otelc - plain) / plain * 100`.
+`make benchmark/threshold` runs `TestOverheadCeiling` (`test/bench/overhead_test.go`, behind the `overhead_check` build tag). For each scenario it does one warmup build with each tool, then three timed builds with each, and uses the fastest. A build cannot finish faster than its real cost, so slower runs are treated as noise. The overhead is `(otelc - plain) / plain * 100`. It also records the size of the plain and otelc binaries from the last timed build and computes the size overhead with the same formula. Binary size does not change between runs, so it is measured once.
 
 ## Output format
 
@@ -109,9 +113,12 @@ BenchmarkCompile/<scenario>/otelc-<GOMAXPROCS>    <builds>    <nanoseconds per b
 
 ```text
 <scenario>: plain=<seconds>s  otelc=<seconds>s  overhead=+<percent>%
+<scenario>: plainSize=<bytes>B otelcSize=<bytes>B size_overhead=+<percent>%
 ```
 
 The ceiling is `BENCH_MAX_OVERHEAD_PCT` (default `150`) for every scenario except `baseline`, which allows up to 550%: `otelc` always injects the OTel SDK initialization package, so even a build with no matching rules pays the one-time cost of compiling the SDK.
+
+The binary size ceiling is BENCH_MAX_SIZE_OVERHEAD_PCT (default 200) for every scenario except baseline, which allows up to 1100% for the same reason. Binary size depends on the platform and the Go version, so the defaults are set from the linux/amd64 numbers of the CI job.
 
 In CI, the `Compile-Time Benchmarks` workflow runs `make benchmark/threshold` on pull requests and pushes to `main`, and `make benchmark/codspeed` under CodSpeed (walltime mode) on a nightly schedule.
 

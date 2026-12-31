@@ -405,6 +405,7 @@ BENCH_DIR := test/bench
 BENCH_SCENARIOS_DIR := $(BENCH_DIR)/scenarios
 BENCH_TIME ?= 5x
 BENCH_MAX_OVERHEAD_PCT ?= 150
+BENCH_MAX_SIZE_OVERHEAD_PCT ?= 200
 
 benchmark/codspeed: build ## Run compile-time benchmarks using Go testing.B (for CodSpeed walltime)
 	cd $(BENCH_DIR) && \
@@ -417,6 +418,7 @@ benchmark/threshold: build ## Enforce absolute otelc overhead ceiling (fails if 
 	OTELC_BIN=$(CURDIR)/$(BINARY_NAME) \
 	BENCH_SCENARIOS_DIR=$(CURDIR)/$(BENCH_SCENARIOS_DIR) \
 	BENCH_MAX_OVERHEAD_PCT=$(BENCH_MAX_OVERHEAD_PCT) \
+	BENCH_MAX_SIZE_OVERHEAD_PCT=$(BENCH_MAX_SIZE_OVERHEAD_PCT) \
 	go test -tags=overhead_check -run=TestOverheadCeiling -v -count=1 -timeout=30m
 
 ##@ Testing
