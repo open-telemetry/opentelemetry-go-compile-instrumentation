@@ -165,6 +165,83 @@ func init() {
 `,
 			wantErr: `target symbol "GetTraceContextFromGLS" not found`,
 		},
+		{
+			name:   "cross-package unsafe.Pointer and structural struct bridges compile and run",
+			target: "main",
+			bridgeSource: `//go:build ignore
+
+package ignored
+
+import (
+	"unsafe"
+	_ "example.com/linkapp/hooks"
+)
+
+type localSecretCfg struct {
+	label string
+}
+
+//go:linkname secretPtrBridge example.com/linkapp/hooks.SecretPtr
+var secretPtrBridge unsafe.Pointer
+
+//go:linkname readSecretPtrBridge example.com/linkapp/hooks.ReadSecretPtr
+func readSecretPtrBridge(p unsafe.Pointer) string
+
+//go:linkname readSecretCfgBridge example.com/linkapp/hooks.ReadSecretCfg
+func readSecretCfgBridge(cfg localSecretCfg) string
+
+func init() {
+	println(readSecretPtrBridge(secretPtrBridge), readSecretCfgBridge(localSecretCfg{label: "val-ok"}))
+}
+`,
+			wantOut: "ptr-ok val-ok\nsvc\nmain",
+		},
+		{
+			name:   "wrong typed pointer to unexported struct fails in setup",
+			target: "main",
+			bridgeSource: `//go:build ignore
+
+package ignored
+
+import (
+	_ "example.com/linkapp/hooks"
+	_ "unsafe"
+)
+
+type wrongCfg struct {
+	count int
+}
+
+//go:linkname readSecretPtrBridge example.com/linkapp/hooks.ReadSecretPtr
+func readSecretPtrBridge(p *wrongCfg) string
+
+func init() {
+	println(readSecretPtrBridge(&wrongCfg{count: 1}))
+}
+`,
+			wantErr: "signature mismatch",
+		},
+		{
+			name:   "uintptr for pointer parameter fails in setup",
+			target: "main",
+			bridgeSource: `//go:build ignore
+
+package ignored
+
+import (
+	_ "example.com/linkapp/hooks"
+	_ "unsafe"
+)
+
+//go:linkname readSecretPtrBridge example.com/linkapp/hooks.ReadSecretPtr
+func readSecretPtrBridge(p uintptr) string
+
+func init() {
+	println(readSecretPtrBridge(0))
+}
+`,
+			wantErr: "signature mismatch",
+		},
 	}
 
 	for _, tt := range tests {
@@ -175,7 +252,20 @@ func init() {
 			writeTestFile(t, appDir, "go.mod", "module example.com/linkapp\n\ngo 1.25.0\n")
 			writeTestFile(t, appDir, "hooks/hooks.go", `package hooks
 
+type secretCfg struct {
+	label string
+}
+
 var Offset = 7
+var SecretPtr = &secretCfg{label: "ptr-ok"}
+
+func ReadSecretPtr(cfg *secretCfg) string {
+	return cfg.label
+}
+
+func ReadSecretCfg(cfg secretCfg) string {
+	return cfg.label
+}
 
 func Greet(name string) string {
 	return "hello " + name
