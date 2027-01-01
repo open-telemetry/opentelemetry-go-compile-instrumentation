@@ -675,6 +675,8 @@ attach_client:
 
 The tool automatically reads the hook source file and ensures all of its imports are present in the build. No `imports:` field is needed for function hook rules.
 
+- **`//go:nosplit` safety check:** `inject_hooks` cannot target functions marked `//go:nosplit` because the generated trampolines and `defer` statements violate `//go:nosplit` constraints; instrumentation fails with a descriptive error. Use `inject_code` with `//go:nosplit` helpers instead.
+
 #### Signature Sub-Filters
 
 By default the rule matches any function with the given name (and optional receiver). Eight optional sub-filters, placed under `where` alongside `func`, can narrow the match further by inspecting the function's parameter and result types. All specified sub-filters must match (AND logic); omitting a sub-filter places no constraint on that aspect of the signature. The same sub-filters, except for `param_implements`, `result_implements`, and `last_result_implements`, apply to `inject_code` rules.
