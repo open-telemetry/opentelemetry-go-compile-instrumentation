@@ -7,10 +7,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	goversion "go/version"
 	"log/slog"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1197,4 +1200,223 @@ func TestContextWithModfile(t *testing.T) {
 			assert.Equal(t, want, modFilePath(ctx, dir))
 		})
 	}
+}
+
+func TestPreserveGodebugDefaults(t *testing.T) {
+	tests := []struct {
+		name            string
+		beforeGoVersion string
+		afterGoMod      string
+		wantDefault     string
+		wantSpecific    map[string]string
+		wantUnchanged   bool
+	}{
+		{
+			name:            "adds default when bumped from 1.21 to 1.26.0",
+			beforeGoVersion: "1.21",
+			afterGoMod:      "module example.com/app\n\ngo 1.26.0\n",
+			wantDefault:     "go1.21",
+		},
+		{
+			name:            "preserves patch version when bumped from 1.21.5 to 1.26.0",
+			beforeGoVersion: "1.21.5",
+			afterGoMod:      "module example.com/app\n\ngo 1.26.0\n",
+			wantDefault:     "go1.21.5",
+		},
+		{
+			name:            "keeps existing specific godebug entries while adding default",
+			beforeGoVersion: "1.21",
+			afterGoMod:      "module example.com/app\n\ngo 1.26.0\n\ngodebug httpmuxgo121=0\n",
+			wantDefault:     "go1.21",
+			wantSpecific:    map[string]string{"httpmuxgo121": "0"},
+		},
+		{
+			name:            "does not overwrite existing godebug default",
+			beforeGoVersion: "1.21",
+			afterGoMod:      "module example.com/app\n\ngo 1.26.0\n\ngodebug default=go1.20\n",
+			wantDefault:     "go1.20",
+			wantUnchanged:   true,
+		},
+		{
+			name:            "skips when bumped below go 1.23",
+			beforeGoVersion: "1.21",
+			afterGoMod:      "module example.com/app\n\ngo 1.22.0\n",
+			wantUnchanged:   true,
+		},
+		{
+			name:            "skips when go version was not raised",
+			beforeGoVersion: "1.26.0",
+			afterGoMod:      "module example.com/app\n\ngo 1.26.0\n",
+			wantUnchanged:   true,
+		},
+		{
+			name:            "skips when beforeGoVersion is empty",
+			beforeGoVersion: "",
+			afterGoMod:      "module example.com/app\n\ngo 1.26.0\n",
+			wantUnchanged:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gomodPath := filepath.Join(t.TempDir(), "go.mod")
+			require.NoError(t, os.WriteFile(gomodPath, []byte(tt.afterGoMod), 0o600))
+			readStderr := captureStderr(t)
+
+			require.NoError(t, preserveGodebugDefaults(t.Context(), gomodPath, tt.beforeGoVersion))
+
+			raw, err := os.ReadFile(gomodPath)
+			require.NoError(t, err)
+			if tt.wantUnchanged {
+				assert.Equal(t, tt.afterGoMod, string(raw))
+				assert.Empty(t, readStderr())
+				return
+			}
+			wantNotice := "Preserved GODEBUG defaults (godebug default=" + tt.wantDefault + ")\n"
+			assert.Equal(t, wantNotice, readStderr())
+			// Second run must be idempotent and emit no extra notice.
+			require.NoError(t, preserveGodebugDefaults(t.Context(), gomodPath, tt.beforeGoVersion))
+			rawAgain, err := os.ReadFile(gomodPath)
+			require.NoError(t, err)
+			assert.Equal(t, string(raw), string(rawAgain))
+			assert.Equal(t, wantNotice, readStderr())
+
+			mf, err := parseGoMod(gomodPath)
+			require.NoError(t, err)
+			godebugs := make(map[string]string, len(mf.Godebug))
+			for _, gd := range mf.Godebug {
+				godebugs[gd.Key] = gd.Value
+			}
+			assert.Equal(t, tt.wantDefault, godebugs["default"])
+			for k, v := range tt.wantSpecific {
+				assert.Equal(t, v, godebugs[k])
+			}
+		})
+	}
+}
+
+func TestSyncDeps_PreservesGodebugDefaults(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOTOOLCHAIN", "local")
+
+	depDir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(depDir, "go.mod"),
+		[]byte("module example.com/dep\n\ngo 1.26.0\n"),
+		0o600,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(depDir, "dep.go"),
+		[]byte("package dep\n"),
+		0o600,
+	))
+
+	tests := []struct {
+		name          string
+		goDirective   string
+		wantGoVersion string
+		wantDefault   string
+		wantBumped    string
+	}{
+		{
+			name:          "bumps go 1.21 to 1.26.0 and preserves go1.21 defaults",
+			goDirective:   "\ngo 1.21\n",
+			wantGoVersion: "1.26.0",
+			wantDefault:   "go1.21",
+			wantBumped:    "Bumped go version (1.21 -> 1.26.0)",
+		},
+		{
+			// When go.mod omits the go directive, go mod tidy stamps the local toolchain version.
+			name:        "missing go directive defaults to go1.16",
+			goDirective: "",
+			wantDefault: "go1.16",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			appDir := t.TempDir()
+			goMod := "module example.com/app\n" + tt.goDirective +
+				"\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => " + depDir + "\n"
+			require.NoError(t, os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(goMod), 0o600))
+			require.NoError(t, os.WriteFile(
+				filepath.Join(appDir, "main.go"),
+				[]byte("package main\n\nimport _ \"example.com/dep\"\n\nfunc main() {}\n"),
+				0o600,
+			))
+
+			readStderr := captureStderr(t)
+			require.NoError(t, syncDeps(t.Context(), appDir))
+
+			stderr := readStderr()
+			assert.Contains(t, stderr, "Preserved GODEBUG defaults (godebug default="+tt.wantDefault+")")
+			if tt.wantBumped != "" {
+				assert.Contains(t, stderr, tt.wantBumped)
+			}
+
+			mf, err := parseGoMod(filepath.Join(appDir, "go.mod"))
+			require.NoError(t, err)
+			require.NotNil(t, mf.Go)
+			if tt.wantGoVersion != "" {
+				assert.Equal(t, tt.wantGoVersion, mf.Go.Version)
+			} else {
+				assert.GreaterOrEqual(t, goversion.Compare("go"+mf.Go.Version, "go1.26.0"), 0)
+			}
+			godebugs := make(map[string]string, len(mf.Godebug))
+			for _, gd := range mf.Godebug {
+				godebugs[gd.Key] = gd.Value
+			}
+			assert.Equal(t, tt.wantDefault, godebugs["default"])
+		})
+	}
+}
+
+func TestPreserveGodebugDefaults_MatchesPlainGoBuild(t *testing.T) {
+	dir := t.TempDir()
+	mainGo := `package main
+
+import (
+	"fmt"
+	"runtime/debug"
+)
+
+func main() {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		panic("no build info")
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "DefaultGODEBUG" {
+			fmt.Print(s.Value)
+		}
+	}
+}
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte(mainGo), 0o600))
+	gomodPath := filepath.Join(dir, "go.mod")
+
+	run := func(name string, flags ...string) string {
+		bin := filepath.Join(dir, name)
+		if runtime.GOOS == "windows" {
+			bin += ".exe"
+		}
+		args := append([]string{"go", "build"}, flags...)
+		args = append(args, "-o", bin, ".")
+		require.NoError(t, util.RunCmdInDir(t.Context(), dir, args...))
+		cmd := exec.CommandContext(t.Context(), bin)
+		cmd.Dir = dir
+		out, err := cmd.Output()
+		require.NoError(t, err)
+		return string(out)
+	}
+
+	require.NoError(t, os.WriteFile(gomodPath, []byte("module example.com/godebugcheck\n\ngo 1.21\n"), 0o600))
+	plain := run("plain")
+	assert.Contains(t, plain, "httpmuxgo121=1")
+
+	// Simulate go mod tidy bumping go 1.21 -> 1.26.0, then preserve GODEBUG defaults.
+	require.NoError(t, os.WriteFile(gomodPath, []byte("module example.com/godebugcheck\n\ngo 1.26.0\n"), 0o600))
+	require.NoError(t, preserveGodebugDefaults(t.Context(), gomodPath, "1.21"))
+	bumped := run("bumped", "-mod=readonly")
+	assert.Equal(t, plain, bumped)
 }

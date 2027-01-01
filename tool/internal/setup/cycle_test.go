@@ -86,6 +86,29 @@ func writeGoFile(t *testing.T, content string) string {
 	return path
 }
 
+func TestUnicodeSelectorsFindRuleImports(t *testing.T) {
+	file := writeGoFile(t, `package p
+import "example.com/lib"
+func f(x lib.Type) {
+	lib.写()
+	x.写()
+	_ = lib.类型{}
+}
+`)
+	call := &rule.InstCallRule{ImportPath: "example.com/lib", FuncName: "写"}
+	found, err := callMatch(call, false).changesFile(file, nil)
+	require.NoError(t, err)
+	assert.True(t, found)
+	positions, err := newMethodMatch(call, false).callPositions(file)
+	require.NoError(t, err)
+	assert.Len(t, positions, 2)
+
+	literal := &rule.InstLitRule{ImportPath: "example.com/lib", TypeName: "类型", Value: "wrap({{ . }})"}
+	found, err = litMatch(literal, "").changesFile(file, nil)
+	require.NoError(t, err)
+	assert.True(t, found)
+}
+
 func TestCollectRuleImports(t *testing.T) {
 	set := rule.NewInstRuleSet("example.com/p")
 	file := fakeSrcFile("p.go")
