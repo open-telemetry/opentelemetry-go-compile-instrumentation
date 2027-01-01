@@ -19,7 +19,7 @@ import (
 // It handles identifiers, qualified identifiers, and pointers to those.
 // Composite forms such as []byte or map[string]any are read by parseTypeExpr.
 var typeNameRe = regexp.MustCompile(
-	`\A(\*)?\s*(?:([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)\.)?([A-Za-z_][A-Za-z0-9_]*)\z`,
+	`\A(\*)?\s*(?:([A-Za-z0-9_.+~-]+(?:/[A-Za-z0-9_.+~-]+)*)\.)?([A-Za-z_][A-Za-z0-9_]*)\z`,
 )
 
 // parsedTypeName represents a parsed Go type expression.

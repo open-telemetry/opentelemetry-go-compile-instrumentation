@@ -444,10 +444,60 @@ new_field:
 			errContains: `struct.implements must name an interface type as [pkg.]Name, got ".x.Closer"`,
 		},
 		{
+			name:        "bare leading dot implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \".Closer\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got ".Closer"`,
+		},
+		{
 			name:        "bare keyword implements rejected",
 			yaml:        "target: example.com/lib\nstruct:\n  implements: interface\n",
 			wantErr:     true,
 			errContains: `struct.implements must name an interface type as [pkg.]Name, got "interface"`,
+		},
+		{
+			name:        "double dot implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \"pkg..Name\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got "pkg..Name"`,
+		},
+		{
+			name:        "interior double dot package implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \"example.com/a..b.Closer\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got "example.com/a..b.Closer"`,
+		},
+		{
+			name:        "empty path segment implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \"example.com/a//b.Closer\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got "example.com/a//b.Closer"`,
+		},
+		{
+			name:        "blank identifier implements rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \"_\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got "_"`,
+		},
+		{
+			name:        "invalid character in package path rejected",
+			yaml:        "target: example.com/lib\nstruct:\n  implements: \"example.com/a*b.Closer\"\n",
+			wantErr:     true,
+			errContains: `struct.implements must name an interface type as [pkg.]Name, got "example.com/a*b.Closer"`,
+		},
+		{
+			name: "tilde and plus module paths allowed in implements",
+			yaml: `
+target: example.com/lib
+struct:
+  implements: git.sr.ht/~user/pkg+v2.Closer
+new_field:
+  - name: otelState
+    type: any
+`,
+			check: func(t *testing.T, r *InstStructRule) {
+				assert.Equal(t, "git.sr.ht/~user/pkg+v2.Closer", r.Struct.Implements)
+			},
 		},
 		{
 			name: "dot-containing yaml.v3 package path allowed",

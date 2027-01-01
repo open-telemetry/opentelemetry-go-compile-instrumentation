@@ -554,6 +554,32 @@ func IsGenericTypeSpec(ts *dst.TypeSpec) bool {
 	return ts != nil && ts.TypeParams != nil && len(ts.TypeParams.List) > 0
 }
 
+// ValidateInterfaceObject checks that obj is a non-generic, method-set
+// interface type declaration and returns its underlying *types.Interface.
+func ValidateInterfaceObject(obj types.Object, name string) (*types.Interface, error) {
+	if _, isTypeName := obj.(*types.TypeName); !isTypeName {
+		return nil, ex.Newf("%q is not a type", name)
+	}
+	iface, isInterface := obj.Type().Underlying().(*types.Interface)
+	if !isInterface {
+		return nil, ex.Newf("%q is not an interface type", name)
+	}
+	switch t := obj.Type().(type) {
+	case *types.Named:
+		if t.TypeParams().Len() > 0 {
+			return nil, ex.Newf("%q is a generic interface type", name)
+		}
+	case *types.Alias:
+		if t.TypeParams().Len() > 0 {
+			return nil, ex.Newf("%q is a generic interface type", name)
+		}
+	}
+	if !iface.IsMethodSet() {
+		return nil, ex.Newf("%q is a type-constraint interface, not a method set", name)
+	}
+	return iface, nil
+}
+
 // StructDecl pairs a package-level struct TypeSpec with its StructType.
 type StructDecl struct {
 	Spec *dst.TypeSpec

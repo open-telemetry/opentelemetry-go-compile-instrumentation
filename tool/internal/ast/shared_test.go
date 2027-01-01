@@ -1881,3 +1881,38 @@ type Bad struct{}
 	assert.Empty(t, FilterStructsImplementing(pkg.Scope(), decls, iface))
 	assert.False(t, isValidTypesType(nil))
 }
+
+func TestValidateInterfaceObject(t *testing.T) {
+	fset := token.NewFileSet()
+	src := `package p
+type Plain struct{}
+type Ordered interface { ~int }
+type Gen[T any] interface { Get() T }
+type GenAlias[T any] = Gen[T]
+type Closer interface { Close() error }
+var NotAType int
+`
+	goFile, err := parser.ParseFile(fset, "p.go", src, 0)
+	require.NoError(t, err)
+	pkg, err := (&types.Config{}).Check("example.com/p", fset, []*goast.File{goFile}, nil)
+	require.NoError(t, err)
+
+	_, err = ValidateInterfaceObject(pkg.Scope().Lookup("NotAType"), "NotAType")
+	require.ErrorContains(t, err, "is not a type")
+
+	_, err = ValidateInterfaceObject(pkg.Scope().Lookup("Plain"), "Plain")
+	require.ErrorContains(t, err, "is not an interface type")
+
+	_, err = ValidateInterfaceObject(pkg.Scope().Lookup("Gen"), "Gen")
+	require.ErrorContains(t, err, "generic interface")
+
+	_, err = ValidateInterfaceObject(pkg.Scope().Lookup("GenAlias"), "GenAlias")
+	require.ErrorContains(t, err, "generic interface")
+
+	_, err = ValidateInterfaceObject(pkg.Scope().Lookup("Ordered"), "Ordered")
+	require.ErrorContains(t, err, "type-constraint interface")
+
+	iface, err := ValidateInterfaceObject(pkg.Scope().Lookup("Closer"), "Closer")
+	require.NoError(t, err)
+	assert.True(t, iface.IsMethodSet())
+}

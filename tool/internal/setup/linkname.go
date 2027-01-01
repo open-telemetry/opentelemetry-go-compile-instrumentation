@@ -239,6 +239,14 @@ func (s *linknameRuleSymbols) filesForDecl(decl linknameAddedDecl) []*goast.File
 	return nil
 }
 
+func (s *linknameRuleSymbols) filesForRuleSet(rs *rule.InstRuleSet) []*goast.File {
+	if s == nil || rs == nil || rs.ModulePath == "" {
+		return nil
+	}
+	owner := linknameTestOwner(rs.ModulePath, rs.IsTest)
+	return s.files[linknameRuleSymbolKey{pkgPath: rs.ModulePath, testOwner: owner}]
+}
+
 func (s *linknameRuleSymbols) addForRuleSet(rs *rule.InstRuleSet, sym string, decl linknameAddedDecl) {
 	owner := linknameTestOwner(rs.ModulePath, rs.IsTest)
 	s.add(rs.ModulePath, owner, sym, decl)
@@ -464,7 +472,7 @@ func collectStructAccessorSymbols(
 				}
 				parsedFile = root
 			}
-			names, err := patternStructNames(parsedFile, rs, sr, loaded)
+			names, err := patternStructNames(parsedFile, rs, sr, added, loaded)
 			if err != nil {
 				return err
 			}
@@ -480,12 +488,13 @@ func patternStructNames(
 	parsedFile *dst.File,
 	rs *rule.InstRuleSet,
 	sr *rule.InstStructRule,
+	added *linknameRuleSymbols,
 	loaded *linknameLoadedPackages,
 ) ([]string, error) {
 	decls := nonGenericStructDecls(ast.FindStructTypeSpecs(parsedFile, sr.Struct.Exported))
-	if sr.Struct.HasImplements() && len(rs.FileRules) == 0 && loaded != nil {
+	if sr.Struct.HasImplements() && loaded != nil {
 		var err error
-		decls, err = filterLinknameStructsImplementing(loaded, rs, decls, sr.Struct.Implements)
+		decls, err = filterLinknameStructsImplementing(loaded, rs, decls, added, sr.Struct.Implements)
 		if err != nil {
 			return nil, ex.Wrapf(err, "struct rule %q: resolving implements %q", sr.Name, sr.Struct.Implements)
 		}
@@ -512,17 +521,127 @@ func filterLinknameStructsImplementing(
 	loaded *linknameLoadedPackages,
 	rs *rule.InstRuleSet,
 	decls []ast.StructDecl,
+	added *linknameRuleSymbols,
 	ifaceName string,
 ) ([]ast.StructDecl, error) {
 	pkg := loaded.packageForRuleSet(rs)
 	if pkg == nil || pkg.Types == nil {
 		return nil, nil
 	}
+	addedFiles := added.filesForRuleSet(rs)
 	iface, found, err := lookupLinknameInterface(pkg, loaded.byPath, ifaceName)
-	if err != nil || !found {
+	if err != nil {
 		return nil, err
 	}
-	return ast.FilterStructsImplementing(pkg.Types.Scope(), decls, iface), nil
+	if !found {
+		if len(rs.FileRules) > 0 && len(addedFiles) > 0 {
+			return decls, nil
+		}
+		return nil, nil
+	}
+	matched := ast.FilterStructsImplementing(pkg.Types.Scope(), decls, iface)
+	if len(rs.FileRules) == 0 || len(addedFiles) == 0 {
+		return matched, nil
+	}
+	addedReceivers := addedFileMethodReceivers(addedFiles)
+	if len(addedReceivers) == 0 {
+		return matched, nil
+	}
+	inMatched := make(map[string]bool, len(matched))
+	for _, decl := range matched {
+		inMatched[decl.Spec.Name.Name] = true
+	}
+	out := make([]ast.StructDecl, 0, len(decls))
+	for _, decl := range decls {
+		name := decl.Spec.Name.Name
+		if inMatched[name] || structHasAddedMethodReceiver(pkg.Types, name, addedReceivers) {
+			out = append(out, decl)
+		}
+	}
+	return out, nil
+}
+
+func structHasAddedMethodReceiver(pkg *types.Package, name string, addedReceivers map[string]bool) bool {
+	if addedReceivers[name] {
+		return true
+	}
+	obj := pkg.Scope().Lookup(name)
+	if obj == nil {
+		return false
+	}
+	return typeOrEmbeddedHasAddedReceiver(pkg, obj.Type(), addedReceivers, make(map[types.Type]bool))
+}
+
+func typeOrEmbeddedHasAddedReceiver(
+	pkg *types.Package,
+	t types.Type,
+	addedReceivers map[string]bool,
+	visited map[types.Type]bool,
+) bool {
+	for {
+		t = types.Unalias(t)
+		ptr, ok := t.(*types.Pointer)
+		if !ok {
+			break
+		}
+		t = ptr.Elem()
+	}
+	named, ok := t.(*types.Named)
+	if !ok || named.Obj() == nil {
+		return false
+	}
+	if visited[named] {
+		return false
+	}
+	visited[named] = true
+	if named.Obj().Pkg() == pkg && addedReceivers[named.Obj().Name()] {
+		return true
+	}
+	st, ok := named.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for field := range st.Fields() {
+		if field.Embedded() && typeOrEmbeddedHasAddedReceiver(pkg, field.Type(), addedReceivers, visited) {
+			return true
+		}
+	}
+	return false
+}
+
+func addedFileMethodReceivers(files []*goast.File) map[string]bool {
+	receivers := make(map[string]bool)
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			fd, ok := decl.(*goast.FuncDecl)
+			if !ok || fd.Recv == nil || len(fd.Recv.List) == 0 {
+				continue
+			}
+			if name := receiverIdentName(fd.Recv.List[0].Type); name != "" {
+				receivers[name] = true
+			}
+		}
+	}
+	return receivers
+}
+
+func receiverIdentName(expr goast.Expr) string {
+	for {
+		switch e := expr.(type) {
+		case *goast.StarExpr:
+			expr = e.X
+		case *goast.ParenExpr:
+			expr = e.X
+		case *goast.IndexExpr:
+			expr = e.X
+		case *goast.IndexListExpr:
+			expr = e.X
+		case *goast.Ident:
+			return e.Name
+		default:
+			return ""
+		}
+	}
 }
 
 func lookupLinknameInterface(
@@ -544,12 +663,9 @@ func lookupLinknameInterface(
 	if obj == nil {
 		return nil, false, nil
 	}
-	if _, isTypeName := obj.(*types.TypeName); !isTypeName {
-		return nil, false, ex.Newf("%q is not a type", name)
-	}
-	iface, isInterface := obj.Type().Underlying().(*types.Interface)
-	if !isInterface {
-		return nil, false, ex.Newf("%q is not an interface type", name)
+	iface, err := ast.ValidateInterfaceObject(obj, name)
+	if err != nil {
+		return nil, false, err
 	}
 	return iface, true, nil
 }
