@@ -36,9 +36,25 @@ var otelcInitWarned atomic.Uint32
 // trampoline checks this before calling into a hook. The first time it
 // gates a call away, it prints one warning so the skip is not silent.
 //
+// mainInitDone.Load alone establishes no happens-before edge the race
+// detector can see, so a goroutine started during init and observed to
+// finish after init completes can still report a race on state init set up.
+// In race builds this reads mainInitDoneChan instead, the same way
+// cgocallbackg does, since a channel receive is properly instrumented for
+// the race detector.
+//
 //go:linkname OtelcInitDone
 func OtelcInitDone() bool {
-	done := mainInitDone.Load()
+	var done bool
+	if raceenabled {
+		select {
+		case <-mainInitDoneChan:
+			done = true
+		default:
+		}
+	} else {
+		done = mainInitDone.Load()
+	}
 	if !done && otelcInitWarned.CompareAndSwap(0, 1) {
 		println("otelc: skipping hook call(s) before package initialization finished; see docs/troubleshooting.md")
 	}
