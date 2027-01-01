@@ -2118,7 +2118,9 @@ func TestApplyFuncRule_BeforeHookLinknameCollisionPropagatesError(t *testing.T) 
 	}
 
 	ip := newTestPhase()
-	root := parseFile(t, "package lib\n\nfunc otelc_OtelcInitDone() bool { return true }\n\nfunc A() int { return 1 }\n")
+	root := parseFile(
+		t, "package lib\n\nfunc otelc_OtelcInitDone() bool { return true }\n\nfunc A() int { return 1 }\n",
+	)
 	fn := findFuncDeclInFile(t, root, "A")
 	ip.target = root
 	ip.parser = ast.NewAstParser()
