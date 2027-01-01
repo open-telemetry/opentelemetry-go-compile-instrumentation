@@ -780,6 +780,7 @@ type Marker interface{}
 func BeforePlain(ctx HookContext, s string) {}
 func BeforeEmbed(ctx HookContext, x interface{ Marker }) {}
 func AfterVariadicEmbed(ctx HookContext, xs ...interface{ (Marker) }) {}
+func AfterSliceEmbed(ctx HookContext, xs []interface{ (Marker) }) {}
 `), 0o600))
 
 		ip := newTestPhase()
@@ -801,6 +802,12 @@ func AfterVariadicEmbed(ctx HookContext, xs ...interface{ (Marker) }) {}
 			Path:         "example.com/hooks",
 			ResolvedPath: hooksDir,
 		}
+		rAfterSliceEmbed := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "after_slice_embed"},
+			After:        "AfterSliceEmbed",
+			Path:         "example.com/hooks",
+			ResolvedPath: hooksDir,
+		}
 		rMissing := &rule.InstFuncRule{
 			InstBaseRule: rule.InstBaseRule{Name: "missing"},
 			Before:       "DoesNotExist",
@@ -817,9 +824,16 @@ func AfterVariadicEmbed(ctx HookContext, xs ...interface{ (Marker) }) {}
 		rsetAfter := &rule.InstRuleSet{
 			FuncRules: map[string][]*rule.InstFuncRule{"lib.go": {rAfterEmbed}},
 		}
+		// A plain (non-variadic) slice hook parameter, such as
+		// []interface{...}, embeds an interface in its element type just as
+		// much as a variadic one does.
+		rsetAfterSlice := &rule.InstRuleSet{
+			FuncRules: map[string][]*rule.InstFuncRule{"lib.go": {rAfterSliceEmbed}},
+		}
 		assert.False(t, ip.rsetHasEmbeddedInterfaceHook(rsetPlain))
 		assert.True(t, ip.rsetHasEmbeddedInterfaceHook(rsetBefore))
 		assert.True(t, ip.rsetHasEmbeddedInterfaceHook(rsetAfter))
+		assert.True(t, ip.rsetHasEmbeddedInterfaceHook(rsetAfterSlice))
 
 		_, _, err := ip.resolveHookDeclAndFile(rMissing, true)
 		require.Error(t, err)

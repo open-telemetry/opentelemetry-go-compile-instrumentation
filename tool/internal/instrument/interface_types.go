@@ -181,8 +181,18 @@ func (ip *instrumentPhase) hookHasEmbeddedInterface(t *rule.InstFuncRule, before
 	}
 	for _, field := range hookFunc.Type.Params.List {
 		expr := field.Type
-		if el, ok := expr.(*dst.Ellipsis); ok {
-			expr = el.Elt
+		switch e := expr.(type) {
+		case *dst.Ellipsis:
+			expr = e.Elt
+		case *dst.ArrayType:
+			// A plain (non-variadic) slice parameter, such as []SomeIface,
+			// can embed an interface in its element type just as much as a
+			// variadic one; unwrapInterfaceSlotPair treats both the same
+			// way when it later matches this hook's interface slot against
+			// the target's.
+			if e.Len == nil {
+				expr = e.Elt
+			}
 		}
 		if iface, ok := unwrapInterfaceExpr(expr); ok && hasEmbeddedInterface(iface) {
 			return true
