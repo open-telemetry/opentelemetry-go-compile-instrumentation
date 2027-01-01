@@ -4017,3 +4017,28 @@ func TestInterceptVetReportsUnreadablePreservedSource(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "checking preserved generated source")
 }
+
+func TestCompileWorkDir(t *testing.T) {
+	t.Run("uses -o directory when -linkobj is absent", func(t *testing.T) {
+		got := compileWorkDir([]string{"compile", "-o", filepath.Join("/tmp/work/b002", "_pkg_.a"), "-p", "example.com/a"})
+		assert.Equal(t, filepath.Clean("/tmp/work/b002"), got)
+	})
+
+	t.Run("prefers -linkobj directory over shared export -o directory", func(t *testing.T) {
+		pkgA := compileWorkDir([]string{
+			"compile",
+			"-o", filepath.Join("/tmp/work/export", "b001.a"),
+			"-linkobj", filepath.Join("/tmp/work/b001", "_go_.o"),
+			"-p", "example.com/a/util",
+		})
+		pkgB := compileWorkDir([]string{
+			"compile",
+			"-o", filepath.Join("/tmp/work/export", "b002.a"),
+			"-linkobj", filepath.Join("/tmp/work/b002", "_go_.o"),
+			"-p", "example.com/b/util",
+		})
+		assert.Equal(t, filepath.Clean("/tmp/work/b001"), pkgA)
+		assert.Equal(t, filepath.Clean("/tmp/work/b002"), pkgB)
+		assert.NotEqual(t, pkgA, pkgB)
+	})
+}

@@ -297,17 +297,25 @@ func interceptCompile(ctx context.Context, args []string) ([]string, error) {
 	return interceptCompileWithNested(ctx, args, false)
 }
 
-func interceptCompileWithNested(ctx context.Context, args []string, nested bool) ([]string, error) {
-	// Read compilation output directory
+// compileWorkDir returns the package-private directory for instrumented source
+// and helper files. On Go 1.28+, -o points into a shared $WORK/export directory
+// while -linkobj points into the package's own $WORK/bNNN directory.
+func compileWorkDir(args []string) string {
+	if linkObj := util.FindFlagValue(args, "-linkobj"); linkObj != "" {
+		return filepath.Dir(linkObj)
+	}
 	target := util.FindFlagValue(args, "-o")
 	util.Assert(target != "", "missing -o flag value")
+	return filepath.Dir(target)
+}
 
+func interceptCompileWithNested(ctx context.Context, args []string, nested bool) ([]string, error) {
 	// Extract -importcfg flag
 	importCfgPath := util.FindFlagValue(args, "-importcfg")
 
 	ip := &instrumentPhase{
 		logger:           util.LoggerFromContext(ctx),
-		workDir:          filepath.Dir(target),
+		workDir:          compileWorkDir(args),
 		compileArgs:      args,
 		importConfigPath: importCfgPath,
 		nested:           nested,
