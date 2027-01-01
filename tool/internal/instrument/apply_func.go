@@ -54,12 +54,17 @@ func findJumpPoint(jumpIf *dst.IfStmt) *dst.BlockStmt {
 // syntheticNamer returns a generator of "prefix_hash_N" identifiers. hash is
 // a per-rule value (see InstFuncRule.Identity) folded into every generated
 // name to prevent conflicts with other identifiers.
-// The signature (receiver, parameters, and results) is still checked defensively
-// so the generator never reuses a name that is already declared there or one
-// it has already generated.
+// The signature (receiver, type parameters, parameters, and results) is still
+// checked defensively so the generator never reuses a name that is already
+// declared there or one it has already generated.
 func syntheticNamer(funcDecl *dst.FuncDecl, hash string) func(prefix string) string {
 	taken := make(map[string]bool)
-	for _, list := range []*dst.FieldList{funcDecl.Recv, funcDecl.Type.Params, funcDecl.Type.Results} {
+	for _, list := range []*dst.FieldList{
+		funcDecl.Recv,
+		funcDecl.Type.TypeParams,
+		funcDecl.Type.Params,
+		funcDecl.Type.Results,
+	} {
 		if list == nil {
 			continue
 		}
@@ -137,6 +142,7 @@ func collectArguments(funcDecl *dst.FuncDecl, hash string) []string {
 			args = append(args, receiver)
 		}
 	}
+	nameBlankFuncTypeParams(funcDecl.Type.TypeParams, next)
 	for _, field := range funcDecl.Type.Params.List {
 		util.Assert(field.Type != nil, "why not otherwise")
 		if field.Names == nil {
@@ -176,6 +182,24 @@ func nameBlankReceiverTypeParams(recvType dst.Expr, next func(prefix string) str
 	for _, index := range indices {
 		if ident, ok := index.(*dst.Ident); ok && ident.Name == ast.IdentIgnore {
 			ident.Name = next(ignoredTypeParam)
+		}
+	}
+}
+
+// nameBlankFuncTypeParams gives each blank type parameter of a generic
+// function, such as the _ in func First[T any, _ comparable](x T) T, a
+// generated name. The trampolines declare the function's type parameters
+// again and the jump passes them as type arguments, but _ cannot be used
+// as a type.
+func nameBlankFuncTypeParams(typeParams *dst.FieldList, next func(prefix string) string) {
+	if typeParams == nil {
+		return
+	}
+	for _, field := range typeParams.List {
+		for _, name := range field.Names {
+			if name.Name == ast.IdentIgnore {
+				name.Name = next(ignoredTypeParam)
+			}
 		}
 	}
 }
