@@ -25,6 +25,26 @@ func kept() {}
 	assert.False(t, funcIgnored(nil), "code outside a function is never ignored")
 }
 
+// TestApplyIgnoredFuncs_LinknameCollisionPropagatesError covers the
+// otelc_SuppressHooks collision branch as applyIgnoredFuncs's caller
+// actually observes it: it must fail instead of silently instrumenting with
+// a call to whatever the colliding function does.
+func TestApplyIgnoredFuncs_LinknameCollisionPropagatesError(t *testing.T) {
+	root := parseFile(t, `package main
+
+func otelc_SuppressHooks() {}
+
+//otelc:ignore
+func ignored() {
+	println("direct")
+}
+`)
+
+	_, err := newTestPhase().applyIgnoredFuncs(root)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelc_SuppressHooks")
+}
+
 func TestApplyIgnoredFuncs_SuppressesHooksInFunctionBody(t *testing.T) {
 	root := parseFile(t, `package main
 

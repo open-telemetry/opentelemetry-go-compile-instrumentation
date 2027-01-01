@@ -1217,6 +1217,29 @@ func TestInstrumentFileFastSkip(t *testing.T) {
 		_, err = ip.instrumentFile(t.Context(), src, []rule.InstRule{invalidValLit})
 		require.ErrorContains(t, err, "failed to compile value template")
 	})
+
+	// TestInstrumentFileFastSkip/wraps_applyIgnoredFuncs_linkname_collision
+	// covers instrumentFile's own error-wrap around applyIgnoredFuncs: a
+	// linkname helper name collision there must surface as a file-scoped
+	// error instead of being silently swallowed.
+	t.Run("wraps applyIgnoredFuncs linkname collision", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "plain.go", `package pkg
+
+func otelc_SuppressHooks() {}
+
+//otelc:ignore
+func ignored() {
+	println("direct")
+}
+`)
+		ip := newIP(t, workDir)
+
+		_, err := ip.instrumentFile(t.Context(), src, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "applying //otelc:ignore functions in")
+		assert.Contains(t, err.Error(), "otelc_SuppressHooks")
+	})
 }
 
 func TestCanFastSkipCallLitMatchers(t *testing.T) {
