@@ -534,7 +534,7 @@ func filterLinknameStructsImplementing(
 		return nil, err
 	}
 	if !found {
-		if len(rs.FileRules) > 0 && addedFileMayDeclareInterface(addedFiles, rs.ModulePath, ifaceName) {
+		if len(rs.FileRules) > 0 && len(addedFiles) > 0 {
 			return decls, nil
 		}
 		return nil, nil
@@ -554,33 +554,56 @@ func filterLinknameStructsImplementing(
 	out := make([]ast.StructDecl, 0, len(decls))
 	for _, decl := range decls {
 		name := decl.Spec.Name.Name
-		if inMatched[name] || addedReceivers[name] {
+		if inMatched[name] || structHasAddedMethodReceiver(pkg.Types, name, addedReceivers) {
 			out = append(out, decl)
 		}
 	}
 	return out, nil
 }
 
-func addedFileMayDeclareInterface(files []*goast.File, rsPkgPath, ifaceName string) bool {
-	if len(files) == 0 {
+func structHasAddedMethodReceiver(pkg *types.Package, name string, addedReceivers map[string]bool) bool {
+	if addedReceivers[name] {
+		return true
+	}
+	obj := pkg.Scope().Lookup(name)
+	if obj == nil {
 		return false
 	}
-	path, typeName, err := ast.ParseInterfaceName(ifaceName)
-	if err != nil || (path != "" && path != rsPkgPath) {
+	return typeOrEmbeddedHasAddedReceiver(pkg, obj.Type(), addedReceivers, make(map[types.Type]bool))
+}
+
+func typeOrEmbeddedHasAddedReceiver(
+	pkg *types.Package,
+	t types.Type,
+	addedReceivers map[string]bool,
+	visited map[types.Type]bool,
+) bool {
+	for {
+		t = types.Unalias(t)
+		ptr, ok := t.(*types.Pointer)
+		if !ok {
+			break
+		}
+		t = ptr.Elem()
+	}
+	named, ok := t.(*types.Named)
+	if !ok || named.Obj() == nil {
 		return false
 	}
-	for _, f := range files {
-		for _, decl := range f.Decls {
-			genDecl, ok := decl.(*goast.GenDecl)
-			if !ok || genDecl.Tok != token.TYPE {
-				continue
-			}
-			for _, spec := range genDecl.Specs {
-				ts, tsOK := spec.(*goast.TypeSpec)
-				if tsOK && ts.Name != nil && ts.Name.Name == typeName {
-					return true
-				}
-			}
+	if visited[named] {
+		return false
+	}
+	visited[named] = true
+	if named.Obj().Pkg() == pkg && addedReceivers[named.Obj().Name()] {
+		return true
+	}
+	st, ok := named.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for field := range st.Fields() {
+		if field.Embedded() && typeOrEmbeddedHasAddedReceiver(pkg, field.Type(), addedReceivers, visited) {
+			return true
 		}
 	}
 	return false
