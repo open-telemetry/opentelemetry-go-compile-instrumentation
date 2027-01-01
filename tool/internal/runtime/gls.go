@@ -189,10 +189,13 @@ func SupportsInitDoneAtomic(procSource []byte) bool {
 }
 
 // BuildRuleSet creates the matched rule set for stdlib runtime. When procFile
-// names a readable file, only the InitDone file rule matching what that
-// source actually declares is added; otherwise, conservatively, both are
-// added and left for a later, less precise check to narrow down.
-func BuildRuleSet(runtime2File, procFile string) *rule.InstRuleSet {
+// is empty, there is no proc.go source to check at all, so both InitDone file
+// rules are added, conservatively, and left for a later, less precise check
+// to narrow down. When procFile is set but cannot be read, that source was
+// expected to settle which variant applies, so this returns an error instead
+// of adding both: together, they declare OtelcInitDone and otelcInitWarned
+// twice, which fails compilation.
+func BuildRuleSet(runtime2File, procFile string) (*rule.InstRuleSet, error) {
 	rset := rule.NewInstRuleSet(TargetRuntime)
 	rset.PackageName = TargetRuntime
 	rset.IsTest = false
@@ -200,23 +203,26 @@ func BuildRuleSet(runtime2File, procFile string) *rule.InstRuleSet {
 	if runtime2File != "" {
 		rset.AddStructRule(runtime2File, StructRule())
 	}
-	if procFile != "" {
-		rset.AddRawRule(procFile, RawRule())
-		rset.AddRawRule(procFile, CleanupRawRule())
-	}
 	rset.AddFileRule(FileRule())
-	if procSource, err := os.ReadFile(procFile); err == nil {
-		if SupportsInitDoneAtomic(procSource) {
-			rset.AddFileRule(InitDoneAtomicFileRule())
-		} else {
-			rset.AddFileRule(InitDoneLegacyFileRule())
-		}
-	} else {
+	if procFile == "" {
 		rset.AddFileRule(InitDoneAtomicFileRule())
+		rset.AddFileRule(InitDoneLegacyFileRule())
+		return rset, nil
+	}
+
+	rset.AddRawRule(procFile, RawRule())
+	rset.AddRawRule(procFile, CleanupRawRule())
+	procSource, err := os.ReadFile(procFile)
+	if err != nil {
+		return nil, ex.Wrapf(err, "reading runtime proc.go source to select the OtelcInitDone variant")
+	}
+	if SupportsInitDoneAtomic(procSource) {
+		rset.AddFileRule(InitDoneAtomicFileRule())
+	} else {
 		rset.AddFileRule(InitDoneLegacyFileRule())
 	}
 
-	return rset
+	return rset, nil
 }
 
 // Rules returns the built-in GLS instrumentation rules.

@@ -15,7 +15,7 @@ import (
 // runtime2.go), raw rules (for runtime.newproc1 and runtime.gfput in proc.go),
 // and an internal file rule (for runtime_gls.go) read from embedded sources
 // during instrumentation.
-func matchRuntimeGLS(deps []*Dependency) []*rule.InstRuleSet {
+func matchRuntimeGLS(deps []*Dependency) ([]*rule.InstRuleSet, error) {
 	var runtimeDep *Dependency
 	for _, dep := range deps {
 		if dep.ImportPath == toolruntime.TargetRuntime {
@@ -24,7 +24,7 @@ func matchRuntimeGLS(deps []*Dependency) []*rule.InstRuleSet {
 		}
 	}
 	if runtimeDep == nil {
-		return nil
+		return nil, nil
 	}
 
 	var runtime2File, procFile string
@@ -36,9 +36,12 @@ func matchRuntimeGLS(deps []*Dependency) []*rule.InstRuleSet {
 			procFile = src
 		}
 	}
-	set := toolruntime.BuildRuleSet(runtime2File, procFile)
+	set, err := toolruntime.BuildRuleSet(runtime2File, procFile)
+	if err != nil {
+		return nil, err
+	}
 	if len(runtimeDep.CgoFiles) > 0 {
 		set.SetCgoFileMap(runtimeDep.CgoFiles)
 	}
-	return []*rule.InstRuleSet{set}
+	return []*rule.InstRuleSet{set}, nil
 }

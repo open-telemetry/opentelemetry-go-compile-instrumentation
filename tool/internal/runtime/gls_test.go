@@ -285,22 +285,20 @@ func TestReadInternalFile(t *testing.T) {
 	assert.Contains(t, err.Error(), "unknown internal runtime file")
 }
 
-func TestBuildRuleSet(t *testing.T) {
-	// procFile does not exist, so its content cannot settle which InitDone
-	// variant applies: both are conservatively added, same as before setup
-	// could check the real proc.go source.
+func TestBuildRuleSet_NoProcFile(t *testing.T) {
+	// procFile is empty, so there is no proc.go source to check at all: both
+	// InitDone variants are conservatively added, same as before setup could
+	// check the real proc.go source.
 	runtime2File := filepath.Join(t.TempDir(), "runtime2.go")
-	procFile := filepath.Join(t.TempDir(), "proc.go")
 
-	rset := BuildRuleSet(runtime2File, procFile)
+	rset, err := BuildRuleSet(runtime2File, "")
+	require.NoError(t, err)
 	require.NotNil(t, rset)
 	assert.Equal(t, TargetRuntime, rset.ModulePath)
 	assert.Equal(t, TargetRuntime, rset.PackageName)
 	assert.False(t, rset.IsTest)
 	assert.Len(t, rset.StructRules[runtime2File], 1)
-	assert.Len(t, rset.RawRules[procFile], 2)
-	assert.Equal(t, "goroutine_propagate", rset.RawRules[procFile][0].Name)
-	assert.Equal(t, "goroutine_cleanup", rset.RawRules[procFile][1].Name)
+	assert.Empty(t, rset.RawRules)
 	require.Len(t, rset.FileRules, 3)
 	names := make([]string, len(rset.FileRules))
 	for i, fr := range rset.FileRules {
@@ -308,6 +306,19 @@ func TestBuildRuleSet(t *testing.T) {
 		assert.Empty(t, fr.ResolvedPath)
 	}
 	assert.Equal(t, []string{"gls_linker", "gls_initdone_atomic", "gls_initdone_legacy"}, names)
+}
+
+func TestBuildRuleSet_ProcFileUnreadable(t *testing.T) {
+	// procFile is set but does not exist, so its content was expected to
+	// settle which InitDone variant applies but cannot be read: adding both
+	// variants here, instead of erroring, would declare OtelcInitDone and
+	// otelcInitWarned twice and fail compilation.
+	procFile := filepath.Join(t.TempDir(), "proc.go")
+
+	rset, err := BuildRuleSet("", procFile)
+	require.Error(t, err)
+	assert.Nil(t, rset)
+	assert.Contains(t, err.Error(), "reading runtime proc.go source")
 }
 
 func TestBuildRuleSet_PicksInitDoneVariantFromRealProcSource(t *testing.T) {
@@ -323,7 +334,12 @@ func TestBuildRuleSet_PicksInitDoneVariantFromRealProcSource(t *testing.T) {
 			procFile := filepath.Join(t.TempDir(), "proc.go")
 			require.NoError(t, os.WriteFile(procFile, []byte(tc.procSource), 0o600))
 
-			rset := BuildRuleSet("", procFile)
+			rset, err := BuildRuleSet("", procFile)
+			require.NoError(t, err)
+
+			require.Len(t, rset.RawRules[procFile], 2)
+			assert.Equal(t, "goroutine_propagate", rset.RawRules[procFile][0].Name)
+			assert.Equal(t, "goroutine_cleanup", rset.RawRules[procFile][1].Name)
 
 			names := make([]string, len(rset.FileRules))
 			for i, fr := range rset.FileRules {

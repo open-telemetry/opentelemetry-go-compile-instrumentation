@@ -573,7 +573,11 @@ func (sp *setupPhase) matchAllDeps(
 	// every set that shares a ModulePath a second time.
 	matched = append(matched, injected...)
 
-	matched = append(matched, matchRuntimeGLS(deps)...)
+	runtimeGLS, err := matchRuntimeGLS(deps)
+	if err != nil {
+		return nil, ex.Wrapf(err, "matching stdlib runtime for GLS instrumentation")
+	}
+	matched = append(matched, runtimeGLS...)
 
 	if err = sp.checkRequiredRules(matched); err != nil {
 		return nil, err

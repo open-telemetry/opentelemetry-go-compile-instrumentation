@@ -25,7 +25,9 @@ func TestMatchRuntimeGLS_NoRuntimeDep(t *testing.T) {
 		{ImportPath: "example.com/other"},
 	}
 
-	assert.Nil(t, matchRuntimeGLS(deps))
+	sets, err := matchRuntimeGLS(deps)
+	require.NoError(t, err)
+	assert.Nil(t, sets)
 }
 
 func TestMatchRuntimeGLS_WithRuntimeDep(t *testing.T) {
@@ -48,7 +50,8 @@ func TestMatchRuntimeGLS_WithRuntimeDep(t *testing.T) {
 		},
 	}
 
-	sets := matchRuntimeGLS(deps)
+	sets, err := matchRuntimeGLS(deps)
+	require.NoError(t, err)
 	require.Len(t, sets, 1)
 
 	rset := sets[0]
@@ -78,6 +81,7 @@ func TestMatchRuntimeGLS_StoreIsWorkDirIndependent(t *testing.T) {
 	mockRuntimeDir := t.TempDir()
 	runtime2File := filepath.Join(mockRuntimeDir, "runtime2.go")
 	procFile := filepath.Join(mockRuntimeDir, "proc.go")
+	require.NoError(t, os.WriteFile(procFile, []byte("package runtime\n"), 0o644))
 	deps := []*Dependency{{
 		ImportPath: toolruntime.TargetRuntime,
 		Sources:    []string{runtime2File, procFile},
@@ -87,7 +91,8 @@ func TestMatchRuntimeGLS_StoreIsWorkDirIndependent(t *testing.T) {
 		t.Helper()
 		t.Setenv(util.EnvOtelcWorkDir, wd)
 		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
-		sets := matchRuntimeGLS(deps)
+		sets, err := matchRuntimeGLS(deps)
+		require.NoError(t, err)
 		require.NoError(t, resolveRulePaths(t.Context(), sets, nil))
 		require.NoError(t, newTestSetupPhase().store(sets))
 		data, err := os.ReadFile(util.GetMatchedRuleFile())
@@ -104,7 +109,8 @@ func TestWarnIfNoInstrumentationMatched_RuntimeOnly(t *testing.T) {
 	var logs bytes.Buffer
 	sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&logs, nil))}
 
-	runtimeSet := toolruntime.BuildRuleSet("", "")
+	runtimeSet, err := toolruntime.BuildRuleSet("", "")
+	require.NoError(t, err)
 	sp.warnIfNoInstrumentationMatched([]*rule.InstRuleSet{runtimeSet})
 
 	assert.Contains(t, logs.String(), "no instrumentation rules matched any dependencies")
@@ -114,7 +120,8 @@ func TestWarnIfNoInstrumentationMatched_WithLibraryRules(t *testing.T) {
 	var logs bytes.Buffer
 	sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&logs, nil))}
 
-	runtimeSet := toolruntime.BuildRuleSet("", "")
+	runtimeSet, err := toolruntime.BuildRuleSet("", "")
+	require.NoError(t, err)
 	libSet := rule.NewInstRuleSet("example.com/lib")
 	libSet.AddFileRule(&rule.InstFileRule{Path: "example.com/lib/hooks", File: "hook.go"})
 	sp.warnIfNoInstrumentationMatched([]*rule.InstRuleSet{runtimeSet, libSet})
@@ -129,11 +136,13 @@ func TestWarnIfNoInstrumentationMatched_WithLibraryRules(t *testing.T) {
 // so builds in different work dirs can reuse each other's cached compiles.
 func TestRuntimeGLSDigestIsWorkDirIndependent(t *testing.T) {
 	runtimeSrc := t.TempDir()
+	procFile := filepath.Join(runtimeSrc, "proc.go")
+	require.NoError(t, os.WriteFile(procFile, []byte("package runtime\n"), 0o644))
 	deps := []*Dependency{{
 		ImportPath: toolruntime.TargetRuntime,
 		Sources: []string{
 			filepath.Join(runtimeSrc, "runtime2.go"),
-			filepath.Join(runtimeSrc, "proc.go"),
+			procFile,
 		},
 	}}
 
@@ -146,7 +155,8 @@ func TestRuntimeGLSDigestIsWorkDirIndependent(t *testing.T) {
 		t.Helper()
 		t.Setenv(util.EnvOtelcWorkDir, workDir)
 		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
-		sets := matchRuntimeGLS(deps)
+		sets, err := matchRuntimeGLS(deps)
+		require.NoError(t, err)
 		require.NotEmpty(t, sets)
 		matched, err := json.Marshal(sets)
 		require.NoError(t, err)
@@ -173,17 +183,20 @@ func TestRuntimeGLSDigestIsWorkDirIndependent(t *testing.T) {
 // receive the identical injected hash.
 func TestRuntimeGLSInjectedHashIsWorkDirIndependent(t *testing.T) {
 	runtimeSrc := t.TempDir()
+	procFile := filepath.Join(runtimeSrc, "proc.go")
+	require.NoError(t, os.WriteFile(procFile, []byte("package runtime\n"), 0o644))
 	deps := []*Dependency{{
 		ImportPath: toolruntime.TargetRuntime,
 		Sources: []string{
 			filepath.Join(runtimeSrc, "runtime2.go"),
-			filepath.Join(runtimeSrc, "proc.go"),
+			procFile,
 		},
 	}}
 	hashIn := func(workDir string) string {
 		t.Helper()
 		t.Setenv(util.EnvOtelcWorkDir, workDir)
-		sets := matchRuntimeGLS(deps)
+		sets, err := matchRuntimeGLS(deps)
+		require.NoError(t, err)
 		var loaded []rule.InstRule
 		for _, s := range sets {
 			loaded = slices.AppendSeq(loaded, s.AllRules())
