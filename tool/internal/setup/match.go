@@ -1139,8 +1139,18 @@ func (sp *setupPhase) matchGeneralFileNoAST(env *preciseMatchEnv, scan *generalF
 	var deferredCallLit []rule.InstRule
 	var deferredMethodCall []*rule.InstCallRule
 	hasTextMatch := false
+	// origIndex tracks each rule's position in env.ruleFilters, so the call
+	// rules this matches can be restored to that relative order below:
+	// groupRules documents "then in the order setup matched them" as the
+	// tie-break for equal rule order, and applyMethodCallNoAST below is
+	// called, and so adds its matches, before applyCallLitNoAST regardless
+	// of how method_call and function_call rules were interleaved in the
+	// rule set, which the AST matching path (matchGeneralFileAST) does not
+	// do: it keeps every call rule in one slice throughout.
+	origIndex := make(map[rule.InstRule]int, len(env.ruleFilters))
 
-	for _, rf := range env.ruleFilters {
+	for i, rf := range env.ruleFilters {
+		origIndex[rf.rule] = i
 		if evalWhereNoAST(rf.where, scan.mctx, scan.src) == whereFalse {
 			sp.reportDecision(scan.source, rf.rule, "where_mismatch")
 			continue
@@ -1182,13 +1192,27 @@ func (sp *setupPhase) matchGeneralFileNoAST(env *preciseMatchEnv, scan *generalF
 		}
 	}
 
+	baseline := len(env.set.CallRules[scan.source])
+	hasMethodCallMatch := false
 	if len(deferredMethodCall) > 0 {
-		sp.applyMethodCallNoAST(env, scan, deferredMethodCall)
+		hasMethodCallMatch = sp.applyMethodCallNoAST(env, scan, deferredMethodCall)
 	}
-	if len(deferredCallLit) == 0 {
-		return nil
+	if len(deferredCallLit) > 0 {
+		if err := sp.applyCallLitNoAST(env, scan, deferredCallLit, hasTextMatch, hasMethodCallMatch); err != nil {
+			return err
+		}
 	}
-	return sp.applyCallLitNoAST(env, scan, deferredCallLit, hasTextMatch)
+	// Restore the relative order the two calls above disturbed: they always
+	// add every method_call match before any function_call match, while
+	// groupRules later expects ties on equal rule order broken by "the
+	// order setup matched them" (see origIndex above).
+	added := env.set.CallRules[scan.source]
+	if tail := added[baseline:]; len(tail) > 1 {
+		slices.SortStableFunc(tail, func(a, b *rule.InstCallRule) int {
+			return cmp.Compare(origIndex[a], origIndex[b])
+		})
+	}
+	return nil
 }
 
 // applyMethodCallNoAST attaches each method_call rule in rules whose method
@@ -1200,9 +1224,15 @@ func (sp *setupPhase) matchGeneralFileNoAST(env *preciseMatchEnv, scan *generalF
 // rule already matched this package, rules are kept unconditionally, since
 // injected code may introduce new method calls the file's own bytes do not
 // contain, mirroring the same conservative keep used for function_call and
-// struct_literal rules in applyCallLitNoAST.
-func (sp *setupPhase) applyMethodCallNoAST(env *preciseMatchEnv, scan *generalFileScan, rules []*rule.InstCallRule) {
+// struct_literal rules in applyCallLitNoAST. It reports whether it kept any
+// rule, so applyCallLitNoAST's own forceKeep decision can account for a
+// method_call rule's replace or append_args having introduced a
+// function_call or struct_literal the file's own bytes do not contain yet.
+func (sp *setupPhase) applyMethodCallNoAST(
+	env *preciseMatchEnv, scan *generalFileScan, rules []*rule.InstCallRule,
+) bool {
 	forceKeep := len(env.set.FileRules) > 0
+	matched := false
 	for _, rt := range rules {
 		if !forceKeep && !bytes.Contains(scan.src, []byte(rt.FuncName)) {
 			sp.reportDecision(scan.source, rt, "call_not_found")
@@ -1211,7 +1241,9 @@ func (sp *setupPhase) applyMethodCallNoAST(env *preciseMatchEnv, scan *generalFi
 		env.set.AddCallRule(scan.source, rt)
 		sp.Debug("Match call rule", "rule", rt, "dep", env.dep)
 		sp.reportDecision(scan.source, rt, "")
+		matched = true
 	}
+	return matched
 }
 
 func (sp *setupPhase) applyCallLitNoAST(
@@ -1219,8 +1251,9 @@ func (sp *setupPhase) applyCallLitNoAST(
 	scan *generalFileScan,
 	deferredCallLit []rule.InstRule,
 	hasTextMatch bool,
+	hasMethodCallMatch bool,
 ) error {
-	if len(env.set.FileRules) > 0 {
+	if len(env.set.FileRules) > 0 || hasMethodCallMatch {
 		for _, r := range deferredCallLit {
 			switch rt := r.(type) {
 			case *rule.InstCallRule:

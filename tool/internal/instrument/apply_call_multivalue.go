@@ -97,17 +97,25 @@ func hasSoleCallArg(call *dst.CallExpr) bool {
 	return isCall
 }
 
-// needsTypesForAppendArgs reports whether a function_call rule with
-// append_args matches a call that hasSoleCallArg accepts, in one of the
+// needsTypesForAppendArgs reports whether a function_call or method_call rule
+// with append_args matches a call that hasSoleCallArg accepts, in one of the
 // files of file2rules. Only then does the rule need type information, to
-// tell whether that argument returns several values. The check reads the
-// files again and compares the function name only, so it can report true
-// for a call that the rule does not match.
+// tell whether that argument returns several values. A method_call rule
+// needs this just as much as a function_call rule: appendArgsAfterMultiValue
+// rejects a method_call whose only argument returns several values instead
+// of silently appending to it, and it can only tell when the call's argument
+// count matches if soleCallArgs was actually populated for it. The check
+// reads the files again and compares the function name only, so it can
+// report true for a call that the rule does not match.
 func needsTypesForAppendArgs(file2rules map[string][]rule.InstRule) bool {
 	for file, rules := range file2rules {
 		funcNames := make(map[string]bool)
 		for _, r := range rules {
-			if cr, ok := r.(*rule.InstCallRule); ok && cr.FunctionCall != "" && len(cr.AppendArgs) > 0 {
+			cr, ok := r.(*rule.InstCallRule)
+			if !ok || len(cr.AppendArgs) == 0 {
+				continue
+			}
+			if cr.FunctionCall != "" || cr.MethodCall != "" {
 				funcNames[cr.FuncName] = true
 			}
 		}

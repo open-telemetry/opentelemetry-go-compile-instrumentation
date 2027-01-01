@@ -5618,6 +5618,55 @@ func TestMatchGeneralFile_NoASTLiteralsAndErrors(t *testing.T) {
 		assert.Equal(t, []*rule.InstCallRule{methodRule}, got.CallRules[src])
 	})
 
+	t.Run("no-AST path keeps function_call rule conservatively when a method_call rule matched", func(t *testing.T) {
+		// callRule's own FuncName ("NewRequest") never appears in src, so
+		// without accounting for methodRule's match, callRule would be
+		// dropped as "call_not_found" even though methodRule's replace or
+		// append_args could introduce a call to it.
+		methodRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "client-do", Target: rule.NewTarget("**")},
+			MethodCall:   "net/http.Client.Do", ImportPath: "net/http", FuncName: "Do",
+		}
+		callRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "new-request", Target: rule.NewTarget("**")},
+			FunctionCall: "net/http.NewRequest", ImportPath: "net/http", FuncName: "NewRequest",
+		}
+		src := writeGoSource(t, "method_injects_call.go",
+			"package p\n\nimport \"net/http\"\n\nfunc F(c http.Client) { c.Do(nil) }\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+		got, err := sp.preciseMatching(
+			t.Context(), dep, []rule.InstRule{methodRule, callRule}, rule.NewInstRuleSet(dep.ImportPath),
+		)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []*rule.InstCallRule{methodRule, callRule}, got.CallRules[src])
+	})
+
+	t.Run("no-AST path preserves declaration order between method_call and function_call rules", func(t *testing.T) {
+		// callRule is declared before methodRule, so the match result must
+		// keep that order even though applyMethodCallNoAST always adds its
+		// matches before applyCallLitNoAST runs.
+		callRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "new-request", Target: rule.NewTarget("**")},
+			FunctionCall: "net/http.NewRequest", ImportPath: "net/http", FuncName: "NewRequest",
+		}
+		methodRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "client-do", Target: rule.NewTarget("**")},
+			MethodCall:   "net/http.Client.Do", ImportPath: "net/http", FuncName: "Do",
+		}
+		src := writeGoSource(t, "order.go",
+			"package p\n\nimport \"net/http\"\n\n"+
+				"func F(c http.Client) { c.Do(nil); _, _ = http.NewRequest(\"\", \"\", nil) }\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+		set := rule.NewInstRuleSet(dep.ImportPath)
+		set.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "extra", Target: rule.NewTarget("example.com/p")},
+			File:         "extra.go",
+		})
+		got, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{callRule, methodRule}, set)
+		require.NoError(t, err)
+		assert.Equal(t, []*rule.InstCallRule{callRule, methodRule}, got.CallRules[src])
+	})
+
 	t.Run("general path package-only filter and read/parse errors", func(t *testing.T) {
 		pkgRule := &rule.InstFuncRule{
 			InstBaseRule: rule.InstBaseRule{

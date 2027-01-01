@@ -392,6 +392,14 @@ func TestNeedsTypesForAppendArgs(t *testing.T) {
 		FuncName:     "New",
 		Replace:      "({{ . }})",
 	}
+	methodAppendRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "append_log"},
+		MethodCall:   multiValueLibPath + ".Logger.Log",
+		ImportPath:   multiValueLibPath,
+		RecvType:     "Logger",
+		FuncName:     "Log",
+		AppendArgs:   []string{`"traced"`},
+	}
 
 	tests := []struct {
 		name  string
@@ -408,6 +416,10 @@ func TestNeedsTypesForAppendArgs(t *testing.T) {
 		{"other function", write("g.go", "var _ = lib.Other(defaults())"), []rule.InstRule{appendRule}, false},
 		{"replace only", write("h.go", "var _ = lib.New(defaults())"), []rule.InstRule{replaceRule}, false},
 		{"unreadable file", filepath.Join(dir, "missing.go"), []rule.InstRule{appendRule}, true},
+		{
+			"method_call sole argument", write("i.go", "var l lib.Logger\nvar _ = l.Log(defaults())"),
+			[]rule.InstRule{methodAppendRule}, true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
