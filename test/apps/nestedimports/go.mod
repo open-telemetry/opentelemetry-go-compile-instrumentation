@@ -7,10 +7,10 @@ replace go.opentelemetry.io/otelc/test/apps/nestedimports/instrumentation => ./i
 require go.opentelemetry.io/otelc/test/apps/nestedimports/instrumentation v0.0.0-00010101000000-000000000000
 
 require (
-	github.com/bmatcuk/doublestar/v4 v4.10.3 // indirect
+	github.com/bmatcuk/doublestar/v4 v4.10.7 // indirect
 	github.com/dave/dst v0.28.0 // indirect
-	github.com/gofrs/flock v0.13.1 // indirect
-	github.com/urfave/cli/v3 v3.14.0 // indirect
+	github.com/gofrs/flock v0.13.2 // indirect
+	github.com/urfave/cli/v3 v3.16.3 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
 	github.com/valyala/fasttemplate v1.2.2 // indirect
 	golang.org/x/mod v0.44.0 // indirect
@@ -22,7 +22,7 @@ require (
 require (
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect
 	go.opentelemetry.io/otelc v1.1.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
 )
 
 tool go.opentelemetry.io/otelc/tool/cmd/otelc
