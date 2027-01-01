@@ -2913,8 +2913,8 @@ func callUnmarkedMain() int
 	t.Run("validates kind, signature, and noescape on rule-added add_file symbols", func(t *testing.T) {
 		f := setupLinknameFixture(t)
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
-		runtimeRS, err := toolruntime.BuildRuleSet("", "")
-		require.NoError(t, err)
+		runtimeRS, buildErr := toolruntime.BuildRuleSet("", "")
+		require.NoError(t, buildErr)
 
 		writeFile(t, filepath.Join(f.rulesDir, "hooks_added_defs.go"), `//go:build ignore
 

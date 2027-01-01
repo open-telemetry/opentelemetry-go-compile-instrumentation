@@ -2010,8 +2010,8 @@ func (ip *instrumentPhase) callHookFunc(ctx context.Context, t *rule.InstFuncRul
 		if err = ip.callBeforeHook(t); err != nil {
 			return err
 		}
-	} else {
-		ip.callAfterHook(t)
+	} else if err = ip.callAfterHook(t); err != nil {
+		return err
 	}
 	// Fulfill the hook context before calling the real hook code.
 	if typedHookContext(ip.target, ip.targetFunc) {

@@ -49,7 +49,9 @@ func kept() {
 }
 `)
 
-	assert.True(t, newTestPhase().applyIgnoredFuncs(root))
+	changed, err := newTestPhase().applyIgnoredFuncs(root)
+	require.NoError(t, err)
+	assert.True(t, changed)
 
 	src := renderFile(t, root)
 	assert.Contains(t, src, `func ignored() (err error) {
@@ -94,7 +96,9 @@ func returnsLiteral() func() {
 `
 	root := parseFile(t, source)
 
-	assert.False(t, newTestPhase().applyIgnoredFuncs(root))
+	changed, err := newTestPhase().applyIgnoredFuncs(root)
+	require.NoError(t, err)
+	assert.False(t, changed)
 	assert.Equal(t, renderFile(t, parseFile(t, source)), renderFile(t, root))
 }
 
@@ -109,7 +113,9 @@ func callsLiteral() {
 }
 `)
 
-	assert.True(t, newTestPhase().applyIgnoredFuncs(root))
+	changed, err := newTestPhase().applyIgnoredFuncs(root)
+	require.NoError(t, err)
+	assert.True(t, changed)
 	assert.Contains(t, renderFile(t, root), `func callsLiteral() {
 	otelc_SuppressHooks()
 	defer otelc_UnsuppressHooks()
@@ -132,7 +138,9 @@ func hooked() {}
 
 	ip := newTestPhase()
 	ip.compileArgs = []string{"-p", "runtime"}
-	assert.False(t, ip.applyIgnoredFuncs(root))
+	changed, err := ip.applyIgnoredFuncs(root)
+	require.NoError(t, err)
+	assert.False(t, changed)
 	assert.NotContains(t, renderFile(t, root), "SuppressHooks")
 }
 
@@ -159,7 +167,9 @@ func helper() {}
 	changed, err := ip.applyIgnoredCallSites(file1)
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.True(t, ip.applyIgnoredFuncs(file1))
+	changed, err = ip.applyIgnoredFuncs(file1)
+	require.NoError(t, err)
+	require.True(t, changed)
 	src1 := renderFile(t, file1)
 	assert.Equal(t, 1, strings.Count(src1, "func otelc_SuppressHooks()"))
 	assert.Equal(t, 1, strings.Count(src1, "func otelc_UnsuppressHooks()"))
@@ -172,7 +182,9 @@ func Second() {
 	helper()
 }
 `)
-	require.True(t, ip.applyIgnoredFuncs(file2))
+	changed, err = ip.applyIgnoredFuncs(file2)
+	require.NoError(t, err)
+	require.True(t, changed)
 	src2 := renderFile(t, file2)
 	assert.Contains(t, src2, "\totelc_SuppressHooks()")
 	assert.NotContains(t, src2, "func otelc_SuppressHooks()", "the package already declares the stub")
