@@ -132,7 +132,7 @@ func OtelBeforeTrampoline_ProcessRequest3868073204(param0 *string) (hookContext 
 			}
 		}
 	}()
-	if otelc_hook_638528408_BeforeProcessRequest != nil {
+	if otelc_hook_638528408_BeforeProcessRequest != nil && otelc_OtelcInitDone() {
 		otelc_hook_638528408_BeforeProcessRequest(nil, *param0)
 	}
 	return nil, false
@@ -156,13 +156,16 @@ func OtelAfterTrampoline_ProcessRequest3868073204(hookContext OtelHookContext, a
 			}
 		}
 	}()
-	if otelc_hook_638528408_AfterProcessRequest != nil {
+	if otelc_hook_638528408_AfterProcessRequest != nil && otelc_OtelcInitDone() {
 		otelc_hook_638528408_AfterProcessRequest(nil, *arg0)
 	}
 }
 
 //go:linkname otelc_hook_638528408_BeforeProcessRequest testdata/golden/has-package-match.BeforeProcessRequest
 func otelc_hook_638528408_BeforeProcessRequest(hookContext OtelHookContext, param0 string)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_638528408_AfterProcessRequest testdata/golden/has-package-match.AfterProcessRequest
 func otelc_hook_638528408_AfterProcessRequest(hookContext OtelHookContext, arg0 error)

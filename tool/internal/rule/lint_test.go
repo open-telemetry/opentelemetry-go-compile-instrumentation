@@ -49,6 +49,26 @@ inject_ordered_raw:
 	assert.Empty(t, diags)
 }
 
+func TestLintFile_AllowPreInitMustBeBoolean(t *testing.T) {
+	valid := `rule:
+  target: example.com/pkg
+  where:
+    func: New
+  do:
+    - inject_hooks:
+        before: BeforeNew
+        path: example.com/hooks
+        allow_pre_init: true
+`
+	assert.Empty(t, rule.LintFile("valid.yaml", []byte(valid)))
+
+	invalid := strings.Replace(valid, "allow_pre_init: true", "allow_pre_init: yes", 1)
+	diags := rule.LintFile("invalid.yaml", []byte(invalid))
+	require.Len(t, diags, 1)
+	assert.Equal(t, 9, diags[0].Line)
+	assert.Contains(t, diags[0].Message, "allow_pre_init must be a boolean")
+}
+
 func TestLintFile_EmptyDocument(t *testing.T) {
 	assert.Empty(t, rule.LintFile("empty.yaml", []byte("# only comment\n")))
 }

@@ -128,7 +128,7 @@ func OtelBeforeTrampoline_InterfacePassthrough3881633898(param0 *interface{}) (h
 			}
 		}
 	}()
-	if otelc_hook_2381018360_H15InterfaceBefore != nil {
+	if otelc_hook_2381018360_H15InterfaceBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_2381018360_H15InterfaceBefore(nil, *param0)
 	}
 	return nil, false
@@ -152,13 +152,16 @@ func OtelAfterTrampoline_InterfacePassthrough3881633898(hookContext OtelHookCont
 			}
 		}
 	}()
-	if otelc_hook_2381018360_H15InterfaceAfter != nil {
+	if otelc_hook_2381018360_H15InterfaceAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_2381018360_H15InterfaceAfter(nil, *arg0)
 	}
 }
 
 //go:linkname otelc_hook_2381018360_H15InterfaceBefore testdata/golden/interface-passthrough.H15InterfaceBefore
 func otelc_hook_2381018360_H15InterfaceBefore(hookContext OtelHookContext, param0 interface{})
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_2381018360_H15InterfaceAfter testdata/golden/interface-passthrough.H15InterfaceAfter
 func otelc_hook_2381018360_H15InterfaceAfter(hookContext OtelHookContext, arg0 interface{})

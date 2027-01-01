@@ -4,9 +4,11 @@
 package runtime
 
 import (
+	"bytes"
 	goast "go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -57,6 +59,59 @@ func TestGLSEmbeddedSource(t *testing.T) {
 	assert.Contains(t, stripped, "type OtelContextCloner interface")
 }
 
+func TestInitDoneEmbeddedSources(t *testing.T) {
+	// Neither variant carries a go1.27 constraint: setup picks between them
+	// by checking the real runtime/proc.go source being compiled (see
+	// SupportsInitDoneAtomic), not otelc's own build Go version.
+	for _, tc := range []struct {
+		name   string
+		source []byte
+	}{
+		{"atomic", RuntimeInitDoneAtomicSource},
+		{"legacy", RuntimeInitDoneLegacySource},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NotEmpty(t, tc.source)
+			assert.Contains(t, string(tc.source), "//go:build ignore")
+
+			stripped := ast.StripBuildIgnoreTag(string(tc.source))
+			assert.NotContains(t, stripped, "//go:build", "stripping the sole ignore tag must leave no build line")
+
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "runtime_initdone.go", stripped, 0)
+			require.NoError(t, err)
+			assert.Equal(t, "runtime", file.Name.Name)
+
+			var foundOtelcInitDone bool
+			for _, decl := range file.Decls {
+				if fn, ok := decl.(*goast.FuncDecl); ok && fn.Name.Name == "OtelcInitDone" {
+					foundOtelcInitDone = true
+				}
+			}
+			assert.True(t, foundOtelcInitDone, "OtelcInitDone must be declared")
+			assert.Contains(t, stripped, "//go:linkname OtelcInitDone")
+		})
+	}
+}
+
+func TestSupportsInitDoneAtomic(t *testing.T) {
+	assert.True(t, SupportsInitDoneAtomic([]byte("var mainInitDone atomic.Bool")),
+		"Go 1.27+ proc.go declares mainInitDone")
+	assert.False(t, SupportsInitDoneAtomic([]byte("var main_init_done chan bool")),
+		"pre-1.27 proc.go only declares main_init_done, not mainInitDone")
+	assert.False(t, SupportsInitDoneAtomic(nil))
+}
+
+func TestAllEmbeddedSources(t *testing.T) {
+	all := AllEmbeddedSources()
+	wantLen := len(RuntimeGLSSource) + len(RuntimeInitDoneAtomicSource) + len(RuntimeInitDoneLegacySource)
+	require.Len(t, all, wantLen, "must concatenate every embedded source BuildRuleSet can add, "+
+		"so an edit to any of them changes the rules digest built from it")
+	assert.True(t, bytes.HasPrefix(all, RuntimeGLSSource))
+	assert.Contains(t, string(all), string(RuntimeInitDoneAtomicSource))
+	assert.True(t, bytes.HasSuffix(all, RuntimeInitDoneLegacySource))
+}
+
 func TestRules(t *testing.T) {
 	sr := StructRule()
 	require.NotNil(t, sr)
@@ -93,6 +148,20 @@ func TestRules(t *testing.T) {
 	assert.Equal(t, GLSFileName, fr.File)
 	assert.Equal(t, util.InternalPath, fr.Path)
 	assert.Empty(t, fr.ResolvedPath)
+
+	afr := InitDoneAtomicFileRule()
+	require.NotNil(t, afr)
+	assert.Equal(t, "gls_initdone_atomic", afr.Name)
+	assert.Equal(t, InitDoneAtomicFileName, afr.File)
+	assert.Equal(t, util.InternalPath, afr.Path)
+	assert.Empty(t, afr.ResolvedPath)
+
+	lfr := InitDoneLegacyFileRule()
+	require.NotNil(t, lfr)
+	assert.Equal(t, "gls_initdone_legacy", lfr.Name)
+	assert.Equal(t, InitDoneLegacyFileName, lfr.File)
+	assert.Equal(t, util.InternalPath, lfr.Path)
+	assert.Empty(t, lfr.ResolvedPath)
 }
 
 func TestRawRuleGatesDeferOnNilCheckAndClonesBeforeDefer(t *testing.T) {
@@ -192,7 +261,10 @@ func TestCleanupRawRuleParsesAndGuardsWrites(t *testing.T) {
 }
 
 func TestGLSRules(t *testing.T) {
-	assert.Equal(t, []rule.InstRule{StructRule(), RawRule(), CleanupRawRule(), FileRule()}, Rules())
+	assert.Equal(t, []rule.InstRule{
+		StructRule(), RawRule(), CleanupRawRule(),
+		FileRule(), InitDoneAtomicFileRule(), InitDoneLegacyFileRule(),
+	}, Rules())
 }
 
 func TestReadInternalFile(t *testing.T) {
@@ -200,24 +272,70 @@ func TestReadInternalFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, RuntimeGLSSource, content)
 
+	atomicContent, err := ReadInternalFile(InitDoneAtomicFileName)
+	require.NoError(t, err)
+	assert.Equal(t, RuntimeInitDoneAtomicSource, atomicContent)
+
+	legacyContent, err := ReadInternalFile(InitDoneLegacyFileName)
+	require.NoError(t, err)
+	assert.Equal(t, RuntimeInitDoneLegacySource, legacyContent)
+
 	_, err = ReadInternalFile("unknown.go")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown internal runtime file")
 }
 
-func TestBuildRuleSet(t *testing.T) {
+func TestBuildRuleSet_NoProcFile(t *testing.T) {
+	// procFile is empty, so there is no proc.go source to check at all:
+	// nothing downstream can narrow down which InitDone variant applies, so
+	// this must fail instead of adding both (which would declare
+	// OtelcInitDone and otelcInitWarned twice and fail compilation).
 	runtime2File := filepath.Join(t.TempDir(), "runtime2.go")
+
+	rset, err := BuildRuleSet(runtime2File, "")
+	require.Error(t, err)
+	assert.Nil(t, rset)
+	assert.Contains(t, err.Error(), "no runtime proc.go source found")
+}
+
+func TestBuildRuleSet_ProcFileUnreadable(t *testing.T) {
+	// procFile is set but does not exist, so its content was expected to
+	// settle which InitDone variant applies but cannot be read: adding both
+	// variants here, instead of erroring, would declare OtelcInitDone and
+	// otelcInitWarned twice and fail compilation.
 	procFile := filepath.Join(t.TempDir(), "proc.go")
 
-	rset := BuildRuleSet(runtime2File, procFile)
-	require.NotNil(t, rset)
-	assert.Equal(t, TargetRuntime, rset.ModulePath)
-	assert.Equal(t, TargetRuntime, rset.PackageName)
-	assert.False(t, rset.IsTest)
-	assert.Len(t, rset.StructRules[runtime2File], 1)
-	assert.Len(t, rset.RawRules[procFile], 2)
-	assert.Equal(t, "goroutine_propagate", rset.RawRules[procFile][0].Name)
-	assert.Equal(t, "goroutine_cleanup", rset.RawRules[procFile][1].Name)
-	require.Len(t, rset.FileRules, 1)
-	assert.Empty(t, rset.FileRules[0].ResolvedPath)
+	rset, err := BuildRuleSet("", procFile)
+	require.Error(t, err)
+	assert.Nil(t, rset)
+	assert.Contains(t, err.Error(), "reading runtime proc.go source")
+}
+
+func TestBuildRuleSet_PicksInitDoneVariantFromRealProcSource(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		procSource string
+		want       string
+	}{
+		{"atomic", "package runtime\n\nvar mainInitDone atomic.Bool\n", "gls_initdone_atomic"},
+		{"legacy", "package runtime\n\nvar main_init_done chan bool\n", "gls_initdone_legacy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			procFile := filepath.Join(t.TempDir(), "proc.go")
+			require.NoError(t, os.WriteFile(procFile, []byte(tc.procSource), 0o600))
+
+			rset, err := BuildRuleSet("", procFile)
+			require.NoError(t, err)
+
+			require.Len(t, rset.RawRules[procFile], 2)
+			assert.Equal(t, "goroutine_propagate", rset.RawRules[procFile][0].Name)
+			assert.Equal(t, "goroutine_cleanup", rset.RawRules[procFile][1].Name)
+
+			names := make([]string, len(rset.FileRules))
+			for i, fr := range rset.FileRules {
+				names[i] = fr.Name
+			}
+			assert.Equal(t, []string{"gls_linker", tc.want}, names)
+		})
+	}
 }

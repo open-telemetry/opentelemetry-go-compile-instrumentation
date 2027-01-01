@@ -143,7 +143,7 @@ func OtelBeforeTrampoline_Handler4272340228(param0 *string, param1 *int) (hookCo
 			}
 		}
 	}()
-	if otelc_hook_3732310868_H1Before != nil {
+	if otelc_hook_3732310868_H1Before != nil && otelc_OtelcInitDone() {
 		otelc_hook_3732310868_H1Before(nil, *param0, *param1)
 	}
 	return nil, false
@@ -167,13 +167,16 @@ func OtelAfterTrampoline_Handler4272340228(hookContext OtelHookContext, arg0 *fl
 			}
 		}
 	}()
-	if otelc_hook_3732310868_H1After != nil {
+	if otelc_hook_3732310868_H1After != nil && otelc_OtelcInitDone() {
 		otelc_hook_3732310868_H1After(nil, *arg0, *arg1)
 	}
 }
 
 //go:linkname otelc_hook_3732310868_H1Before testdata/golden/target-glob-deep-match.H1Before
 func otelc_hook_3732310868_H1Before(hookContext OtelHookContext, param0 string, param1 int)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_3732310868_H1After testdata/golden/target-glob-deep-match.H1After
 func otelc_hook_3732310868_H1After(hookContext OtelHookContext, arg0 float32, arg1 error)

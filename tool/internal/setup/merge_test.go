@@ -5,6 +5,7 @@ package setup
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -20,6 +21,7 @@ func TestMergeRuleSetsKeepsRuntimeGLSWithRuntimeRules(t *testing.T) {
 	runtimeDir := t.TempDir()
 	runtime2File := filepath.Join(runtimeDir, "runtime2.go")
 	procFile := filepath.Join(runtimeDir, "proc.go")
+	require.NoError(t, os.WriteFile(procFile, []byte("package runtime\n"), 0o600))
 	deps := []*Dependency{
 		{ImportPath: "main", Sources: []string{filepath.Join(t.TempDir(), "main.go")}},
 		{ImportPath: toolruntime.TargetRuntime, Sources: []string{runtime2File, procFile}},
@@ -40,7 +42,9 @@ func TestMergeRuleSetsKeepsRuntimeGLSWithRuntimeRules(t *testing.T) {
 		Raw:          "_ = 1",
 	})
 	// matchAllDeps appends otelc's own runtime set after the matched sets.
-	matched := append([]*rule.InstRuleSet{appSet, userSet}, matchRuntimeGLS(deps)...)
+	runtimeGLS, err := matchRuntimeGLS(deps)
+	require.NoError(t, err)
+	matched := append([]*rule.InstRuleSet{appSet, userSet}, runtimeGLS...)
 	require.Len(t, matched, 3)
 
 	merged := mergeRuleSets(matched, deps)
@@ -59,9 +63,14 @@ func TestMergeRuleSetsKeepsRuntimeGLSWithRuntimeRules(t *testing.T) {
 	assert.Equal(t, "user_goexit1", runtimeSet.RawRules[procFile][0].Name)
 	assert.Equal(t, toolruntime.RawRule().Name, runtimeSet.RawRules[procFile][1].Name)
 	assert.Equal(t, toolruntime.CleanupRawRule().Name, runtimeSet.RawRules[procFile][2].Name)
-	require.Len(t, runtimeSet.FileRules, 1)
-	assert.Equal(t, toolruntime.GLSFileName, runtimeSet.FileRules[0].File)
-	assert.Equal(t, util.InternalPath, runtimeSet.FileRules[0].Path)
+	// procFile's mock content does not declare mainInitDone, so only the
+	// legacy InitDone variant is added.
+	require.Len(t, runtimeSet.FileRules, 2)
+	wantFiles := []string{toolruntime.GLSFileName, toolruntime.InitDoneLegacyFileName}
+	for i, fr := range runtimeSet.FileRules {
+		assert.Equal(t, wantFiles[i], fr.File)
+		assert.Equal(t, util.InternalPath, fr.Path)
+	}
 }
 
 func TestMergeRuleSetsMergesSetsOfOnePackage(t *testing.T) {
@@ -145,6 +154,7 @@ func TestMergeRuleSetsLeavesSingleSetsUnchanged(t *testing.T) {
 	libFile := filepath.Join(dir, "lib.go")
 	runtime2File := filepath.Join(dir, "runtime2.go")
 	procFile := filepath.Join(dir, "proc.go")
+	require.NoError(t, os.WriteFile(procFile, []byte("package runtime\n"), 0o600))
 	deps := []*Dependency{
 		{ImportPath: "example.com/lib", Sources: []string{libFile}},
 		{ImportPath: toolruntime.TargetRuntime, Sources: []string{runtime2File, procFile}},
@@ -152,7 +162,9 @@ func TestMergeRuleSetsLeavesSingleSetsUnchanged(t *testing.T) {
 	libSet := rule.NewInstRuleSet("example.com/lib")
 	libSet.SetPackageName("lib")
 	libSet.AddFuncRule(libFile, &rule.InstFuncRule{InstBaseRule: rule.InstBaseRule{Name: "hook"}, Func: "F"})
-	matched := append([]*rule.InstRuleSet{libSet}, matchRuntimeGLS(deps)...)
+	runtimeGLS, err := matchRuntimeGLS(deps)
+	require.NoError(t, err)
+	matched := append([]*rule.InstRuleSet{libSet}, runtimeGLS...)
 	before, err := json.Marshal(matched)
 	require.NoError(t, err)
 

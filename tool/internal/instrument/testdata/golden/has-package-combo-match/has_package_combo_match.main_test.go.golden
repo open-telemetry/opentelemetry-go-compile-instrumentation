@@ -122,7 +122,7 @@ func OtelBeforeTrampoline_ExternalHelper2215449730() (hookContext *HookContextIm
 			}
 		}
 	}()
-	if otelc_hook_3504338147_BeforeExternalHelper != nil {
+	if otelc_hook_3504338147_BeforeExternalHelper != nil && otelc_OtelcInitDone() {
 		otelc_hook_3504338147_BeforeExternalHelper(nil)
 	}
 	return nil, false
@@ -146,13 +146,16 @@ func OtelAfterTrampoline_ExternalHelper2215449730(hookContext OtelHookContext, a
 			}
 		}
 	}()
-	if otelc_hook_3504338147_AfterExternalHelper != nil {
+	if otelc_hook_3504338147_AfterExternalHelper != nil && otelc_OtelcInitDone() {
 		otelc_hook_3504338147_AfterExternalHelper(nil, *arg0)
 	}
 }
 
 //go:linkname otelc_hook_3504338147_BeforeExternalHelper testdata/golden/has-package-combo-match.BeforeExternalHelper
 func otelc_hook_3504338147_BeforeExternalHelper(hookContext OtelHookContext)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_3504338147_AfterExternalHelper testdata/golden/has-package-combo-match.AfterExternalHelper
 func otelc_hook_3504338147_AfterExternalHelper(hookContext OtelHookContext, arg0 error)

@@ -4,6 +4,7 @@
 package rule
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,6 +32,37 @@ path: example.com/pkg
 				assert.Equal(t, "MyBefore", r.Before)
 				assert.Nil(t, r.Signature)
 			},
+		},
+		{
+			name: "allow pre-init hook",
+			yaml: `
+func: MyFunc
+target: example.com/pkg
+before: MyBefore
+path: example.com/pkg
+allow_pre_init: true
+`,
+			check: func(t *testing.T, r *InstFuncRule) {
+				assert.True(t, r.AllowPreInit)
+			},
+		},
+		{
+			name: "explicitly disallow pre-init hook",
+			yaml: `
+func: MyFunc
+target: example.com/pkg
+before: MyBefore
+path: example.com/pkg
+allow_pre_init: false
+`,
+			check: func(t *testing.T, r *InstFuncRule) {
+				assert.False(t, r.AllowPreInit)
+			},
+		},
+		{
+			name:    "allow_pre_init must be boolean",
+			yaml:    "func: MyFunc\ntarget: example.com/pkg\nbefore: MyBefore\npath: example.com/pkg\nallow_pre_init: \"true\"",
+			wantErr: true,
 		},
 		{
 			name: "rule with exact signature",
@@ -243,6 +275,23 @@ last_result_implements: error
 	}
 }
 
+func TestInstFuncRuleAllowPreInitJSONRoundTrip(t *testing.T) {
+	rule := InstFuncRule{
+		Func:         "New",
+		Before:       "BeforeNew",
+		Path:         "example.com/hooks",
+		AllowPreInit: true,
+	}
+
+	data, err := json.Marshal(rule)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"allow_pre_init":true`)
+
+	var decoded InstFuncRule
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.True(t, decoded.AllowPreInit)
+}
+
 // ruleIdentity builds a func rule the way the setup phase does — marshal the
 // flat fields and run them through NewInstFuncRule — then returns its Identity.
 // This exercises the real path so the identity is computed exactly as in
@@ -317,6 +366,16 @@ func TestInstFuncRule_Identity(t *testing.T) {
 	plain["before"] = "H1"
 	assert.Equal(t, "2522548913", ruleIdentity(t, "plain", plain),
 		"a rule without *_implements filters must keep its identity")
+	explicitlyFalse := base()
+	explicitlyFalse["before"] = "H1"
+	explicitlyFalse["allow_pre_init"] = false
+	assert.Equal(t, ruleIdentity(t, "plain", plain), ruleIdentity(t, "explicitly_false", explicitlyFalse),
+		"omitted and false allow_pre_init values must have identical identities")
+	allowPreInit := base()
+	allowPreInit["before"] = "H1"
+	allowPreInit["allow_pre_init"] = true
+	assert.NotEqual(t, ruleIdentity(t, "plain", plain), ruleIdentity(t, "allow_pre_init", allowPreInit),
+		"allow_pre_init changes generated behavior and must participate in rule identity")
 	for _, key := range []string{"param_implements", "result_implements", "last_result_implements"} {
 		implA := base()
 		implA["before"] = "H1"

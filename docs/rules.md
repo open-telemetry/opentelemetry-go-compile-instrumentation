@@ -639,6 +639,8 @@ To hook several functions with one rule, list them as `func` alternatives under 
   module is added to the build graph automatically. When supplying rules via `--rules` or the
   `OTELC_RULES` environment variable, the package must already be listed in the user's `go.mod`.
 
+- `allow_pre_init` (boolean, optional, default `false`): Allows this rule's hook calls before package initialization has finished. It bypasses only the initialization-readiness guard; hook suppression still applies.
+
 **Example:**
 
 ```yaml
@@ -654,6 +656,22 @@ hook_helloworld:
 ```
 
 This rule will inject `MyHookBefore` at the start of the `Example` function in the `main` package, and `MyHookAfter` at the end. The hook functions are located in the specified `path`.
+
+Set `allow_pre_init: true` only after reviewing the hook for calls that can happen during package initialization. A suitable case is a constructor hook that attaches a handler for work performed after startup; the hook should defer SDK initialization and telemetry until the runtime is ready. This option does not prove that early execution is safe. The rule author is responsible for avoiding package state and dependencies whose initialization may not have completed. Ordinary hooks remain gated by default because the compiler cannot establish that a hook is safe to call early.
+
+For example, a reviewed constructor attachment hook can opt in explicitly:
+
+```yaml
+attach_client:
+  target: example.com/client
+  where:
+    func: NewClient
+  do:
+    - inject_hooks:
+        before: BeforeNewClient
+        path: example.com/client/hooks
+        allow_pre_init: true
+```
 
 The tool automatically reads the hook source file and ensures all of its imports are present in the build. No `imports:` field is needed for function hook rules.
 

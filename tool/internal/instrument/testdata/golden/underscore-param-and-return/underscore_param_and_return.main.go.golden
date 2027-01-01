@@ -127,7 +127,7 @@ func OtelBeforeTrampoline_UnderscoreParamReturnFunc1353090234(param0 *int) (hook
 			}
 		}
 	}()
-	if otelc_hook_758298485_H12UnderscoreParamReturnBefore != nil {
+	if otelc_hook_758298485_H12UnderscoreParamReturnBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_758298485_H12UnderscoreParamReturnBefore(nil, *param0)
 	}
 	return nil, false
@@ -151,13 +151,16 @@ func OtelAfterTrampoline_UnderscoreParamReturnFunc1353090234(hookContext OtelHoo
 			}
 		}
 	}()
-	if otelc_hook_758298485_H12UnderscoreParamReturnAfter != nil {
+	if otelc_hook_758298485_H12UnderscoreParamReturnAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_758298485_H12UnderscoreParamReturnAfter(nil, *arg0)
 	}
 }
 
 //go:linkname otelc_hook_758298485_H12UnderscoreParamReturnBefore testdata/golden/underscore-param-and-return.H12UnderscoreParamReturnBefore
 func otelc_hook_758298485_H12UnderscoreParamReturnBefore(hookContext OtelHookContext, param0 int)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_758298485_H12UnderscoreParamReturnAfter testdata/golden/underscore-param-and-return.H12UnderscoreParamReturnAfter
 func otelc_hook_758298485_H12UnderscoreParamReturnAfter(hookContext OtelHookContext, arg0 error)

@@ -121,7 +121,7 @@ func OtelBeforeTrampoline_Bind3679582907(recv0 **T, param0 *string) (hookContext
 			}
 		}
 	}()
-	if otelc_hook_2400619209_BeforeBind != nil {
+	if otelc_hook_2400619209_BeforeBind != nil && otelc_OtelcInitDone() {
 		otelc_hook_2400619209_BeforeBind(nil, *recv0, *param0)
 	}
 	return nil, false
@@ -129,6 +129,9 @@ func OtelBeforeTrampoline_Bind3679582907(recv0 **T, param0 *string) (hookContext
 
 //go:linkname otelc_hook_2400619209_BeforeBind testdata/golden/where-one-of-func.BeforeBind
 func otelc_hook_2400619209_BeforeBind(hookContext OtelHookContext, recv0 interface{}, param0 string)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 type HookContextImpl28335885 struct {
 	p0       *T
@@ -219,7 +222,7 @@ func OtelBeforeTrampoline_ShouldBind28335885(recv0 **T, param0 *string) (hookCon
 			}
 		}
 	}()
-	if otelc_hook_2400619209_BeforeBind != nil {
+	if otelc_hook_2400619209_BeforeBind != nil && otelc_OtelcInitDone() {
 		otelc_hook_2400619209_BeforeBind(nil, *recv0, *param0)
 	}
 	return nil, false

@@ -105,7 +105,7 @@ func OtelBeforeTrampoline_Func14242419412(param0 *string, param1 *int) (hookCont
 			}
 		}
 	}()
-	if otelc_hook_3815785623_H1Before != nil {
+	if otelc_hook_3815785623_H1Before != nil && otelc_OtelcInitDone() {
 		otelc_hook_3815785623_H1Before(nil, *param0, *param1)
 	}
 	return nil, false
@@ -113,3 +113,6 @@ func OtelBeforeTrampoline_Func14242419412(param0 *string, param1 *int) (hookCont
 
 //go:linkname otelc_hook_3815785623_H1Before testdata/golden/before-only.H1Before
 func otelc_hook_3815785623_H1Before(hookContext OtelHookContext, param0 string, param1 int)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool

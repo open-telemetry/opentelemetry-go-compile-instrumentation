@@ -1731,25 +1731,54 @@ func TestExtractReceiverTypeParamsNestedPointer(t *testing.T) {
 	assert.Equal(t, []string{"T"}, typeParamNames(t, params))
 }
 
+// requireInitDoneCond asserts that cond is a call to the linknamed
+// OtelcInitDone helper (or the unqualified func, inside package runtime
+// itself) and returns the call's function identifier name.
+func requireInitDoneCond(t *testing.T, cond dst.Expr) string {
+	t.Helper()
+	call, ok := cond.(*dst.CallExpr)
+	require.True(t, ok, "expects a call to the init-done helper, got %T", cond)
+	ident, ok := call.Fun.(*dst.Ident)
+	require.True(t, ok, "expects a call to the linknamed helper, got %T", call.Fun)
+	return ident.Name
+}
+
 func TestHookGuardCond_WithoutBuildWideIgnoreUsage(t *testing.T) {
 	ip := &instrumentPhase{target: parseFile(t, "package main\n")}
 
-	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
-	require.True(t, ok)
-	assert.Equal(
-		t,
-		token.NEQ,
-		cond.Op,
-		"with no //otelc:ignore usage in this build, the guard checks only the hook var",
+	got, err := ip.hookGuardCond("HBefore", false)
+	require.NoError(t, err)
+	cond, ok := got.(*dst.BinaryExpr)
+	require.True(
+		t, ok,
+		"with no //otelc:ignore usage in this build, the guard still checks the hook var and init-done",
 	)
+	assert.Equal(t, token.LAND, cond.Op)
+
+	notNil, ok := cond.X.(*dst.BinaryExpr)
+	require.True(t, ok)
+	assert.Equal(t, token.NEQ, notNil.Op)
+
+	assert.Equal(t, "otelc_OtelcInitDone", requireInitDoneCond(t, cond.Y))
+
+	src := renderFile(t, ip.target)
+	assert.Contains(t, src, "//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone")
+	assert.Contains(t, src, "func otelc_OtelcInitDone() bool")
 }
 
 func TestHookGuardCond_WithBuildWideIgnoreUsage(t *testing.T) {
 	ip := &instrumentPhase{target: parseFile(t, "package main\n"), buildUsesIgnoreDirective: true}
 
-	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
+	got, err := ip.hookGuardCond("HBefore", false)
+	require.NoError(t, err)
+	cond, ok := got.(*dst.BinaryExpr)
 	require.True(t, ok)
 	require.Equal(t, token.LAND, cond.Op)
+
+	inner, ok := cond.X.(*dst.BinaryExpr)
+	require.True(t, ok, "expects the hook-var/init-done pair nested on the left")
+	require.Equal(t, token.LAND, inner.Op)
+	assert.Equal(t, "otelc_OtelcInitDone", requireInitDoneCond(t, inner.Y))
 
 	notSuppressed, ok := cond.Y.(*dst.UnaryExpr)
 	require.True(t, ok)
@@ -1765,15 +1794,59 @@ func TestHookGuardCond_WithBuildWideIgnoreUsage(t *testing.T) {
 	assert.Contains(t, src, `_ "unsafe"`)
 	assert.Contains(t, src, "//go:linkname otelc_HooksSuppressed runtime.HooksSuppressed")
 	assert.Contains(t, src, "func otelc_HooksSuppressed() bool")
+	assert.Contains(t, src, "//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone")
+	assert.Contains(t, src, "func otelc_OtelcInitDone() bool")
 	assert.NotContains(t, src, `"runtime"`)
 
-	// A second file in the same package must reuse otelc_HooksSuppressed without
-	// emitting a duplicate package-level declaration.
+	// A second file in the same package must reuse the linknamed helpers
+	// without emitting duplicate package-level declarations.
 	ip.target = parseFile(t, "package main\n")
-	_ = ip.hookGuardCond("HAfter")
+	_, err = ip.hookGuardCond("HAfter", false)
+	require.NoError(t, err)
 	secondSrc := renderFile(t, ip.target)
 	assert.NotContains(t, secondSrc, "func otelc_HooksSuppressed() bool")
+	assert.NotContains(t, secondSrc, "func otelc_OtelcInitDone() bool")
 	assert.NotContains(t, secondSrc, `"unsafe"`)
+}
+
+func TestHookGuardCond_TargetFuncIsInitSkipsInitDoneCheck(t *testing.T) {
+	file, initDecl := parseFileFunc(t, "package main\n\nfunc init() {}\n")
+	ip := &instrumentPhase{target: file, targetFunc: initDecl}
+
+	got, err := ip.hookGuardCond("HBefore", false)
+	require.NoError(t, err)
+	cond, ok := got.(*dst.BinaryExpr)
+	require.True(t, ok, "the hook var check alone must still be a binary expression")
+	assert.Equal(t, token.NEQ, cond.Op, "an init target must not be combined with OtelcInitDone, "+
+		"since init functions never observe it as true while they themselves run")
+
+	src := renderFile(t, ip.target)
+	assert.NotContains(t, src, "OtelcInitDone",
+		"no linkname declaration for OtelcInitDone should be emitted for an init-only target")
+}
+
+func TestHookGuardCond_AllowPreInitSkipsOnlyReadiness(t *testing.T) {
+	ip := &instrumentPhase{target: parseFile(t, "package main\n"), buildUsesIgnoreDirective: true}
+
+	got, err := ip.hookGuardCond("HBefore", true)
+	require.NoError(t, err)
+	cond, ok := got.(*dst.BinaryExpr)
+	require.True(t, ok)
+	require.Equal(t, token.LAND, cond.Op)
+
+	notNil, ok := cond.X.(*dst.BinaryExpr)
+	require.True(t, ok)
+	assert.Equal(t, token.NEQ, notNil.Op)
+	assert.Equal(t, "HBefore", notNil.X.(*dst.Ident).Name)
+
+	notSuppressed, ok := cond.Y.(*dst.UnaryExpr)
+	require.True(t, ok)
+	assert.Equal(t, token.NOT, notSuppressed.Op)
+	require.Equal(t, "otelc_HooksSuppressed", requireInitDoneCond(t, notSuppressed.X))
+
+	src := renderFile(t, ip.target)
+	assert.NotContains(t, src, "OtelcInitDone")
+	assert.Contains(t, src, "//go:linkname otelc_HooksSuppressed runtime.HooksSuppressed")
 }
 
 func TestHookGuardCond_InsideRuntimePackageItselfIsUnqualified(t *testing.T) {
@@ -1783,8 +1856,15 @@ func TestHookGuardCond_InsideRuntimePackageItselfIsUnqualified(t *testing.T) {
 		compileArgs:              []string{"-p", "runtime"},
 	}
 
-	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
+	got, err := ip.hookGuardCond("HBefore", false)
+	require.NoError(t, err)
+	cond, ok := got.(*dst.BinaryExpr)
 	require.True(t, ok)
+
+	inner, ok := cond.X.(*dst.BinaryExpr)
+	require.True(t, ok)
+	assert.Equal(t, "OtelcInitDone", requireInitDoneCond(t, inner.Y))
+
 	notSuppressed, ok := cond.Y.(*dst.UnaryExpr)
 	require.True(t, ok)
 
@@ -1801,17 +1881,25 @@ func TestEnsureRuntimeLinknameDecl_Guards(t *testing.T) {
 	ensureUnsafeImportIn(nil)
 
 	ip := &instrumentPhase{compileArgs: []string{"-p", "main"}}
-	ip.ensureRuntimeLinknameDecl(nil, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	require.NoError(t, ip.ensureRuntimeLinknameDecl(nil, hooksSuppressedLinkName, hooksSuppressedFuncName, true))
 	assert.Empty(t, ip.emittedHookDecls)
 
 	runtimeIP := &instrumentPhase{compileArgs: []string{"-p", "runtime"}}
 	runtimeFile := parseFile(t, "package runtime\n")
-	runtimeIP.ensureRuntimeLinknameDecl(runtimeFile, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	require.NoError(
+		t, runtimeIP.ensureRuntimeLinknameDecl(runtimeFile, hooksSuppressedLinkName, hooksSuppressedFuncName, true),
+	)
 	assert.Empty(t, runtimeIP.emittedHookDecls)
 	assert.NotContains(t, renderFile(t, runtimeFile), hooksSuppressedLinkName)
 
+	// A file that already declares the generated helper's name is a
+	// collision: silently treating it as the generated declaration would
+	// make the guard call whatever that function does instead of the real
+	// runtime readiness check, so this must fail clearly instead.
 	existingFile := parseFile(t, "package main\nfunc otelc_HooksSuppressed() bool\n")
-	ip.ensureRuntimeLinknameDecl(existingFile, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	err := ip.ensureRuntimeLinknameDecl(existingFile, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelc_HooksSuppressed")
 	rendered := renderFile(t, existingFile)
 	assert.Equal(t, 1, strings.Count(rendered, "func otelc_HooksSuppressed()"))
 	assert.NotContains(t, rendered, `_ "unsafe"`)
@@ -1898,6 +1986,10 @@ func applyHookRule(t *testing.T, ip *instrumentPhase, root *dst.File, funcName s
 	require.NoError(t, err)
 }
 
+// linknameStubs collects go:linkname hook stubs declared in root, excluding
+// the runtime package's own helper stubs (HooksSuppressed, OtelcInitDone)
+// that hookGuardCond emits alongside them; callers of this helper care about
+// hook-rule stubs specifically.
 func linknameStubs(root *dst.File) [][2]string {
 	var stubs [][2]string
 	for _, decl := range root.Decls {
@@ -1911,7 +2003,7 @@ func linknameStubs(root *dst.File) [][2]string {
 				continue
 			}
 			fields := strings.Fields(rest)
-			if len(fields) == 2 {
+			if len(fields) == 2 && !strings.HasPrefix(fields[1], suppressHooksPackage+".") {
 				stubs = append(stubs, [2]string{fields[0], fields[1]})
 			}
 		}
@@ -2031,6 +2123,60 @@ func TestAddHookDecl_HookNameMatchingTargetFuncDoesNotCallTarget(t *testing.T) {
 	assert.Contains(t, src, "func B() int")
 	assert.Contains(t, src, "if "+stubs[0][0]+" != nil")
 	assert.NotContains(t, src, "if B != nil")
+}
+
+// TestApplyFuncRule_BeforeHookLinknameCollisionPropagatesError covers the
+// otelc_OtelcInitDone collision branch as callBeforeHook's caller actually
+// observes it: applyFuncRule must fail instead of silently instrumenting the
+// target with a call to whatever the colliding function does.
+func TestApplyFuncRule_BeforeHookLinknameCollisionPropagatesError(t *testing.T) {
+	hookDir := t.TempDir()
+	writeHookPkg(t, hookDir, "hooks", "Before")
+
+	r := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "hook_a"},
+		Func:         "A",
+		Before:       "Before",
+		Path:         "example.com/app/hooks",
+		ResolvedPath: hookDir,
+	}
+
+	ip := newTestPhase()
+	root := parseFile(
+		t, "package lib\n\nfunc otelc_OtelcInitDone() bool { return true }\n\nfunc A() int { return 1 }\n",
+	)
+	fn := findFuncDeclInFile(t, root, "A")
+	ip.target = root
+	ip.parser = ast.NewAstParser()
+
+	_, err := ip.applyFuncRule(t.Context(), r, root, fn, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelc_OtelcInitDone")
+}
+
+// TestApplyFuncRule_AfterHookLinknameCollisionPropagatesError is the same
+// regression as the Before case above, through callAfterHook instead.
+func TestApplyFuncRule_AfterHookLinknameCollisionPropagatesError(t *testing.T) {
+	hookDir := t.TempDir()
+	writeHookPkg(t, hookDir, "hooks", "After")
+
+	r := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "hook_a"},
+		Func:         "A",
+		After:        "After",
+		Path:         "example.com/app/hooks",
+		ResolvedPath: hookDir,
+	}
+
+	ip := newTestPhase()
+	root := parseFile(t, "package lib\n\nfunc otelc_OtelcInitDone() bool { return true }\n\nfunc A() {}\n")
+	fn := findFuncDeclInFile(t, root, "A")
+	ip.target = root
+	ip.parser = ast.NewAstParser()
+
+	_, err := ip.applyFuncRule(t.Context(), r, root, fn, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelc_OtelcInitDone")
 }
 
 func TestIsHookContextType(t *testing.T) {
