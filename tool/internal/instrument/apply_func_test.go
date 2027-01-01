@@ -662,6 +662,59 @@ func TestCollectArgumentsNamesBlankReceiverTypeParams(t *testing.T) {
 	}
 }
 
+func TestCollectArgumentsNamesBlankFuncTypeParams(t *testing.T) {
+	typeParam := func(idx int) string { return fmt.Sprintf("%s_%s_%d", ignoredTypeParam, testHash, idx) }
+	tests := []struct {
+		name           string
+		src            string
+		wantTypeParams []string
+		wantArgs       []string
+	}{
+		{
+			name:           "single blank type parameter",
+			src:            "package main\nfunc F[_ any](x int) int { return x }",
+			wantTypeParams: []string{typeParam(0)},
+			wantArgs:       []string{"x"},
+		},
+		{
+			name:           "named and blank type parameters",
+			src:            "package main\nfunc First[T any, _ comparable](x T) T { return x }",
+			wantTypeParams: []string{"T", typeParam(0)},
+			wantArgs:       []string{"x"},
+		},
+		{
+			name:           "multiple blank type parameters in one field",
+			src:            "package main\nfunc IgnoreAll[_, _ any](v int) int { return v }",
+			wantTypeParams: []string{typeParam(0), typeParam(1)},
+			wantArgs:       []string{"v"},
+		},
+		{
+			name: "avoids colliding with existing type parameter name",
+			src: fmt.Sprintf(
+				"package main\nfunc Collide[%s any, _ any]() {}",
+				typeParam(0),
+			),
+			wantTypeParams: []string{typeParam(0), typeParam(1)},
+			wantArgs:       []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			funcDecl := parseFunc(t, tt.src)
+			args := collectArguments(funcDecl, testHash)
+			assert.Equal(t, tt.wantArgs, args)
+
+			var gotTypeParams []string
+			for _, field := range funcDecl.Type.TypeParams.List {
+				for _, ident := range field.Names {
+					gotTypeParams = append(gotTypeParams, ident.Name)
+				}
+			}
+			assert.Equal(t, tt.wantTypeParams, gotTypeParams)
+		})
+	}
+}
+
 func TestCreateTJumpIfMultipleGenericReceiverTypeArgs(t *testing.T) {
 	file, funcDecl := parseFileFunc(t, `package main
 type GenStruct[K comparable, V any] struct{}
