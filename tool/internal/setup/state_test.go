@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -572,4 +574,35 @@ func TestStateManagerTrack_CopyFails(t *testing.T) {
 	sm := newStateManager()
 	err := sm.Track(src)
 	require.Error(t, err)
+}
+
+func TestStateManagerConcurrentTrack(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+
+	sm := newStateManager()
+
+	const n = 50
+	paths := make([]string, n)
+	for i := range paths {
+		paths[i] = filepath.Join(tmp, "file"+strconv.Itoa(i))
+		if i%2 == 0 {
+			mustWriteFile(t, paths[i], "content")
+		}
+	}
+
+	var wg sync.WaitGroup
+	for _, p := range paths {
+		p := p
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			require.NoError(t, sm.Track(p))
+		}()
+	}
+	wg.Wait()
+
+	for i, p := range paths {
+		assert.Equal(t, i%2 == 0, sm.files[p])
+	}
 }

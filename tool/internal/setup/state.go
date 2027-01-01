@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/util"
@@ -30,8 +31,9 @@ const (
 // Files that do not exist when tracked are recorded and removed during Revert if
 // they are later created.
 //
-// stateManager is not safe for concurrent use.
+// stateManager is safe for concurrent use.
 type stateManager struct {
+	mu    sync.Mutex
 	files map[string]bool // true = existed when tracked
 }
 
@@ -171,8 +173,11 @@ func (s *stateManager) Track(path string) error {
 	if err != nil {
 		return ex.Wrapf(err, "failed to get absolute path for %s", path)
 	}
-
 	abs = filepath.Clean(abs)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if _, ok := s.files[abs]; ok {
 		return nil
 	}
@@ -180,7 +185,7 @@ func (s *stateManager) Track(path string) error {
 	// If the file doesn't exist, mark it for removal
 	if !util.PathExists(abs) {
 		s.files[abs] = false
-		return s.Commit()
+		return s.commitLocked()
 	}
 
 	// If the file exists, snapshot it
@@ -190,7 +195,7 @@ func (s *stateManager) Track(path string) error {
 	}
 
 	s.files[abs] = true
-	return s.Commit()
+	return s.commitLocked()
 }
 
 // Commit persists the tracked state to disk so it can be restored by a future
@@ -200,6 +205,13 @@ func (s *stateManager) Track(path string) error {
 // Track calls Commit automatically; calling it directly is only needed to
 // re-persist after external changes.
 func (s *stateManager) Commit() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.commitLocked()
+}
+
+// commitLocked is Commit without acquiring s.mu. Callers must hold s.mu.
+func (s *stateManager) commitLocked() error {
 	if len(s.files) == 0 {
 		return nil
 	}
@@ -234,6 +246,9 @@ func (s *stateManager) Commit() error {
 // successful Revert: the state is consumed, and leaving it behind would let a
 // later `otelc cleanup` re-apply snapshots from a finished build.
 func (s *stateManager) Discard() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if len(s.files) == 0 {
 		return nil
 	}
@@ -253,6 +268,9 @@ func (s *stateManager) Discard() error {
 // Files that originally existed are restored from their snapshots. Files that
 // did not exist when tracked are removed if they exist.
 func (s *stateManager) Revert() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if len(s.files) == 0 {
 		return nil
 	}
