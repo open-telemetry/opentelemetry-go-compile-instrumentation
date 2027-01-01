@@ -1746,7 +1746,9 @@ func requireInitDoneCond(t *testing.T, cond dst.Expr) string {
 func TestHookGuardCond_WithoutBuildWideIgnoreUsage(t *testing.T) {
 	ip := &instrumentPhase{target: parseFile(t, "package main\n")}
 
-	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
+	got, err := ip.hookGuardCond("HBefore")
+	require.NoError(t, err)
+	cond, ok := got.(*dst.BinaryExpr)
 	require.True(
 		t, ok,
 		"with no //otelc:ignore usage in this build, the guard still checks the hook var and init-done",
@@ -1767,7 +1769,9 @@ func TestHookGuardCond_WithoutBuildWideIgnoreUsage(t *testing.T) {
 func TestHookGuardCond_WithBuildWideIgnoreUsage(t *testing.T) {
 	ip := &instrumentPhase{target: parseFile(t, "package main\n"), buildUsesIgnoreDirective: true}
 
-	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
+	got, err := ip.hookGuardCond("HBefore")
+	require.NoError(t, err)
+	cond, ok := got.(*dst.BinaryExpr)
 	require.True(t, ok)
 	require.Equal(t, token.LAND, cond.Op)
 
@@ -1797,7 +1801,8 @@ func TestHookGuardCond_WithBuildWideIgnoreUsage(t *testing.T) {
 	// A second file in the same package must reuse the linknamed helpers
 	// without emitting duplicate package-level declarations.
 	ip.target = parseFile(t, "package main\n")
-	_ = ip.hookGuardCond("HAfter")
+	_, err = ip.hookGuardCond("HAfter")
+	require.NoError(t, err)
 	secondSrc := renderFile(t, ip.target)
 	assert.NotContains(t, secondSrc, "func otelc_HooksSuppressed() bool")
 	assert.NotContains(t, secondSrc, "func otelc_OtelcInitDone() bool")
@@ -1808,7 +1813,9 @@ func TestHookGuardCond_TargetFuncIsInitSkipsInitDoneCheck(t *testing.T) {
 	file, initDecl := parseFileFunc(t, "package main\n\nfunc init() {}\n")
 	ip := &instrumentPhase{target: file, targetFunc: initDecl}
 
-	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
+	got, err := ip.hookGuardCond("HBefore")
+	require.NoError(t, err)
+	cond, ok := got.(*dst.BinaryExpr)
 	require.True(t, ok, "the hook var check alone must still be a binary expression")
 	assert.Equal(t, token.NEQ, cond.Op, "an init target must not be combined with OtelcInitDone, "+
 		"since init functions never observe it as true while they themselves run")
@@ -1825,7 +1832,9 @@ func TestHookGuardCond_InsideRuntimePackageItselfIsUnqualified(t *testing.T) {
 		compileArgs:              []string{"-p", "runtime"},
 	}
 
-	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
+	got, err := ip.hookGuardCond("HBefore")
+	require.NoError(t, err)
+	cond, ok := got.(*dst.BinaryExpr)
 	require.True(t, ok)
 
 	inner, ok := cond.X.(*dst.BinaryExpr)
@@ -1848,17 +1857,25 @@ func TestEnsureRuntimeLinknameDecl_Guards(t *testing.T) {
 	ensureUnsafeImportIn(nil)
 
 	ip := &instrumentPhase{compileArgs: []string{"-p", "main"}}
-	ip.ensureRuntimeLinknameDecl(nil, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	require.NoError(t, ip.ensureRuntimeLinknameDecl(nil, hooksSuppressedLinkName, hooksSuppressedFuncName, true))
 	assert.Empty(t, ip.emittedHookDecls)
 
 	runtimeIP := &instrumentPhase{compileArgs: []string{"-p", "runtime"}}
 	runtimeFile := parseFile(t, "package runtime\n")
-	runtimeIP.ensureRuntimeLinknameDecl(runtimeFile, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	require.NoError(
+		t, runtimeIP.ensureRuntimeLinknameDecl(runtimeFile, hooksSuppressedLinkName, hooksSuppressedFuncName, true),
+	)
 	assert.Empty(t, runtimeIP.emittedHookDecls)
 	assert.NotContains(t, renderFile(t, runtimeFile), hooksSuppressedLinkName)
 
+	// A file that already declares the generated helper's name is a
+	// collision: silently treating it as the generated declaration would
+	// make the guard call whatever that function does instead of the real
+	// runtime readiness check, so this must fail clearly instead.
 	existingFile := parseFile(t, "package main\nfunc otelc_HooksSuppressed() bool\n")
-	ip.ensureRuntimeLinknameDecl(existingFile, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	err := ip.ensureRuntimeLinknameDecl(existingFile, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelc_HooksSuppressed")
 	rendered := renderFile(t, existingFile)
 	assert.Equal(t, 1, strings.Count(rendered, "func otelc_HooksSuppressed()"))
 	assert.NotContains(t, rendered, `_ "unsafe"`)

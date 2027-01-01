@@ -699,7 +699,11 @@ func (ip *instrumentPhase) callBeforeHook(t *rule.InstFuncRule) error {
 	// The converted []any is the last argument, so spreading is expressed on
 	// the hook call itself.
 	call.Ellipsis = spread
-	iff := &dst.IfStmt{Cond: ip.hookGuardCond(fnName), Body: ast.Block(ast.ExprStmt(call))}
+	cond, err := ip.hookGuardCond(fnName)
+	if err != nil {
+		return err
+	}
+	iff := &dst.IfStmt{Cond: cond, Body: ast.Block(ast.ExprStmt(call))}
 	insertAt(ip.beforeTrampFunc, iff, len(ip.beforeTrampFunc.Body.List)-1)
 	return nil
 }
@@ -744,7 +748,7 @@ func anySliceSpread(paramName string) dst.Expr {
 	return &dst.CallExpr{Fun: lit}
 }
 
-func (ip *instrumentPhase) callAfterHook(t *rule.InstFuncRule) {
+func (ip *instrumentPhase) callAfterHook(t *rule.InstFuncRule) error {
 	var args []dst.Expr
 	for i, field := range ip.afterTrampFunc.Type.Params.List {
 		// If it's the first HookContext parameter, pass it directly
@@ -761,8 +765,13 @@ func (ip *instrumentPhase) callAfterHook(t *rule.InstFuncRule) {
 	}
 	fnName := hookLinkName(t.Path, getHookFuncName(t, trampolineAfter))
 	call := ast.ExprStmt(ast.CallTo(fnName, nil, args))
-	iff := &dst.IfStmt{Cond: ip.hookGuardCond(fnName), Body: ast.Block(call)}
+	cond, err := ip.hookGuardCond(fnName)
+	if err != nil {
+		return err
+	}
+	iff := &dst.IfStmt{Cond: cond, Body: ast.Block(call)}
 	insertAtEnd(ip.afterTrampFunc, iff)
+	return nil
 }
 
 // hookGuardCond builds the condition that gates a trampoline's call to its
@@ -775,39 +784,47 @@ func (ip *instrumentPhase) callAfterHook(t *rule.InstFuncRule) {
 // would silently drop every hook attached to one.
 // Builds that also use //otelc:ignore additionally check that hooks are not
 // suppressed on the current goroutine.
-func (ip *instrumentPhase) hookGuardCond(fnName string) dst.Expr {
+func (ip *instrumentPhase) hookGuardCond(fnName string) (dst.Expr, error) {
 	notNil := &dst.BinaryExpr{X: ast.Ident(fnName), Op: token.NEQ, Y: ast.Nil()}
 	cond := dst.Expr(notNil)
 	if !ip.targetFuncIsInit() {
-		cond = &dst.BinaryExpr{X: notNil, Op: token.LAND, Y: ip.initDoneCond()}
+		initDone, err := ip.initDoneCond()
+		if err != nil {
+			return nil, err
+		}
+		cond = &dst.BinaryExpr{X: notNil, Op: token.LAND, Y: initDone}
 	}
 	if !ip.buildUsesIgnoreDirective {
-		return cond
+		return cond, nil
 	}
 	callName := hooksSuppressedLinkName
 	if ip.isSuppressHooksPackage() {
 		callName = hooksSuppressedFuncName
-	} else {
-		ip.ensureRuntimeLinknameDecl(ip.target, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	} else if err := ip.ensureRuntimeLinknameDecl(
+		ip.target, hooksSuppressedLinkName, hooksSuppressedFuncName, true,
+	); err != nil {
+		return nil, err
 	}
 	notSuppressed := &dst.UnaryExpr{
 		Op: token.NOT,
 		X:  ast.CallTo(callName, nil, nil),
 	}
-	return &dst.BinaryExpr{X: cond, Op: token.LAND, Y: notSuppressed}
+	return &dst.BinaryExpr{X: cond, Op: token.LAND, Y: notSuppressed}, nil
 }
 
 // initDoneCond builds a call to the linknamed runtime.OtelcInitDone, which
 // reports whether every package's init functions, including main's, have
 // finished running.
-func (ip *instrumentPhase) initDoneCond() dst.Expr {
+func (ip *instrumentPhase) initDoneCond() (dst.Expr, error) {
 	callName := otelcInitDoneLinkName
 	if ip.isSuppressHooksPackage() {
 		callName = otelcInitDoneFuncName
-	} else {
-		ip.ensureRuntimeLinknameDecl(ip.target, otelcInitDoneLinkName, otelcInitDoneFuncName, true)
+	} else if err := ip.ensureRuntimeLinknameDecl(
+		ip.target, otelcInitDoneLinkName, otelcInitDoneFuncName, true,
+	); err != nil {
+		return nil, err
 	}
-	return ast.CallTo(callName, nil, nil)
+	return ast.CallTo(callName, nil, nil), nil
 }
 
 // isSuppressHooksPackage reports whether the package currently being
@@ -825,22 +842,29 @@ func (ip *instrumentPhase) targetFuncIsInit() bool {
 
 // ensureRuntimeLinknameDecl emits a bodyless //go:linkname declaration linking
 // localName to runtime.<runtimeName> once per compiled package, along with a
-// blank import of unsafe on the file receiving the declaration.
+// blank import of unsafe on the file receiving the declaration. It returns an
+// error if root already declares a function named localName: silently
+// treating that as the generated declaration would make the guard call
+// whatever that function does instead of the real runtime readiness check.
 func (ip *instrumentPhase) ensureRuntimeLinknameDecl(
 	root *dst.File, localName, runtimeName string, returnsBool bool,
-) {
+) error {
 	if root == nil || ip.isSuppressHooksPackage() {
-		return
+		return nil
 	}
 	if ip.emittedHookDecls == nil {
 		ip.emittedHookDecls = make(map[string]struct{})
 	}
 	if _, seen := ip.emittedHookDecls[localName]; seen {
-		return
+		return nil
 	}
 	ip.emittedHookDecls[localName] = struct{}{}
 	if ast.FindFuncDeclWithoutRecv(root, localName) != nil {
-		return
+		return ex.Newf(
+			"package %s already declares a function named %q; otelc needs that name "+
+				"for its own runtime.%s readiness check, so it must be renamed",
+			root.Name.Name, localName, runtimeName,
+		)
 	}
 	ensureUnsafeImportIn(root)
 	var results *dst.FieldList
@@ -861,6 +885,7 @@ func (ip *instrumentPhase) ensureRuntimeLinknameDecl(
 		},
 	}
 	root.Decls = append(root.Decls, funcDecl)
+	return nil
 }
 
 func (ip *instrumentPhase) addHookDecl(t *rule.InstFuncRule, paramTypes *dst.FieldList, before bool) error {
