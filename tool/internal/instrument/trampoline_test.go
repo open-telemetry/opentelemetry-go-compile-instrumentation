@@ -1810,7 +1810,7 @@ func TestHookGuardCond_TargetFuncIsInitSkipsInitDoneCheck(t *testing.T) {
 
 	cond, ok := ip.hookGuardCond("HBefore").(*dst.BinaryExpr)
 	require.True(t, ok, "the hook var check alone must still be a binary expression")
-	assert.Equal(t, token.NEQ, cond.Op, "an init target must not be ANDed with OtelcInitDone, "+
+	assert.Equal(t, token.NEQ, cond.Op, "an init target must not be combined with OtelcInitDone, "+
 		"since init functions never observe it as true while they themselves run")
 
 	src := renderFile(t, ip.target)
