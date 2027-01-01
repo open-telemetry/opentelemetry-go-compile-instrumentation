@@ -420,6 +420,14 @@ func TestNeedsTypesForAppendArgs(t *testing.T) {
 			"method_call sole argument", write("i.go", "var l lib.Logger\nvar _ = l.Log(defaults())"),
 			[]rule.InstRule{methodAppendRule}, true,
 		},
+		{
+			"parenthesized method_call callee", write("j.go", "var l lib.Logger\nvar _ = (l.Log)(defaults())"),
+			[]rule.InstRule{methodAppendRule}, true,
+		},
+		{
+			"unqualified call, as with a dot import", write("k.go", "var _ = New(defaults())"),
+			[]rule.InstRule{appendRule}, true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

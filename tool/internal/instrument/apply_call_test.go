@@ -3113,10 +3113,17 @@ func run() {
 	assert.Empty(t, pi.soleCallArgs, "soleCallArgs must stay empty when needsExprTypes is false")
 
 	// With needsExprTypes true, the function-literal signature is also
-	// resolved, which requires the types.Info.Types map.
+	// resolved, which requires the types.Info.Types map. The walk also
+	// records a sigByPos entry for every named func from info.Defs, which
+	// needsExprTypes does not gate, so asserting sigByPos is merely
+	// non-empty would pass even if the literal's own signature, read from
+	// info.Types, were never resolved: Logger.Info and run would still be
+	// there on their own. This package has exactly three function
+	// signatures: Info, run, and the literal assigned to f, so all three
+	// landing in sigByPos is what actually shows the literal was resolved.
 	pi, err = checkPackageForMethodCalls("example.com/sample", []string{path}, imports.ImportConfig{}, true)
 	require.NoError(t, err)
-	assert.NotEmpty(t, pi.sigByPos, "sigByPos must be populated when needsExprTypes is true")
+	assert.Len(t, pi.sigByPos, 3, "sigByPos must include the literal's signature when needsExprTypes is true")
 }
 
 // buildFakeArchive writes a minimal cmd/compile-style archive file

@@ -127,9 +127,11 @@ func needsTypesForAppendArgs(file2rules map[string][]rule.InstRule) bool {
 }
 
 // fileHasSoleCallArg reports whether file holds a call of the form
-// x.Name(g()) or x.Name[T](g()), with Name in funcNames. A file that cannot
-// be read or parsed reports true, so that type-checking runs and reports
-// the problem.
+// x.Name(g()), x.Name[T](g()), or the unqualified Name(g()) (a dot-imported
+// function, or a method value assigned locally), with Name in funcNames, for
+// any amount of parenthesizing of the callee, such as (x.Name)(g()). A file
+// that cannot be read or parsed reports true, so that type-checking runs and
+// reports the problem.
 func fileHasSoleCallArg(file string, funcNames map[string]bool) bool {
 	src, err := os.ReadFile(file)
 	if err != nil {
@@ -151,15 +153,18 @@ func fileHasSoleCallArg(file string, funcNames map[string]bool) bool {
 		if _, isCall := goast.Unparen(call.Args[0]).(*goast.CallExpr); !isCall {
 			return true
 		}
-		fun := call.Fun
+		fun := goast.Unparen(call.Fun)
 		switch f := fun.(type) {
 		case *goast.IndexExpr:
-			fun = f.X
+			fun = goast.Unparen(f.X)
 		case *goast.IndexListExpr:
-			fun = f.X
+			fun = goast.Unparen(f.X)
 		}
-		if sel, isSel := fun.(*goast.SelectorExpr); isSel && funcNames[sel.Sel.Name] {
-			found = true
+		switch f := fun.(type) {
+		case *goast.SelectorExpr:
+			found = funcNames[f.Sel.Name]
+		case *goast.Ident:
+			found = funcNames[f.Name]
 		}
 		return true
 	})
