@@ -77,6 +77,26 @@ func TestMatchRuntimeGLS_WithRuntimeDep(t *testing.T) {
 	}
 }
 
+// TestMatchRuntimeGLS_PropagatesBuildRuleSetError covers the case where
+// proc.go is present in deps but unreadable: matchRuntimeGLS must propagate
+// BuildRuleSet's error instead of returning a rule set built with both
+// InitDone variants, which would declare duplicate OtelcInitDone symbols.
+func TestMatchRuntimeGLS_PropagatesBuildRuleSetError(t *testing.T) {
+	mockRuntimeDir := t.TempDir()
+	procFile := filepath.Join(mockRuntimeDir, "proc.go")
+	require.NoError(t, os.Mkdir(procFile, 0o755), "a directory where proc.go is expected makes it unreadable")
+
+	deps := []*Dependency{{
+		ImportPath: toolruntime.TargetRuntime,
+		Sources:    []string{procFile},
+	}}
+
+	sets, err := matchRuntimeGLS(deps)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reading runtime proc.go source")
+	assert.Nil(t, sets)
+}
+
 func TestMatchRuntimeGLS_StoreIsWorkDirIndependent(t *testing.T) {
 	mockRuntimeDir := t.TempDir()
 	runtime2File := filepath.Join(mockRuntimeDir, "runtime2.go")

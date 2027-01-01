@@ -2101,6 +2101,58 @@ func TestAddHookDecl_HookNameMatchingTargetFuncDoesNotCallTarget(t *testing.T) {
 	assert.NotContains(t, src, "if B != nil")
 }
 
+// TestApplyFuncRule_BeforeHookLinknameCollisionPropagatesError covers the
+// otelc_OtelcInitDone collision branch as callBeforeHook's caller actually
+// observes it: applyFuncRule must fail instead of silently instrumenting the
+// target with a call to whatever the colliding function does.
+func TestApplyFuncRule_BeforeHookLinknameCollisionPropagatesError(t *testing.T) {
+	hookDir := t.TempDir()
+	writeHookPkg(t, hookDir, "hooks", "Before")
+
+	r := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "hook_a"},
+		Func:         "A",
+		Before:       "Before",
+		Path:         "example.com/app/hooks",
+		ResolvedPath: hookDir,
+	}
+
+	ip := newTestPhase()
+	root := parseFile(t, "package lib\n\nfunc otelc_OtelcInitDone() bool { return true }\n\nfunc A() int { return 1 }\n")
+	fn := findFuncDeclInFile(t, root, "A")
+	ip.target = root
+	ip.parser = ast.NewAstParser()
+
+	_, err := ip.applyFuncRule(t.Context(), r, root, fn, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelc_OtelcInitDone")
+}
+
+// TestApplyFuncRule_AfterHookLinknameCollisionPropagatesError is the same
+// regression as the Before case above, through callAfterHook instead.
+func TestApplyFuncRule_AfterHookLinknameCollisionPropagatesError(t *testing.T) {
+	hookDir := t.TempDir()
+	writeHookPkg(t, hookDir, "hooks", "After")
+
+	r := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "hook_a"},
+		Func:         "A",
+		After:        "After",
+		Path:         "example.com/app/hooks",
+		ResolvedPath: hookDir,
+	}
+
+	ip := newTestPhase()
+	root := parseFile(t, "package lib\n\nfunc otelc_OtelcInitDone() bool { return true }\n\nfunc A() {}\n")
+	fn := findFuncDeclInFile(t, root, "A")
+	ip.target = root
+	ip.parser = ast.NewAstParser()
+
+	_, err := ip.applyFuncRule(t.Context(), r, root, fn, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelc_OtelcInitDone")
+}
+
 func TestIsHookContextType(t *testing.T) {
 	assert.True(t, isHookContextType("HookContext"))
 	assert.True(t, isHookContextType("OtelHookContext"))

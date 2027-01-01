@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otelc/tool/internal/instrument"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
+	toolruntime "go.opentelemetry.io/otelc/tool/internal/runtime"
 	"go.opentelemetry.io/otelc/tool/util"
 	"golang.org/x/tools/go/packages"
 )
@@ -2629,6 +2630,40 @@ mmmRule:
 	_, err := sp.matchAllDeps(t.Context(), deps, []string{dir}, []string{"-C", dir})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "resolving injected rule paths")
+}
+
+// TestMatchAllDeps_RuntimeGLSError covers the fourth error boundary of
+// matchAllDeps: a stdlib runtime dependency whose proc.go source is present
+// but unreadable must fail setup via matchRuntimeGLS's own error, not
+// silently fall back to injecting both OtelcInitDone variants.
+func TestMatchAllDeps_RuntimeGLSError(t *testing.T) {
+	t.Setenv(util.EnvOtelcRules, "")
+
+	dir := t.TempDir()
+	mustWriteFile(t, filepath.Join(dir, "go.mod"), "module example.com/maddeps3\n\ngo 1.25.0\n")
+	mustWriteFile(t, filepath.Join(dir, "aaa", "aaa.go"), "package aaa\n\nfunc AAA() {}\n")
+
+	sp := newTestSetupPhase()
+	sp.ruleConfig = filepath.Join(dir, "rules.yaml")
+	mustWriteFile(t, sp.ruleConfig, "")
+
+	procFile := filepath.Join(dir, "proc.go")
+	require.NoError(t, os.Mkdir(procFile, 0o755), "a directory where proc.go is expected makes it unreadable")
+
+	deps := []*Dependency{
+		{
+			ImportPath: "example.com/maddeps3/aaa",
+			Sources:    []string{filepath.Join(dir, "aaa", "aaa.go")},
+			CgoFiles:   map[string]string{},
+		},
+		{
+			ImportPath: toolruntime.TargetRuntime,
+			Sources:    []string{procFile},
+		},
+	}
+	_, err := sp.matchAllDeps(t.Context(), deps, []string{dir}, []string{"-C", dir})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "matching stdlib runtime for GLS instrumentation")
 }
 
 // TestMatchAllDeps_RequiredRules drives the full matchAllDeps flow with
