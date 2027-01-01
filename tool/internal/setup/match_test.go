@@ -4415,9 +4415,13 @@ func TestPreciseMatching_GeneralPathCallAndLitWithWhere(t *testing.T) {
 	assert.NotContains(t, got.CallRules, noInit)
 }
 
-func TestPreciseMatching_PreservesOrderMixingMethodAndFunctionCalls(t *testing.T) {
+func TestPreciseMatching_MixingMethodAndFunctionCalls(t *testing.T) {
+	// All three names must appear in the source: a method_call rule is only
+	// kept when its method name appears in the file's bytes, same as
+	// function_call rules already require their function name to appear.
 	src := writeGoSource(t, "mix.go",
-		"package app\n\nimport \"net/http\"\n\nconst Code = http.StatusOK\n")
+		"package app\n\nimport \"net/http\"\n\nfunc F(c *http.Client) {\n\thttp.Get(\"x\")\n\tc.Do(nil)\n\t"+
+			"http.Post(\"x\", \"\", nil)\n}\n")
 	dep := &Dependency{ImportPath: "example.com/app", Sources: []string{src}}
 
 	funcCall1 := &rule.InstCallRule{
@@ -4438,7 +4442,10 @@ func TestPreciseMatching_PreservesOrderMixingMethodAndFunctionCalls(t *testing.T
 	got, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{funcCall1, methodCall, funcCall2}, set)
 	require.NoError(t, err)
 
-	assert.Equal(t, []*rule.InstCallRule{funcCall1, methodCall, funcCall2}, got.CallRules[src])
+	// method_call rules are decided directly from the method-name text filter,
+	// independently of the function_call/struct_literal AST-confirmed path, so
+	// relative order across the two kinds is not guaranteed; only presence is.
+	assert.ElementsMatch(t, []*rule.InstCallRule{funcCall1, methodCall, funcCall2}, got.CallRules[src])
 }
 
 func TestPreciseMatching_CallLitFastPathDirectives(t *testing.T) {
@@ -5238,7 +5245,10 @@ func TestMatchGeneralFile_SkipsUnneededASTParsing(t *testing.T) {
 	})
 
 	t.Run("is_test and negated missing struct filters skip AST parsing", func(t *testing.T) {
-		unparsed := writeGoSource(t, "skip.go", "package p\n\nimport \"net/http\"\n\nfunc broken( {\n")
+		// The method_call rule's method name ("Do") must appear in the raw
+		// bytes for it to be kept, same as a function_call rule already
+		// requires its function name to appear.
+		unparsed := writeGoSource(t, "skip.go", "package p\n\nimport \"net/http\"\n\nfunc broken( {\n\t// Do\n")
 		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{unparsed}}
 
 		isTestTrue := true
@@ -5575,6 +5585,88 @@ func TestMatchGeneralFile_NoASTLiteralsAndErrors(t *testing.T) {
 		assert.Equal(t, []*rule.InstLitRule{litHTTP}, got.LitRules[src])
 	})
 
+	t.Run("no-AST path drops method_call rule whose method name is absent", func(t *testing.T) {
+		methodRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "client-do", Target: rule.NewTarget("**")},
+			MethodCall:   "net/http.Client.Do", ImportPath: "net/http", FuncName: "Do",
+		}
+		src := writeGoSource(t, "no_do.go",
+			"package p\n\nimport \"net/http\"\n\nconst C = http.StatusOK\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+		got, err := sp.preciseMatching(
+			t.Context(), dep, []rule.InstRule{methodRule}, rule.NewInstRuleSet(dep.ImportPath),
+		)
+		require.NoError(t, err)
+		assert.NotContains(t, got.CallRules, src)
+	})
+
+	t.Run("no-AST path keeps method_call rule conservatively when file rule is present", func(t *testing.T) {
+		methodRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "client-do", Target: rule.NewTarget("**")},
+			MethodCall:   "net/http.Client.Do", ImportPath: "net/http", FuncName: "Do",
+		}
+		src := writeGoSource(t, "no_do_file_rule.go",
+			"package p\n\nimport \"net/http\"\n\nconst C = http.StatusOK\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+		set := rule.NewInstRuleSet(dep.ImportPath)
+		set.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "extra", Target: rule.NewTarget("example.com/p")},
+			File:         "extra.go",
+		})
+		got, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{methodRule}, set)
+		require.NoError(t, err)
+		assert.Equal(t, []*rule.InstCallRule{methodRule}, got.CallRules[src])
+	})
+
+	t.Run("no-AST path keeps function_call rule conservatively when a method_call rule matched", func(t *testing.T) {
+		// callRule's own FuncName ("NewRequest") never appears in src, so
+		// without accounting for methodRule's match, callRule would be
+		// dropped as "call_not_found" even though methodRule's replace or
+		// append_args could introduce a call to it.
+		methodRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "client-do", Target: rule.NewTarget("**")},
+			MethodCall:   "net/http.Client.Do", ImportPath: "net/http", FuncName: "Do",
+		}
+		callRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "new-request", Target: rule.NewTarget("**")},
+			FunctionCall: "net/http.NewRequest", ImportPath: "net/http", FuncName: "NewRequest",
+		}
+		src := writeGoSource(t, "method_injects_call.go",
+			"package p\n\nimport \"net/http\"\n\nfunc F(c http.Client) { c.Do(nil) }\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+		got, err := sp.preciseMatching(
+			t.Context(), dep, []rule.InstRule{methodRule, callRule}, rule.NewInstRuleSet(dep.ImportPath),
+		)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []*rule.InstCallRule{methodRule, callRule}, got.CallRules[src])
+	})
+
+	t.Run("no-AST path preserves declaration order between method_call and function_call rules", func(t *testing.T) {
+		// callRule is declared before methodRule, so the match result must
+		// keep that order even though applyMethodCallNoAST always adds its
+		// matches before applyCallLitNoAST runs.
+		callRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "new-request", Target: rule.NewTarget("**")},
+			FunctionCall: "net/http.NewRequest", ImportPath: "net/http", FuncName: "NewRequest",
+		}
+		methodRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "client-do", Target: rule.NewTarget("**")},
+			MethodCall:   "net/http.Client.Do", ImportPath: "net/http", FuncName: "Do",
+		}
+		src := writeGoSource(t, "order.go",
+			"package p\n\nimport \"net/http\"\n\n"+
+				"func F(c http.Client) { c.Do(nil); _, _ = http.NewRequest(\"\", \"\", nil) }\n")
+		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
+		set := rule.NewInstRuleSet(dep.ImportPath)
+		set.AddFileRule(&rule.InstFileRule{
+			InstBaseRule: rule.InstBaseRule{Name: "extra", Target: rule.NewTarget("example.com/p")},
+			File:         "extra.go",
+		})
+		got, err := sp.preciseMatching(t.Context(), dep, []rule.InstRule{callRule, methodRule}, set)
+		require.NoError(t, err)
+		assert.Equal(t, []*rule.InstCallRule{callRule, methodRule}, got.CallRules[src])
+	})
+
 	t.Run("general path package-only filter and read/parse errors", func(t *testing.T) {
 		pkgRule := &rule.InstFuncRule{
 			InstBaseRule: rule.InstBaseRule{
@@ -5646,14 +5738,22 @@ wrap_literals:
 		require.NoError(t, rulesErr)
 		require.Len(t, rules, 4)
 
-		src := writeGoSource(t, "app.go",
-			"package p\n\nimport \"net/http\"\n\nfunc F() { _ = &http.Transport{} }\n")
+		// Only the Debug and Transport alternatives appear in source, so only
+		// those expansions are kept: a method_call rule is kept only when its
+		// method name appears in the file's bytes, same as struct_literal
+		// already requires its type name to appear.
+		src := writeGoSource(t, "app.go", "package p\n\n"+
+			"import \"net/http\"\n\n"+
+			"type L struct{}\n\n"+
+			"func (L) Debug(args ...any) {}\n\n"+
+			"func F() { _ = &http.Transport{}; L{}.Debug(\"x\") }\n")
 		dep := &Dependency{ImportPath: "example.com/p", Sources: []string{src}}
 		got, matchErr := sp.preciseMatching(
 			t.Context(), dep, rules, rule.NewInstRuleSet(dep.ImportPath),
 		)
 		require.NoError(t, matchErr)
-		assert.Len(t, got.CallRules[src], 2)
+		require.Len(t, got.CallRules[src], 1)
+		assert.Equal(t, "example.com/log.*Logger.Debug", got.CallRules[src][0].MethodCall)
 		require.Len(t, got.LitRules[src], 1)
 		assert.Equal(t, "net/http.Transport", got.LitRules[src][0].StructLiteral)
 	})

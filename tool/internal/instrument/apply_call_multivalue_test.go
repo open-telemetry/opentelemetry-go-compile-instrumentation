@@ -284,7 +284,7 @@ func requireTypeChecksWith(t *testing.T, source string, archives map[string]stri
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "main.go")
 	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
-	pi, err := checkPackageForMethodCalls("main", []string{path}, imports.ImportConfig{PackageFile: archives})
+	pi, err := checkPackageForMethodCalls("main", []string{path}, imports.ImportConfig{PackageFile: archives}, false)
 	require.NoError(t, err)
 	require.NoError(t, pi.firstTypeError, "generated code does not type-check:\n%s", source)
 }
@@ -392,6 +392,14 @@ func TestNeedsTypesForAppendArgs(t *testing.T) {
 		FuncName:     "New",
 		Replace:      "({{ . }})",
 	}
+	methodAppendRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "append_log"},
+		MethodCall:   multiValueLibPath + ".Logger.Log",
+		ImportPath:   multiValueLibPath,
+		RecvType:     "Logger",
+		FuncName:     "Log",
+		AppendArgs:   []string{`"traced"`},
+	}
 
 	tests := []struct {
 		name  string
@@ -408,6 +416,21 @@ func TestNeedsTypesForAppendArgs(t *testing.T) {
 		{"other function", write("g.go", "var _ = lib.Other(defaults())"), []rule.InstRule{appendRule}, false},
 		{"replace only", write("h.go", "var _ = lib.New(defaults())"), []rule.InstRule{replaceRule}, false},
 		{"unreadable file", filepath.Join(dir, "missing.go"), []rule.InstRule{appendRule}, true},
+		{
+			"method_call sole argument", write("i.go", "var l lib.Logger\nvar _ = l.Log(defaults())"),
+			[]rule.InstRule{methodAppendRule},
+			true,
+		},
+		{
+			"parenthesized method_call callee", write("j.go", "var l lib.Logger\nvar _ = (l.Log)(defaults())"),
+			[]rule.InstRule{methodAppendRule},
+			true,
+		},
+		{
+			"unqualified call, as with a dot import", write("k.go", "var _ = New(defaults())"),
+			[]rule.InstRule{appendRule},
+			true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

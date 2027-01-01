@@ -97,17 +97,25 @@ func hasSoleCallArg(call *dst.CallExpr) bool {
 	return isCall
 }
 
-// needsTypesForAppendArgs reports whether a function_call rule with
-// append_args matches a call that hasSoleCallArg accepts, in one of the
+// needsTypesForAppendArgs reports whether a function_call or method_call rule
+// with append_args matches a call that hasSoleCallArg accepts, in one of the
 // files of file2rules. Only then does the rule need type information, to
-// tell whether that argument returns several values. The check reads the
-// files again and compares the function name only, so it can report true
-// for a call that the rule does not match.
+// tell whether that argument returns several values. A method_call rule
+// needs this just as much as a function_call rule: appendArgsAfterMultiValue
+// rejects a method_call whose only argument returns several values instead
+// of silently appending to it, and it can only tell when the call's argument
+// count matches if soleCallArgs was actually populated for it. The check
+// reads the files again and compares the function name only, so it can
+// report true for a call that the rule does not match.
 func needsTypesForAppendArgs(file2rules map[string][]rule.InstRule) bool {
 	for file, rules := range file2rules {
 		funcNames := make(map[string]bool)
 		for _, r := range rules {
-			if cr, ok := r.(*rule.InstCallRule); ok && cr.FunctionCall != "" && len(cr.AppendArgs) > 0 {
+			cr, ok := r.(*rule.InstCallRule)
+			if !ok || len(cr.AppendArgs) == 0 {
+				continue
+			}
+			if cr.FunctionCall != "" || cr.MethodCall != "" {
 				funcNames[cr.FuncName] = true
 			}
 		}
@@ -119,9 +127,11 @@ func needsTypesForAppendArgs(file2rules map[string][]rule.InstRule) bool {
 }
 
 // fileHasSoleCallArg reports whether file holds a call of the form
-// x.Name(g()) or x.Name[T](g()), with Name in funcNames. A file that cannot
-// be read or parsed reports true, so that type-checking runs and reports
-// the problem.
+// x.Name(g()), x.Name[T](g()), or the unqualified Name(g()) (a dot-imported
+// function, or a method value assigned locally), with Name in funcNames, for
+// any amount of parenthesizing of the callee, such as (x.Name)(g()). A file
+// that cannot be read or parsed reports true, so that type-checking runs and
+// reports the problem.
 func fileHasSoleCallArg(file string, funcNames map[string]bool) bool {
 	src, err := os.ReadFile(file)
 	if err != nil {
@@ -143,15 +153,18 @@ func fileHasSoleCallArg(file string, funcNames map[string]bool) bool {
 		if _, isCall := goast.Unparen(call.Args[0]).(*goast.CallExpr); !isCall {
 			return true
 		}
-		fun := call.Fun
+		fun := goast.Unparen(call.Fun)
 		switch f := fun.(type) {
 		case *goast.IndexExpr:
-			fun = f.X
+			fun = goast.Unparen(f.X)
 		case *goast.IndexListExpr:
-			fun = f.X
+			fun = goast.Unparen(f.X)
 		}
-		if sel, isSel := fun.(*goast.SelectorExpr); isSel && funcNames[sel.Sel.Name] {
-			found = true
+		switch f := fun.(type) {
+		case *goast.SelectorExpr:
+			found = funcNames[f.Sel.Name]
+		case *goast.Ident:
+			found = funcNames[f.Name]
 		}
 		return true
 	})

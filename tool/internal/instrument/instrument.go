@@ -180,6 +180,39 @@ func rsetHasMethodCallRule(rset *rule.InstRuleSet) bool {
 	return false
 }
 
+// methodCallMayMatch reports whether any file in file2rules has a method_call
+// rule whose method name appears in that file's bytes. A receiver method call
+// expression (x.Method(...)) must spell the method identifier in source, so a
+// file without it cannot match; this cannot confirm a match, since that
+// requires resolving the receiver's type, which is exactly what the caller
+// uses this check to decide whether to bother doing at all. A glob target can
+// attach a method_call rule to a package without ever matching a file in it,
+// so this is a real filter, not just a formality.
+func methodCallMayMatch(file2rules map[string][]rule.InstRule) bool {
+	for file, rules := range file2rules {
+		var names []string
+		for _, r := range rules {
+			if cr, ok := r.(*rule.InstCallRule); ok && cr.MethodCall != "" {
+				names = append(names, cr.FuncName)
+			}
+		}
+		if len(names) == 0 {
+			continue
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			// Can't rule it out safely; fall back to the full check.
+			return true
+		}
+		for _, name := range names {
+			if bytes.Contains(raw, []byte(name)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func callLitSymbolName(r rule.InstRule) (string, bool) {
 	switch rt := r.(type) {
 	case *rule.InstCallRule:
@@ -371,9 +404,15 @@ func (ip *instrumentPhase) instrument(ctx context.Context, rset *rule.InstRuleSe
 	}
 	file2rules, files := groupRules(ip.workDir, rset)
 	// Run the type-check once, before any file in the package is rewritten,
-	// and only when a rule needs it.
-	if rsetHasMethodCallRule(rset) || rsetUsesImplements(rset) || ip.rsetHasEmbeddedInterfaceHook(rset) ||
-		needsTypesForAppendArgs(file2rules) {
+	// and only when a rule needs it. A method_call rule alone does not need
+	// it unless some file's bytes can actually match one, since a glob
+	// target can attach method_call rules to a package without any file
+	// ever matching.
+	needsExprTypes := rsetUsesImplements(rset) || ip.rsetHasEmbeddedInterfaceHook(rset) ||
+		needsTypesForAppendArgs(file2rules)
+	methodCallOnly := !needsExprTypes && rsetHasMethodCallRule(rset) && methodCallMayMatch(file2rules)
+	if needsExprTypes || methodCallOnly {
+		ip.methodCallInfoSkipExprTypes = methodCallOnly
 		ip.ensureMethodCallInfo(ctx)
 	}
 

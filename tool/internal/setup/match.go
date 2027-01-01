@@ -1137,10 +1137,20 @@ type generalFileScan struct {
 
 func (sp *setupPhase) matchGeneralFileNoAST(env *preciseMatchEnv, scan *generalFileScan) error {
 	var deferredCallLit []rule.InstRule
-	hasMethodCall := false
+	var deferredMethodCall []*rule.InstCallRule
 	hasTextMatch := false
+	// origIndex tracks each rule's position in env.ruleFilters, so the call
+	// rules this matches can be restored to that relative order below:
+	// groupRules documents "then in the order setup matched them" as the
+	// tie-break for equal rule order, and applyMethodCallNoAST below is
+	// called, and so adds its matches, before applyCallLitNoAST regardless
+	// of how method_call and function_call rules were interleaved in the
+	// rule set, which the AST matching path (matchGeneralFileAST) does not
+	// do: it keeps every call rule in one slice throughout.
+	origIndex := make(map[rule.InstRule]int, len(env.ruleFilters))
 
-	for _, rf := range env.ruleFilters {
+	for i, rf := range env.ruleFilters {
+		origIndex[rf.rule] = i
 		if evalWhereNoAST(rf.where, scan.mctx, scan.src) == whereFalse {
 			sp.reportDecision(scan.source, rf.rule, "where_mismatch")
 			continue
@@ -1156,8 +1166,7 @@ func (sp *setupPhase) matchGeneralFileNoAST(env *preciseMatchEnv, scan *generalF
 			sp.reportDecision(scan.source, rf.rule, "directive_not_found")
 		case *rule.InstCallRule:
 			if rt.MethodCall != "" {
-				hasMethodCall = true
-				deferredCallLit = append(deferredCallLit, rt)
+				deferredMethodCall = append(deferredMethodCall, rt)
 				continue
 			}
 			if !scan.imported[rt.ImportPath] {
@@ -1183,19 +1192,68 @@ func (sp *setupPhase) matchGeneralFileNoAST(env *preciseMatchEnv, scan *generalF
 		}
 	}
 
-	if len(deferredCallLit) == 0 {
-		return nil
+	baseline := len(env.set.CallRules[scan.source])
+	hasMethodCallMatch := false
+	if len(deferredMethodCall) > 0 {
+		hasMethodCallMatch = sp.applyMethodCallNoAST(env, scan, deferredMethodCall)
 	}
-	return sp.applyCallLitNoAST(env, scan, deferredCallLit, hasMethodCall, hasTextMatch)
+	if len(deferredCallLit) > 0 {
+		if err := sp.applyCallLitNoAST(env, scan, deferredCallLit, hasTextMatch, hasMethodCallMatch); err != nil {
+			return err
+		}
+	}
+	// Restore the relative order the two calls above disturbed: they always
+	// add every method_call match before any function_call match, while
+	// groupRules later expects ties on equal rule order broken by "the
+	// order setup matched them" (see origIndex above).
+	added := env.set.CallRules[scan.source]
+	if tail := added[baseline:]; len(tail) > 1 {
+		slices.SortStableFunc(tail, func(a, b *rule.InstCallRule) int {
+			return cmp.Compare(origIndex[a], origIndex[b])
+		})
+	}
+	return nil
+}
+
+// applyMethodCallNoAST attaches each method_call rule in rules whose method
+// name appears in the file's bytes; a method call expression (x.Method(...))
+// must spell the method identifier in source, so a file without it cannot
+// match. This cannot confirm a match, since that requires resolving the
+// receiver's type, which happens later during toolexec's type-check; it only
+// rules out files that cannot possibly match. When another code-injecting
+// rule already matched this package, rules are kept unconditionally, since
+// injected code may introduce new method calls the file's own bytes do not
+// contain, mirroring the same conservative keep used for function_call and
+// struct_literal rules in applyCallLitNoAST. It reports whether it kept any
+// rule, so applyCallLitNoAST's own forceKeep decision can account for a
+// method_call rule's replace or append_args having introduced a
+// function_call or struct_literal the file's own bytes do not contain yet.
+func (sp *setupPhase) applyMethodCallNoAST(
+	env *preciseMatchEnv, scan *generalFileScan, rules []*rule.InstCallRule,
+) bool {
+	forceKeep := len(env.set.FileRules) > 0
+	matched := false
+	for _, rt := range rules {
+		if !forceKeep && !bytes.Contains(scan.src, []byte(rt.FuncName)) {
+			sp.reportDecision(scan.source, rt, "call_not_found")
+			continue
+		}
+		env.set.AddCallRule(scan.source, rt)
+		sp.Debug("Match call rule", "rule", rt, "dep", env.dep)
+		sp.reportDecision(scan.source, rt, "")
+		matched = true
+	}
+	return matched
 }
 
 func (sp *setupPhase) applyCallLitNoAST(
 	env *preciseMatchEnv,
 	scan *generalFileScan,
 	deferredCallLit []rule.InstRule,
-	hasMethodCall, hasTextMatch bool,
+	hasTextMatch bool,
+	hasMethodCallMatch bool,
 ) error {
-	if hasMethodCall || len(env.set.FileRules) > 0 {
+	if len(env.set.FileRules) > 0 || hasMethodCallMatch {
 		for _, r := range deferredCallLit {
 			switch rt := r.(type) {
 			case *rule.InstCallRule:

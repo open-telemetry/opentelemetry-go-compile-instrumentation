@@ -280,9 +280,9 @@ testonly: 9
 	}
 	const module = "example.com/otelc-mcdeps/"
 	assert.ElementsMatch(t, []string{
-		"main", module + "p", module + "factory", module + "viaret", module + "embed", module + "promoted",
-		module + "alias", module + "viaalias", module + "methodvalue",
-	}, withCallRules, "only the packages that depend on p get the rules")
+		"main", module + "p", module + "viaret", module + "promoted", module + "viaalias", module + "methodvalue",
+	}, withCallRules, "only the packages that both depend on p and literally call Do in their own source get the rules; "+
+		"factory, embed and alias only construct or alias *p.T/*p.G and never call Do themselves")
 
 	output := runOtelcCommand(t, moduleDir, env, otelcPath, "go", "test", "-count=1", "-v", "./testonly/")
 	assert.Contains(t, output, "--- PASS: TestDo")
