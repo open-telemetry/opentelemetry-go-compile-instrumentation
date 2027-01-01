@@ -1746,7 +1746,7 @@ func requireInitDoneCond(t *testing.T, cond dst.Expr) string {
 func TestHookGuardCond_WithoutBuildWideIgnoreUsage(t *testing.T) {
 	ip := &instrumentPhase{target: parseFile(t, "package main\n")}
 
-	got, err := ip.hookGuardCond("HBefore")
+	got, err := ip.hookGuardCond("HBefore", false)
 	require.NoError(t, err)
 	cond, ok := got.(*dst.BinaryExpr)
 	require.True(
@@ -1769,7 +1769,7 @@ func TestHookGuardCond_WithoutBuildWideIgnoreUsage(t *testing.T) {
 func TestHookGuardCond_WithBuildWideIgnoreUsage(t *testing.T) {
 	ip := &instrumentPhase{target: parseFile(t, "package main\n"), buildUsesIgnoreDirective: true}
 
-	got, err := ip.hookGuardCond("HBefore")
+	got, err := ip.hookGuardCond("HBefore", false)
 	require.NoError(t, err)
 	cond, ok := got.(*dst.BinaryExpr)
 	require.True(t, ok)
@@ -1801,7 +1801,7 @@ func TestHookGuardCond_WithBuildWideIgnoreUsage(t *testing.T) {
 	// A second file in the same package must reuse the linknamed helpers
 	// without emitting duplicate package-level declarations.
 	ip.target = parseFile(t, "package main\n")
-	_, err = ip.hookGuardCond("HAfter")
+	_, err = ip.hookGuardCond("HAfter", false)
 	require.NoError(t, err)
 	secondSrc := renderFile(t, ip.target)
 	assert.NotContains(t, secondSrc, "func otelc_HooksSuppressed() bool")
@@ -1813,7 +1813,7 @@ func TestHookGuardCond_TargetFuncIsInitSkipsInitDoneCheck(t *testing.T) {
 	file, initDecl := parseFileFunc(t, "package main\n\nfunc init() {}\n")
 	ip := &instrumentPhase{target: file, targetFunc: initDecl}
 
-	got, err := ip.hookGuardCond("HBefore")
+	got, err := ip.hookGuardCond("HBefore", false)
 	require.NoError(t, err)
 	cond, ok := got.(*dst.BinaryExpr)
 	require.True(t, ok, "the hook var check alone must still be a binary expression")
@@ -1825,6 +1825,30 @@ func TestHookGuardCond_TargetFuncIsInitSkipsInitDoneCheck(t *testing.T) {
 		"no linkname declaration for OtelcInitDone should be emitted for an init-only target")
 }
 
+func TestHookGuardCond_AllowPreInitSkipsOnlyReadiness(t *testing.T) {
+	ip := &instrumentPhase{target: parseFile(t, "package main\n"), buildUsesIgnoreDirective: true}
+
+	got, err := ip.hookGuardCond("HBefore", true)
+	require.NoError(t, err)
+	cond, ok := got.(*dst.BinaryExpr)
+	require.True(t, ok)
+	require.Equal(t, token.LAND, cond.Op)
+
+	notNil, ok := cond.X.(*dst.BinaryExpr)
+	require.True(t, ok)
+	assert.Equal(t, token.NEQ, notNil.Op)
+	assert.Equal(t, "HBefore", notNil.X.(*dst.Ident).Name)
+
+	notSuppressed, ok := cond.Y.(*dst.UnaryExpr)
+	require.True(t, ok)
+	assert.Equal(t, token.NOT, notSuppressed.Op)
+	require.Equal(t, "otelc_HooksSuppressed", requireInitDoneCond(t, notSuppressed.X))
+
+	src := renderFile(t, ip.target)
+	assert.NotContains(t, src, "OtelcInitDone")
+	assert.Contains(t, src, "//go:linkname otelc_HooksSuppressed runtime.HooksSuppressed")
+}
+
 func TestHookGuardCond_InsideRuntimePackageItselfIsUnqualified(t *testing.T) {
 	ip := &instrumentPhase{
 		target:                   parseFile(t, "package runtime\n"),
@@ -1832,7 +1856,7 @@ func TestHookGuardCond_InsideRuntimePackageItselfIsUnqualified(t *testing.T) {
 		compileArgs:              []string{"-p", "runtime"},
 	}
 
-	got, err := ip.hookGuardCond("HBefore")
+	got, err := ip.hookGuardCond("HBefore", false)
 	require.NoError(t, err)
 	cond, ok := got.(*dst.BinaryExpr)
 	require.True(t, ok)

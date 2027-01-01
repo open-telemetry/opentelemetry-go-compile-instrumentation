@@ -699,7 +699,7 @@ func (ip *instrumentPhase) callBeforeHook(t *rule.InstFuncRule) error {
 	// The converted []any is the last argument, so spreading is expressed on
 	// the hook call itself.
 	call.Ellipsis = spread
-	cond, err := ip.hookGuardCond(fnName)
+	cond, err := ip.hookGuardCond(fnName, t.AllowPreInit)
 	if err != nil {
 		return err
 	}
@@ -765,7 +765,7 @@ func (ip *instrumentPhase) callAfterHook(t *rule.InstFuncRule) error {
 	}
 	fnName := hookLinkName(t.Path, getHookFuncName(t, trampolineAfter))
 	call := ast.ExprStmt(ast.CallTo(fnName, nil, args))
-	cond, err := ip.hookGuardCond(fnName)
+	cond, err := ip.hookGuardCond(fnName, t.AllowPreInit)
 	if err != nil {
 		return err
 	}
@@ -782,12 +782,13 @@ func (ip *instrumentPhase) callAfterHook(t *rule.InstFuncRule) error {
 // The check is skipped when the target itself is an init function: init
 // functions only ever run before OtelcInitDone reports true, so the gate
 // would silently drop every hook attached to one.
+// A rule with allow_pre_init enabled also skips this readiness check.
 // Builds that also use //otelc:ignore additionally check that hooks are not
 // suppressed on the current goroutine.
-func (ip *instrumentPhase) hookGuardCond(fnName string) (dst.Expr, error) {
+func (ip *instrumentPhase) hookGuardCond(fnName string, allowPreInit bool) (dst.Expr, error) {
 	notNil := &dst.BinaryExpr{X: ast.Ident(fnName), Op: token.NEQ, Y: ast.Nil()}
 	cond := dst.Expr(notNil)
-	if !ip.targetFuncIsInit() {
+	if !allowPreInit && !ip.targetFuncIsInit() {
 		initDone, err := ip.initDoneCond()
 		if err != nil {
 			return nil, err
@@ -2011,7 +2012,9 @@ func (ip *instrumentPhase) callHookFunc(ctx context.Context, t *rule.InstFuncRul
 			return err
 		}
 	} else {
-		ip.callAfterHook(t)
+		if err = ip.callAfterHook(t); err != nil {
+			return err
+		}
 	}
 	// Fulfill the hook context before calling the real hook code.
 	if typedHookContext(ip.target, ip.targetFunc) {

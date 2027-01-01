@@ -62,6 +62,7 @@ type InstFuncRule struct {
 	Before            string         `json:"before"                       yaml:"before"`
 	After             string         `json:"after"                        yaml:"after"`
 	Path              string         `json:"path"                         yaml:"path"`
+	AllowPreInit      bool           `json:"allow_pre_init,omitempty"     yaml:"allow_pre_init"`
 	ResolvedPath      string         `json:"resolved_path"                yaml:"-"` // local dir Path resolves to
 	Signature         *FuncSignature `json:"signature,omitempty"          yaml:"signature"`
 	SignatureContains *FuncSignature `json:"signature_contains,omitempty" yaml:"signature_contains"`
@@ -190,6 +191,9 @@ func (r *InstFuncRule) Identity() string {
 	// the same.
 	if r.HasImplementsFilters() {
 		parts = append(parts, enc(r.ParamImplements), enc(r.ResultImplements), enc(r.LastResultImplements))
+	}
+	if r.AllowPreInit {
+		parts = append(parts, enc("allow_pre_init"), enc("true"))
 	}
 	if r.Instance > 0 {
 		parts = append(parts, enc(strconv.Itoa(r.Instance)))

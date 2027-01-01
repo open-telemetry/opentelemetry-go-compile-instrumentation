@@ -904,3 +904,26 @@ func TestNormalize_ErrorsIncludeSuggestions(t *testing.T) {
 		t.Fatalf("got error %v, want do[0] suggestion for inject_hooks", err)
 	}
 }
+
+func TestNormalizePreservesAllowPreInit(t *testing.T) {
+	got, err := rule.Normalize(map[string]any{
+		"target": "example.com/pkg",
+		"where":  map[string]any{"func": "New"},
+		"do": []any{
+			map[string]any{"inject_hooks": map[string]any{
+				"before":         "BeforeNew",
+				"path":           "example.com/hooks",
+				"allow_pre_init": true,
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Normalize() error = %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("Normalize() returned %d rules, want 1", len(got))
+	}
+	if got[0]["allow_pre_init"] != true {
+		t.Fatalf("allow_pre_init = %v, want true", got[0]["allow_pre_init"])
+	}
+}

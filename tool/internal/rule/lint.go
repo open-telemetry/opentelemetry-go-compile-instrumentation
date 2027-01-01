@@ -844,6 +844,10 @@ func (l *fileLinter) lintModifierPayload(
 			l.addNode(pk, ruleName, msg, suggestName(pk.Value, spec.payloadKeys))
 			continue
 		}
+		if pk.Value == fieldAllowPreInit && (pv.Kind != yaml.ScalarNode || pv.Tag != yamlTagBool) {
+			l.addNode(pv, ruleName, "allow_pre_init must be a boolean", "")
+			continue
+		}
 		l.lintPayloadItemShapes(ruleName, pk.Value, pv)
 	}
 }
