@@ -188,13 +188,12 @@ func SupportsInitDoneAtomic(procSource []byte) bool {
 	return bytes.Contains(procSource, []byte("mainInitDone"))
 }
 
-// BuildRuleSet creates the matched rule set for stdlib runtime. When procFile
-// is empty, there is no proc.go source to check at all, so both InitDone file
-// rules are added, conservatively, and left for a later, less precise check
-// to narrow down. When procFile is set but cannot be read, that source was
-// expected to settle which variant applies, so this returns an error instead
-// of adding both: together, they declare OtelcInitDone and otelcInitWarned
-// twice, which fails compilation.
+// BuildRuleSet creates the matched rule set for stdlib runtime. procFile's
+// content is what selects which InitDone variant applies: nothing downstream
+// narrows it down further, so if that source cannot be read, including
+// because procFile is empty (no proc.go source was found at all), this
+// returns an error instead of adding both: together, they declare
+// OtelcInitDone and otelcInitWarned twice, which fails compilation.
 func BuildRuleSet(runtime2File, procFile string) (*rule.InstRuleSet, error) {
 	rset := rule.NewInstRuleSet(TargetRuntime)
 	rset.PackageName = TargetRuntime
@@ -205,9 +204,7 @@ func BuildRuleSet(runtime2File, procFile string) (*rule.InstRuleSet, error) {
 	}
 	rset.AddFileRule(FileRule())
 	if procFile == "" {
-		rset.AddFileRule(InitDoneAtomicFileRule())
-		rset.AddFileRule(InitDoneLegacyFileRule())
-		return rset, nil
+		return nil, ex.New("no runtime proc.go source found to select the OtelcInitDone variant")
 	}
 
 	rset.AddRawRule(procFile, RawRule())

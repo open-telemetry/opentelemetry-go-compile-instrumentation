@@ -286,26 +286,16 @@ func TestReadInternalFile(t *testing.T) {
 }
 
 func TestBuildRuleSet_NoProcFile(t *testing.T) {
-	// procFile is empty, so there is no proc.go source to check at all: both
-	// InitDone variants are conservatively added, same as before setup could
-	// check the real proc.go source.
+	// procFile is empty, so there is no proc.go source to check at all:
+	// nothing downstream can narrow down which InitDone variant applies, so
+	// this must fail instead of adding both (which would declare
+	// OtelcInitDone and otelcInitWarned twice and fail compilation).
 	runtime2File := filepath.Join(t.TempDir(), "runtime2.go")
 
 	rset, err := BuildRuleSet(runtime2File, "")
-	require.NoError(t, err)
-	require.NotNil(t, rset)
-	assert.Equal(t, TargetRuntime, rset.ModulePath)
-	assert.Equal(t, TargetRuntime, rset.PackageName)
-	assert.False(t, rset.IsTest)
-	assert.Len(t, rset.StructRules[runtime2File], 1)
-	assert.Empty(t, rset.RawRules)
-	require.Len(t, rset.FileRules, 3)
-	names := make([]string, len(rset.FileRules))
-	for i, fr := range rset.FileRules {
-		names[i] = fr.Name
-		assert.Empty(t, fr.ResolvedPath)
-	}
-	assert.Equal(t, []string{"gls_linker", "gls_initdone_atomic", "gls_initdone_legacy"}, names)
+	require.Error(t, err)
+	assert.Nil(t, rset)
+	assert.Contains(t, err.Error(), "no runtime proc.go source found")
 }
 
 func TestBuildRuleSet_ProcFileUnreadable(t *testing.T) {

@@ -125,11 +125,20 @@ func TestMatchRuntimeGLS_StoreIsWorkDirIndependent(t *testing.T) {
 	assert.Equal(t, matchedA, matchedB)
 }
 
+// testRuntimeProcFile writes a minimal proc.go so BuildRuleSet has a real
+// source to read, rather than the genuinely-unresolvable empty-procFile case.
+func testRuntimeProcFile(t *testing.T) string {
+	t.Helper()
+	procFile := filepath.Join(t.TempDir(), "proc.go")
+	require.NoError(t, os.WriteFile(procFile, []byte("package runtime\n"), 0o644))
+	return procFile
+}
+
 func TestWarnIfNoInstrumentationMatched_RuntimeOnly(t *testing.T) {
 	var logs bytes.Buffer
 	sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&logs, nil))}
 
-	runtimeSet, err := toolruntime.BuildRuleSet("", "")
+	runtimeSet, err := toolruntime.BuildRuleSet("", testRuntimeProcFile(t))
 	require.NoError(t, err)
 	sp.warnIfNoInstrumentationMatched([]*rule.InstRuleSet{runtimeSet})
 
@@ -140,7 +149,7 @@ func TestWarnIfNoInstrumentationMatched_WithLibraryRules(t *testing.T) {
 	var logs bytes.Buffer
 	sp := &setupPhase{logger: slog.New(slog.NewTextHandler(&logs, nil))}
 
-	runtimeSet, err := toolruntime.BuildRuleSet("", "")
+	runtimeSet, err := toolruntime.BuildRuleSet("", testRuntimeProcFile(t))
 	require.NoError(t, err)
 	libSet := rule.NewInstRuleSet("example.com/lib")
 	libSet.AddFileRule(&rule.InstFileRule{Path: "example.com/lib/hooks", File: "hook.go"})
