@@ -331,6 +331,10 @@ func fileReferencesUnqualifiedExternalName(root *dst.File, importAliases map[str
 			if cursor.Name() == "Names" {
 				return false
 			}
+		case *dst.KeyValueExpr:
+			if cursor.Name() == "Key" {
+				return false
+			}
 		}
 		ident, ok := cursor.Node().(*dst.Ident)
 		if ok && ident.Obj == nil && token.IsExported(ident.Name) && !isPredeclaredIdent(ident.Name) {
