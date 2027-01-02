@@ -108,7 +108,7 @@ func OtelBeforeTrampoline_ForcedFunc3499725793(param0 *string) (hookContext *Hoo
 			}
 		}
 	}()
-	if otelc_hook_3379395441_HBefore != nil {
+	if otelc_hook_3379395441_HBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_3379395441_HBefore(nil, *param0)
 	}
 	return nil, false
@@ -132,13 +132,16 @@ func OtelAfterTrampoline_ForcedFunc3499725793(hookContext OtelHookContext) {
 			}
 		}
 	}()
-	if otelc_hook_3379395441_HAfter != nil {
+	if otelc_hook_3379395441_HAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_3379395441_HAfter(nil)
 	}
 }
 
 //go:linkname otelc_hook_3379395441_HBefore testdata/golden/ignore-file-directive-no-blank-line.HBefore
 func otelc_hook_3379395441_HBefore(hookContext OtelHookContext, param0 string)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_3379395441_HAfter testdata/golden/ignore-file-directive-no-blank-line.HAfter
 func otelc_hook_3379395441_HAfter(hookContext OtelHookContext)

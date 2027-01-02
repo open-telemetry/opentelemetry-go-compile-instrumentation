@@ -158,13 +158,16 @@ func OtelAfterTrampoline_AfterOnly4237239717(hookContext OtelHookContext, arg0 *
 			}
 		}
 	}()
-	if otelc_hook_1344028440_UnusedAfter != nil {
+	if otelc_hook_1344028440_UnusedAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_1344028440_UnusedAfter(nil, *arg0)
 	}
 }
 
 //go:linkname otelc_hook_1344028440_UnusedAfter testdata/golden/unused-context.UnusedAfter
 func otelc_hook_1344028440_UnusedAfter(hookContext OtelHookContext, arg0 int)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 type HookContextImpl1226803491 struct {
 	p0        int
@@ -276,7 +279,7 @@ func OtelBeforeTrampoline_AfterUses1226803491(param0 *int) (hookContext *HookCon
 			}
 		}
 	}()
-	if otelc_hook_1344028440_UnusedBefore != nil {
+	if otelc_hook_1344028440_UnusedBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_1344028440_UnusedBefore(hookContext, *param0)
 	}
 	return hookContext, hookContext.skipCall
@@ -305,7 +308,7 @@ func OtelAfterTrampoline_AfterUses1226803491(hookContext OtelHookContext, param0
 			}
 		}
 	}()
-	if otelc_hook_1344028440_UsedAfter != nil {
+	if otelc_hook_1344028440_UsedAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_1344028440_UsedAfter(hookContext, *arg0)
 	}
 }
@@ -396,7 +399,7 @@ func OtelBeforeTrampoline_BeforeOnly1412719616(param0 *int) (hookContext *HookCo
 			}
 		}
 	}()
-	if otelc_hook_1344028440_UnusedBefore != nil {
+	if otelc_hook_1344028440_UnusedBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_1344028440_UnusedBefore(nil, *param0)
 	}
 	return nil, false
@@ -512,7 +515,7 @@ func OtelBeforeTrampoline_BeforeUses956811467(param0 *int) (hookContext *HookCon
 			}
 		}
 	}()
-	if otelc_hook_1344028440_UsedBefore != nil {
+	if otelc_hook_1344028440_UsedBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_1344028440_UsedBefore(hookContext, *param0)
 	}
 	return hookContext, hookContext.skipCall
@@ -541,7 +544,7 @@ func OtelAfterTrampoline_BeforeUses956811467(hookContext OtelHookContext, param0
 			}
 		}
 	}()
-	if otelc_hook_1344028440_UnusedAfter != nil {
+	if otelc_hook_1344028440_UnusedAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_1344028440_UnusedAfter(hookContext, *arg0)
 	}
 }
@@ -657,7 +660,7 @@ func OtelBeforeTrampoline_BothUnused1986096774(param0 *int) (hookContext *HookCo
 			}
 		}
 	}()
-	if otelc_hook_1344028440_UnusedBefore != nil {
+	if otelc_hook_1344028440_UnusedBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_1344028440_UnusedBefore(nil, *param0)
 	}
 	return nil, false
@@ -681,7 +684,7 @@ func OtelAfterTrampoline_BothUnused1986096774(hookContext OtelHookContext, arg0 
 			}
 		}
 	}()
-	if otelc_hook_1344028440_UnusedAfter != nil {
+	if otelc_hook_1344028440_UnusedAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_1344028440_UnusedAfter(nil, *arg0)
 	}
 }

@@ -124,7 +124,7 @@ func OtelBeforeTrampoline_Key2475612500[K comparable, _ignoredTypeParam_24756125
 			}
 		}
 	}()
-	if otelc_hook_809495487_KeyBefore != nil {
+	if otelc_hook_809495487_KeyBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_809495487_KeyBefore(nil, *recv0)
 	}
 	return nil, false
@@ -148,13 +148,16 @@ func OtelAfterTrampoline_Key2475612500[K comparable, _ignoredTypeParam_247561250
 			}
 		}
 	}()
-	if otelc_hook_809495487_KeyAfter != nil {
+	if otelc_hook_809495487_KeyAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_809495487_KeyAfter(nil, *arg0)
 	}
 }
 
 //go:linkname otelc_hook_809495487_KeyBefore testdata/golden/generic-blank-type-param.KeyBefore
 func otelc_hook_809495487_KeyBefore(hookContext OtelHookContext, recv0 interface{})
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_809495487_KeyAfter testdata/golden/generic-blank-type-param.KeyAfter
 func otelc_hook_809495487_KeyAfter(hookContext OtelHookContext, arg0 interface{})
@@ -253,7 +256,7 @@ func OtelBeforeTrampoline_Len2080245203[_ignoredTypeParam_2080245203_0 comparabl
 			}
 		}
 	}()
-	if otelc_hook_809495487_LenBefore != nil {
+	if otelc_hook_809495487_LenBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_809495487_LenBefore(nil, *recv0)
 	}
 	return nil, false
@@ -277,7 +280,7 @@ func OtelAfterTrampoline_Len2080245203[_ignoredTypeParam_2080245203_0 comparable
 			}
 		}
 	}()
-	if otelc_hook_809495487_LenAfter != nil {
+	if otelc_hook_809495487_LenAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_809495487_LenAfter(nil, *arg0)
 	}
 }

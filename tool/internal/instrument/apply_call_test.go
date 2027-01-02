@@ -2151,6 +2151,52 @@ func hooked() {}
 	assert.Contains(t, src, "//go:linkname otelc_SuppressHooks runtime.SuppressHooks")
 }
 
+// TestApplyIgnoredCallSites_LinknameCollisionPropagatesError covers the
+// otelc_SuppressHooks collision branch as applyIgnoredCallSites's caller
+// actually observes it: it must fail instead of silently instrumenting with
+// a call to whatever the colliding function does.
+func TestApplyIgnoredCallSites_LinknameCollisionPropagatesError(t *testing.T) {
+	root := parseFile(t, `package app
+
+func otelc_SuppressHooks() {}
+
+func Run() {
+	//otelc:ignore
+	hooked()
+}
+
+func hooked() {}
+`)
+
+	ip := newTestPhase()
+	_, err := ip.applyIgnoredCallSites(root)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelc_SuppressHooks")
+}
+
+// TestApplyIgnoredCallSites_UnsuppressLinknameCollisionPropagatesError covers
+// the otelc_UnsuppressHooks collision branch specifically: it is only
+// checked once the otelc_SuppressHooks declaration above it has already
+// succeeded.
+func TestApplyIgnoredCallSites_UnsuppressLinknameCollisionPropagatesError(t *testing.T) {
+	root := parseFile(t, `package app
+
+func otelc_UnsuppressHooks() {}
+
+func Run() {
+	//otelc:ignore
+	hooked()
+}
+
+func hooked() {}
+`)
+
+	ip := newTestPhase()
+	_, err := ip.applyIgnoredCallSites(root)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelc_UnsuppressHooks")
+}
+
 func TestApplyIgnoredCallSites_DeduplicatesLinknameDeclsAcrossFiles(t *testing.T) {
 	ip := newTestPhase()
 	ip.compileArgs = []string{"-p", "example.com/app"}

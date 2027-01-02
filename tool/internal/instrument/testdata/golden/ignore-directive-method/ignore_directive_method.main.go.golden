@@ -118,7 +118,7 @@ func OtelBeforeTrampoline_InstrumentedMethod3533141232(recv0 **T, param0 *string
 			}
 		}
 	}()
-	if otelc_hook_2848419980_HBefore != nil {
+	if otelc_hook_2848419980_HBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_2848419980_HBefore(nil, *recv0, *param0)
 	}
 	return nil, false
@@ -142,13 +142,16 @@ func OtelAfterTrampoline_InstrumentedMethod3533141232(hookContext OtelHookContex
 			}
 		}
 	}()
-	if otelc_hook_2848419980_HAfter != nil {
+	if otelc_hook_2848419980_HAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_2848419980_HAfter(nil)
 	}
 }
 
 //go:linkname otelc_hook_2848419980_HBefore testdata/golden/ignore-directive-method.HBefore
 func otelc_hook_2848419980_HBefore(hookContext OtelHookContext, recv0 interface{}, param0 string)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_2848419980_HAfter testdata/golden/ignore-directive-method.HAfter
 func otelc_hook_2848419980_HAfter(hookContext OtelHookContext)

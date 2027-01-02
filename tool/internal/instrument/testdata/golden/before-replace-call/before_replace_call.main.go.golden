@@ -178,7 +178,7 @@ func OtelBeforeTrampoline_Replaced2050927342(param0 *int, arg0 *int, arg1 *error
 			}
 		}
 	}()
-	if otelc_hook_3566992648_ReplaceBefore != nil {
+	if otelc_hook_3566992648_ReplaceBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_3566992648_ReplaceBefore(hookContext, *param0)
 	}
 	return hookContext, hookContext.skipCall
@@ -207,13 +207,16 @@ func OtelAfterTrampoline_Replaced2050927342(hookContext OtelHookContext, param0 
 			}
 		}
 	}()
-	if otelc_hook_3566992648_ReplaceAfter != nil {
+	if otelc_hook_3566992648_ReplaceAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_3566992648_ReplaceAfter(hookContext, *arg0, *arg1)
 	}
 }
 
 //go:linkname otelc_hook_3566992648_ReplaceBefore testdata/golden/before-replace-call.ReplaceBefore
 func otelc_hook_3566992648_ReplaceBefore(hookContext OtelHookContext, param0 int)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool
 
 //go:linkname otelc_hook_3566992648_ReplaceAfter testdata/golden/before-replace-call.ReplaceAfter
 func otelc_hook_3566992648_ReplaceAfter(hookContext OtelHookContext, arg0 int, arg1 error)
@@ -340,7 +343,7 @@ func OtelBeforeTrampoline_ReplacedBeforeOnly2866201200(param0 *int, arg0 *int, a
 			}
 		}
 	}()
-	if otelc_hook_3566992648_ReplaceBefore != nil {
+	if otelc_hook_3566992648_ReplaceBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_3566992648_ReplaceBefore(hookContext, *param0)
 	}
 	return hookContext, hookContext.skipCall
@@ -453,7 +456,7 @@ func OtelBeforeTrampoline_ReplacedGeneric1659816801[T any](param0 *T, arg0 *int,
 	hookContext.params = []interface{}{param0}
 	hookContext.funcName = "ReplacedGeneric"
 	hookContext.packageName = "main"
-	if otelc_hook_3566992648_ReplaceGenericBefore != nil {
+	if otelc_hook_3566992648_ReplaceGenericBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_3566992648_ReplaceGenericBefore(hookContext, *param0)
 	}
 	return hookContext, hookContext.skipCall
@@ -565,7 +568,7 @@ func OtelBeforeTrampoline_ReplacedInHelper1932841344(arg0 *string) (hookContext 
 			}
 		}
 	}()
-	if otelc_hook_3566992648_ReplaceInHelperBefore != nil {
+	if otelc_hook_3566992648_ReplaceInHelperBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_3566992648_ReplaceInHelperBefore(hookContext)
 	}
 	return hookContext, hookContext.skipCall
@@ -646,7 +649,7 @@ func OtelBeforeTrampoline_SkippedOnly3882434794() (hookContext *HookContextImpl3
 			}
 		}
 	}()
-	if otelc_hook_3566992648_SkipBefore != nil {
+	if otelc_hook_3566992648_SkipBefore != nil && otelc_OtelcInitDone() {
 		otelc_hook_3566992648_SkipBefore(hookContext)
 	}
 	return hookContext, hookContext.skipCall

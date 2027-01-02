@@ -37,9 +37,9 @@ func callIgnored(stmt dst.Stmt, enclosing callEnclosure) bool {
 // that runs after the function returns. A function without a call of its own
 // (see ast.FuncHasCall) is left alone. So are the functions of package
 // runtime, which can run without a goroutine.
-func (ip *instrumentPhase) applyIgnoredFuncs(root *dst.File) bool {
+func (ip *instrumentPhase) applyIgnoredFuncs(root *dst.File) (bool, error) {
 	if ip.isSuppressHooksPackage() {
-		return false
+		return false, nil
 	}
 	modified := false
 	for _, decl := range root.Decls {
@@ -50,11 +50,15 @@ func (ip *instrumentPhase) applyIgnoredFuncs(root *dst.File) bool {
 		}
 	}
 	if !modified {
-		return false
+		return false, nil
 	}
-	ip.ensureRuntimeLinknameDecl(root, suppressHooksLinkName, suppressHooksFuncName, false)
-	ip.ensureRuntimeLinknameDecl(root, unsuppressHooksLinkName, unsuppressHooksFuncName, false)
-	return true
+	if err := ip.ensureRuntimeLinknameDecl(root, suppressHooksLinkName, suppressHooksFuncName, false); err != nil {
+		return false, err
+	}
+	if err := ip.ensureRuntimeLinknameDecl(root, unsuppressHooksLinkName, unsuppressHooksFuncName, false); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // suppressFuncHooksStmts returns the statements that turn off hooks from the

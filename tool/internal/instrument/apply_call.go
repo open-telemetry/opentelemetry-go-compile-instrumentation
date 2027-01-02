@@ -1168,8 +1168,14 @@ func (ip *instrumentPhase) applyIgnoredCallSites(root *dst.File) (bool, error) {
 	}
 
 	if !inRuntimePkg {
-		ip.ensureRuntimeLinknameDecl(root, suppressHooksLinkName, suppressHooksFuncName, false)
-		ip.ensureRuntimeLinknameDecl(root, unsuppressHooksLinkName, unsuppressHooksFuncName, false)
+		if err := ip.ensureRuntimeLinknameDecl(root, suppressHooksLinkName, suppressHooksFuncName, false); err != nil {
+			return false, err
+		}
+		if err := ip.ensureRuntimeLinknameDecl(
+			root, unsuppressHooksLinkName, unsuppressHooksFuncName, false,
+		); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }

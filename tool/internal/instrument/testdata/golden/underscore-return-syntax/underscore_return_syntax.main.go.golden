@@ -125,10 +125,13 @@ func OtelAfterTrampoline_UnderscoreReturnFunc2035128499(hookContext OtelHookCont
 			}
 		}
 	}()
-	if otelc_hook_3599636213_H12UnderscoreReturnAfter != nil {
+	if otelc_hook_3599636213_H12UnderscoreReturnAfter != nil && otelc_OtelcInitDone() {
 		otelc_hook_3599636213_H12UnderscoreReturnAfter(nil, *arg0, *arg1)
 	}
 }
 
 //go:linkname otelc_hook_3599636213_H12UnderscoreReturnAfter testdata/golden/underscore-return-syntax.H12UnderscoreReturnAfter
 func otelc_hook_3599636213_H12UnderscoreReturnAfter(hookContext OtelHookContext, arg0 int, arg1 error)
+
+//go:linkname otelc_OtelcInitDone runtime.OtelcInitDone
+func otelc_OtelcInitDone() bool

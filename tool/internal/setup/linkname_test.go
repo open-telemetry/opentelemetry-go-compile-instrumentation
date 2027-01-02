@@ -1388,12 +1388,13 @@ func unsuppressHooks()
 			Path:         "example.com/linktest/rules",
 			ResolvedPath: f.rulesDir,
 		})
-		runtimeRS := toolruntime.BuildRuleSet("", "")
+		runtimeRS, err := toolruntime.BuildRuleSet("", testRuntimeProcFile(t))
+		require.NoError(t, err)
 
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
 		require.NoError(t, sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{appRS, runtimeRS}, nil))
 
-		err := sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{appRS}, nil)
+		err = sp.validateAddFileLinknames(t.Context(), []*rule.InstRuleSet{appRS}, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target symbol "HooksSuppressed" not found`)
 
@@ -2912,7 +2913,8 @@ func callUnmarkedMain() int
 	t.Run("validates kind, signature, and noescape on rule-added add_file symbols", func(t *testing.T) {
 		f := setupLinknameFixture(t)
 		sp := &setupPhase{logger: slog.New(slog.DiscardHandler), buildFlags: []string{"-C", f.modDir}}
-		runtimeRS := toolruntime.BuildRuleSet("", "")
+		runtimeRS, buildErr := toolruntime.BuildRuleSet("", testRuntimeProcFile(t))
+		require.NoError(t, buildErr)
 
 		writeFile(t, filepath.Join(f.rulesDir, "hooks_added_defs.go"), `//go:build ignore
 

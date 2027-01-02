@@ -4,7 +4,9 @@
 package runtime
 
 import (
+	"bytes"
 	_ "embed"
+	"os"
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
@@ -12,12 +14,31 @@ import (
 )
 
 const (
-	TargetRuntime = "runtime"
-	GLSFileName   = "runtime_gls.go"
+	TargetRuntime          = "runtime"
+	GLSFileName            = "runtime_gls.go"
+	InitDoneAtomicFileName = "runtime_initdone_atomic.go"
+	InitDoneLegacyFileName = "runtime_initdone_legacy.go"
 )
 
 //go:embed runtime_gls.go
 var RuntimeGLSSource []byte
+
+//go:embed runtime_initdone_atomic.go
+var RuntimeInitDoneAtomicSource []byte
+
+//go:embed runtime_initdone_legacy.go
+var RuntimeInitDoneLegacySource []byte
+
+// AllEmbeddedSources returns the concatenated bytes of every embedded
+// internal runtime file BuildRuleSet can add, for callers that need a single
+// hash covering all of them, such as the rules digest cache key.
+func AllEmbeddedSources() []byte {
+	all := make([]byte, 0, len(RuntimeGLSSource)+len(RuntimeInitDoneAtomicSource)+len(RuntimeInitDoneLegacySource))
+	all = append(all, RuntimeGLSSource...)
+	all = append(all, RuntimeInitDoneAtomicSource...)
+	all = append(all, RuntimeInitDoneLegacySource...)
+	return all
+}
 
 // StructRule returns the InstStructRule that adds GLS context and suppression
 // fields to the runtime.g struct.
@@ -111,16 +132,69 @@ func FileRule() *rule.InstFileRule {
 	}
 }
 
+// InitDoneAtomicFileRule returns the InstFileRule that injects the Go 1.27+
+// variant of OtelcInitDone into stdlib runtime. Its go1.27 build constraint
+// is evaluated against the target's own build context when the rule is
+// applied, so only this or InitDoneLegacyFileRule actually lands in the
+// build.
+func InitDoneAtomicFileRule() *rule.InstFileRule {
+	return &rule.InstFileRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "gls_initdone_atomic",
+			Target: rule.NewTarget(TargetRuntime),
+		},
+		File: InitDoneAtomicFileName,
+		Path: util.InternalPath,
+	}
+}
+
+// InitDoneLegacyFileRule returns the InstFileRule that injects the
+// pre-Go-1.27 variant of OtelcInitDone into stdlib runtime. See
+// InitDoneAtomicFileRule.
+func InitDoneLegacyFileRule() *rule.InstFileRule {
+	return &rule.InstFileRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:   "gls_initdone_legacy",
+			Target: rule.NewTarget(TargetRuntime),
+		},
+		File: InitDoneLegacyFileName,
+		Path: util.InternalPath,
+	}
+}
+
 // ReadInternalFile returns the embedded source bytes for an internal runtime file.
 func ReadInternalFile(name string) ([]byte, error) {
-	if name == GLSFileName {
+	switch name {
+	case GLSFileName:
 		return RuntimeGLSSource, nil
+	case InitDoneAtomicFileName:
+		return RuntimeInitDoneAtomicSource, nil
+	case InitDoneLegacyFileName:
+		return RuntimeInitDoneLegacySource, nil
 	}
 	return nil, ex.Newf("unknown internal runtime file %q", name)
 }
 
-// BuildRuleSet creates the matched rule set for stdlib runtime.
-func BuildRuleSet(runtime2File, procFile string) *rule.InstRuleSet {
+// SupportsInitDoneAtomic reports whether procSource, the real source of the
+// runtime/proc.go being compiled, declares mainInitDone, the atomic.Bool the
+// runtime has exposed since Go 1.27. Older Go versions only expose
+// main_init_done, a chan bool. This is checked against the actual source
+// being compiled, rather than a go1.27 build constraint evaluated against
+// otelc's own build.Default.ReleaseTags: that reflects the Go version that
+// built the otelc binary, which can differ from the toolchain actually
+// compiling the target module (for example, a module pinning an older go
+// directive, or GOTOOLCHAIN selecting a different one).
+func SupportsInitDoneAtomic(procSource []byte) bool {
+	return bytes.Contains(procSource, []byte("mainInitDone"))
+}
+
+// BuildRuleSet creates the matched rule set for stdlib runtime. procFile's
+// content is what selects which InitDone variant applies: nothing downstream
+// narrows it down further, so if that source cannot be read, including
+// because procFile is empty (no proc.go source was found at all), this
+// returns an error instead of adding both: together, they declare
+// OtelcInitDone and otelcInitWarned twice, which fails compilation.
+func BuildRuleSet(runtime2File, procFile string) (*rule.InstRuleSet, error) {
 	rset := rule.NewInstRuleSet(TargetRuntime)
 	rset.PackageName = TargetRuntime
 	rset.IsTest = false
@@ -128,16 +202,30 @@ func BuildRuleSet(runtime2File, procFile string) *rule.InstRuleSet {
 	if runtime2File != "" {
 		rset.AddStructRule(runtime2File, StructRule())
 	}
-	if procFile != "" {
-		rset.AddRawRule(procFile, RawRule())
-		rset.AddRawRule(procFile, CleanupRawRule())
-	}
 	rset.AddFileRule(FileRule())
+	if procFile == "" {
+		return nil, ex.New("no runtime proc.go source found to select the OtelcInitDone variant")
+	}
 
-	return rset
+	rset.AddRawRule(procFile, RawRule())
+	rset.AddRawRule(procFile, CleanupRawRule())
+	procSource, err := os.ReadFile(procFile)
+	if err != nil {
+		return nil, ex.Wrapf(err, "reading runtime proc.go source to select the OtelcInitDone variant")
+	}
+	if SupportsInitDoneAtomic(procSource) {
+		rset.AddFileRule(InitDoneAtomicFileRule())
+	} else {
+		rset.AddFileRule(InitDoneLegacyFileRule())
+	}
+
+	return rset, nil
 }
 
 // Rules returns the built-in GLS instrumentation rules.
 func Rules() []rule.InstRule {
-	return []rule.InstRule{StructRule(), RawRule(), CleanupRawRule(), FileRule()}
+	return []rule.InstRule{
+		StructRule(), RawRule(), CleanupRawRule(),
+		FileRule(), InitDoneAtomicFileRule(), InitDoneLegacyFileRule(),
+	}
 }
