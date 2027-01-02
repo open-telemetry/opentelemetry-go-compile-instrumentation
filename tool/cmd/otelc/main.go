@@ -110,25 +110,9 @@ func main() {
 	// cli/v3's Before/After run on the ctx that step derived, not on the ctx
 	// app.Run was called with, so this is the only way to get a value one of
 	// them computed back out to this function: captured by the After
-	// closure below, read after app.Run returns.
+	// closure in newRootCommand, read after app.Run returns.
 	var deadlineCause error
-	app := cli.Command{
-		Name:        "otelc",
-		Usage:       "OpenTelemetry Go Compile-Time Instrumentation Tool",
-		HideVersion: true,
-		Flags:       rootFlags(),
-		Commands:    appCommands(),
-		Before:      initRoot,
-		After: func(ctx context.Context, cmd *cli.Command) error {
-			deadlineCause = deadlineCauseIfExceeded(ctx)
-			// Deferred: stopProfiling's --profile-summary merge step runs
-			// "go tool pprof" with this same ctx, which must still be live
-			// for that to start even when the build itself already
-			// finished within its deadline.
-			defer cancelDeadline(ctx)
-			return ex.Join(stopProfiling(ctx, cmd), closeLogger(ctx))
-		},
-	}
+	app := newRootCommand(&deadlineCause)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -136,6 +120,28 @@ func main() {
 	err := app.Run(ctx, os.Args)
 	if err = reportedErr(err, deadlineCause); err != nil {
 		exit(err)
+	}
+}
+
+// newRootCommand builds the otelc root command. deadlineCause is set by the
+// After hook so main can report why a deadline fired after app.Run returns.
+func newRootCommand(deadlineCause *error) *cli.Command {
+	return &cli.Command{
+		Name:        "otelc",
+		Usage:       "OpenTelemetry Go Compile-Time Instrumentation Tool",
+		HideVersion: true,
+		Flags:       rootFlags(),
+		Commands:    appCommands(),
+		Before:      initRoot,
+		After: func(ctx context.Context, cmd *cli.Command) error {
+			*deadlineCause = deadlineCauseIfExceeded(ctx)
+			// Deferred: stopProfiling's --profile-summary merge step runs
+			// "go tool pprof" with this same ctx, which must still be live
+			// for that to start even when the build itself already
+			// finished within its deadline.
+			defer cancelDeadline(ctx)
+			return ex.Join(stopProfiling(ctx, cmd), closeLogger(ctx))
+		},
 	}
 }
 
