@@ -8,5 +8,10 @@
 // compiles this file in the real package's place instead.
 package runtime
 
-func SuppressHooks()   {}
+import _ "unsafe"
+
+//go:linkname SuppressHooks
+func SuppressHooks() {}
+
+//go:linkname UnsuppressHooks
 func UnsuppressHooks() {}

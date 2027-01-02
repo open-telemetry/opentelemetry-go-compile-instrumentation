@@ -4,7 +4,10 @@
 package ast
 
 import (
+	goast "go/ast"
+	"go/parser"
 	"go/token"
+	"go/types"
 	"testing"
 
 	"github.com/dave/dst"
@@ -192,7 +195,7 @@ func TestFindFuncDeclForRule(t *testing.T) {
 	t.Run("returns error for invalid filter type", func(t *testing.T) {
 		r := &rule.InstFuncRule{
 			Func:  "TopLevel",
-			Param: "[]invalid",
+			Param: "[]",
 		}
 
 		fn, ok, err := FindFuncDecl(file, r, nil)
@@ -578,6 +581,192 @@ func TestFuncDeclMatchesFilters_Param(t *testing.T) {
 	assert.False(t, mustMatch(t, decl, &rule.InstFuncRule{Param: "int"}))
 }
 
+// TestFuncDeclMatchesFilters_CompositeTypes locks the documented no-match
+// behavior for composite parameter and result types: those nodes never
+// satisfy a type-name filter.
+// "Contains" applies to the parameter/result list, not to nested element
+// types, so args: [string] does not match []string.
+func TestFuncDeclMatchesFilters_CompositeTypes(t *testing.T) {
+	chanDecl := makeFuncDecl(
+		[]*dst.Field{field(&dst.ChanType{Value: ident("int")})},
+		[]*dst.Field{field(ident("error"))},
+	)
+	readDecl := makeFuncDecl(
+		[]*dst.Field{field(&dst.ArrayType{Elt: ident("byte")})},
+		[]*dst.Field{field(ident("int")), field(ident("error"))},
+	)
+	mixedDecl := makeFuncDecl(
+		[]*dst.Field{field(ident("string")), field(&dst.ArrayType{Elt: ident("byte")})},
+		[]*dst.Field{field(ident("error"))},
+	)
+	mapDecl := makeFuncDecl(
+		[]*dst.Field{field(&dst.MapType{Key: ident("string"), Value: ident("int")})},
+		nil,
+	)
+	funcDecl := makeFuncDecl(
+		[]*dst.Field{field(&dst.FuncType{
+			Results: &dst.FieldList{List: []*dst.Field{field(ident("error"))}},
+		})},
+		nil,
+	)
+	variadicDecl := makeFuncDecl(
+		[]*dst.Field{field(&dst.Ellipsis{Elt: ident("string")})},
+		nil,
+	)
+	ptrSliceDecl := makeFuncDecl(
+		[]*dst.Field{field(&dst.StarExpr{X: &dst.ArrayType{Elt: ident("byte")}})},
+		[]*dst.Field{field(&dst.ArrayType{Elt: ident("error")})},
+	)
+
+	tests := []struct {
+		name string
+		decl *dst.FuncDecl
+		rule *rule.InstFuncRule
+		want bool
+	}{
+		{
+			name: "signature_contains does not match chan element type",
+			decl: chanDecl,
+			rule: &rule.InstFuncRule{SignatureContains: &rule.FuncSignature{Args: []string{"int"}}},
+			want: false,
+		},
+		{
+			name: "signature_contains still matches a simple result beside a composite param",
+			decl: chanDecl,
+			rule: &rule.InstFuncRule{SignatureContains: &rule.FuncSignature{Returns: []string{"error"}}},
+			want: true,
+		},
+		{
+			name: "signature_contains does not match slice element type",
+			decl: readDecl,
+			rule: &rule.InstFuncRule{SignatureContains: &rule.FuncSignature{Args: []string{"byte"}}},
+			want: false,
+		},
+		{
+			name: "param does not match slice element type",
+			decl: readDecl,
+			rule: &rule.InstFuncRule{Param: "byte"},
+			want: false,
+		},
+		{
+			name: "last_result still matches when an earlier param is composite",
+			decl: readDecl,
+			rule: &rule.InstFuncRule{LastResult: "error"},
+			want: true,
+		},
+		{
+			name: "result still matches when an earlier param is composite",
+			decl: readDecl,
+			rule: &rule.InstFuncRule{Result: "int"},
+			want: true,
+		},
+		{
+			name: "exact signature does not treat a composite slot as its element type",
+			decl: readDecl,
+			rule: &rule.InstFuncRule{Signature: &rule.FuncSignature{
+				Args:    []string{"byte"},
+				Returns: []string{"int", "error"},
+			}},
+			want: false,
+		},
+		{
+			name: "param matches a simple type in a mixed signature",
+			decl: mixedDecl,
+			rule: &rule.InstFuncRule{Param: "string"},
+			want: true,
+		},
+		{
+			name: "signature_contains matches a simple type in a mixed signature",
+			decl: mixedDecl,
+			rule: &rule.InstFuncRule{SignatureContains: &rule.FuncSignature{Args: []string{"string"}}},
+			want: true,
+		},
+		{
+			name: "signature_contains does not match map key or value",
+			decl: mapDecl,
+			rule: &rule.InstFuncRule{SignatureContains: &rule.FuncSignature{Args: []string{"string"}}},
+			want: false,
+		},
+		{
+			name: "param does not match a func type's result",
+			decl: funcDecl,
+			rule: &rule.InstFuncRule{Param: "error"},
+			want: false,
+		},
+		{
+			name: "param does not match a variadic element type",
+			decl: variadicDecl,
+			rule: &rule.InstFuncRule{Param: "string"},
+			want: false,
+		},
+		{
+			name: "param does not match pointer-to-slice element type",
+			decl: ptrSliceDecl,
+			rule: &rule.InstFuncRule{Param: "byte"},
+			want: false,
+		},
+		{
+			name: "result does not match a composite return's element type",
+			decl: ptrSliceDecl,
+			rule: &rule.InstFuncRule{Result: "error"},
+			want: false,
+		},
+		{
+			name: "last_result does not match a composite last return's element type",
+			decl: ptrSliceDecl,
+			rule: &rule.InstFuncRule{LastResult: "error"},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, mustMatch(t, tt.decl, tt.rule))
+		})
+	}
+}
+
+func TestFindFuncDeclCompositeSignatureFilters(t *testing.T) {
+	file, err := NewAstParser().ParseSource(`package main
+
+func Read(p []byte) (n int, err error) { return len(p), nil }
+func Send(ch chan int) error { return nil }
+func Log(msg string, extra []byte) {}
+`)
+	require.NoError(t, err)
+
+	t.Run("composite-only param is no-match not fatal", func(t *testing.T) {
+		fn, ok, findErr := FindFuncDecl(file, &rule.InstFuncRule{
+			Func:              "Read",
+			SignatureContains: &rule.FuncSignature{Args: []string{"byte"}},
+		}, nil)
+		require.NoError(t, findErr)
+		assert.False(t, ok)
+		assert.Nil(t, fn)
+	})
+
+	t.Run("simple type still matches beside a composite param", func(t *testing.T) {
+		fn, ok, findErr := FindFuncDecl(file, &rule.InstFuncRule{
+			Func:  "Log",
+			Param: "string",
+		}, nil)
+		require.NoError(t, findErr)
+		require.True(t, ok)
+		require.NotNil(t, fn)
+		assert.Equal(t, "Log", fn.Name.Name)
+	})
+
+	t.Run("chan param does not match element type", func(t *testing.T) {
+		fn, ok, findErr := FindFuncDecl(file, &rule.InstFuncRule{
+			Func:  "Send",
+			Param: "int",
+		}, nil)
+		require.NoError(t, findErr)
+		assert.False(t, ok)
+		assert.Nil(t, fn)
+	})
+}
+
 func TestFuncDeclMatchesFilters_CombinedFilters(t *testing.T) {
 	// func(context.Context, string) (io.Reader, error)
 	decl := makeFuncDecl(
@@ -622,13 +811,13 @@ func TestFuncDeclMatchesFilters_InvalidTypeReturnsError(t *testing.T) {
 		[]*dst.Field{field(ident("error"))},
 	)
 
-	_, err := funcDeclMatchesFilters(decl, &rule.InstFuncRule{Result: "[]invalid"}, nil, nil)
+	_, err := funcDeclMatchesFilters(decl, &rule.InstFuncRule{Result: "[]"}, nil, nil)
 	require.Error(t, err)
 
-	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{LastResult: "[]invalid"}, nil, nil)
+	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{LastResult: "[]"}, nil, nil)
 	require.Error(t, err)
 
-	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{Param: "[]invalid"}, nil, nil)
+	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{Param: "[]"}, nil, nil)
 	require.Error(t, err)
 }
 
@@ -641,6 +830,167 @@ func TestFindFuncDeclRawRule(t *testing.T) {
 	require.True(t, ok)
 	require.NotNil(t, fn)
 	assert.Equal(t, "TopLevel", fn.Name.Name)
+}
+
+// loadRawRuleFromYAML parses a structured inject_code rule the same way
+// setup does (ParseFile + Rules). Tests that go through this path catch
+// filters being hoisted by Normalize and then dropped by InstRawRule.
+func loadRawRuleFromYAML(t *testing.T, yaml string) *rule.InstRawRule {
+	t.Helper()
+	doc, err := rule.ParseFile([]byte(yaml))
+	require.NoError(t, err)
+	rules, err := doc.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	raw, ok := rules[0].(*rule.InstRawRule)
+	require.True(t, ok, "expected InstRawRule, got %T", rules[0])
+	return raw
+}
+
+func parseSource(t *testing.T, src string) *dst.File {
+	t.Helper()
+	file, err := NewAstParser().ParseSource(src)
+	require.NoError(t, err)
+	return file
+}
+
+// TestFindFuncDecl_InjectCodeHonorsSignatureFilters is the regression for
+// issue #1607: signature / signature_contains / param / result / last_result
+// on an inject_code rule must reject a same-named function whose types do
+// not match, the same way they do on inject_hooks.
+func TestFindFuncDecl_InjectCodeHonorsSignatureFilters(t *testing.T) {
+	const processString = `package main
+
+func Process(s string) {}
+`
+
+	const processCtx = `package main
+
+import "context"
+
+func Process(ctx context.Context) error { return nil }
+`
+
+	tests := []struct {
+		name   string
+		src    string
+		yaml   string
+		wantOK bool
+	}{
+		{
+			name: "signature args mismatch is not a match",
+			src:  processString,
+			yaml: `
+raw_with_signature:
+  target: main
+  where:
+    func: Process
+    signature:
+      args: [context.Context]
+  do:
+    - inject_code:
+        raw: 'println("injected")'
+`,
+			wantOK: false,
+		},
+		{
+			name: "signature_contains args mismatch is not a match",
+			src:  processString,
+			yaml: `
+raw_with_signature_contains:
+  target: main
+  where:
+    func: Process
+    signature_contains:
+      args: [context.Context]
+  do:
+    - inject_code:
+        raw: 'println("injected")'
+`,
+			wantOK: false,
+		},
+		{
+			name: "param mismatch is not a match",
+			src:  processString,
+			yaml: `
+raw_with_param:
+  target: main
+  where:
+    func: Process
+    param: context.Context
+  do:
+    - inject_code:
+        raw: 'println("injected")'
+`,
+			wantOK: false,
+		},
+		{
+			name: "result mismatch is not a match",
+			src:  processString,
+			yaml: `
+raw_with_result:
+  target: main
+  where:
+    func: Process
+    result: error
+  do:
+    - inject_code:
+        raw: 'println("injected")'
+`,
+			wantOK: false,
+		},
+		{
+			name: "last_result mismatch is not a match",
+			src:  processString,
+			yaml: `
+raw_with_last_result:
+  target: main
+  where:
+    func: Process
+    last_result: error
+  do:
+    - inject_code:
+        raw: 'println("injected")'
+`,
+			wantOK: false,
+		},
+		{
+			name: "matching signature still applies",
+			src:  processCtx,
+			yaml: `
+raw_with_matching_signature:
+  target: main
+  where:
+    func: Process
+    signature:
+      args: [context.Context]
+      returns: [error]
+    param: context.Context
+    result: error
+    last_result: error
+  do:
+    - inject_code:
+        raw: 'println("injected")'
+`,
+			wantOK: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := loadRawRuleFromYAML(t, tt.yaml)
+			file := parseSource(t, tt.src)
+			fn, ok, err := FindFuncDecl(file, raw, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantOK, ok)
+			if tt.wantOK {
+				require.NotNil(t, fn)
+				assert.Equal(t, "Process", fn.Name.Name)
+			} else {
+				assert.Nil(t, fn)
+			}
+		})
+	}
 }
 
 func TestFindFuncDeclRawRuleMissing(t *testing.T) {
@@ -671,17 +1021,17 @@ func TestFuncDeclMatchesFilters_SignatureParseError(t *testing.T) {
 	)
 
 	_, err := funcDeclMatchesFilters(decl, &rule.InstFuncRule{
-		Signature: &rule.FuncSignature{Args: []string{"[]invalid"}},
+		Signature: &rule.FuncSignature{Args: []string{"[]"}},
 	}, nil, nil)
 	require.Error(t, err)
 
 	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{
-		SignatureContains: &rule.FuncSignature{Args: []string{"[]invalid"}},
+		SignatureContains: &rule.FuncSignature{Args: []string{"[]"}},
 	}, nil, nil)
 	require.Error(t, err)
 
 	_, err = funcDeclMatchesFilters(decl, &rule.InstFuncRule{
-		SignatureContains: &rule.FuncSignature{Returns: []string{"[]invalid"}},
+		SignatureContains: &rule.FuncSignature{Returns: []string{"[]"}},
 	}, nil, nil)
 	require.Error(t, err)
 }
@@ -722,6 +1072,20 @@ func TestIsInterfaceType(t *testing.T) {
 	assert.True(t, IsInterfaceType(Ident("any")))
 	// Other identifiers are not interface types.
 	assert.False(t, IsInterfaceType(Ident("string")))
+}
+
+func TestIsEmptyInterfaceType(t *testing.T) {
+	assert.True(t, IsEmptyInterfaceType(InterfaceType()))
+	assert.True(t, IsEmptyInterfaceType(Ident("any")))
+	nonEmpty := &dst.InterfaceType{
+		Methods: &dst.FieldList{
+			List: []*dst.Field{Field("Close", &dst.FuncType{
+				Results: &dst.FieldList{List: []*dst.Field{Field("", Ident("error"))}},
+			})},
+		},
+	}
+	assert.False(t, IsEmptyInterfaceType(nonEmpty))
+	assert.False(t, IsEmptyInterfaceType(Ident("string")))
 }
 
 func TestIsEllipsis(t *testing.T) {
@@ -931,6 +1295,589 @@ func (r pkg.T) Method() error { return nil }
 	// Both the function name and the receiver base name are the ones this
 	// declaration would match on if the shape were recognised, so returning nil
 	// can only come from the guard rather than from a name mismatch.
-	assert.Nil(t, findFuncDecl(file, "Method", "T"),
+	assert.Empty(t, findFuncDeclsNamed(file, "Method", "T", nil),
 		"an unrecognized receiver should be a no match, not a build abort")
+}
+
+func TestFindFuncDeclReportingReasons(t *testing.T) {
+	file, err := NewAstParser().ParseSource(`package p
+type T struct{}
+func F(x int) {}
+func (T) M() {}
+`)
+	require.NoError(t, err)
+	stringArgs := &rule.FuncSignature{Args: []string{"string"}}
+	tests := []struct {
+		name   string
+		find   func(reason *string) (*dst.FuncDecl, bool, error)
+		reason string
+	}{
+		{"func rule matches", func(reason *string) (*dst.FuncDecl, bool, error) {
+			return FindFuncDeclReporting(file, &rule.InstFuncRule{Func: "F"}, nil, reason)
+		}, ""},
+		{"func rule misses the name", func(reason *string) (*dst.FuncDecl, bool, error) {
+			return FindFuncDeclReporting(file, &rule.InstFuncRule{Func: "Missing"}, nil, reason)
+		}, "function_not_found"},
+		{"func rule wants a receiver", func(reason *string) (*dst.FuncDecl, bool, error) {
+			return FindFuncDeclReporting(file, &rule.InstFuncRule{Func: "F", Recv: "T"}, nil, reason)
+		}, "receiver_mismatch"},
+		{"func rule wants no receiver", func(reason *string) (*dst.FuncDecl, bool, error) {
+			return FindFuncDeclReporting(file, &rule.InstFuncRule{Func: "M"}, nil, reason)
+		}, "receiver_mismatch"},
+		{"func rule signature differs", func(reason *string) (*dst.FuncDecl, bool, error) {
+			return FindFuncDeclReporting(file, &rule.InstFuncRule{Func: "F", Signature: stringArgs}, nil, reason)
+		}, "signature_mismatch"},
+		{"raw rule misses the name", func(reason *string) (*dst.FuncDecl, bool, error) {
+			return FindFuncDeclReporting(file, &rule.InstRawRule{Func: "Missing"}, nil, reason)
+		}, "function_not_found"},
+		{"raw rule signature differs", func(reason *string) (*dst.FuncDecl, bool, error) {
+			return FindFuncDeclReporting(file, &rule.InstRawRule{Func: "F", Signature: stringArgs}, nil, reason)
+		}, "signature_mismatch"},
+		{"filter matches", func(reason *string) (*dst.FuncDecl, bool, error) {
+			return FindFuncDeclReporting(file, &rule.FilterDef{HasFunc: "M", HasRecv: "T"}, nil, reason)
+		}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A stale value must be overwritten, including by a match.
+			reason := "stale"
+			decl, found, findErr := tt.find(&reason)
+			require.NoError(t, findErr)
+			assert.Equal(t, tt.reason, reason)
+			assert.Equal(t, tt.reason == "", found)
+			assert.Equal(t, tt.reason == "", decl != nil)
+			// Without a reason pointer the result is the same.
+			decl, found, findErr = tt.find(nil)
+			require.NoError(t, findErr)
+			assert.Equal(t, tt.reason == "", found)
+			assert.Equal(t, tt.reason == "", decl != nil)
+		})
+	}
+}
+
+// TestFuncDeclMatchesFilters_CompositeFilters checks that a filter can name a
+// composite type itself, as in param: []byte, and that it still tells such
+// types apart from each other and from their element types.
+func TestFuncDeclMatchesFilters_CompositeFilters(t *testing.T) {
+	decl := makeFuncDecl(
+		[]*dst.Field{
+			field(&dst.ArrayType{Elt: ident("byte")}),
+			field(&dst.MapType{Key: ident("string"), Value: ident("any")}),
+			field(&dst.ChanType{Dir: dst.SEND | dst.RECV, Value: &dst.StructType{Fields: &dst.FieldList{}}}),
+			field(&dst.Ellipsis{Elt: ident("string")}),
+		},
+		[]*dst.Field{field(&dst.StarExpr{X: &dst.ArrayType{Elt: ident("error")}})},
+	)
+
+	tests := []struct {
+		name string
+		rule *rule.InstFuncRule
+		want bool
+	}{
+		{"param slice", &rule.InstFuncRule{Param: "[]byte"}, true},
+		{"param other slice", &rule.InstFuncRule{Param: "[]int"}, false},
+		{"param map", &rule.InstFuncRule{Param: "map[string]any"}, true},
+		{"param map with other value", &rule.InstFuncRule{Param: "map[string]int"}, false},
+		{"param chan of empty struct", &rule.InstFuncRule{Param: "chan struct{}"}, true},
+		{"param receive-only chan", &rule.InstFuncRule{Param: "<-chan struct{}"}, false},
+		{"param variadic", &rule.InstFuncRule{Param: "...string"}, true},
+		{"param slice of the variadic element", &rule.InstFuncRule{Param: "[]string"}, false},
+		{"result pointer to slice", &rule.InstFuncRule{Result: "*[]error"}, true},
+		{"last result pointer to slice", &rule.InstFuncRule{LastResult: "*[]error"}, true},
+		{"last result slice", &rule.InstFuncRule{LastResult: "[]error"}, false},
+		{
+			"signature_contains slice",
+			&rule.InstFuncRule{SignatureContains: &rule.FuncSignature{Args: []string{"int", "[]byte"}}},
+			true,
+		},
+		{
+			"signature_contains none present",
+			&rule.InstFuncRule{SignatureContains: &rule.FuncSignature{Args: []string{"[]int"}}},
+			false,
+		},
+		{
+			"exact signature",
+			&rule.InstFuncRule{Signature: &rule.FuncSignature{
+				Args:    []string{"[]byte", "map[string]any", "chan struct{}", "...string"},
+				Returns: []string{"*[]error"},
+			}},
+			true,
+		},
+		{
+			"exact signature with a different slice",
+			&rule.InstFuncRule{Signature: &rule.FuncSignature{
+				Args:    []string{"[]string", "map[string]any", "chan struct{}", "...string"},
+				Returns: []string{"*[]error"},
+			}},
+			false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, mustMatch(t, decl, tt.rule))
+		})
+	}
+}
+
+func TestFindFuncDeclsReportingReturnsEveryInit(t *testing.T) {
+	src := `package main
+
+func init() { println("a") }
+
+func Run() {}
+
+func init() { println("b") }
+`
+	file, err := NewAstParser().ParseSource(src)
+	require.NoError(t, err)
+
+	decls, err := FindFuncDeclsReporting(file, &rule.InstRawRule{Func: "init"}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, decls, 2)
+	assert.Same(t, decls[0], file.Decls[0])
+	assert.Same(t, decls[1], file.Decls[2])
+
+	first, ok, err := FindFuncDecl(file, &rule.InstRawRule{Func: "init"}, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Same(t, decls[0], first)
+}
+
+func TestWithoutTypeArguments(t *testing.T) {
+	base := &dst.Ident{Name: "Fn"}
+	assert.Same(t, base, WithoutTypeArguments(base))
+	assert.Same(t, base, WithoutTypeArguments(&dst.IndexExpr{X: base, Index: &dst.Ident{Name: "int"}}))
+	assert.Same(t, base, WithoutTypeArguments(&dst.IndexListExpr{
+		X:       base,
+		Indices: []dst.Expr{&dst.Ident{Name: "int"}, &dst.Ident{Name: "string"}},
+	}))
+}
+
+func TestUnwrapExpr(t *testing.T) {
+	inner := &dst.Ident{Name: "v"}
+	assert.Same(t, inner, UnwrapExpr(inner))
+	wrapped := &dst.ParenExpr{X: &dst.ParenExpr{X: inner}}
+	assert.Same(t, inner, UnwrapExpr(wrapped))
+}
+
+func TestAddressedCompositeLiterals(t *testing.T) {
+	src := `package main
+
+type cfg struct{ v int }
+
+var (
+	a = &cfg{v: 1}
+	b = &(cfg{v: 2})
+	c = cfg{v: 3}
+	x = 4
+	d = &x
+)
+`
+	file, err := NewAstParser().ParseSource(src)
+	require.NoError(t, err)
+
+	addressed := AddressedCompositeLiterals(file)
+	assert.Len(t, addressed, 2)
+
+	var literals []*dst.CompositeLit
+	dst.Inspect(file, func(n dst.Node) bool {
+		if lit, ok := n.(*dst.CompositeLit); ok {
+			literals = append(literals, lit)
+		}
+		return true
+	})
+	require.Len(t, literals, 3)
+	assert.True(t, addressed[literals[0]])
+	assert.True(t, addressed[literals[1]])
+	assert.False(t, addressed[literals[2]])
+}
+
+const funcBodiesSource = `package p
+
+import "errors"
+
+type T struct{}
+
+func Open() error { return nil }
+
+func (T) Count() (int, error) { return 0, nil }
+
+func Size() (error, int) { return nil, 0 }
+
+func linked() error
+
+func Run() {
+	f := func() error {
+		g := func() (n int, err error) { return 0, errors.New("x") }
+		_, err := g()
+		return err
+	}
+	_ = f()
+	_ = func() int { return 0 }
+}
+
+var handler = func() error { return nil }
+`
+
+// funcBodyNames names each body as the test expects it: a declaration by its
+// name, a literal by "lit" and the name of its enclosing declaration.
+func funcBodyNames(t *testing.T, bodies []FuncBody) []string {
+	t.Helper()
+	names := make([]string, 0, len(bodies))
+	for _, body := range bodies {
+		if body.Lit == nil {
+			require.Nil(t, body.Enclosing)
+			names = append(names, body.Decl.Name.Name)
+			continue
+		}
+		require.Nil(t, body.Decl)
+		switch enclosing := body.Enclosing.(type) {
+		case *dst.FuncDecl:
+			names = append(names, "lit in "+enclosing.Name.Name)
+		case *dst.GenDecl:
+			names = append(names, "lit in "+enclosing.Specs[0].(*dst.ValueSpec).Names[0].Name)
+		default:
+			t.Fatalf("unexpected enclosing declaration %T", body.Enclosing)
+		}
+	}
+	return names
+}
+
+func TestFindFuncBodiesReporting(t *testing.T) {
+	file := parseSource(t, funcBodiesSource)
+	tests := []struct {
+		name   string
+		rule   *rule.InstRawRule
+		want   []string
+		reason string
+	}{
+		{
+			name: "every function, method, and literal by signature",
+			rule: &rule.InstRawRule{LastResult: "error"},
+			want: []string{"Open", "Count", "lit in Run", "lit in Run", "lit in handler"},
+		},
+		{
+			name: "declarations only",
+			rule: &rule.InstRawRule{Kind: rule.FuncKindDecl, LastResult: "error"},
+			want: []string{"Open", "Count"},
+		},
+		{
+			name: "literals only",
+			rule: &rule.InstRawRule{
+				Kind:              rule.FuncKindLiteral,
+				SignatureContains: &rule.FuncSignature{Returns: []string{"error"}},
+			},
+			want: []string{"lit in Run", "lit in Run", "lit in handler"},
+		},
+		{
+			name: "signature_contains also matches error before the last result",
+			rule: &rule.InstRawRule{
+				Kind:              rule.FuncKindDecl,
+				SignatureContains: &rule.FuncSignature{Returns: []string{"error"}},
+			},
+			want: []string{"Open", "Count", "Size"},
+		},
+		{
+			name: "a named rule finds declarations only",
+			rule: &rule.InstRawRule{Func: "Open", LastResult: "error"},
+			want: []string{"Open"},
+		},
+		{
+			name:   "no signature matches",
+			rule:   &rule.InstRawRule{LastResult: "string"},
+			want:   []string{},
+			reason: "signature_mismatch",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reason := "stale"
+			bodies, err := FindFuncBodiesReporting(file, tt.rule, nil, &reason)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, funcBodyNames(t, bodies))
+			assert.Equal(t, tt.reason, reason)
+		})
+	}
+}
+
+func TestFuncBodyOuterFunc(t *testing.T) {
+	bodies, err := FindFuncBodiesReporting(
+		parseSource(t, funcBodiesSource), &rule.InstRawRule{LastResult: "error"}, nil, nil)
+	require.NoError(t, err)
+
+	names := make([]string, 0, len(bodies))
+	for _, body := range bodies {
+		name := "none"
+		if outer := body.OuterFunc(); outer != nil {
+			name = outer.Name.Name
+		}
+		names = append(names, name)
+	}
+
+	assert.Equal(t, []string{"Open", "Count", "Run", "Run", "none"}, names)
+}
+
+func TestFindFuncBodiesReportingLiteralOrder(t *testing.T) {
+	file := parseSource(t, funcBodiesSource)
+	bodies, err := FindFuncBodiesReporting(
+		file,
+		&rule.InstRawRule{Kind: rule.FuncKindLiteral, LastResult: "error"},
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+	require.Len(t, bodies, 3)
+	// The outer literal comes before the literal it holds.
+	outer, inner := bodies[0].Lit, bodies[1].Lit
+	assert.Contains(t, outer.Body.List, firstStmtHolding(t, outer, inner))
+	assert.Len(t, inner.Type.Results.List, 2)
+}
+
+// firstStmtHolding returns the statement of outer's body that holds inner.
+func firstStmtHolding(t *testing.T, outer, inner *dst.FuncLit) dst.Stmt {
+	t.Helper()
+	for _, stmt := range outer.Body.List {
+		found := false
+		dst.Inspect(stmt, func(n dst.Node) bool {
+			found = found || n == inner
+			return !found
+		})
+		if found {
+			return stmt
+		}
+	}
+	t.Fatal("inner literal is not in the body of outer")
+	return nil
+}
+
+func TestFindFuncBodiesReportingNoCandidate(t *testing.T) {
+	file := parseSource(t, `package p
+
+func linked() error
+
+var x = 1
+`)
+	reason := "stale"
+	bodies, err := FindFuncBodiesReporting(file, &rule.InstRawRule{LastResult: "error"}, nil, &reason)
+	require.NoError(t, err)
+	assert.Empty(t, bodies, "a declaration without a body is never a target")
+	assert.Equal(t, "function_not_found", reason)
+}
+
+func TestFindFuncBodiesReportingInvalidType(t *testing.T) {
+	file := parseSource(t, funcBodiesSource)
+	_, err := FindFuncBodiesReporting(file, &rule.InstRawRule{LastResult: "map["}, nil, nil)
+	require.Error(t, err)
+}
+
+// TestFindFuncBodiesReportingSkipsCgoWrappers checks that the function
+// literals cgo writes around a C call are not targets: the user did not write
+// them.
+func TestFindFuncBodiesReportingSkipsCgoWrappers(t *testing.T) {
+	file := parseSource(t, `package p
+
+func WithErr(p unsafe.Pointer) (int, error) {
+	r, err := func() (_Ctype_int, error){ _cgo0 := p; _cgoCheckPointer(_cgo0, nil); return _C2func_setErr(_cgo0); }()
+	return int(r), err
+}
+
+func NoErr(p unsafe.Pointer) int {
+	return int(func() _Ctype_int{ _cgo0 := p; _cgoCheckPointer(_cgo0, nil); return _Cfunc_setErr(_cgo0); }())
+}
+
+func User() error {
+	f := func() error { return nil }
+	return f()
+}
+`)
+	bodies, err := FindFuncBodiesReporting(
+		file,
+		&rule.InstRawRule{SignatureContains: &rule.FuncSignature{Returns: []string{"error"}}},
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"WithErr", "User", "lit in User"}, funcBodyNames(t, bodies))
+}
+
+// TestFindFuncBodiesReportingSkipsVoidCgoWrappers checks the wrappers cgo
+// writes around a C call with no result, in a plain, go and defer statement,
+// and that a C call in a user literal still matches.
+func TestFindFuncBodiesReportingSkipsVoidCgoWrappers(t *testing.T) {
+	file := parseSource(t, `package p
+
+func Touch(p unsafe.Pointer) {
+	func() { _cgo0 := p; _cgoCheckPointer(_cgo0, nil); _Cfunc_touch(_cgo0); }()
+	go func() { _cgo0 := p; _cgoCheckPointer(_cgo0, nil); _Cfunc_touch(_cgo0); }()
+	defer func() func() { _cgo0 := p; return func() { _cgoCheckPointer(_cgo0, nil); _Cfunc_touch(_cgo0); }}()()
+	f := func() { (_Cfunc_touch)(nil) }
+	f()
+}
+`)
+	bodies, err := FindFuncBodiesReporting(
+		file,
+		&rule.InstRawRule{Signature: &rule.FuncSignature{Args: []string{}, Returns: []string{}}},
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lit in Touch"}, funcBodyNames(t, bodies))
+}
+
+func TestFindStructTypeSpecs(t *testing.T) {
+	file := parseSource(t, `package p
+
+type ExportedOne struct{ X int }
+type unexportedOne struct{ y int }
+type Iface interface{ Close() error }
+type NamedInt int
+type Alias = struct{ Z int }
+type _ struct{}
+
+type (
+	ExportedTwo struct{}
+	unexportedTwo struct{}
+)
+
+func f() {
+	type LocalExported struct{}
+	_ = LocalExported{}
+}
+`)
+
+	namesOf := func(decls []StructDecl) []string {
+		out := make([]string, 0, len(decls))
+		for _, d := range decls {
+			out = append(out, d.Spec.Name.Name)
+		}
+		return out
+	}
+
+	assert.Equal(t,
+		[]string{"ExportedOne", "unexportedOne", "ExportedTwo", "unexportedTwo"},
+		namesOf(FindStructTypeSpecs(file, nil)),
+	)
+	assert.Equal(t,
+		[]string{"ExportedOne", "ExportedTwo"},
+		namesOf(FindStructTypeSpecs(file, new(true))),
+	)
+	assert.Equal(t,
+		[]string{"unexportedOne", "unexportedTwo"},
+		namesOf(FindStructTypeSpecs(file, new(false))),
+	)
+}
+
+func TestIsGenericTypeSpec(t *testing.T) {
+	file := parseSource(t, `package p
+
+type Plain struct{}
+type Generic[T any] struct{ V T }
+`)
+	decls := FindStructTypeSpecs(file, nil)
+	require.Len(t, decls, 2)
+	assert.False(t, IsGenericTypeSpec(nil))
+	assert.False(t, IsGenericTypeSpec(decls[0].Spec))
+	assert.True(t, IsGenericTypeSpec(decls[1].Spec))
+}
+
+func TestTopLevelNames(t *testing.T) {
+	file := parseSource(t, `package p
+
+var V1, V2 = 1, 2
+const C1 = "a"
+type S struct{}
+func TopFunc() {}
+func (S) MethodOnly() {}
+`)
+	got := TopLevelNames(file)
+	assert.True(t, got["V1"])
+	assert.True(t, got["V2"])
+	assert.True(t, got["C1"])
+	assert.True(t, got["S"])
+	assert.True(t, got["TopFunc"])
+	assert.False(t, got["MethodOnly"])
+}
+
+func TestFilterStructsImplementing(t *testing.T) {
+	src := `package p
+
+type Closer interface{ Close() error }
+type ValCloser struct{}
+func (ValCloser) Close() error { return nil }
+type PtrCloser struct{}
+func (*PtrCloser) Close() error { return nil }
+type Plain struct{}
+type GenCloser[T any] struct{}
+func (*GenCloser[T]) Close() error { return nil }
+`
+	dstFile := parseSource(t, src)
+	decls := FindStructTypeSpecs(dstFile, nil)
+
+	fset := token.NewFileSet()
+	goFile, err := parser.ParseFile(fset, "p.go", src, 0)
+	require.NoError(t, err)
+	var conf types.Config
+	pkg, err := conf.Check("example.com/p", fset, []*goast.File{goFile}, nil)
+	require.NoError(t, err)
+
+	iface, ok := pkg.Scope().Lookup("Closer").Type().Underlying().(*types.Interface)
+	require.True(t, ok)
+
+	matched := FilterStructsImplementing(pkg.Scope(), decls, iface)
+	names := make([]string, 0, len(matched))
+	for _, d := range matched {
+		names = append(names, d.Spec.Name.Name)
+	}
+	assert.Equal(t, []string{"ValCloser", "PtrCloser"}, names)
+	assert.Nil(t, FilterStructsImplementing(nil, decls, iface))
+	assert.Nil(t, FilterStructsImplementing(pkg.Scope(), decls, nil))
+}
+
+func TestTopLevelNamesIgnoresImportDecls(t *testing.T) {
+	file := parseSource(t, `package p
+
+import "fmt"
+
+var V = 1
+
+func F() { _ = fmt.Sprint(V) }
+`)
+	got := TopLevelNames(file)
+	assert.True(t, got["V"])
+	assert.True(t, got["F"])
+	assert.False(t, got["fmt"])
+}
+
+func TestTopLevelNamesSkipsNonValueSpecsInVarBlock(t *testing.T) {
+	// A var block can only hold value specs in valid Go source, so build the
+	// node by hand to keep the guard covered.
+	file := &dst.File{Decls: []dst.Decl{&dst.GenDecl{
+		Tok: token.VAR,
+		Specs: []dst.Spec{
+			&dst.TypeSpec{Name: dst.NewIdent("NotAValue")},
+			&dst.ValueSpec{Names: []*dst.Ident{dst.NewIdent("V")}},
+		},
+	}}}
+	got := TopLevelNames(file)
+	assert.True(t, got["V"])
+	assert.False(t, got["NotAValue"])
+}
+
+func TestFilterStructsImplementingSkipsUnknownAndInvalidTypes(t *testing.T) {
+	dstFile := parseSource(t, `package p
+
+type Ghost struct{}
+type Bad struct{}
+`)
+	decls := FindStructTypeSpecs(dstFile, nil)
+	require.Len(t, decls, 2)
+
+	// "Ghost" is missing from the scope and "Bad" has a nil type, so both
+	// declarations are skipped.
+	pkg := types.NewPackage("example.com/p", "p")
+	pkg.Scope().Insert(types.NewVar(token.NoPos, pkg, "Bad", nil))
+	iface := types.NewInterfaceType(nil, nil).Complete()
+
+	assert.Empty(t, FilterStructsImplementing(pkg.Scope(), decls, iface))
+	assert.False(t, isValidTypesType(nil))
 }

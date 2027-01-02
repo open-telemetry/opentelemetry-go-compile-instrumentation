@@ -5,66 +5,106 @@ package instrument
 
 import (
 	"context"
+	"go/token"
 	"slices"
 
 	"github.com/dave/dst"
+	"github.com/dave/dst/dstutil"
 
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/internal/ast"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
 
-// applyLitRule sets fields on every composite literal of the rule's type found
-// in the target file. It reports whether it changed root.
+// applyLitRule sets fields on, then wraps, every composite literal of the
+// rule's type found in the target file, except the literals in a function
+// with //otelc:ignore above it. It reports whether it changed root.
 func (ip *instrumentPhase) applyLitRule(ctx context.Context, r *rule.InstLitRule, root *dst.File) (bool, error) {
-	importAliases, aliasOverrides := ip.resolveImportOverrides(root, r.Imports)
+	importAliases := ip.importAliasMap(root)
 
-	setters, err := newLitFieldSetters(r, aliasOverrides)
+	setters, err := newLitFieldSetters(r, ip.fileTypes())
 	if err != nil {
 		return false, err
+	}
+	valueAliases := litFieldValueRuleAliases(r, setters)
+	var pointerTmpl, valueTmpl *callTemplate
+	if r.Pointer != "" {
+		if pointerTmpl, err = newCallTemplate(r.Pointer); err != nil {
+			return false, ex.Wrapf(err, "failed to compile pointer template for %s", r.StructLiteral)
+		}
+	}
+	if r.Value != "" {
+		if valueTmpl, err = newCallTemplate(r.Value); err != nil {
+			return false, ex.Wrapf(err, "failed to compile value template for %s", r.StructLiteral)
+		}
 	}
 
 	var matched []litWithEnclosingFunc
 	walkLiteralsWithEnclosingFunc(root, func(lit *dst.CompositeLit, enclosing *dst.FuncDecl) bool {
-		if matchesLitRule(lit, r, importAliases) {
-			matched = append(matched, litWithEnclosingFunc{lit: lit, enclosing: enclosing})
+		if !MatchesLitRule(lit, r, importAliases) {
+			return true
 		}
+		if funcIgnored(enclosing) {
+			ip.ignoredMatches++
+			ip.Debug("Skip literal due to //otelc:ignore", "rule", r.Name, "func", enclosing.Name.Name)
+			return true
+		}
+		matched = append(matched, litWithEnclosingFunc{lit: lit, enclosing: enclosing})
 		return true
 	})
 
 	modified := false
+	usedAliases := make(map[string]bool)
 	// Walk matched in reverse. dst.Inspect visits a literal before the literals
 	// nested inside it, so the reverse order edits the innermost literal first
 	// and an enclosing literal always wraps a finished subtree.
 	for _, m := range slices.Backward(matched) {
+		if len(setters) == 0 {
+			break
+		}
 		lit, enclosing := m.lit, m.enclosing
 		// Go rejects a literal that mixes keyed and positional elements, so a
 		// positional literal cannot take the keyed elements this rule produces.
 		// The skip also precedes the shadowing check: a literal the rule never
-		// injects code into cannot resolve a rewritten alias to a local.
+		// injects code into cannot resolve a rule alias to a local.
 		if hasPositionalElements(lit) {
 			ip.Warn("Skipping positional composite literal; set_fields requires keyed elements",
 				"rule", r.Name, "type", r.StructLiteral)
 			continue
 		}
-		if shadowErr := checkAliasOverrideShadowingAt(aliasOverrides, enclosing, lit); shadowErr != nil {
+		if shadowErr := checkRuleAliasShadowingAt(valueAliases, enclosing, lit); shadowErr != nil {
 			return false, shadowErr
 		}
-		litModified, setErr := ip.setLitFields(lit, enclosing, setters, r, aliasOverrides)
+		litModified, fieldAliases, setErr := ip.setLitFields(lit, enclosing, setters, r)
 		if setErr != nil {
 			return false, setErr
 		}
-		modified = modified || litModified
+		if litModified {
+			modified = true
+			mergeNamesInto(usedAliases, fieldAliases)
+		}
+	}
+
+	if pointerTmpl != nil || valueTmpl != nil {
+		wrapped, wrapAliases, wrapErr := wrapLiterals(root, matched, pointerTmpl, valueTmpl, r.Imports)
+		if wrapErr != nil {
+			return false, ex.Wrapf(wrapErr, "failed to wrap literal of %s", r.StructLiteral)
+		}
+		if wrapped {
+			modified = true
+			mergeNamesInto(usedAliases, wrapAliases)
+		}
 	}
 
 	if !modified {
 		return false, nil
 	}
 
-	if err = ip.addRuleImports(ctx, root, usedRuleImports(root, r.Imports, aliasOverrides), r.Name); err != nil {
+	if err = ip.addRuleImports(ctx, root, selectedRuleImports(r.Imports, usedAliases), r.Name); err != nil {
 		return false, err
 	}
-	ip.Info("Apply literal rule", "rule", r)
+	ip.Debug("Apply literal rule", "rule", r)
 
 	return true, nil
 }
@@ -114,7 +154,11 @@ type litFieldSetter struct {
 	wrap *callTemplate
 }
 
-func newLitFieldSetters(r *rule.InstLitRule, aliasOverrides map[string]string) ([]*litFieldSetter, error) {
+// newLitFieldSetters returns the setters of the fields of r. typeInfo is for
+// the ThatImplements helpers in the wrap templates.
+func newLitFieldSetters(
+	r *rule.InstLitRule, typeInfo *funcTypes,
+) ([]*litFieldSetter, error) {
 	setters := make([]*litFieldSetter, 0, len(r.Field))
 	for _, f := range r.Field {
 		setter := &litFieldSetter{name: f.Name}
@@ -123,7 +167,6 @@ func newLitFieldSetters(r *rule.InstLitRule, aliasOverrides map[string]string) (
 			if err != nil {
 				return nil, ex.Wrapf(err, "failed to parse value %q for field %q", f.Value, f.Name)
 			}
-			replaceQualifierAliases(value, aliasOverrides)
 			setter.value = value
 		}
 		if f.Wrap != "" {
@@ -131,6 +174,7 @@ func newLitFieldSetters(r *rule.InstLitRule, aliasOverrides map[string]string) (
 			if err != nil {
 				return nil, ex.Wrapf(err, "failed to compile wrap template for field %q", f.Name)
 			}
+			tmpl.typeInfo = typeInfo
 			setter.wrap = tmpl
 		}
 		setters = append(setters, setter)
@@ -138,34 +182,87 @@ func newLitFieldSetters(r *rule.InstLitRule, aliasOverrides map[string]string) (
 	return setters, nil
 }
 
-// matchesLitRule reports whether a composite literal builds the rule's type.
-//
-// Only qualified literals are matched: pkg.Type{...}, including the &pkg.Type{...}
-// form, whose composite literal node is the same. A literal with an elided type
-// (an element of a slice or map literal) has no type to match and is skipped.
-func matchesLitRule(lit *dst.CompositeLit, r *rule.InstLitRule, importAliases map[string]string) bool {
-	sel, ok := lit.Type.(*dst.SelectorExpr)
-	if !ok {
-		return false
+// litFieldValueRuleAliases returns the aliases of r's imports that the parsed
+// field values of setters use as a qualifier.
+func litFieldValueRuleAliases(r *rule.InstLitRule, setters []*litFieldSetter) map[string]bool {
+	nodes := make([]dst.Node, 0, len(setters))
+	for _, setter := range setters {
+		if setter.value != nil {
+			nodes = append(nodes, setter.value)
+		}
 	}
+	return injectedRuleAliases(r.Imports, nodes...)
+}
 
-	if sel.Sel.Name != r.TypeName {
-		return false
+// wrapLiterals replaces each matched literal with its wrap_literal template:
+// pointer for &T{...} (the whole & expression) and value for T{...}. A form
+// without a template is left alone. It reports whether root changed and returns
+// the rule import aliases used by the injected wrappers.
+func wrapLiterals(
+	root *dst.File,
+	matched []litWithEnclosingFunc,
+	pointer, value *callTemplate,
+	ruleImports map[string]string,
+) (bool, map[string]bool, error) {
+	enclosingOf := make(map[*dst.CompositeLit]*dst.FuncDecl, len(matched))
+	for _, m := range matched {
+		enclosingOf[m.lit] = m.enclosing
 	}
+	// Literals whose address is taken, as in &T{...} or &(T{...}). The value
+	// template must not wrap these: &f(T{...}) does not compile.
+	addressed := ast.AddressedCompositeLiterals(root)
 
-	// The package qualifier must be a plain identifier, not a chained selector.
-	ident, ok := sel.X.(*dst.Ident)
-	if !ok {
-		return false
-	}
+	changed := false
+	emittedAliases := make(map[string]bool)
+	var wrapErr error
+	// Post-order: a nested literal is wrapped before the literal around it,
+	// and a replacement is never walked again, so it cannot match twice.
+	dstutil.Apply(root, nil, func(cursor *dstutil.Cursor) bool {
+		var (
+			lit  *dst.CompositeLit
+			expr dst.Expr
+			tmpl *callTemplate
+		)
+		switch node := cursor.Node().(type) {
+		case *dst.UnaryExpr:
+			if node.Op == token.AND {
+				lit, _ = ast.UnwrapExpr(node.X).(*dst.CompositeLit)
+				expr, tmpl = node, pointer
+			}
+		case *dst.CompositeLit:
+			if !addressed[node] {
+				lit, expr, tmpl = node, node, value
+			}
+		}
+		enclosing, isMatched := enclosingOf[lit]
+		if !isMatched || tmpl == nil {
+			return true
+		}
+		wrapped, usedAliases, err := tmpl.compileExpression(expr, callSite{}, enclosing, nil, ruleImports)
+		if err == nil {
+			// Only a literal this rule wraps gets the rule's code, so only its
+			// scope can shadow the rule's imports.
+			err = checkRuleAliasShadowingAt(usedAliases, enclosing, lit)
+		}
+		if err != nil {
+			wrapErr = err
+			return false
+		}
+		mergeNamesInto(emittedAliases, usedAliases)
+		cursor.Replace(wrapped)
+		changed = true
+		return true
+	})
+	return changed, emittedAliases, wrapErr
+}
 
-	pkgPath := ident.Path
-	if pkgPath != "" {
-		return pkgPath == r.ImportPath
-	}
-
-	resolvedPath, ok := importAliases[ident.Name]
-	return ok && resolvedPath == r.ImportPath
+// MatchesLitRule compares the qualified target from [ast.LiteralTarget] with the rule.
+// Fast skip is sound because this matcher requires the literal type name
+// identifier in the source bytes. Changes to name matching must stay in sync
+// with canFastSkipCallLit in instrument.go.
+func MatchesLitRule(lit *dst.CompositeLit, r *rule.InstLitRule, importAliases map[string]string) bool {
+	target, ok := ast.LiteralTarget(lit, importAliases)
+	return ok && target.ImportPath == r.ImportPath && target.Name == r.TypeName
 }
 
 // hasPositionalElements reports whether the literal uses positional elements.
@@ -182,15 +279,16 @@ func hasPositionalElements(lit *dst.CompositeLit) bool {
 // setLitFields applies each setter to the literal, overriding fields already
 // present in place and prepending the rest. The literal's own elements are
 // otherwise left untouched. enclosing is the function containing the literal,
-// or nil for a package-level literal. It reports whether the literal changed.
+// or nil for a package-level literal. It reports whether the literal changed and
+// returns the rule import aliases referenced by injected field expressions.
 func (ip *instrumentPhase) setLitFields(
 	lit *dst.CompositeLit,
 	enclosing *dst.FuncDecl,
 	setters []*litFieldSetter,
 	r *rule.InstLitRule,
-	aliasOverrides map[string]string,
-) (bool, error) {
+) (bool, map[string]bool, error) {
 	changed := false
+	emittedAliases := make(map[string]bool)
 	var prepend []dst.Expr
 	for _, setter := range setters {
 		util.Assert(setter.value != nil || setter.wrap != nil, "field setter has neither value nor wrap")
@@ -198,20 +296,31 @@ func (ip *instrumentPhase) setLitFields(
 		if existing := findKeyedElement(lit, setter.name); existing != nil {
 			if setter.wrap == nil {
 				existing.Value = util.AssertType[dst.Expr](dst.Clone(setter.value))
+				mergeNamesInto(emittedAliases, injectedRuleAliases(r.Imports, setter.value))
 				changed = true
 				continue
 			}
 			// enclosing, when the literal sits inside a function, makes the shared
 			// function template variables ({{ .FuncArgument N }} etc.) available
 			// in the wrap template alongside {{ . }}.
-			wrapped, err := setter.wrap.compileExpression(existing.Value, enclosing, nil, aliasOverrides)
+			wrapped, usedAliases, err := setter.wrap.compileExpression(
+				existing.Value,
+				callSite{},
+				enclosing,
+				nil,
+				r.Imports,
+			)
+			if err == nil {
+				err = checkRuleAliasShadowingAt(usedAliases, enclosing, lit)
+			}
 			if err != nil {
-				return false, ex.Wrapf(err, "failed to wrap field %q of %s", setter.name, r.StructLiteral)
+				return false, nil, ex.Wrapf(err, "failed to wrap field %q of %s", setter.name, r.StructLiteral)
 			}
 			// wrapped holds the literal's own expression, so cloning it would
 			// detach any literal nested in that expression from the tree.
 			// compileExpression already returns a fresh tree, and the old value
 			// leaves the tree in the same assignment, so no node is reused.
+			mergeNamesInto(emittedAliases, usedAliases)
 			existing.Value = wrapped
 			changed = true
 			continue
@@ -223,6 +332,7 @@ func (ip *instrumentPhase) setLitFields(
 				"rule", r.Name, "type", r.StructLiteral, "field", setter.name)
 			continue
 		}
+		mergeNamesInto(emittedAliases, injectedRuleAliases(r.Imports, setter.value))
 		prepend = append(prepend, &dst.KeyValueExpr{
 			Key:   &dst.Ident{Name: setter.name},
 			Value: util.AssertType[dst.Expr](dst.Clone(setter.value)),
@@ -232,7 +342,7 @@ func (ip *instrumentPhase) setLitFields(
 		lit.Elts = append(prepend, lit.Elts...)
 		changed = true
 	}
-	return changed, nil
+	return changed, emittedAliases, nil
 }
 
 // findKeyedElement returns the literal's element keyed by name, or nil.

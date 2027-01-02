@@ -4,14 +4,17 @@
 package rule
 
 import (
+	"bytes"
 	"encoding/json"
+	"go/token"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/valyala/fasttemplate"
 
 	"go.opentelemetry.io/otelc/tool/ex"
-	"go.yaml.in/yaml/v3"
 )
 
 // InstCallRule represents a rule that wraps function or method calls at call
@@ -49,7 +52,7 @@ type InstCallRule struct {
 // funcNamePattern matches qualified function names like "net/http.Get".
 // The import path and function name must be separated by a dot.
 //
-// Pattern: ^(.+)\.([^\d\W]\w*)$
+// Pattern: ^(.+)\.([_\pL][_\pL\pN]*)$
 //   - Group 1 (required): Everything before the last dot = import path
 //   - Group 2 (required): Everything after the last dot = function name
 //
@@ -62,10 +65,10 @@ type InstCallRule struct {
 //   - "Func1" (no package path)
 //   - "123Invalid" (starts with digit)
 //   - "" (empty string)
-var funcNamePattern = regexp.MustCompile(`^(.+)\.([^\d\W]\w*)$`)
+var funcNamePattern = regexp.MustCompile(`^(.+)\.([_\pL][_\pL\pN]*)$`)
 
 // identPattern matches a single Go identifier
-var identPattern = regexp.MustCompile(`^[^\d\W]\w*$`)
+var identPattern = regexp.MustCompile(`^[_\pL][_\pL\pN]*$`)
 
 // replacePlaceholderPattern matches replacement template placeholder variants:
 // {{ . }}, {{.}}, {{- . -}}, {{ .  }}, etc.
@@ -80,11 +83,26 @@ var replacePlaceholderPattern = regexp.MustCompile(`\{\{-?\s*\.\s*-?\}\}`)
 // package checks the rendered output for each call site.
 var callArgPlaceholderPattern = regexp.MustCompile(`\{\{-?\s*\$?\.CallArgument\s+[^\s}][^}]*\}\}`)
 
+// callPartsPlaceholderPattern matches the placeholders that render the
+// receiver or all arguments of the matched call: {{ .CallReceiver }},
+// {{.CallArguments}}, {{- $.CallReceiver -}}, {{ .CallArguments | printf }},
+// etc.
+var callPartsPlaceholderPattern = regexp.MustCompile(`\{\{-?\s*\$?\.Call(Receiver|Arguments)\s*(\|[^}]*)?-?\}\}`)
+
+// callReceiverPattern matches a use of .CallReceiver anywhere in a template.
+var callReceiverPattern = regexp.MustCompile(`\.CallReceiver\b`)
+
+// callMethodNamePattern matches a use of .CallMethodName anywhere in a template.
+var callMethodNamePattern = regexp.MustCompile(`\.CallMethodName\b`)
+
+// callFuncNamePattern matches a use of .CallFuncName anywhere in a template.
+var callFuncNamePattern = regexp.MustCompile(`\.CallFuncName\b`)
+
 // NewInstCallRule loads and validates an InstCallRule from YAML data.
 func NewInstCallRule(data []byte, name string) (*InstCallRule, error) {
 	var r InstCallRule
-	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, ex.Wrap(err)
+	if err := decodeRuleYAML(data, &r); err != nil {
+		return nil, err
 	}
 	if r.Name == "" {
 		r.Name = name
@@ -96,13 +114,13 @@ func NewInstCallRule(data []byte, name string) (*InstCallRule, error) {
 
 	// Validate other fields
 	if err := r.validate(); err != nil {
-		return nil, ex.Wrapf(err, "invalid call rule %q", name)
+		return nil, ex.Wrapf(err, "invalid call rule")
 	}
 
 	// Validate replacement template syntax
 	if r.Replace != "" {
 		if _, err := fasttemplate.NewTemplate(r.Replace, "{{", "}}"); err != nil {
-			return nil, ex.Wrapf(err, "invalid replace syntax for rule %q", name)
+			return nil, ex.Wrapf(err, "invalid replace syntax")
 		}
 	}
 
@@ -116,7 +134,7 @@ func (r *InstCallRule) parseSelector() error {
 		return ex.Newf("function_call and method_call are mutually exclusive")
 	case r.FunctionCall != "":
 		matches := funcNamePattern.FindStringSubmatch(r.FunctionCall)
-		if matches == nil {
+		if matches == nil || !token.IsIdentifier(matches[2]) {
 			return ex.Newf("invalid function_call format: %q (expected 'package/path.FunctionName')", r.FunctionCall)
 		}
 		r.ImportPath, r.FuncName = matches[1], matches[2]
@@ -143,7 +161,7 @@ func parseMethodCall(methodCall string) (string, string, string, error) {
 	}
 
 	matches := funcNamePattern.FindStringSubmatch(methodCall)
-	if matches == nil {
+	if matches == nil || !token.IsIdentifier(matches[2]) {
 		return "", "", "", invalid()
 	}
 	recvQualified, funcName := matches[1], matches[2]
@@ -157,7 +175,7 @@ func parseMethodCall(methodCall string) (string, string, string, error) {
 	typeSeg := recvQualified[dot+1:]
 
 	bareType := strings.TrimPrefix(typeSeg, "*")
-	if importPath == "" || !identPattern.MatchString(bareType) {
+	if importPath == "" || !identPattern.MatchString(bareType) || !token.IsIdentifier(bareType) {
 		return "", "", "", invalid()
 	}
 
@@ -171,9 +189,26 @@ func (r *InstCallRule) validate() error {
 	}
 	if strings.TrimSpace(r.Replace) != "" &&
 		!replacePlaceholderPattern.MatchString(r.Replace) &&
-		!callArgPlaceholderPattern.MatchString(r.Replace) {
-		return ex.Newf("replace must contain {{ . }} or {{ .CallArgument N }} placeholder " +
-			"(also accepts {{.}}, {{- . -}}, {{.CallArgument 0}}, etc.)")
+		!callArgPlaceholderPattern.MatchString(r.Replace) &&
+		!callPartsPlaceholderPattern.MatchString(r.Replace) {
+		return ex.Newf("replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} " +
+			"or {{ .CallReceiver }} placeholder (also accepts {{.}}, {{- . -}}, {{.CallArgument 0}}, etc.)")
+	}
+	for _, check := range [...]struct {
+		active  bool
+		pattern *regexp.Regexp
+		helper  string
+		want    string
+		got     string
+	}{
+		{r.FunctionCall != "", callReceiverPattern, ".CallReceiver", selMethodCall, selFunctionCall},
+		{r.FunctionCall != "", callMethodNamePattern, ".CallMethodName", selMethodCall, selFunctionCall},
+		{r.MethodCall != "", callFuncNamePattern, ".CallFuncName", selFunctionCall, selMethodCall},
+	} {
+		if check.active && check.pattern.MatchString(r.Replace) {
+			return ex.Newf("replace uses {{ %s }}, which requires %s, but the rule uses %s",
+				check.helper, check.want, check.got)
+		}
 	}
 	for i, arg := range r.AppendArgs {
 		if strings.TrimSpace(arg) == "" {
@@ -205,5 +240,82 @@ func (r *InstCallRule) UnmarshalJSON(data []byte) error {
 		}
 	}
 
+	return nil
+}
+
+// CallRulesByFile maps a source file to its call rules. Setup adds one call
+// rule to many files: a method_call rule goes to every file of a package. The
+// JSON form of the map holds each rule only once, and the files refer to the
+// rules by their index.
+type CallRulesByFile map[string][]*InstCallRule
+
+// MarshalJSON implements json.Marshaler. Rules with the same JSON encoding are
+// stored once.
+func (m CallRulesByFile) MarshalJSON() ([]byte, error) {
+	if m == nil {
+		return []byte("null"), nil
+	}
+	if len(m) == 0 {
+		return []byte("{}"), nil
+	}
+	var out struct {
+		Rules []json.RawMessage `json:"rules"`
+		Files map[string][]int  `json:"files"`
+	}
+	out.Files = make(map[string][]int, len(m))
+	byRule := make(map[*InstCallRule]int)
+	byEncoding := make(map[string]int)
+	for _, file := range slices.Sorted(maps.Keys(m)) {
+		indexes := make([]int, 0, len(m[file]))
+		for _, r := range m[file] {
+			index, ok := byRule[r]
+			if !ok {
+				data, err := json.Marshal(r)
+				if err != nil {
+					return nil, ex.Wrapf(err, "encoding call rule %q", r.GetName())
+				}
+				index, ok = byEncoding[string(data)]
+				if !ok {
+					index = len(out.Rules)
+					out.Rules = append(out.Rules, data)
+					byEncoding[string(data)] = index
+				}
+				byRule[r] = index
+			}
+			indexes = append(indexes, index)
+		}
+		out.Files[file] = indexes
+	}
+	return json.Marshal(out)
+}
+
+// UnmarshalJSON implements json.Unmarshaler. The files that refer to one rule
+// share one *InstCallRule.
+func (m *CallRulesByFile) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*m = nil
+		return nil
+	}
+	var in struct {
+		Rules []*InstCallRule  `json:"rules"`
+		Files map[string][]int `json:"files"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return ex.Wrapf(err, "decoding call rules")
+	}
+	rules := make(CallRulesByFile, len(in.Files))
+	for file, indexes := range in.Files {
+		list := make([]*InstCallRule, 0, len(indexes))
+		for _, index := range indexes {
+			if index < 0 || index >= len(in.Rules) || in.Rules[index] == nil {
+				return ex.Newf("call rules of %s refer to rule %d of %d", file, index, len(in.Rules))
+			}
+			list = append(list, in.Rules[index])
+		}
+		rules[file] = list
+	}
+	*m = rules
 	return nil
 }

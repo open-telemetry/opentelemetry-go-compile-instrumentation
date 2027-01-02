@@ -154,11 +154,19 @@ func (t *Target) first() string {
 	return t.Include[0]
 }
 
-// resolveAlias follows a YAML alias to the node it points to, so target
+// resolveAlias follows a YAML alias chain to the node it points to, so target
 // entries written with anchors match the same shapes as inline ones.
 func resolveAlias(node *yaml.Node) *yaml.Node {
-	if node.Kind == yaml.AliasNode && node.Alias != nil {
-		return node.Alias
+	var seen map[*yaml.Node]bool
+	for node != nil && node.Kind == yaml.AliasNode && node.Alias != nil {
+		if seen == nil {
+			seen = make(map[*yaml.Node]bool)
+		}
+		if seen[node] {
+			return node
+		}
+		seen[node] = true
+		node = node.Alias
 	}
 	return node
 }

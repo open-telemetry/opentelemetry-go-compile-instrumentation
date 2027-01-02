@@ -16,6 +16,7 @@ The compile-time instrumentation automatically instruments:
 - **`net/http`** - Both the server HTTP handlers and the client HTTP requests produce spans with HTTP semantic conventions
 
 This means a single request from the client generates a trace that includes:
+
 1. HTTP client span (client making the request)
 2. HTTP server span (server handling the request)
 3. One or more DB client spans (server querying MySQL)
@@ -23,7 +24,7 @@ This means a single request from the client generates a trace that includes:
 ## API Endpoints
 
 | Method | Path | Description |
-|--------|------|-------------|
+| -------- | ------ | ------------- |
 | GET | `/health` | Health check (pings MySQL) |
 | POST | `/user/create` | Create a user |
 | GET | `/users` | List all users (optional `?name=` filter) |
@@ -80,7 +81,7 @@ go build -o client .
 ## Server Flags
 
 | Flag | Default | Description |
-|------|---------|-------------|
+| ------ | --------- | ------------- |
 | `-port` | `8081` | HTTP server port |
 | `-dsn` | `demo:demo@tcp(mysql:3306)/demodb?parseTime=true` | MySQL DSN |
 | `-log-level` | `info` | Log level (debug, info, warn, error) |
@@ -88,7 +89,7 @@ go build -o client .
 ## Client Flags
 
 | Flag | Default | Description |
-|------|---------|-------------|
+| ------ | --------- | ------------- |
 | `-addr` | `http://localhost:8081` | Server address |
 | `-count` | `10` | Number of CRUD cycles |
 | `-log-level` | `info` | Log level (debug, info, warn, error) |

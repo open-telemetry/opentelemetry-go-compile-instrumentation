@@ -11,6 +11,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLiteralRuleUnicodeSelector(t *testing.T) {
+	r, err := NewInstLitRule([]byte("struct_literal: example.com/lib.Émetteur\nvalue: 'wrap({{ . }})'\n"), "unicode")
+	require.NoError(t, err)
+	assert.Equal(t, "example.com/lib", r.ImportPath)
+	assert.Equal(t, "Émetteur", r.TypeName)
+	data, err := json.Marshal(r)
+	require.NoError(t, err)
+	var decoded InstLitRule
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.Equal(t, r.TypeName, decoded.TypeName)
+	var parsed InstLitRule
+	require.NoError(t, json.Unmarshal(
+		[]byte(`{"struct_literal":"example.com/lib.Émetteur","value":"wrap({{ . }})"}`), &parsed,
+	))
+	assert.Equal(t, r.ImportPath, parsed.ImportPath)
+	assert.Equal(t, r.TypeName, parsed.TypeName)
+	_, err = NewInstLitRule([]byte("struct_literal: example.com/lib.Name²\nvalue: 'wrap({{ . }})'\n"), "invalid")
+	require.Error(t, err)
+}
+
 func TestNewInstLitRule(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -90,7 +110,52 @@ struct_literal: net/http.Transport
 `,
 			ruleName:    "bad",
 			wantErr:     true,
-			errContains: "field must list at least one field to set",
+			errContains: "set_fields must list at least one field, or wrap_literal must set pointer or value",
+		},
+		{
+			name: "wrap_literal pointer only",
+			yaml: `
+struct_literal: github.com/gocql/gocql.ClusterConfig
+pointer: "gocqltrace.Observe({{ . }})"
+`,
+			ruleName: "observe_cluster",
+			check: func(t *testing.T, r *InstLitRule) {
+				assert.Empty(t, r.Field)
+				assert.Equal(t, "gocqltrace.Observe({{ . }})", r.Pointer)
+				assert.Empty(t, r.Value)
+			},
+		},
+		{
+			name: "wrap_literal pointer and value",
+			yaml: `
+struct_literal: github.com/gocql/gocql.ClusterConfig
+pointer: "gocqltrace.Observe({{ . }})"
+value: "*gocqltrace.Observe(&{{ . }})"
+`,
+			ruleName: "observe_cluster",
+			check: func(t *testing.T, r *InstLitRule) {
+				assert.Equal(t, "*gocqltrace.Observe(&{{ . }})", r.Value)
+			},
+		},
+		{
+			name: "wrap_literal pointer without placeholder",
+			yaml: `
+struct_literal: github.com/gocql/gocql.ClusterConfig
+pointer: "gocqltrace.Observe()"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "pointer must contain {{ . }} placeholder",
+		},
+		{
+			name: "wrap_literal value without placeholder",
+			yaml: `
+struct_literal: github.com/gocql/gocql.ClusterConfig
+value: "gocqltrace.Observe()"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "value must contain {{ . }} placeholder",
 		},
 		{
 			name: "empty field name",
@@ -169,6 +234,66 @@ field:
 			ruleName:    "bad",
 			wantErr:     true,
 			errContains: "field[0].wrap must contain {{ . }} placeholder",
+		},
+		{
+			name: "field name with surrounding space",
+			yaml: `
+struct_literal: net/http.Transport
+field:
+  - name: "Internal "
+    value: "true"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: `field[0].name "Internal " is not a valid Go identifier`,
+		},
+		{
+			name: "field name that is not an identifier",
+			yaml: `
+struct_literal: net/http.Transport
+field:
+  - name: Max-Idle
+    value: "true"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: `field[0].name "Max-Idle" is not a valid Go identifier`,
+		},
+		{
+			name: "field name that starts with a digit",
+			yaml: `
+struct_literal: net/http.Transport
+field:
+  - name: "1st"
+    value: "true"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: `field[0].name "1st" is not a valid Go identifier`,
+		},
+		{
+			name: "field name that is a keyword",
+			yaml: `
+struct_literal: net/http.Transport
+field:
+  - name: func
+    value: "true"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: `field[0].name "func" is not a valid Go identifier`,
+		},
+		{
+			name: "blank field name",
+			yaml: `
+struct_literal: net/http.Transport
+field:
+  - name: _
+    value: "true"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "field[0].name cannot be the blank identifier",
 		},
 		{
 			name: "duplicate field name",
@@ -255,5 +380,21 @@ func TestInstLitRule_UnmarshalJSON(t *testing.T) {
 		var r InstLitRule
 		err := json.Unmarshal([]byte(`{bad`), &r)
 		require.Error(t, err)
+	})
+
+	t.Run("round-trips wrap_literal templates", func(t *testing.T) {
+		orig, err := NewInstLitRule([]byte(`
+struct_literal: github.com/gocql/gocql.ClusterConfig
+pointer: "Observe({{ . }})"
+value: "*Observe(&{{ . }})"
+`), "observe_cluster")
+		require.NoError(t, err)
+		data, err := json.Marshal(orig)
+		require.NoError(t, err)
+
+		var r InstLitRule
+		require.NoError(t, json.Unmarshal(data, &r))
+		assert.Equal(t, "Observe({{ . }})", r.Pointer)
+		assert.Equal(t, "*Observe(&{{ . }})", r.Value)
 	})
 }

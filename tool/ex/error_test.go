@@ -5,6 +5,7 @@ package ex
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -27,6 +28,36 @@ func TestError(t *testing.T) {
 	err = Wrap(Wrap(Wrap(err))) // make no sense
 	require.Contains(t, err.Error(), "c")
 	require.Contains(t, err.Error(), "d")
+}
+
+func TestWrapfDoesNotMutateWrappedStackfulError(t *testing.T) {
+	base := New("origin")
+	first := Wrapf(base, "first")
+	done := make(chan error, 1)
+	go func() { done <- Wrapf(base, "second") }()
+	require.EqualError(t, first, "origin\nfirst")
+	second := <-done
+	require.EqualError(t, base, "origin")
+	require.EqualError(t, first, "origin\nfirst")
+	require.EqualError(t, second, "origin\nsecond")
+	require.ErrorIs(t, second, base)
+
+	var original, wrapped *stackfulError
+	require.ErrorAs(t, base, &original)
+	require.ErrorAs(t, second, &wrapped)
+	assert.Equal(t, original.frame, wrapped.frame)
+}
+
+func TestWrapfIndirect(t *testing.T) {
+	base := New("inner")
+	for _, err := range []error{fmt.Errorf("outer: %w", base), Join(errors.New("other"), base)} {
+		want := err.Error()
+		wrapped := Wrapf(err, "context")
+		require.EqualError(t, base, "inner")
+		require.EqualError(t, wrapped, want+"\ncontext")
+		require.ErrorIs(t, wrapped, err)
+		require.ErrorIs(t, wrapped, base)
+	}
 }
 
 func TestJoinStackful(t *testing.T) {
@@ -118,6 +149,8 @@ func TestMain(m *testing.M) {
 		Fatal(New("single fatal boom"))
 	case "joined":
 		Fatal(Join(New("first fatal"), New("second fatal")))
+	case "wrapped-join":
+		Fatal(Wrapf(Join(New("first"), New("second")), "both"))
 	case "fatalf":
 		Fatalf("formatted fatal %d", 7)
 	default:
@@ -163,6 +196,13 @@ func TestFatalJoined(t *testing.T) {
 	assert.Contains(t, out, "first fatal")
 	assert.Contains(t, out, "--- error 1 ---")
 	assert.Contains(t, out, "second fatal")
+}
+
+func TestFatalWrappedJoin(t *testing.T) {
+	out, err := runFatalCase(t, "wrapped-join")
+	assert.Equal(t, 1, exitCode(t, err))
+	assert.Contains(t, out, "both\n--- error 0 ---\nError:\n[0] first")
+	assert.Contains(t, out, "--- error 1 ---\nError:\n[0] second")
 }
 
 func TestFatalf(t *testing.T) {

@@ -4,8 +4,11 @@
 package instrument
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -13,6 +16,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -22,6 +26,9 @@ import (
 // hits while walking the files it's given, so an unsorted order would make
 // which failure gets reported (and the order of per-file log lines) vary
 // between identical runs of the same input.
+//
+// The rules of a file are in the order they are applied: by rule order,
+// lowest first, then by rule kind, then in the order setup matched them.
 func groupRules(workDir string, rset *rule.InstRuleSet) (map[string][]rule.InstRule, []string) {
 	file2rules := make(map[string][]rule.InstRule)
 	addRulesToMap(rset.FuncRules, file2rules, rset.CgoFileMap, workDir)
@@ -32,6 +39,11 @@ func groupRules(workDir string, rset *rule.InstRuleSet) (map[string][]rule.InstR
 	addRulesToMap(rset.DirectiveRules, file2rules, rset.CgoFileMap, workDir)
 	addRulesToMap(rset.DeclRules, file2rules, rset.CgoFileMap, workDir)
 	addIgnoredCallFilesToMap(rset.IgnoredCallFiles, file2rules, rset.CgoFileMap, workDir)
+	for _, rules := range file2rules {
+		slices.SortStableFunc(rules, func(a, b rule.InstRule) int {
+			return cmp.Compare(a.GetOrder(), b.GetOrder())
+		})
+	}
 	return file2rules, slices.Sorted(maps.Keys(file2rules))
 }
 
@@ -61,7 +73,7 @@ func addRulesToMap[T rule.InstRule](
 ) {
 	for file, rules := range source {
 		if cgoBase, ok := cgoMap[file]; ok {
-			// CGO file path is always relative to the working directory
+			// CGO or cover file path is always relative to the working directory
 			file = filepath.Join(workDir, cgoBase)
 		}
 		for _, r := range rules {
@@ -80,6 +92,11 @@ type ruleResult struct {
 	// files that contain a match; the other rule kinds only reach files setup
 	// already matched.
 	modified bool
+	// noJoinpoint reports that the rule found nothing to instrument in the
+	// file. A directive rule still sets modified then, so the file is
+	// rewritten as before.
+	noJoinpoint    bool
+	matchedStructs []string
 }
 
 // applyOneRule applies a single rule to the target file.
@@ -94,11 +111,22 @@ func (ip *instrumentPhase) applyOneRule(ctx context.Context, r rule.InstRule, ro
 		modified, err := ip.applyFuncRule(ctx, rt, root, funcDecl, found)
 		return ruleResult{needsGlobals: modified, modified: modified}, err
 	case *rule.InstStructRule:
-		return ruleResult{needsGlobals: false, modified: true}, ip.applyStructRule(ctx, rt, root)
+		structs, err := ip.applyStructRule(ctx, rt, root)
+		modified := len(structs) > 0
+		return ruleResult{
+			needsGlobals:   false,
+			modified:       modified,
+			noJoinpoint:    err == nil && !modified,
+			matchedStructs: structs,
+		}, err
 	case *rule.InstDeclRule:
 		return ruleResult{needsGlobals: false, modified: true}, ip.applyDeclRule(ctx, rt, root)
 	case *rule.InstRawRule:
-		return ruleResult{needsGlobals: true, modified: true}, ip.applyRawRule(ctx, rt, root)
+		// applyRawRule reports whether it injected code. A rule without func can
+		// find nothing to change, and a rule whose every target has
+		// //otelc:ignore above it changes nothing and needs no globals file.
+		applied, err := ip.applyRawRule(ctx, rt, root)
+		return ruleResult{needsGlobals: applied, modified: applied, noJoinpoint: err == nil && !applied}, err
 	case *rule.InstCallRule:
 		modified, err := ip.applyCallRule(ctx, rt, root)
 		return ruleResult{needsGlobals: false, modified: modified}, err
@@ -106,8 +134,9 @@ func (ip *instrumentPhase) applyOneRule(ctx context.Context, r rule.InstRule, ro
 		modified, err := ip.applyLitRule(ctx, rt, root)
 		return ruleResult{needsGlobals: false, modified: modified}, err
 	case *rule.InstDirectiveRule:
-		needsGlobals, err := ip.applyDirectiveRule(ctx, rt, root)
-		return ruleResult{needsGlobals: needsGlobals, modified: true}, err
+		// applyDirectiveRule reports whether it instrumented a function.
+		applied, err := ip.applyDirectiveRule(ctx, rt, root)
+		return ruleResult{needsGlobals: applied, modified: true, noJoinpoint: err == nil && !applied}, err
 	default:
 		util.ShouldNotReachHere()
 		return ruleResult{needsGlobals: false, modified: false}, nil
@@ -151,29 +180,145 @@ func rsetHasMethodCallRule(rset *rule.InstRuleSet) bool {
 	return false
 }
 
+func callLitSymbolName(r rule.InstRule) (string, bool) {
+	switch rt := r.(type) {
+	case *rule.InstCallRule:
+		return rt.FuncName, rt.FuncName != ""
+	case *rule.InstLitRule:
+		return rt.TypeName, rt.TypeName != ""
+	default:
+		return "", false
+	}
+}
+
+// canFastSkipCallLit is sound because both matchers require the literal
+// FuncName or TypeName identifier in the source bytes.
+func canFastSkipCallLit(file string, rules []rule.InstRule) (bool, []byte) {
+	if len(rules) == 0 {
+		return false, nil
+	}
+	names := make([]string, 0, len(rules))
+	for _, r := range rules {
+		name, ok := callLitSymbolName(r)
+		if !ok {
+			return false, nil
+		}
+		names = append(names, name)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return false, nil
+	}
+	if ast.ContainsIgnoringCR(raw, util.DirectivePrefix) {
+		return false, raw
+	}
+	for _, name := range names {
+		if bytes.Contains(raw, []byte(name)) {
+			return false, raw
+		}
+	}
+	return true, nil
+}
+
+func validateCallLitRule(r rule.InstRule) error {
+	switch rt := r.(type) {
+	case *rule.InstCallRule:
+		if len(rt.AppendArgs) > 0 {
+			if _, err := parseAppendArgs(rt.AppendArgs); err != nil {
+				return err
+			}
+		}
+		if rt.Replace != "" {
+			if _, err := newCallTemplate(rt.Replace); err != nil {
+				return err
+			}
+		}
+	case *rule.InstLitRule:
+		if _, err := newLitFieldSetters(rt, nil); err != nil {
+			return err
+		}
+		if rt.Pointer != "" {
+			if _, err := newCallTemplate(rt.Pointer); err != nil {
+				return ex.Wrapf(err, "failed to compile pointer template for %s", rt.StructLiteral)
+			}
+		}
+		if rt.Value != "" {
+			if _, err := newCallTemplate(rt.Value); err != nil {
+				return ex.Wrapf(err, "failed to compile value template for %s", rt.StructLiteral)
+			}
+		}
+	}
+	return nil
+}
+
+// parseOrFastSkip validates rules before it skips files with no target symbol.
+func (ip *instrumentPhase) parseOrFastSkip(
+	file string, rules []rule.InstRule,
+) (*dst.File, bool, error) {
+	var root *dst.File
+	var raw []byte
+	var err error
+	if !DiffDebugEnabled() {
+		var skip bool
+		skip, raw = canFastSkipCallLit(file, rules)
+		if skip {
+			for _, r := range rules {
+				if err = validateCallLitRule(r); err != nil {
+					return nil, false, ex.Wrapf(err, "applying rule %s", r.GetName())
+				}
+			}
+			return nil, true, nil
+		}
+	}
+	if raw != nil {
+		root, err = ip.parseFileBytes(file, raw)
+	} else {
+		root, err = ip.parseFile(file)
+	}
+	if err != nil {
+		return nil, false, ex.Wrapf(err, "parsing file %s", file)
+	}
+	return root, false, nil
+}
+
 // instrumentFile applies rules to a single file and reports whether any of
 // them requires a globals file.
 func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rules []rule.InstRule) (bool, error) {
-	// Group rules by file, then parse the target file once
-	root, err := ip.parseFile(file)
-	if err != nil {
-		return false, ex.Wrapf(err, "parsing file %s", file)
+	if abs, absErr := filepath.Abs(file); absErr == nil {
+		ip.currentSourceFile = filepath.Clean(abs)
+	} else {
+		ip.currentSourceFile = filepath.Clean(file)
 	}
+	root, skipped, err := ip.parseOrFastSkip(file, rules)
+	if err != nil || skipped {
+		return false, err
+	}
+	// The keys are nodes of one file, so drop the previous file's entries
+	// instead of keeping its AST alive.
+	ip.appliedRawIdentities = nil
 	if ast.FileHasLeadingDirective(root, util.DirectiveIgnore) {
 		ip.Debug("File-level //otelc:ignore found, only //otelc:instrument functions will be instrumented",
 			"file", file)
 	}
 
+	if DiffDebugEnabled() {
+		ip.diagnosticSource = file
+	}
+	// A rule can remove the last use of an import, for example a call rule
+	// that replaces the call. Record the import names that the file uses
+	// before any rule changes it.
+	usedNames := imports.QualifierNames(root)
 	result, changes, err := ip.applyRulesCapturingDiffs(ctx, rules, root)
 	if err != nil {
 		return false, err
 	}
 
-	ignoredSitesModified, err := ip.applyIgnoredCallSites(ctx, root)
+	ignoredSitesModified, err := ip.applyIgnoredCallSites(root)
 	if err != nil {
 		return false, ex.Wrapf(err, "applying //otelc:ignore call sites in %s", file)
 	}
-	modified := result.modified || ignoredSitesModified
+	ignoredFuncsModified := ip.applyIgnoredFuncs(root)
+	modified := result.modified || ignoredSitesModified || ignoredFuncsModified
 
 	// Leave a file no rule changed out of the compile command. A glob
 	// target attaches call and literal rules to every file of every
@@ -190,6 +335,15 @@ func (ip *instrumentPhase) instrumentFile(ctx context.Context, file string, rule
 	// optimization for them before writing to file
 	if err = ip.optimizeTJumps(); err != nil {
 		return false, ex.Wrapf(err, "optimizing trampoline jumps for %s", file)
+	}
+	// Go rejects an unused import, so blank each import whose last use the
+	// rules removed.
+	blanked, err := imports.BlankUnused(ctx, root, usedNames, ip.importNames)
+	if err != nil {
+		return false, ex.Wrapf(err, "blanking unused imports for %s", file)
+	}
+	for _, importPath := range blanked {
+		ip.Debug("Blanked an import whose last use the rules removed", "file", file, "import", importPath)
 	}
 	// Mark the injected code, so stack traces and debuggers do not show it
 	// as lines of the original file, and restore the original positions
@@ -215,13 +369,14 @@ func (ip *instrumentPhase) instrument(ctx context.Context, rset *rule.InstRuleSe
 			return ex.Wrapf(err, "applying file rule %s to package %s", rule.Name, rset.PackageName)
 		}
 	}
-	// Run the method_call type-check once, before any file in the package is
-	// rewritten.
-	if rsetHasMethodCallRule(rset) {
-		ip.ensureMethodCallInfo()
+	file2rules, files := groupRules(ip.workDir, rset)
+	// Run the type-check once, before any file in the package is rewritten,
+	// and only when a rule needs it.
+	if rsetHasMethodCallRule(rset) || rsetUsesImplements(rset) || ip.rsetHasEmbeddedInterfaceHook(rset) ||
+		needsTypesForAppendArgs(file2rules) {
+		ip.ensureMethodCallInfo(ctx)
 	}
 
-	file2rules, files := groupRules(ip.workDir, rset)
 	for _, file := range files {
 		fileNeedsGlobals, err := ip.instrumentFile(ctx, file, file2rules[file])
 		if err != nil {

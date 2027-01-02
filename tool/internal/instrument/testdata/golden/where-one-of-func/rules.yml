@@ -1,0 +1,13 @@
+# One rule hooks two methods. recv is set next to one-of, so it applies to both
+# alternatives.
+hook_bind:
+  target: main
+  where:
+    recv: "*T"
+    one-of:
+      - func: Bind
+      - func: ShouldBind
+  do:
+    - inject_hooks:
+        before: BeforeBind
+        path: testdata/golden/where-one-of-func

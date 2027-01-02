@@ -5,6 +5,10 @@ package ast
 
 import (
 	"bytes"
+	"errors"
+	goast "go/ast"
+	"go/token"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -14,6 +18,7 @@ import (
 
 	"github.com/dave/dst"
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 // DirectiveArg represents a single key:value argument parsed from a directive comment.
@@ -63,11 +68,9 @@ func matchDirective(dec, directive string) (string, bool) {
 	return rest, true
 }
 
-const otelcDirectivePrefix = "otelc:"
-
 func otelcDirectiveName(dec string) (string, bool) {
 	s, ok := directiveCommentBody(dec)
-	if !ok || !strings.HasPrefix(s, otelcDirectivePrefix) {
+	if !ok || !strings.HasPrefix(s, util.DirectivePrefix) {
 		return "", false
 	}
 	end := len(s)
@@ -162,14 +165,80 @@ func scanArgs(input string) ([]DirectiveArg, error) {
 	return args, nil
 }
 
+const directiveScanBufSize = 16 * 1024
+
+// ContainsIgnoringCR reports whether src holds needle once carriage returns
+// are ignored. Go's scanner drops '\r' inside comments, so a directive such
+// as "//custom:\rtrace" is parsed as "//custom:trace" even though the raw
+// bytes do not contain the literal text. Raw-byte prechecks that may only skip
+// work when a directive is definitely absent must use this instead of
+// bytes.Contains. Sources without a carriage return take the plain byte search.
+func ContainsIgnoringCR(src []byte, needle string) bool {
+	if bytes.Contains(src, []byte(needle)) {
+		return true
+	}
+	if bytes.IndexByte(src, '\r') < 0 {
+		return false
+	}
+	return bytes.Contains(bytes.ReplaceAll(src, []byte{'\r'}, nil), []byte(needle))
+}
+
+// stripCR removes every '\r' from b in place and returns the new length.
+func stripCR(b []byte) int {
+	n := 0
+	for _, c := range b {
+		if c != '\r' {
+			b[n] = c
+			n++
+		}
+	}
+	return n
+}
+
 // FileContainsDirectiveText reports whether the raw bytes of the file at path
-// hold the literal text "//" + directive anywhere in the file.
+// hold the text "//" + directive anywhere in the file, ignoring carriage
+// returns because Go's scanner drops them inside comments.
 func FileContainsDirectiveText(path, directive string) (bool, error) {
-	content, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return false, err
 	}
-	return bytes.Contains(content, []byte("//"+directive)), nil
+	defer file.Close()
+
+	needle := []byte("//" + directive)
+	if len(needle) >= directiveScanBufSize {
+		content, readErr := io.ReadAll(file)
+		if readErr != nil {
+			return false, readErr
+		}
+		return ContainsIgnoringCR(content, string(needle)), nil
+	}
+
+	var buf [directiveScanBufSize]byte
+	overlap := len(needle) - 1
+	start := 0
+	for {
+		n, readErr := file.Read(buf[start:])
+		if bytes.IndexByte(buf[start:start+n], '\r') >= 0 {
+			n = stripCR(buf[start : start+n])
+		}
+		total := start + n
+		if total > 0 && bytes.Contains(buf[:total], needle) {
+			return true, nil
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return false, nil
+			}
+			return false, readErr
+		}
+		if total > overlap {
+			copy(buf[:overlap], buf[total-overlap:total])
+			start = overlap
+		} else {
+			start = total
+		}
+	}
 }
 
 // FileHasDirective reports whether any node decoration in the file matches the
@@ -181,25 +250,33 @@ func FileHasDirective(file *dst.File, directive string) bool {
 		if found || n == nil {
 			return false
 		}
-		decs := n.Decorations()
-		if decs == nil {
-			return true
-		}
-		for _, dec := range decs.Start {
-			if _, matched := matchDirective(dec, directive); matched {
-				found = true
-				return false
-			}
-		}
-		for _, dec := range decs.End {
-			if _, matched := matchDirective(dec, directive); matched {
-				found = true
-				return false
-			}
-		}
-		return true
+		found = NodeHasDirective(n, directive)
+		return !found
 	})
 	return found
+}
+
+// NodeHasDirective reports whether the comments before or after n hold the
+// directive.
+func NodeHasDirective(n dst.Node, directive string) bool {
+	if n == nil {
+		return false
+	}
+	decs := n.Decorations()
+	if decs == nil {
+		return false
+	}
+	for _, dec := range decs.Start {
+		if _, matched := matchDirective(dec, directive); matched {
+			return true
+		}
+	}
+	for _, dec := range decs.End {
+		if _, matched := matchDirective(dec, directive); matched {
+			return true
+		}
+	}
+	return false
 }
 
 // FuncLeadHasDirective reports whether the function declaration's leading
@@ -207,8 +284,59 @@ func FileHasDirective(file *dst.File, directive string) bool {
 // decorations (the comments directly above the func), not the body or trailing
 // decorations, mirroring FileHasLeadingDirective for files.
 func FuncLeadHasDirective(funcDecl *dst.FuncDecl, directive string) bool {
+	if funcDecl == nil {
+		return false
+	}
 	for _, dec := range funcDecl.Decs.Start {
 		if _, matched := matchDirective(dec, directive); matched {
+			return true
+		}
+	}
+	return false
+}
+
+// GoFuncCommentsHaveDirective reports whether fn's doc comment or any leading
+// comment group between prevEnd and fn.Pos() in file contains directive. Go's
+// compiler keeps //go: pragmas active across blank lines until the next
+// declaration, while go/parser records blank-line-separated comments in
+// file.Comments rather than fn.Doc.
+func GoFuncCommentsHaveDirective(
+	file *goast.File,
+	prevEnd token.Pos,
+	fn *goast.FuncDecl,
+	directive string,
+) bool {
+	if fn == nil {
+		return false
+	}
+	if CommentGroupHasDirective(fn.Doc, directive) {
+		return true
+	}
+	if file == nil {
+		return false
+	}
+	funcPos := fn.Pos()
+	for _, cg := range file.Comments {
+		if cg == nil || cg == fn.Doc {
+			continue
+		}
+		if cg.Pos() > funcPos {
+			break
+		}
+		if cg.Pos() >= prevEnd && cg.End() <= funcPos && CommentGroupHasDirective(cg, directive) {
+			return true
+		}
+	}
+	return false
+}
+
+// CommentGroupHasDirective reports whether any comment in cg matches directive.
+func CommentGroupHasDirective(cg *goast.CommentGroup, directive string) bool {
+	if cg == nil {
+		return false
+	}
+	for _, comment := range cg.List {
+		if _, matched := matchDirective(comment.Text, directive); matched {
 			return true
 		}
 	}
@@ -234,12 +362,16 @@ func HasLeadingDirective(stmt dst.Stmt, directive string) bool {
 	return false
 }
 
-// FuncDirectiveMatch pairs a function declaration matched by
-// FindFuncsByDirective with the key:value arguments parsed from its matching
-// directive comment
+// FuncDirectiveMatch pairs a function matched by FindFuncsByDirective with
+// the key:value arguments parsed from its matching directive comment. Exactly
+// one of Func and Lit is set. Enclosing is the top-level declaration that
+// contains Lit: a *dst.FuncDecl, or a *dst.GenDecl if Lit is outside any
+// function (e.g. in a package-level var).
 type FuncDirectiveMatch struct {
-	Func *dst.FuncDecl
-	Args []DirectiveArg
+	Func      *dst.FuncDecl
+	Lit       *dst.FuncLit
+	Enclosing dst.Decl
+	Args      []DirectiveArg
 }
 
 // FileHasLeadingDirective returns true if the file contains a leading run of comments
@@ -253,29 +385,185 @@ func FileHasLeadingDirective(file *dst.File, directive string) bool {
 	return false
 }
 
-// FindFuncsByDirective returns all top-level function declarations whose
-// leading decorations contain the specified directive comment, together with
-// the directive's key:value arguments for each match.
+// FindFuncsByDirective returns the functions annotated with the specified
+// directive comment, in source order, together with the directive's key:value
+// arguments for each match. A directive in the leading decorations of a node
+// annotates:
+//   - a top-level function declaration or a function literal: the node itself.
+//   - a var declaration or spec, an assignment, or a return statement: the
+//     function literals among its values.
+//   - a go, defer, or expression statement: its function literal.
+//   - a send statement or a key:value element: its value, if it is a function
+//     literal.
+//
+// A call of a function literal counts as that literal. A literal that more
+// than one directive annotates is returned once, with the arguments of the
+// first directive.
 func FindFuncsByDirective(file *dst.File, directive string) ([]FuncDirectiveMatch, error) {
-	var matches []FuncDirectiveMatch
-	for _, decl := range file.Decls {
-		funcDecl, ok := decl.(*dst.FuncDecl)
-		if !ok {
-			continue
+	var (
+		matches   []FuncDirectiveMatch
+		enclosing dst.Decl
+		err       error
+	)
+	seen := make(map[*dst.FuncLit]bool)
+	visit := func(n dst.Node) bool {
+		if err != nil || n == nil {
+			return false
 		}
-		for _, dec := range funcDecl.Decs.Start {
-			if _, matched := matchDirective(dec, directive); !matched {
-				continue
-			}
-			args, err := parseDirectiveArgs(dec, directive)
-			if err != nil {
-				return nil, ex.Wrapf(err, "parsing directive args for func %s", funcDecl.Name.Name)
+		dec, found := leadingDirective(n, directive)
+		if !found {
+			return true
+		}
+		if funcDecl, isDecl := n.(*dst.FuncDecl); isDecl {
+			args, argsErr := parseDirectiveArgs(dec, directive)
+			if argsErr != nil {
+				err = ex.Wrapf(argsErr, "parsing directive args for func %s", funcDecl.Name.Name)
+				return false
 			}
 			matches = append(matches, FuncDirectiveMatch{Func: funcDecl, Args: args})
-			break
+			return true
 		}
+		var literals []*dst.FuncLit
+		for _, lit := range annotatedFuncLiterals(n) {
+			if !seen[lit] {
+				seen[lit] = true
+				literals = append(literals, lit)
+			}
+		}
+		if len(literals) == 0 {
+			return true
+		}
+		args, argsErr := parseDirectiveArgs(dec, directive)
+		if argsErr != nil {
+			err = ex.Wrapf(argsErr, "parsing directive args for func literal")
+			return false
+		}
+		for _, lit := range literals {
+			matches = append(matches, FuncDirectiveMatch{Lit: lit, Enclosing: enclosing, Args: args})
+		}
+		return true
+	}
+	for _, decl := range file.Decls {
+		enclosing = decl
+		dst.Inspect(decl, visit)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return matches, nil
+}
+
+// FindStrayDirectives returns the nodes that carry the specified directive
+// comment but that FindFuncsByDirective does not match: a leading directive
+// that annotates no function (see FindFuncsByDirective), or a trailing one.
+// Only the declarations of the file are searched, so a file-level directive
+// before the package clause is not returned.
+func FindStrayDirectives(file *dst.File, directive string) []dst.Node {
+	var stray []dst.Node
+	visit := func(n dst.Node) bool {
+		if n == nil {
+			return false
+		}
+		decs := n.Decorations()
+		if decs == nil {
+			return true
+		}
+		_, lead := leadingDirective(n, directive)
+		_, isDecl := n.(*dst.FuncDecl)
+		if lead && !isDecl && len(annotatedFuncLiterals(n)) == 0 {
+			stray = append(stray, n)
+			return true
+		}
+		for _, dec := range decs.End {
+			if _, matched := matchDirective(dec, directive); matched {
+				stray = append(stray, n)
+				break
+			}
+		}
+		return true
+	}
+	for _, decl := range file.Decls {
+		dst.Inspect(decl, visit)
+	}
+	return stray
+}
+
+// leadingDirective returns the first leading decoration of n that matches the
+// directive.
+func leadingDirective(n dst.Node, directive string) (string, bool) {
+	decs := n.Decorations()
+	if decs == nil {
+		return "", false
+	}
+	for _, dec := range decs.Start {
+		if _, matched := matchDirective(dec, directive); matched {
+			return dec, true
+		}
+	}
+	return "", false
+}
+
+// annotatedFuncLiterals returns the function literals that a directive in the
+// leading decorations of n annotates. See FindFuncsByDirective.
+func annotatedFuncLiterals(n dst.Node) []*dst.FuncLit {
+	switch node := n.(type) {
+	case *dst.GenDecl:
+		literals := make([]*dst.FuncLit, 0, len(node.Specs))
+		for _, spec := range node.Specs {
+			literals = append(literals, annotatedFuncLiterals(spec)...)
+		}
+		return literals
+	case *dst.DeclStmt:
+		return annotatedFuncLiterals(node.Decl)
+	case *dst.ValueSpec:
+		return funcLitValues(node.Values...)
+	case *dst.AssignStmt:
+		return funcLitValues(node.Rhs...)
+	case *dst.ReturnStmt:
+		return funcLitValues(node.Results...)
+	case *dst.GoStmt:
+		return funcLitValues(node.Call)
+	case *dst.DeferStmt:
+		return funcLitValues(node.Call)
+	case *dst.ExprStmt:
+		return funcLitValues(node.X)
+	case *dst.SendStmt:
+		return funcLitValues(node.Value)
+	case *dst.KeyValueExpr:
+		return funcLitValues(node.Value)
+	case dst.Expr:
+		return funcLitValues(node)
+	default:
+		return nil
+	}
+}
+
+// funcLitValues returns the function literals among exprs. A call of a
+// function literal counts as that literal. The arguments of a call do not.
+// Parentheses around a literal or around the called expression are ignored.
+func funcLitValues(exprs ...dst.Expr) []*dst.FuncLit {
+	var literals []*dst.FuncLit
+	for _, expr := range exprs {
+		expr = unparen(expr)
+		if call, isCall := expr.(*dst.CallExpr); isCall {
+			expr = unparen(call.Fun)
+		}
+		if lit, isLit := expr.(*dst.FuncLit); isLit {
+			literals = append(literals, lit)
+		}
+	}
+	return literals
+}
+
+// unparen returns expr without the parentheses around it.
+func unparen(expr dst.Expr) dst.Expr {
+	for {
+		paren, isParen := expr.(*dst.ParenExpr)
+		if !isParen {
+			return expr
+		}
+		expr = paren.X
+	}
 }
 
 // tokenize splits input on whitespace, respecting double-quoted strings.

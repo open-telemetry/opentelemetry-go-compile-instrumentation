@@ -4,8 +4,11 @@
 package setup
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +19,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
+	"go.opentelemetry.io/otelc/tool/internal/buildserver"
+	"go.opentelemetry.io/otelc/tool/internal/instrument"
 	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
@@ -28,15 +33,150 @@ func TestGoBuild_RejectsUnsupportedSubcommand(t *testing.T) {
 		args []string
 	}{
 		{name: "no subcommand", args: []string{"go"}},
-		{name: "unsupported subcommand run", args: []string{"go", "run", "./..."}},
 		{name: "unsupported subcommand vet", args: []string{"go", "vet", "./..."}},
+		{name: "unsupported subcommand generate", args: []string{"go", "generate", "./..."}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: GoBuild}
 			err := cmd.Run(t.Context(), tt.args)
 			require.Error(t, err)
-			require.Contains(t, err.Error(), "supported")
+			require.Contains(t, err.Error(), "'go run'")
+			// A bad command line is the user's mistake, so otelc reports it
+			// without a stack trace.
+			var usageErr *util.UsageError
+			require.ErrorAs(t, err, &usageErr)
+		})
+	}
+}
+
+func TestEnsureStateManager(t *testing.T) {
+	ctx := ensureStateManager(t.Context())
+	manager, found := stateManagerFromContext(ctx)
+	require.True(t, found)
+	require.NotNil(t, manager)
+
+	existing := newStateManager()
+	ctx = ensureStateManager(contextWithStateManager(t.Context(), existing))
+	got, found := stateManagerFromContext(ctx)
+	require.True(t, found)
+	assert.Same(t, existing, got)
+}
+
+func TestTruncateDebugLog(t *testing.T) {
+	t.Run("ignores missing debug log", func(t *testing.T) {
+		t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+		require.NoError(t, truncateDebugLog(t.Context()))
+	})
+
+	t.Run("truncates existing debug log", func(t *testing.T) {
+		workDir := t.TempDir()
+		t.Setenv(util.EnvOtelcWorkDir, workDir)
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+		logPath := util.GetDebugLogFile()
+		require.NoError(t, os.WriteFile(logPath, []byte("stale content\n"), 0o644))
+
+		require.NoError(t, truncateDebugLog(t.Context()))
+
+		content, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Empty(t, content)
+
+		appendHandle, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		require.NoError(t, err)
+		defer appendHandle.Close()
+		_, err = appendHandle.WriteString("fresh line\n")
+		require.NoError(t, err)
+
+		content, err = os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Equal(t, "fresh line\n", string(content))
+	})
+
+	t.Run("preserves debug log when unlocked compile is enabled", func(t *testing.T) {
+		workDir := t.TempDir()
+		t.Setenv(util.EnvOtelcWorkDir, workDir)
+		t.Setenv(envUnlockedCompile, "1")
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+		logPath := util.GetDebugLogFile()
+		want := "concurrent unlocked build log\n"
+		require.NoError(t, os.WriteFile(logPath, []byte(want), 0o644))
+
+		require.NoError(t, truncateDebugLog(t.Context()))
+
+		content, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(content))
+	})
+}
+
+func TestTruncateDebugLogPreservesStartupRecords(t *testing.T) {
+	for _, unlocked := range []string{"", "1"} {
+		t.Run("unlocked="+unlocked, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+			t.Setenv(envUnlockedCompile, unlocked)
+			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+			path := util.GetDebugLogFile()
+			require.NoError(t, os.WriteFile(path, []byte("prior run\n"), 0o644))
+			file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+			require.NoError(t, err)
+			writer := util.NewBufferedLogWriter(file)
+			t.Cleanup(func() { require.NoError(t, writer.Close()) })
+			logger := slog.New(slog.NewTextHandler(writer, nil))
+			ctx := util.ContextWithLogWriter(t.Context(), writer)
+			logger.Info("startup record")
+			require.NoError(t, truncateDebugLog(ctx))
+			logger.Info("after lock")
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(content), "startup record")
+			assert.Contains(t, string(content), "after lock")
+			assert.Equal(t, unlocked == "1", strings.Contains(string(content), "prior run"))
+		})
+	}
+}
+
+func TestTruncateDebugLogFailureContinues(t *testing.T) {
+	for _, command := range []string{"setup", "go"} {
+		t.Run(command, func(t *testing.T) {
+			setupTestModule(t, nil)
+			t.Setenv(envUnlockedCompile, "")
+			cwd, err := os.Getwd()
+			require.NoError(t, err)
+			t.Setenv(util.EnvOtelcWorkDir, cwd)
+			var goMod string
+			if command == "go" {
+				goMod = leaveInterruptedBuild(t, cwd)
+			}
+			require.NoError(t, os.MkdirAll(util.GetDebugLogFile(), 0o755))
+			require.Error(t, truncateDebugLog(t.Context()))
+
+			var logs bytes.Buffer
+			ctx := util.ContextWithLogger(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)))
+			cmd := &cli.Command{Name: command, SkipFlagParsing: true, Action: Setup}
+			args := []string{"setup", "./nonexistent_pkg"}
+			if command == "go" {
+				cmd.Action = GoBuild
+				args = []string{"go", "build", "./nonexistent_pkg"}
+			}
+			err = cmd.Run(ctx, args)
+			if command == "go" {
+				var codeErr *ExitCodeError
+				require.ErrorAs(t, err, &codeErr)
+				assert.Equal(t, 1, codeErr.Code)
+			} else {
+				require.ErrorContains(t, err, "failed to run build plan")
+				assert.Contains(t, err.Error(), "nonexistent_pkg")
+			}
+			assert.Contains(t, logs.String(), `level=WARN msg="failed to truncate debug log"`)
+			if command == "go" {
+				assert.Contains(t, logs.String(), "restoring the files of an interrupted build")
+				content, readErr := os.ReadFile(goMod)
+				require.NoError(t, readErr)
+				assert.Equal(t, "module example.com/app\n\ngo 1.25.0\n", string(content))
+			}
 		})
 	}
 }
@@ -108,6 +248,24 @@ func TestToolexecBuildArgs(t *testing.T) {
 		got, err := toolexecBuildArgs([]string{"build", "main.go"}, "/usr/bin/otelc", false)
 		require.NoError(t, err)
 		assert.Contains(t, got, otelcRuntimeFile)
+	})
+
+	t.Run("adds the generated runtime file for file targets under -C", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		appDir := filepath.Join(dir, "app")
+		require.NoError(t, os.MkdirAll(appDir, 0o755))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(appDir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(appDir, otelcRuntimeFile), []byte("package main\n"), 0o644))
+
+		for _, cdir := range [][]string{{"-C", "app"}, {"-C=app"}, {"-C", appDir}} {
+			args := append(append([]string{"build"}, cdir...), "main.go")
+			got, err := toolexecBuildArgs(args, "/usr/bin/otelc", false)
+			require.NoError(t, err)
+			assert.Equal(t, slices.Index(got, "main.go")+1, slices.Index(got, otelcRuntimeFile), "args %v", args)
+		}
 	})
 
 	t.Run("go test inserts runtime file before -- delimiter", func(t *testing.T) {
@@ -248,7 +406,21 @@ func TestToolexecBuildArgs(t *testing.T) {
 	})
 }
 
+// chdirWithGoFiles changes into a new temporary directory holding an empty
+// file for each of the given slash separated names. The go command only takes
+// an argument ending in .go for a file when the file exists.
+func chdirWithGoFiles(t *testing.T, names ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range names {
+		mustWriteFile(t, filepath.Join(dir, filepath.FromSlash(name)), "package p\n")
+	}
+	t.Chdir(dir)
+	return dir
+}
+
 func TestLastFileTargetIndex(t *testing.T) {
+	chdirWithGoFiles(t, "main.go", "main_test.go", "other.go", "custom.go", "pattern.go")
 	assert.Equal(t, 1, lastFileTargetIndex(subcmdBuild, []string{"--", "main.go"}))
 	assert.Equal(
 		t,
@@ -270,6 +442,11 @@ type toolexecInvocation struct {
 }
 
 func runBuildWithToolexec(t *testing.T, args []string, vendored bool) toolexecInvocation {
+	t.Helper()
+	return runBuildWithToolexecContext(t.Context(), t, args, vendored)
+}
+
+func runBuildWithToolexecContext(ctx context.Context, t *testing.T, args []string, vendored bool) toolexecInvocation {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -297,7 +474,7 @@ func runBuildWithToolexec(t *testing.T, args []string, vendored bool) toolexecIn
 		Flags:    []cli.Flag{&cli.BoolFlag{Name: "debug"}},
 		Commands: []*cli.Command{goCmd},
 	}
-	require.NoError(t, cmd.Run(t.Context(), append([]string{"otelc"}, args...)))
+	require.NoError(t, cmd.Run(ctx, append([]string{"otelc"}, args...)))
 	return got
 }
 
@@ -313,10 +490,31 @@ func TestBuildWithToolexec(t *testing.T) {
 		assert.Contains(t, strings.Join(got.env, "\n"), util.EnvOtelcWorkDir+"=")
 	})
 
+	t.Run("tells nested otelc invocations which locks and work dir it holds", func(t *testing.T) {
+		clearNestedBuildEnv(t)
+		ctx := contextWithBuildLockHeld(t.Context(), []string{"held.lock"})
+		got := runBuildWithToolexecContext(ctx, t, []string{"go", "test", "."}, false)
+
+		assert.Contains(t, got.env, util.EnvOtelcHeldBuildLocks+`=["held.lock"]`)
+		assert.Contains(t, got.env,
+			util.EnvOtelcParentWorkDirs+"="+encodePathList([]string{canonicalDir(util.GetOtelcWorkDir())}))
+	})
+
 	t.Run("keeps the work directory when the root debug flag is set", func(t *testing.T) {
 		got := runBuildWithToolexec(t, []string{"--debug", "go", "build", "."}, false)
 
 		assert.Contains(t, got.argv, "-work")
+	})
+
+	t.Run("passes -json on the command line when GOFLAGS asked for it", func(t *testing.T) {
+		assert.NotContains(t, runBuildWithToolexec(t, []string{"go", "test", "./..."}, false).argv, "-json")
+
+		ctx := ContextWithJSONOutput(t.Context())
+		got := runBuildWithToolexecContext(ctx, t, []string{"go", "test", "-json=false", "./..."}, false)
+
+		// A -json=false of the user comes later and still wins.
+		require.Contains(t, got.argv, "-json")
+		assert.Less(t, slices.Index(got.argv, "-json"), slices.Index(got.argv, "-json=false"))
 	})
 
 	t.Run("forwards build flags and neutralizes vendor mode", func(t *testing.T) {
@@ -327,35 +525,30 @@ func TestBuildWithToolexec(t *testing.T) {
 			"context-affecting flags are forwarded to the toolexec child")
 	})
 
-	t.Run("does not build when the go cache cannot be prepared", func(t *testing.T) {
-		dir := t.TempDir()
-		t.Chdir(dir)
-		t.Setenv(util.EnvOtelcWorkDir, dir)
-		t.Setenv("GOCACHE", "") // so setupGoCache allocates its own cache dir
-		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
-		// A regular file where the cache directory belongs makes MkdirAll fail.
-		require.NoError(t, os.WriteFile(util.GetBuildTemp("gocache"), []byte("x"), 0o644))
+	t.Run("leaves GOCACHE to the go command when it is not set", func(t *testing.T) {
+		t.Setenv("GOCACHE", "")
+		require.NoError(t, os.Unsetenv("GOCACHE"))
+		got := runBuildWithToolexec(t, []string{"go", "build", "."}, false)
 
-		ran := false
-		original := runBuildCmd
-		t.Cleanup(func() { runBuildCmd = original })
-		runBuildCmd = func(context.Context, []string, ...string) error {
-			ran = true
-			return nil
+		for _, e := range got.env {
+			assert.False(t, strings.HasPrefix(e, "GOCACHE="),
+				"the build must use the go command's default cache, got %q", e)
 		}
+		assert.NoDirExists(t, util.GetBuildTemp("gocache"))
+	})
 
-		cmd := &cli.Command{
-			Name:            "go",
-			SkipFlagParsing: true,
-			Action: func(ctx context.Context, c *cli.Command) error {
-				return buildWithToolexec(ctx, c, false)
-			},
+	t.Run("keeps the GOCACHE the user set", func(t *testing.T) {
+		userCache := t.TempDir()
+		t.Setenv("GOCACHE", userCache)
+		got := runBuildWithToolexec(t, []string{"go", "build", "."}, false)
+
+		var caches []string
+		for _, e := range got.env {
+			if v, ok := strings.CutPrefix(e, "GOCACHE="); ok {
+				caches = append(caches, v)
+			}
 		}
-		err := cmd.Run(t.Context(), []string{"go", "build", "."})
-
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "go cache")
-		assert.False(t, ran, "the build must not start when the cache is unusable")
+		assert.Equal(t, []string{userCache}, caches)
 	})
 
 	t.Run("returns error when executable path cannot be quoted", func(t *testing.T) {
@@ -508,27 +701,78 @@ func TestGetBuildPackages_TestSubcommandIncludesTestOnlyImports(t *testing.T) {
 		[]byte("package main\n\nfunc main() {}\n"),
 		0o644,
 	))
+	// Only main_test.go imports helper. A standard library package does not
+	// test this, because "testing" imports most of them.
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "helper"), 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(tmpDir, "helper", "helper.go"),
+		[]byte("package helper\n\nfunc Name() string { return \"helper\" }\n"),
+		0o644,
+	))
 	require.NoError(t, os.WriteFile(
 		filepath.Join(tmpDir, "main_test.go"),
-		[]byte("package main\n\nimport (\n\t\"testing\"\n\t\"unicode\"\n)\n\n"+
-			"func TestUsesUnicode(t *testing.T) { _ = unicode.IsUpper('A') }\n"),
+		[]byte("package main\n\nimport (\n\t\"testing\"\n\n\t\"testmodule/helper\"\n)\n\n"+
+			"func TestUsesHelper(t *testing.T) { _ = helper.Name() }\n"),
 		0o644,
 	))
 	t.Chdir(tmpDir)
 
 	buildPkgs, _, err := getBuildPackages(t.Context(), subcmdBuild, nil)
 	require.NoError(t, err)
-	assert.NotContains(t, pkgload.CollectPackageNames(buildPkgs), "unicode",
+	assert.NotContains(t, pkgload.CollectPackageNames(buildPkgs), "testmodule/helper",
 		"a build must not resolve names for imports that only appear in _test.go files")
 
 	testBuildPkgs, testAllPkgs, err := getBuildPackages(t.Context(), subcmdTest, nil)
 	require.NoError(t, err)
-	assert.Contains(t, pkgload.CollectPackageNames(testAllPkgs), "unicode",
+	assert.Contains(t, pkgload.CollectPackageNames(testAllPkgs), "testmodule/helper",
 		"otelc go test must resolve real names for imports that only appear in _test.go files")
 	for _, pkg := range testBuildPkgs {
 		assert.Empty(t, pkg.ForTest,
 			"the build packages of a test run must not contain test packages: %s", pkg.ID)
 	}
+}
+
+func TestGetBuildPackages_TestSubcommandResolvesSubpackageTestOnlyImports(t *testing.T) {
+	tmpDir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(tmpDir, "go.mod"),
+		[]byte("module testmodule\n\ngo 1.21\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(tmpDir, "main.go"),
+		[]byte("package main\n\nimport _ \"testmodule/svc\"\n\nfunc main() {}\n"),
+		0o644,
+	))
+	svcDir := filepath.Join(tmpDir, "svc")
+	require.NoError(t, os.MkdirAll(svcDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(svcDir, "svc.go"),
+		[]byte("package svc\n\nfunc Hello() string { return \"hello\" }\n"),
+		0o644,
+	))
+	// Only svc_test.go imports helper. A standard library package does not
+	// test this, because "testing" imports most of them.
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "helper"), 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(tmpDir, "helper", "helper.go"),
+		[]byte("package helper\n\nfunc Name() string { return \"helper\" }\n"),
+		0o644,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(svcDir, "svc_test.go"),
+		[]byte("package svc\n\nimport (\n\t\"testing\"\n\n\t\"testmodule/helper\"\n)\n\n"+
+			"func TestUsesHelper(t *testing.T) { _ = helper.Name() }\n"),
+		0o644,
+	))
+	t.Chdir(tmpDir)
+
+	// "./..." would select helper itself, so its name would be found without
+	// the test variant of svc.
+	_, testAllPkgs, err := getBuildPackages(t.Context(), subcmdTest, []string{".", "./svc"})
+	require.NoError(t, err)
+	assert.Contains(t, pkgload.CollectPackageNames(testAllPkgs), "testmodule/helper",
+		"otelc go test must resolve names for imports that only appear in a subpackage's _test.go files")
 }
 
 // TestGetBuildPackages_TestSubcommandExcludesExternalTestPackage guards the
@@ -578,7 +822,35 @@ func TestGetBuildPackages_TestSubcommandExcludesExternalTestPackage(t *testing.T
 		"unexpected all-packages list: %v", extractPackageIDs(allPkgs))
 }
 
+// TestGetBuildPackages_TestOnlyPackage covers a package with only _test.go
+// files. Only go test builds it, so only a test load keeps it in the build
+// packages. A build that selects only that package still loads, and the go
+// command reports the error.
+func TestGetBuildPackages_TestOnlyPackage(t *testing.T) {
+	tmpDir := t.TempDir()
+	mustWriteFile(t, filepath.Join(tmpDir, "go.mod"), "module testmodule\n\ngo 1.21\n")
+	mustWriteFile(t, filepath.Join(tmpDir, "app", "main.go"), "package main\n\nfunc main() {}\n")
+	mustWriteFile(t, filepath.Join(tmpDir, "onlytest", "main_test.go"),
+		"package main_test\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n")
+	t.Chdir(tmpDir)
+
+	buildPkgs, allPkgs, err := getBuildPackages(t.Context(), subcmdBuild, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"testmodule/app"}, extractPackageIDs(buildPkgs))
+	assert.ElementsMatch(t, []string{"testmodule/app", "testmodule/onlytest"}, extractPackageIDs(allPkgs))
+
+	buildPkgs, _, err = getBuildPackages(t.Context(), subcmdBuild, []string{"./onlytest"})
+	require.NoError(t, err)
+	assert.Empty(t, buildPkgs)
+
+	testBuildPkgs, _, err := getBuildPackages(t.Context(), subcmdTest, []string{"./..."})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"testmodule/app", "testmodule/onlytest"}, extractPackageIDs(testBuildPkgs))
+}
+
 func TestSplitBuildTargets(t *testing.T) {
+	chdirWithGoFiles(t, "main.go", "other.go", "foo.go", "extra.go", "custom.go",
+		"cmd/main.go", "cmd/util.go", "util/util.go")
 	tests := []struct {
 		name        string
 		subcommand  string
@@ -980,53 +1252,6 @@ func TestRootModulePaths(t *testing.T) {
 	require.Equal(t, []string{"example.com/app", "example.com/direct"}, got)
 }
 
-func TestSetupGoCache(t *testing.T) {
-	t.Run("respects existing GOCACHE", func(t *testing.T) {
-		t.Setenv("GOCACHE", "/existing/cache")
-		env, err := setupGoCache(t.Context(), nil)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-
-		for _, e := range env {
-			if strings.HasPrefix(e, "GOCACHE=") {
-				t.Error("should not add GOCACHE when already set")
-			}
-		}
-	})
-
-	t.Run("creates persistent cache in .otelc-build/gocache", func(t *testing.T) {
-		tempDir := t.TempDir()
-		t.Setenv(util.EnvOtelcWorkDir, tempDir)
-		if err := os.MkdirAll(util.GetBuildTempDir(), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		env, err := setupGoCache(t.Context(), nil)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-
-		var cacheDir string
-		for _, e := range env {
-			if suffix, ok := strings.CutPrefix(e, "GOCACHE="); ok {
-				cacheDir = suffix
-				break
-			}
-		}
-		if cacheDir == "" {
-			t.Fatal("GOCACHE not set in environment")
-		}
-		expectedCacheDir := util.GetBuildTemp("gocache")
-		if cacheDir != expectedCacheDir {
-			t.Errorf("expected cache directory %s, got %s", expectedCacheDir, cacheDir)
-		}
-		if _, statErr := os.Stat(cacheDir); os.IsNotExist(statErr) {
-			t.Errorf("cache directory not created: %s", cacheDir)
-		}
-	})
-}
-
 func TestExtractBuildFlags(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -1241,6 +1466,26 @@ func TestExtractBuildFlags(t *testing.T) {
 			args:       []string{"-gcflags=all=-N -l", "./pkg"},
 			expected:   []string{"-gcflags=all=-N -l"},
 		},
+		{
+			name:     "covermode and coverpkg are forwarded",
+			args:     []string{"-cover", "-covermode", "atomic", "-coverpkg=./...", "./cmd"},
+			expected: []string{"-covermode", "atomic", "-coverpkg=./...", "-cover"},
+		},
+		{
+			name:     "covermode re-enables coverage after cover=false",
+			args:     []string{"-cover=false", "-covermode=atomic", "./cmd"},
+			expected: []string{"-covermode=atomic", "-cover"},
+		},
+		{
+			name:     "cover=false overrides earlier covermode",
+			args:     []string{"-covermode=atomic", "-cover=false", "./cmd"},
+			expected: []string{"-covermode=atomic", "-cover=false"},
+		},
+		{
+			name:     "dangling covermode without value does not enable cover",
+			args:     []string{"-covermode"},
+			expected: nil,
+		},
 		// go test tail preservation tests
 		{
 			name:       "test delimiter dash-dash ignores tags in tail",
@@ -1373,6 +1618,32 @@ func TestAddBuildFlags(t *testing.T) {
 	}
 }
 
+func TestLeadingDirFlag(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		dir  string
+		n    int
+	}{
+		{name: "no args", args: nil},
+		{name: "without change directory", args: []string{"."}},
+		{name: "change directory after another flag", args: []string{"-v", "-C", "app", "."}},
+		{name: "separate change directory without a value", args: []string{"-C"}},
+		{name: "separate change directory", args: []string{"-C", "app", "."}, dir: "app", n: 2},
+		{name: "joined change directory", args: []string{"-C=app", "."}, dir: "app", n: 1},
+		{name: "separate double-dash change directory", args: []string{"--C", "app", "."}, dir: "app", n: 2},
+		{name: "joined double-dash change directory", args: []string{"--C=app", "."}, dir: "app", n: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, n := leadingDirFlag(tt.args)
+			assert.Equal(t, tt.dir, dir)
+			assert.Equal(t, tt.n, n)
+		})
+	}
+}
+
 func TestIsSetup(t *testing.T) {
 	// isSetup is currently a stub that always reports false.
 	assert.False(t, isSetup())
@@ -1393,11 +1664,41 @@ func TestSetupPhaseLogDelegators(t *testing.T) {
 func TestGenerateRuntimePerPackageSkipsPackagesWithoutFiles(t *testing.T) {
 	sp := newTestSetupPhase()
 
-	// A package with no Go files has an empty package directory and must be
-	// skipped without error.
+	// A package without Go files or a directory must be skipped without error.
 	pkgs := []*packages.Package{{PkgPath: "example.com/empty"}}
-	err := sp.generateRuntimePerPackage(context.Background(), pkgs, []*rule.InstRuleSet{})
+	err := sp.generateRuntimePerPackage(t.Context(), pkgs, []*rule.InstRuleSet{})
 	require.NoError(t, err)
+}
+
+// TestGenerateRuntimePerPackageWritesTestOnlyPackage covers a package with only
+// _test.go files. It has no GoFiles, and its test binary links the hook
+// packages only through its runtime file.
+func TestGenerateRuntimePerPackageWritesTestOnlyPackage(t *testing.T) {
+	sp := newTestSetupPhase()
+
+	tmpDir := t.TempDir()
+	appDir := filepath.Join(tmpDir, "app")
+	pkgDir := filepath.Join(appDir, "testonly")
+	hooksDir := filepath.Join(appDir, "hooks")
+
+	mustWriteFile(t, filepath.Join(appDir, "go.mod"), "module example.com/app\n\ngo 1.25.0\n")
+	mustWriteFile(t, filepath.Join(pkgDir, "testonly_test.go"), "package testonly\n")
+	mustWriteFile(t, filepath.Join(hooksDir, "hooks.go"), "package hooks\n")
+	sp.buildFlags = []string{"-C", appDir}
+
+	pkgs := []*packages.Package{{PkgPath: "example.com/app/testonly", Name: "testonly", Dir: pkgDir}}
+
+	rset := newTestRuleSet(
+		"example.com/app/lib",
+		[]*rule.InstFuncRule{newTestFuncRule("example.com/app/hooks", "example.com/app/lib")},
+		nil,
+	)
+	require.NoError(t, sp.generateRuntimePerPackage(t.Context(), pkgs, []*rule.InstRuleSet{rset}))
+
+	generated, err := os.ReadFile(filepath.Join(pkgDir, otelcRuntimeFile))
+	require.NoError(t, err)
+	assert.Contains(t, string(generated), "package testonly")
+	assert.Contains(t, string(generated), `_ "example.com/app/hooks"`)
 }
 
 // TestGenerateRuntimePerPackageSkipsSelfImport covers the import path reaching
@@ -1411,6 +1712,8 @@ func TestGenerateRuntimePerPackageSkipsSelfImport(t *testing.T) {
 	hooksDir := filepath.Join(appDir, "hooks")
 	mustWriteFile(t, filepath.Join(appDir, "answer.go"), "package app\n")
 	mustWriteFile(t, filepath.Join(hooksDir, "hooks.go"), "package hooks\n")
+	mustWriteFile(t, filepath.Join(appDir, "go.mod"), "module example.com/app\n\ngo 1.25.0\n")
+	sp.buildFlags = []string{"-C", appDir}
 
 	pkgs := []*packages.Package{
 		{
@@ -1452,9 +1755,20 @@ func TestGenerateRuntimePerPackageSkipsSelfImportForFileTargets(t *testing.T) {
 	t.Setenv(util.EnvOtelcWorkDir, moduleDir)
 	t.Setenv(util.EnvOtelcDebug, "1")
 	hooksDir := filepath.Join(moduleDir, "hooks")
-	mustWriteFile(t, filepath.Join(moduleDir, "go.mod"), "module example.com/app\n\ngo 1.25.0\n")
+	externalHooksDir := filepath.Join(moduleDir, "external-hooks")
+
+	mustWriteFile(t, filepath.Join(moduleDir, "go.mod"), `module example.com/app
+
+	go 1.25.0
+
+	require example.com/hooks v0.0.0
+
+	replace example.com/hooks => ./external-hooks
+	`)
 	mustWriteFile(t, filepath.Join(moduleDir, "answer.go"), "package app\n")
 	mustWriteFile(t, filepath.Join(hooksDir, "hooks.go"), "package hooks\n")
+	mustWriteFile(t, filepath.Join(externalHooksDir, "go.mod"), "module example.com/hooks\n\ngo 1.25.0\n")
+	mustWriteFile(t, filepath.Join(externalHooksDir, "hooks.go"), "package hooks\n")
 
 	pkgs := []*packages.Package{
 		{
@@ -1632,7 +1946,7 @@ func TestGenerateRuntimePerPackage_AddDepsError(t *testing.T) {
 			Path:         "example.com/hook",
 		},
 	}
-	err := sp.generateRuntimePerPackage(context.Background(), pkgs, []*rule.InstRuleSet{rset})
+	err := sp.generateRuntimePerPackage(t.Context(), pkgs, []*rule.InstRuleSet{rset})
 	require.Error(t, err)
 }
 
@@ -1669,7 +1983,49 @@ func TestSetup_FindDepsErrorWithRules(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestSetup_MatchDepsError(t *testing.T) {
+func TestSetup_NoValidPackages(t *testing.T) {
+	t.Run("go reports the missing package", func(t *testing.T) {
+		setupTestModule(t, nil)
+		t.Setenv("GOWORK", "off")
+		t.Setenv("GOFLAGS", "")
+		dir, err := os.Getwd()
+		require.NoError(t, err)
+		t.Setenv(util.EnvOtelcWorkDir, dir)
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+		readStderr := captureStderr(t)
+
+		cmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: GoBuild}
+		err = cmd.Run(t.Context(), []string{"go", "build", "./nonexistent"})
+
+		var codeErr *ExitCodeError
+		require.ErrorAs(t, err, &codeErr)
+		assert.Equal(t, 1, codeErr.Code)
+		assert.Contains(t, readStderr(), "nonexistent")
+	})
+
+	t.Run("the dry run succeeds", func(t *testing.T) {
+		setupTestModule(t, nil)
+		dir, err := os.Getwd()
+		require.NoError(t, err)
+		t.Setenv(util.EnvOtelcWorkDir, dir)
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+		exe, err := os.Executable()
+		require.NoError(t, err)
+		oldExec := execCommandContext
+		t.Cleanup(func() { execCommandContext = oldExec })
+		execCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestHelperProcess$")
+			cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1")
+			return cmd
+		}
+
+		cmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: Setup}
+		err = cmd.Run(t.Context(), []string{"go", "build", "./nonexistent"})
+		require.ErrorContains(t, err, "no valid packages found in build targets")
+	})
+}
+
+func TestSetup_RuleLoadError(t *testing.T) {
 	setupTestModule(t, []string{"cmd"})
 	t.Setenv(util.EnvOtelcRules, "/nonexistent/rules.yaml")
 	_ = os.RemoveAll(util.GetBuildTempDir())
@@ -1680,7 +2036,54 @@ func TestSetup_MatchDepsError(t *testing.T) {
 		Action: Setup,
 	}
 	err := cmd.Run(t.Context(), []string{"setup", "."})
+	require.ErrorContains(t, err, "loading hook rules")
+}
+
+func TestSetup_RejectsInvalidApplicationConfigurationBeforeBuildDiscovery(t *testing.T) {
+	setupTestModule(t, []string{"cmd"})
+	t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+	configPath := filepath.Join(".", "invalid-instrumentation.yaml")
+	mustWriteFile(t, configPath, "file_format: [\n")
+
+	cmd := &cli.Command{
+		Name: "setup",
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: FlagInstrumentationConfig},
+		},
+		Action: Setup,
+	}
+	err := cmd.Run(t.Context(), []string{
+		"setup",
+		"--" + FlagInstrumentationConfig,
+		configPath,
+		".",
+	})
+
+	require.ErrorContains(t, err, "parse application configuration")
+}
+
+func TestSetup_ResolveRulePathsError(t *testing.T) {
+	setupTestModule(t, []string{"cmd"})
+	_ = os.RemoveAll(util.GetBuildTempDir())
+	require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+	dir := t.TempDir()
+	ruleFile := filepath.Join(dir, "rules.yaml")
+	mustWriteFile(t, ruleFile, `brokenRule:
+  target: main
+  func: main
+  path: example.com/nonexistent/package
+  after: SomeHook
+`)
+
+	cmd := &cli.Command{
+		Name:   "setup",
+		Flags:  []cli.Flag{&cli.StringFlag{Name: "rules"}},
+		Action: Setup,
+	}
+	err := cmd.Run(t.Context(), []string{"setup", "--rules", ruleFile, "."})
 	require.Error(t, err)
+	assert.Contains(t, err.Error(), "resolving rule paths")
 }
 
 func TestSetupLocked_FindModuleDirsError(t *testing.T) {
@@ -1758,6 +2161,55 @@ func TestRunGoBuild_CleansDebugArtifactsWhenDebugEnabled(t *testing.T) {
 	assert.NoDirExists(t, staleDir, "expected stale debug directory to be cleaned by runGoBuild")
 }
 
+func TestRunGoBuild_PreservesRecoveryLogsAfterTruncation(t *testing.T) {
+	setupTestModule(t, []string{"cmd"})
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	leaveInterruptedBuild(t, cwd)
+
+	logPath := util.GetDebugLogFile()
+	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o755))
+	require.NoError(t, os.WriteFile(logPath, []byte("stale content\n"), 0o644))
+
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	require.NoError(t, err)
+	defer logFile.Close()
+
+	ctx := util.ContextWithLogger(t.Context(), slog.New(slog.NewTextHandler(logFile, nil)))
+	cmd := &cli.Command{
+		Name:            "go",
+		SkipFlagParsing: true,
+		Action:          GoBuild,
+	}
+	_ = cmd.Run(ctx, []string{"go", "build", "./nonexistent_pkg"})
+
+	content, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), "stale content")
+	assert.Contains(t, string(content), "restoring the files of an interrupted build")
+}
+
+func TestRunGoBuild_UnlockedCompilePreservesDebugLog(t *testing.T) {
+	setupTestModule(t, []string{"cmd"})
+	t.Setenv(envUnlockedCompile, "1")
+
+	logPath := util.GetDebugLogFile()
+	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o755))
+	existing := "active unlocked build log\n"
+	require.NoError(t, os.WriteFile(logPath, []byte(existing), 0o644))
+
+	cmd := &cli.Command{
+		Name:            "go",
+		SkipFlagParsing: true,
+		Action:          GoBuild,
+	}
+	_ = cmd.Run(t.Context(), []string{"go", "build", "./nonexistent_pkg"})
+
+	content, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), existing)
+}
+
 func TestSetupDebugDir_EmptyPkgPath(t *testing.T) {
 	dir := setupDebugDir("")
 	assert.True(t, strings.HasSuffix(dir, "main"))
@@ -1787,6 +2239,33 @@ func TestKeepForDebug_Fallbacks(t *testing.T) {
 	assert.FileExists(t, filepath.Join(setupDebugDir("sub"), "sub.go"))
 }
 
+func TestGetBuildPackages_TestFileTargets(t *testing.T) {
+	tmpDir := t.TempDir()
+	mustWriteFile(t, filepath.Join(tmpDir, "go.mod"), "module example.com/filetest\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(tmpDir, "a.go"), "package a\n\nfunc Add(x, y int) int { return x + y }\n")
+	mustWriteFile(t, filepath.Join(tmpDir, "a_test.go"),
+		"package a\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { _ = Add(1, 2) }\n")
+	t.Chdir(tmpDir)
+
+	pkgs, all, err := getBuildPackages(t.Context(), subcmdTest, []string{"a_test.go", "a.go"})
+	require.NoError(t, err)
+	require.Len(t, pkgs, 1)
+	assert.Equal(t, pkgload.CommandLineArgumentsPackage, pkgs[0].PkgPath)
+	assert.Greater(t, len(all), 1, "the test variant and test binary stay in the full package list")
+}
+
+func TestCountNonTestPackages(t *testing.T) {
+	const cla = pkgload.CommandLineArgumentsPackage
+	testLoad := []*packages.Package{
+		{ID: cla},
+		{ID: cla + " [" + cla + ".test]", ForTest: cla},
+		{ID: cla + ".test"},
+	}
+	assert.Equal(t, 1, countNonTestPackages(testLoad))
+	assert.Equal(t, 2, countNonTestPackages([]*packages.Package{{ID: "example.com/a"}, {ID: "example.com/b"}}))
+	assert.Equal(t, 0, countNonTestPackages(nil))
+}
+
 func TestGetBuildPackages_TestWithoutTargets(t *testing.T) {
 	setupTestModule(t, nil)
 	for _, args := range [][]string{{"-test.run", "TestName"}, {"-run", "TestName"}, {"--", "custom"}, {"-args", "custom"}, {"--args", "custom"}} {
@@ -1801,6 +2280,95 @@ func TestGetBuildPackages_TestWithoutTargets(t *testing.T) {
 
 func TestExtractBuildFlags_DashPrefixedValue(t *testing.T) {
 	assert.Equal(t, []string{"-tags", "-race"}, extractBuildFlags(subcmdTest, []string{"-tags", "-race", "./pkg"}))
+}
+
+func TestAbsChangeDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	wd, wdErr := os.Getwd()
+	require.NoError(t, wdErr)
+	app := filepath.Join(wd, "app")
+	require.NoError(t, os.MkdirAll(app, 0o755))
+	tests := []struct {
+		name       string
+		subcommand string
+		args       []string
+		want       []string
+	}{
+		{
+			"separate value",
+			subcmdBuild,
+			[]string{"-C", "app", "-tags", "x", "."},
+			[]string{"-C", app, "-tags", "x", "."},
+		},
+		{"double dash", subcmdBuild, []string{"--C", "app", "."}, []string{"--C", app, "."}},
+		{"joined value", subcmdBuild, []string{"-C=app", "."}, []string{"-C=" + app, "."}},
+		{"joined double dash", subcmdBuild, []string{"--C=app", "."}, []string{"--C=" + app, "."}},
+		{"absolute kept", subcmdBuild, []string{"-C", app, "."}, []string{"-C", app, "."}},
+		{"go test", subcmdTest, []string{"-C", "app", "-run", "TestX", "."}, []string{"-C", app, "-run", "TestX", "."}},
+		{"tags value -C", subcmdBuild, []string{"-tags", "-C", "."}, []string{"-tags", "-C", "."}},
+		{"tags value -C=dir", subcmdBuild, []string{"-tags", "-C=other", "."}, []string{"-tags", "-C=other", "."}},
+		{"test flag value -C", subcmdTest, []string{"-run", "-C", "."}, []string{"-run", "-C", "."}},
+		{"missing value left to go", subcmdBuild, []string{"-C"}, []string{"-C"}},
+		{"no args", subcmdBuild, nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := absChangeDir(tt.subcommand, tt.args)
+			require.NoError(t, err)
+			requireArgsNameDir(t, app, tt.want, got)
+		})
+	}
+
+	t.Run("does not modify its input", func(t *testing.T) {
+		args := []string{"-C", "app", "."}
+		_, err := absChangeDir(subcmdBuild, args)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"-C", "app", "."}, args)
+	})
+
+	t.Run("forwarded flags load packages from another directory", func(t *testing.T) {
+		// The toolexec processes load packages with the forwarded flags, in
+		// a working directory other than the one go build -C ran in.
+		goMod := []byte("module example.com/app\n\ngo 1.26\n")
+		require.NoError(t, os.WriteFile(filepath.Join(app, "go.mod"), goMod, 0o644))
+		args, err := absChangeDir(subcmdBuild, []string{"-C", "app", "."})
+		require.NoError(t, err)
+		flags := extractBuildFlags(subcmdBuild, args)
+		t.Chdir(t.TempDir())
+		archives, err := pkgload.ResolveExportFiles(t.Context(), "sync/atomic", flags...)
+		require.NoError(t, err)
+		assert.Contains(t, archives, "sync/atomic")
+	})
+
+	t.Run("forwarded flags carry the absolute directory", func(t *testing.T) {
+		args, err := absChangeDir(subcmdBuild, []string{"-C", "app", "-tags", "x", "."})
+		require.NoError(t, err)
+		requireArgsNameDir(t, app, []string{"-C", app, "-tags", "x"}, extractBuildFlags(subcmdBuild, args))
+	})
+}
+
+// requireArgsNameDir checks got against want. An element of want that ends
+// with dir matches any absolute path to the same directory: on Windows,
+// os.Getwd and filepath.Abs can spell one directory differently, such as the
+// short name RUNNER~1 and the long name of a user's temp directory.
+func requireArgsNameDir(t *testing.T, dir string, want, got []string) {
+	t.Helper()
+	require.Len(t, got, len(want), "args: %v", got)
+	wantInfo, err := os.Stat(dir)
+	require.NoError(t, err)
+	for i, w := range want {
+		prefix, isDir := strings.CutSuffix(w, dir)
+		if !isDir {
+			require.Equal(t, w, got[i], "args: %v", got)
+			continue
+		}
+		gotDir, ok := strings.CutPrefix(got[i], prefix)
+		require.True(t, ok, "arg %q does not start with %q", got[i], prefix)
+		require.True(t, filepath.IsAbs(gotDir), "arg %q is not absolute", got[i])
+		gotInfo, statErr := os.Stat(gotDir)
+		require.NoError(t, statErr)
+		require.True(t, os.SameFile(wantInfo, gotInfo), "arg %q is not %q", got[i], dir)
+	}
 }
 
 func TestToolexecBuildArgs_RuntimeFileCompiled(t *testing.T) {
@@ -1833,6 +2401,760 @@ func TestRuntime(t *testing.T) {
 			output, err := cmd.CombinedOutput()
 			require.NoError(t, err, "%s", output)
 			assert.Contains(t, string(output), "ok")
+		})
+	}
+}
+
+func TestSetupPhase_GetBuildContext(t *testing.T) {
+	t.Run("from GOFLAGS", func(t *testing.T) {
+		t.Setenv("GOFLAGS", "-tags=envtag")
+		sp := &setupPhase{}
+		bctx := sp.getBuildContext()
+		require.NotNil(t, bctx)
+		assert.Contains(t, bctx.BuildTags, "envtag")
+	})
+
+	t.Run("from buildFlags overriding GOFLAGS", func(t *testing.T) {
+		t.Setenv("GOFLAGS", "-tags=envtag")
+		sp := &setupPhase{buildFlags: []string{"-tags", "clitag"}}
+		bctx := sp.getBuildContext()
+		require.NotNil(t, bctx)
+		assert.Contains(t, bctx.BuildTags, "clitag")
+		assert.NotContains(t, bctx.BuildTags, "envtag")
+	})
+}
+
+// matchAllDepsFixture is the module that matchAllDepsTestModule writes.
+type matchAllDepsFixture struct {
+	dir      string
+	ruleFile string
+	deps     []*Dependency
+}
+
+// matchAllDepsTestModule writes a module whose original packages (aaa, zzz)
+// and hook-injected packages (mmm, and nnn through a second hook only mmm's
+// own rule names) interleave alphabetically, so the merge layout is visible
+// in the encoded result: the batch sort inside matchDeps already neutralizes
+// worker-completion order, and the merge decides only where the injected
+// batches land. It returns the module directory, the rule file path, and the
+// original dependencies.
+func matchAllDepsTestModule(t *testing.T) matchAllDepsFixture {
+	t.Helper()
+
+	dir := t.TempDir()
+	mustWriteFile(t, filepath.Join(dir, "go.mod"), "module example.com/maddeps\n\ngo 1.25.0\n")
+	mustWriteFile(t, filepath.Join(dir, "aaa", "aaa.go"), "package aaa\n\nfunc AAA() {}\n")
+	mustWriteFile(t, filepath.Join(dir, "zzz", "zzz.go"), "package zzz\n\nfunc ZZZ() {}\n")
+	mustWriteFile(t, filepath.Join(dir, "hook", "hook.go"),
+		"package hook\n\nimport _ \"example.com/maddeps/mmm\"\n\nfunc Hook() {}\n")
+	mustWriteFile(t, filepath.Join(dir, "mmm", "mmm.go"), "package mmm\n\nfunc MMM() {}\n")
+	mustWriteFile(t, filepath.Join(dir, "hook2", "hook2.go"),
+		"package hook2\n\nimport _ \"example.com/maddeps/nnn\"\n\nfunc Hook2() {}\n")
+	mustWriteFile(t, filepath.Join(dir, "nnn", "nnn.go"), "package nnn\n\nfunc NNN() {}\n")
+
+	ruleFile := filepath.Join(dir, "rules.yaml")
+	mustWriteFile(t, ruleFile, `aaaRule:
+  target: example.com/maddeps/aaa
+  func: AAA
+  before: OtelBeforeAAA
+  path: example.com/maddeps/hook
+zzzRule:
+  target: example.com/maddeps/zzz
+  func: ZZZ
+  before: OtelBeforeZZZ
+  path: example.com/maddeps/hook
+mmmRule:
+  target: example.com/maddeps/mmm
+  func: MMM
+  before: OtelBeforeMMM
+  path: example.com/maddeps/hook2
+nnnRule:
+  target: example.com/maddeps/nnn
+  func: NNN
+  before: OtelBeforeNNN
+  path: example.com/maddeps/hook2
+`)
+
+	deps := []*Dependency{
+		{
+			ImportPath: "example.com/maddeps/zzz",
+			Sources:    []string{filepath.Join(dir, "zzz", "zzz.go")},
+			CgoFiles:   map[string]string{},
+		},
+		{
+			ImportPath: "example.com/maddeps/aaa",
+			Sources:    []string{filepath.Join(dir, "aaa", "aaa.go")},
+			CgoFiles:   map[string]string{},
+		},
+	}
+	return matchAllDepsFixture{dir: dir, ruleFile: ruleFile, deps: deps}
+}
+
+// TestMatchAllDeps_DeterministicOrder drives the full matchAllDeps flow —
+// original matching, rule-path resolution, injected matching over two
+// rounds (mmm enters through the first hook, nnn only through the hook that
+// mmm's own rule names), and the final merge — and asserts the encoded result
+// does not change across repeated runs while the input dependency order
+// rotates. The injected packages mmm and nnn sort between the original
+// packages aaa and zzz, so an unstable merge boundary cannot hide behind
+// already-sorted batches, and the multi-round chain proves the round order
+// stays fixed.
+func TestMatchAllDeps_DeterministicOrder(t *testing.T) {
+	t.Setenv(util.EnvOtelcRules, "")
+	fixture := matchAllDepsTestModule(t)
+	dir, ruleFile, deps := fixture.dir, fixture.ruleFile, fixture.deps
+
+	sp := newTestSetupPhase()
+	sp.ruleConfig = ruleFile
+
+	wantModules := []string{
+		"example.com/maddeps/aaa",
+		"example.com/maddeps/mmm",
+		"example.com/maddeps/nnn",
+		"example.com/maddeps/zzz",
+	}
+
+	var baseline []byte
+	for range 5 {
+		matched, err := sp.matchAllDeps(t.Context(), deps, []string{dir}, []string{"-C", dir})
+		require.NoError(t, err)
+		require.Len(t, matched, len(wantModules))
+		modules := make([]string, 0, len(matched))
+		for _, set := range matched {
+			require.Empty(t, set.FileRules)
+			require.NotEmpty(t, set.FuncRules, "every matched package has a func rule")
+			modules = append(modules, set.ModulePath)
+		}
+		assert.ElementsMatch(t, wantModules, modules)
+
+		encoded, err := json.Marshal(matched)
+		require.NoError(t, err)
+		if baseline == nil {
+			baseline = encoded
+		} else {
+			assert.Equal(t, string(baseline), string(encoded))
+		}
+		deps = append(deps[1:], deps[0])
+	}
+}
+
+// TestMatchAllDeps_RuleLoadError covers the first error boundary of
+// matchAllDeps: a rule file that cannot be parsed must surface the rule loading
+// failure, not a silently empty result.
+func TestMatchAllDeps_RuleLoadError(t *testing.T) {
+	t.Setenv(util.EnvOtelcRules, "")
+
+	dir := t.TempDir()
+	ruleFile := filepath.Join(dir, "rules.yaml")
+	mustWriteFile(t, ruleFile, "invalid: yaml: syntax: [\n")
+
+	sp := newTestSetupPhase()
+	sp.ruleConfig = ruleFile
+
+	deps := []*Dependency{{ImportPath: "example.com/maddeps/aaa"}}
+	_, err := sp.matchAllDeps(t.Context(), deps, []string{dir}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "loading hook rules")
+}
+
+// TestMatchAllDeps_ResolveRulePathsError covers the second error boundary of
+// matchAllDeps: a matched rule whose hook package cannot be resolved must
+// fail setup before anything is stored.
+func TestMatchAllDeps_ResolveRulePathsError(t *testing.T) {
+	t.Setenv(util.EnvOtelcRules, "")
+
+	dir := t.TempDir()
+	mustWriteFile(t, filepath.Join(dir, "go.mod"), "module example.com/maddeps\n\ngo 1.25.0\n")
+	mustWriteFile(t, filepath.Join(dir, "aaa", "aaa.go"), "package aaa\n\nfunc AAA() {}\n")
+	ruleFile := filepath.Join(dir, "rules.yaml")
+	mustWriteFile(t, ruleFile, `aaaRule:
+  target: example.com/maddeps/aaa
+  func: AAA
+  before: OtelBeforeAAA
+  path: example.com/unresolvable/nonexistent
+`)
+
+	sp := newTestSetupPhase()
+	sp.ruleConfig = ruleFile
+
+	deps := []*Dependency{
+		{
+			ImportPath: "example.com/maddeps/aaa",
+			Sources:    []string{filepath.Join(dir, "aaa", "aaa.go")},
+			CgoFiles:   map[string]string{},
+		},
+	}
+	_, err := sp.matchAllDeps(t.Context(), deps, []string{dir}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "resolving rule paths")
+}
+
+// TestMatchAllDeps_ResolveInjectedRulePathsError covers the third error
+// boundary of matchAllDeps: the initial rule paths resolve, but a rule that
+// only matches an injected package names a hook package that cannot be
+// resolved, so the injected pass must fail setup too.
+func TestMatchAllDeps_ResolveInjectedRulePathsError(t *testing.T) {
+	t.Setenv(util.EnvOtelcRules, "")
+
+	dir := t.TempDir()
+	mustWriteFile(t, filepath.Join(dir, "go.mod"), "module example.com/maddeps2\n\ngo 1.25.0\n")
+	mustWriteFile(t, filepath.Join(dir, "orig", "aaa.go"), "package orig\n\nfunc AAA() {}\n")
+	mustWriteFile(t, filepath.Join(dir, "hook", "hook.go"),
+		"package hook\n\nimport _ \"example.com/maddeps2/mmm\"\n\nfunc Hook() {}\n")
+	mustWriteFile(t, filepath.Join(dir, "mmm", "mmm.go"), "package mmm\n\nfunc MMM() {}\n")
+
+	ruleFile := filepath.Join(dir, "rules.yaml")
+	mustWriteFile(t, ruleFile, `aaaRule:
+  target: example.com/maddeps2/orig
+  func: AAA
+  before: OtelBeforeAAA
+  path: example.com/maddeps2/hook
+mmmRule:
+  target: example.com/maddeps2/mmm
+  func: MMM
+  before: OtelBeforeMMM
+  path: example.com/unresolvable/nonexistent
+`)
+
+	sp := newTestSetupPhase()
+	sp.ruleConfig = ruleFile
+
+	deps := []*Dependency{
+		{
+			ImportPath: "example.com/maddeps2/orig",
+			Sources:    []string{filepath.Join(dir, "orig", "aaa.go")},
+			CgoFiles:   map[string]string{},
+		},
+	}
+	_, err := sp.matchAllDeps(t.Context(), deps, []string{dir}, []string{"-C", dir})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "resolving injected rule paths")
+}
+
+// TestMatchAllDeps_RequiredRules drives the full matchAllDeps flow with
+// required rules. In matchAllDepsTestModule, aaa is an original dependency and
+// mmm enters the build only because aaa's hook package imports it, so mmm is
+// matched in the injected pass. A required rule must be checked in both.
+func TestMatchAllDeps_RequiredRules(t *testing.T) {
+	const aaaRule = `aaaRule:
+  target: example.com/maddeps/aaa
+  where:
+    func: AAA
+  do:
+    - inject_hooks:
+        before: OtelBeforeAAA
+        path: example.com/maddeps/hook
+`
+	tests := []struct {
+		name     string
+		ruleYAML string
+		wantErr  string
+	}{
+		{
+			name: "required rule on an original package matches nothing",
+			ruleYAML: aaaRule + `aaaMissing:
+  target: example.com/maddeps/aaa
+  required: true
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: OtelBeforeMissing
+        path: example.com/maddeps/hook
+`,
+			wantErr: "required rules matched nothing in their target package: " +
+				"aaaMissing (target example.com/maddeps/aaa)",
+		},
+		{
+			name: "required rule on a hook-injected package matches nothing",
+			ruleYAML: aaaRule + `mmmMissing:
+  target: example.com/maddeps/mmm
+  required: true
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: OtelBeforeMissing
+        path: example.com/maddeps/hook
+`,
+			wantErr: "required rules matched nothing in their target package: " +
+				"mmmMissing (target example.com/maddeps/mmm)",
+		},
+		{
+			name: "required rule on a hook-injected package matches",
+			ruleYAML: aaaRule + `mmmRule:
+  target: example.com/maddeps/mmm
+  required: true
+  where:
+    func: MMM
+  do:
+    - inject_hooks:
+        before: OtelBeforeMMM
+        path: example.com/maddeps/hook
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcRules, "")
+			fixture := matchAllDepsTestModule(t)
+			mustWriteFile(t, fixture.ruleFile, tt.ruleYAML)
+
+			sp := newTestSetupPhase()
+			sp.ruleConfig = fixture.ruleFile
+
+			matched, err := sp.matchAllDeps(
+				t.Context(),
+				fixture.deps,
+				[]string{fixture.dir},
+				[]string{"-C", fixture.dir},
+			)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Equal(t, tt.wantErr, err.Error())
+				return
+			}
+			require.NoError(t, err)
+			modules := make([]string, 0, len(matched))
+			for _, set := range matched {
+				modules = append(modules, set.ModulePath)
+			}
+			assert.Contains(t, modules, "example.com/maddeps/mmm",
+				"mmm must be matched in the injected pass")
+		})
+	}
+}
+
+func TestHookImportsError(t *testing.T) {
+	matched := []*rule.InstRuleSet{
+		{
+			FileRules: []*rule.InstFileRule{{Path: "example.com/app/hooks"}},
+		},
+	}
+	sp := newTestSetupPhase()
+	sp.buildFlags = []string{"-C"}
+	_, err := sp.hookImports(t.Context(), matched)
+	if err == nil {
+		t.Fatal("expected error for malformed build flags, got nil")
+	}
+}
+
+func TestHookImportsErrorOnBrokenHookPackage(t *testing.T) {
+	matched := []*rule.InstRuleSet{
+		{
+			FileRules: []*rule.InstFileRule{{Path: "example.com/this-package-does-not-exist"}},
+		},
+	}
+	sp := newTestSetupPhase()
+	_, err := sp.hookImports(t.Context(), matched)
+	if err == nil {
+		t.Fatal("expected error for a hook package that fails to load, got nil")
+	}
+}
+
+func TestNestedCoverFlags(t *testing.T) {
+	tests := []struct {
+		name      string
+		goflags   []string
+		forwarded []string
+		expected  []string
+	}{
+		{name: "no coverage", forwarded: []string{"-tags=foo"}},
+		{name: "cover flag", forwarded: []string{"-cover"}, expected: []string{coverPkgWork}},
+		{
+			name:      "covermode implies cover",
+			forwarded: []string{"-covermode=atomic"},
+			expected:  []string{coverPkgWork},
+		},
+		{
+			name:      "separated covermode",
+			forwarded: []string{"--covermode", "count"},
+			expected:  []string{coverPkgWork},
+		},
+		{
+			name:     "covermode from GOFLAGS",
+			goflags:  []string{"-covermode=set"},
+			expected: []string{coverPkgWork},
+		},
+		{
+			name:      "disable implied cover",
+			goflags:   []string{"-covermode=set"},
+			forwarded: []string{"-cover=false"},
+		},
+		{
+			name:      "covermode with explicit packages",
+			forwarded: []string{"-covermode=atomic", "-coverpkg=./..."},
+		},
+		{
+			name:      "flag-like covermode value ignored",
+			forwarded: []string{"-tags", "-covermode"},
+		},
+		{
+			name:      "flag-like cover value ignored",
+			forwarded: []string{"-tags", "-cover"},
+		},
+		{name: "cover from GOFLAGS", goflags: []string{"-cover"}, expected: []string{coverPkgWork}},
+		{name: "quoted cover from GOFLAGS", goflags: []string{"'-cover=true'"}, expected: []string{coverPkgWork}},
+		{name: "double dash cover", forwarded: []string{"--cover"}, expected: []string{coverPkgWork}},
+		{name: "cover disabled", forwarded: []string{"-cover=false"}},
+		{name: "command line disables GOFLAGS cover", goflags: []string{"-cover"}, forwarded: []string{"-cover=false"}},
+		{
+			name:      "command line enables cover",
+			goflags:   []string{"-cover=false"},
+			forwarded: []string{"-cover"},
+			expected:  []string{coverPkgWork},
+		},
+		{name: "joined coverpkg", forwarded: []string{"-coverpkg=./...", "-cover"}},
+		{name: "separated coverpkg", forwarded: []string{"-coverpkg", "./...", "-cover"}},
+		{name: "coverpkg from GOFLAGS", goflags: []string{"-coverpkg=all"}, forwarded: []string{"-cover"}},
+		{name: "invalid cover value", forwarded: []string{"-cover=maybe"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, nestedCoverFlags(tt.goflags, tt.forwarded))
+		})
+	}
+}
+
+// TestSplitBuildTargets_DotGoPackagePath guards the rule of the go command
+// that an argument ending in .go is a source file only when such a file
+// exists. Otherwise it is a package path, like the module path of
+// github.com/nats-io/nats.go (golang.org/issue/34653).
+func TestSplitBuildTargets_DotGoPackagePath(t *testing.T) {
+	const natsPath = "github.com/nats-io/nats.go"
+
+	t.Run("a package path ending in .go is a package", func(t *testing.T) {
+		chdirWithGoFiles(t, "cmd/main.go")
+
+		pkgs, files, err := splitBuildTargets(subcmdBuild, []string{natsPath, "./cmd"})
+		require.NoError(t, err)
+		assert.Equal(t, []string{natsPath, "./cmd"}, pkgs)
+		assert.Empty(t, files)
+		assert.Equal(t, -1, lastFileTargetIndex(subcmdBuild, []string{natsPath, "./cmd"}))
+	})
+
+	t.Run("a directory named like a file is a package", func(t *testing.T) {
+		dir := chdirWithGoFiles(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "x.go"), 0o755))
+
+		pkgs, files, err := splitBuildTargets(subcmdBuild, []string{"./x.go"})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"./x.go"}, pkgs)
+		assert.Empty(t, files)
+	})
+
+	t.Run("an existing file is still a file", func(t *testing.T) {
+		chdirWithGoFiles(t, "main.go")
+
+		pkgs, files, err := splitBuildTargets(subcmdBuild, []string{"main.go"})
+		require.NoError(t, err)
+		assert.Empty(t, pkgs)
+		assert.Equal(t, []string{"main.go"}, files)
+	})
+
+	t.Run("a file target is looked up in the -C directory", func(t *testing.T) {
+		dir := chdirWithGoFiles(t, "app/main.go")
+		abs := filepath.Join(dir, "app")
+
+		for _, cdir := range [][]string{{"-C", "app"}, {"-C=app"}, {"-C", abs}} {
+			args := append(slices.Clone(cdir), "main.go")
+			pkgs, files, err := splitBuildTargets(subcmdBuild, args)
+			require.NoError(t, err, "args %v", args)
+			assert.Empty(t, pkgs, "args %v", args)
+			assert.Equal(t, []string{"main.go"}, files, "args %v", args)
+			assert.Equal(t, len(cdir), lastFileTargetIndex(subcmdBuild, args), "args %v", args)
+		}
+
+		// A name with no file next to it is a package path, so mixing it with
+		// a file is the error the go command reports.
+		_, _, err := splitBuildTargets(subcmdBuild, []string{"-C", "app", "main.go", "other.go"})
+		require.ErrorContains(t, err, "cannot mix .go files and packages")
+
+		// Without -C the file is looked up in the current directory only.
+		pkgs, files, err := splitBuildTargets(subcmdBuild, []string{"main.go"})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"main.go"}, pkgs)
+		assert.Empty(t, files)
+	})
+}
+
+func TestSplitBuildTargets_DebugFlagValue(t *testing.T) {
+	chdirWithGoFiles(t, "cmd/main.go", "trace.go")
+
+	for _, flag := range []string{"-debug-actiongraph", "-debug-runtime-trace", "-debug-trace"} {
+		t.Run(flag, func(t *testing.T) {
+			pkgs, files, err := splitBuildTargets(subcmdBuild, []string{flag, "trace.go", "./cmd"})
+			require.NoError(t, err)
+			assert.Equal(t, []string{"./cmd"}, pkgs)
+			assert.Empty(t, files)
+
+			_, _, err = splitBuildTargets(subcmdBuild, []string{flag})
+			require.ErrorContains(t, err, "requires a value")
+		})
+	}
+}
+
+func TestBuildWithToolexecStripsInheritedBuildFlags(t *testing.T) {
+	t.Setenv(util.EnvOtelcBuildFlags, util.EncodeBuildFlags([]string{"-tags=outer"}))
+	t.Setenv("GOFLAGS", "")
+	got := runBuildWithToolexec(t, []string{"go", "build", "."}, false)
+	for _, kv := range got.env {
+		assert.False(t, strings.HasPrefix(kv, util.EnvOtelcBuildFlags+"="), kv)
+	}
+}
+
+func TestStartBuildServerForBuild(t *testing.T) {
+	for _, mode := range []string{"off", "missing artifacts", "canceled", "invalid executable", "success"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv(util.EnvOtelcWorkDir, t.TempDir())
+			t.Setenv(util.EnvOtelcInvocationDir, "")
+			t.Setenv("GOFLAGS", "")
+			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+			if mode != "missing artifacts" {
+				mustWriteFile(t, util.GetMatchedRuleFile(), "[]")
+			}
+			env := []string{
+				"KEEP=value",
+				util.EnvOtelcBuildServer + "=tcp:outer:1",
+				util.EnvOtelcBuildServerAuth + "=outer-token",
+				util.EnvOtelcBuildServerDir + "=/outer",
+			}
+			if mode == "off" {
+				env = append(env, util.EnvOtelcBuildServer+"=off")
+			}
+			execPath, err := os.Executable()
+			require.NoError(t, err)
+			if mode == "invalid executable" {
+				execPath = `/tmp/otelc'"`
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if mode == "canceled" {
+				cancel()
+			}
+			var logs bytes.Buffer
+			ctx = util.ContextWithLogger(
+				ctx,
+				slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			)
+			flags := []string{"-tags=inner"}
+			got, closeServer := startBuildServerForBuild(ctx, slices.Clone(env), execPath, flags)
+			defer closeServer()
+			assert.Contains(t, got, "KEEP=value")
+			if mode != "success" {
+				if mode == "off" {
+					assert.Equal(
+						t,
+						[]string{"KEEP=value", util.EnvOtelcBuildServer + "=" + util.OtelcBuildServerOff},
+						got,
+					)
+					assert.Empty(t, logs.String(), "off must bypass startup")
+				} else {
+					assert.Equal(t, []string{"KEEP=value"}, got)
+					messages := map[string]string{
+						"missing artifacts":  "skipping build server startup",
+						"canceled":           "failed to start build server; falling back to disk",
+						"invalid executable": "failed to configure build server nested env; falling back to disk",
+					}
+					assert.Contains(t, logs.String(), `level=DEBUG msg="`+messages[mode]+`"`)
+				}
+				return
+			}
+			assert.Contains(t, logs.String(), `level=DEBUG msg="started build server"`)
+			client := assertBuildServerStarted(t, got, flags)
+			closeServer()
+			_, err = client.ToolID(t.Context())
+			assert.ErrorIs(t, err, buildserver.ErrUnavailable)
+		})
+	}
+}
+
+func TestNestedResolveEnv(t *testing.T) {
+	env := []string{"KEEP=value", "GOFLAGS=-tags=inner -gcflags=-N", util.EnvOtelcNestedToolexec + "=outer"}
+	execPath, err := os.Executable()
+	require.NoError(t, err)
+	got, err := nestedResolveEnv(env, execPath)
+	require.NoError(t, err)
+	assert.Equal(t, "GOFLAGS=-tags=inner -gcflags=-N", env[1], "input environment stays unchanged")
+	assert.Contains(t, got, "KEEP=value")
+	assert.Contains(t, got, util.EnvOtelcNestedToolexec+"=1")
+	assert.NotContains(t, got, util.EnvOtelcNestedToolexec+"=outer")
+	var count int
+	for _, kv := range got {
+		if value, ok := strings.CutPrefix(kv, "GOFLAGS="); ok {
+			count++
+			assert.Contains(t, value, "-tags=inner")
+			assert.Contains(t, value, "-toolexec=")
+			assert.NotContains(t, value, "-gcflags=")
+		}
+	}
+	assert.Equal(t, 1, count)
+	_, err = nestedResolveEnv(env, `/tmp/otelc'"`)
+	assert.Error(t, err)
+}
+
+func assertBuildServerStarted(t *testing.T, got, flags []string) *buildserver.Client {
+	t.Helper()
+	var addr, token string
+	for _, kv := range got {
+		if value, ok := strings.CutPrefix(kv, util.EnvOtelcBuildServer+"="); ok {
+			assert.Empty(t, addr, "only one server address")
+			addr = value
+		}
+		if value, ok := strings.CutPrefix(kv, util.EnvOtelcBuildServerAuth+"="); ok {
+			token = value
+		}
+	}
+	assert.NotContains(t, got, util.EnvOtelcBuildServerAuth+"=outer-token")
+	assert.NotContains(t, got, util.EnvOtelcBuildServerDir+"=/outer")
+	assert.Contains(t, got, util.EnvOtelcBuildServerDir+"="+util.GetInvocationDir())
+	client, err := buildserver.NewClient(addr, token)
+	require.NoError(t, err)
+	id, err := client.ToolID(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, instrument.RulesDigestFromDiskForFlags(flags), id)
+	return client
+}
+
+// requiredRulesCheck loads the rules in ruleYAML, matches them against one
+// dependency, example.com/mypkg at v1.0.0 whose only function is Target, and
+// returns the result of checkRequiredRules.
+func requiredRulesCheck(t *testing.T, ruleYAML string) error {
+	t.Helper()
+	t.Setenv(util.EnvOtelcRules, "")
+	ruleFile := filepath.Join(t.TempDir(), "rules.yaml")
+	require.NoError(t, os.WriteFile(ruleFile, []byte(ruleYAML), 0o644))
+	srcFile := writeGoSource(t, "mypkg.go", "package mypkg\n\nfunc Target() {}\n")
+
+	sp := newTestSetupPhase()
+	sp.ruleConfig = ruleFile
+	sp.candidateRules = newCandidateRules()
+	deps := []*Dependency{{
+		ImportPath: "example.com/mypkg",
+		Version:    "v1.0.0",
+		Sources:    []string{srcFile},
+		CgoFiles:   map[string]string{},
+	}}
+
+	idx, err := sp.loadRuleIndex(t.Context(), nil)
+	require.NoError(t, err)
+	matched, err := sp.matchDeps(t.Context(), deps, idx)
+	require.NoError(t, err)
+	return sp.checkRequiredRules(matched)
+}
+
+func TestCheckRequiredRules_MissingRuleFails(t *testing.T) {
+	tests := []struct {
+		name       string
+		ruleYAML   string
+		wantErr    []string
+		notInError []string
+	}{
+		{
+			name: "required rule matches nothing",
+			ruleYAML: `
+required_hook:
+  target: example.com/mypkg
+  required: true
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+matched_hook:
+  target: example.com/mypkg
+  required: true
+  where:
+    func: Target
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+optional_hook:
+  target: example.com/mypkg
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+`,
+			wantErr:    []string{"required_hook (target example.com/mypkg)"},
+			notInError: []string{"matched_hook", "optional_hook"},
+		},
+		{
+			name: "one where.one-of alternative matches nothing",
+			ruleYAML: `
+oneof_hook:
+  target: example.com/mypkg
+  required: true
+  where:
+    one-of:
+      - func: Target
+      - func: Missing
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+`,
+			wantErr: []string{"oneof_hook (target example.com/mypkg)"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := requiredRulesCheck(t, tt.ruleYAML)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "required rules matched nothing in their target package")
+			for _, want := range tt.wantErr {
+				assert.Contains(t, err.Error(), want)
+			}
+			for _, notWant := range tt.notInError {
+				assert.NotContains(t, err.Error(), notWant)
+			}
+		})
+	}
+}
+
+func TestCheckRequiredRules_IgnoresRulesThatAreNotCandidates(t *testing.T) {
+	tests := []struct {
+		name     string
+		ruleYAML string
+	}{
+		{
+			name: "target package not in the build",
+			ruleYAML: `
+absent_hook:
+  target: example.com/absent
+  required: true
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+`,
+		},
+		{
+			name: "target package version out of range",
+			ruleYAML: `
+future_hook:
+  target: example.com/mypkg
+  version: v2.0.0
+  required: true
+  where:
+    func: Missing
+  do:
+    - inject_hooks:
+        before: BeforeHook
+        path: example.com/hooks
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.NoError(t, requiredRulesCheck(t, tt.ruleYAML))
 		})
 	}
 }

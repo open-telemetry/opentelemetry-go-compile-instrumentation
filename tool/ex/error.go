@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -62,13 +63,44 @@ const (
 
 // stackfulError represents an error with stack trace information
 type stackfulError struct {
-	message []string
+	message string
+	context bool
 	frame   []string
 	wrapped error
 }
 
-func (e *stackfulError) Error() string { return strings.Join(e.message, "\n") }
+func (e *stackfulError) Error() string {
+	if !e.context {
+		return e.message
+	}
+	return strings.Join(e.messages(), "\n")
+}
+
 func (e *stackfulError) Unwrap() error { return e.wrapped }
+
+// Collect only our own context layers, newest first. Stop at foreign
+// wrappers so their text (including all branches of a join) stays intact.
+func splitContext(err error) ([]string, error) {
+	var messages []string
+	for {
+		e, ok := any(err).(*stackfulError)
+		if !ok || !e.context {
+			return messages, err
+		}
+		messages = append(messages, e.message)
+		err = e.wrapped
+	}
+}
+
+func (e *stackfulError) messages() []string {
+	if !e.context {
+		return []string{e.message}
+	}
+	messages, base := splitContext(e)
+	messages = append(messages, base.Error())
+	slices.Reverse(messages)
+	return messages
+}
 
 func captureStack() []string {
 	const initFrames = 30
@@ -96,17 +128,19 @@ func captureStack() []string {
 	return frameList
 }
 
-// wrapOrCreate wraps an error with stack trace information and a formatted message
-// If the error is already a stackfulError, it will be decorated with the new message.
-// Otherwise, a new stackfulError will be created.
+// wrapOrCreate reuses the original stack without changing the input error.
 func wrapOrCreate(previousErr error, format string, args ...any) error {
-	se := &stackfulError{}
-	if errors.As(previousErr, &se) {
+	if se, ok := errors.AsType[*stackfulError](previousErr); ok && se != nil {
 		attach := fmt.Sprintf(format, args...)
-		if attach != "" {
-			se.message = append(se.message, attach)
+		if attach == "" {
+			return previousErr
 		}
-		return previousErr
+		return &stackfulError{
+			message: attach,
+			context: true,
+			frame:   se.frame,
+			wrapped: previousErr,
+		}
 	}
 	// User defined error message + existing error message
 	errMsg := fmt.Sprintf(format, args...)
@@ -114,7 +148,7 @@ func wrapOrCreate(previousErr error, format string, args ...any) error {
 		errMsg = fmt.Sprintf("%s: %s", errMsg, previousErr.Error())
 	}
 	e := &stackfulError{
-		message: []string{errMsg},
+		message: errMsg,
 		frame:   captureStack(),
 		wrapped: previousErr,
 	}
@@ -151,7 +185,7 @@ func printError(err error) {
 	e := &stackfulError{}
 	if errors.As(err, &e) {
 		var sb strings.Builder
-		for i, m := range e.message {
+		for i, m := range e.messages() {
 			_, _ = fmt.Fprintf(&sb, "[%d] %s\n", i, m)
 		}
 		_, _ = fmt.Fprintf(os.Stderr, "Error:\n%s\nStack:\n%s\n",
@@ -170,7 +204,12 @@ func Fatal(err error) {
 	type multiUnwrap interface {
 		Unwrap() []error
 	}
-	if me, ok := err.(multiUnwrap); ok {
+	messages, base := splitContext(err)
+	if me, ok := base.(multiUnwrap); ok {
+		// Context on a join applies to the whole group, not just its first error.
+		for _, message := range slices.Backward(messages) {
+			_, _ = fmt.Fprintln(os.Stderr, message)
+		}
 		for i, e := range me.Unwrap() {
 			_, _ = fmt.Fprintf(os.Stderr, "--- error %d ---\n", i)
 			printError(e)

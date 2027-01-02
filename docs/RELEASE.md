@@ -35,16 +35,28 @@ create a pull request proposing yourself for that release.
 
 ## Before You Release
 
+> [!NOTE]
+> About 20 workflow files list the maintenance-branch glob
+> `release/v*.*.x` under `on.push.branches` or `on.pull_request.branches`.
+> GitHub Actions has no shared source for branch filters. If a release-branch
+> naming pattern changes, update every occurrence, or CI silently stops
+> running on release branches for the workflows you miss.
+
 1. **Create a [Version Release](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/issues/new?template=version_release.md) checklist issue**
    to track progress. Fill in the version number in the title.
 
 2. **Ensure the target branch is green.** All required CI workflows must be
    passing on the commit you intend to release.
 
-3. **Verify there are no pending breaking-change PRs** that should land before
+3. **Verify compatibility with `compile-contrib`.** Ensure all integration and
+   E2E test suites in [`open-telemetry/opentelemetry-go-compile-contrib`](https://github.com/open-telemetry/opentelemetry-go-compile-contrib)
+   pass against the commit or release candidate binary you intend to release.
+   Do not release if any test suite fails on `compile-contrib`.
+
+4. **Verify there are no pending breaking-change PRs** that should land before
    this release. Check for PRs labeled `breaking`.
 
-4. **Confirm the version number.** This project follows
+5. **Confirm the version number.** This project follows
    [Semantic Versioning](https://semver.org/):
    - `PATCH` (`v1.x.Y+1`) — bug fixes, no API changes
    - `MINOR` (`v1.X+1.0`) — new features, backward-compatible
@@ -57,6 +69,11 @@ create a pull request proposing yourself for that release.
 1. Go to the [Actions tab](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/actions/workflows/release-prepare.yml).
 2. Click **Run workflow**.
 3. Enter the version (e.g. `v1.3.0`) and target branch (default: `main`).
+   - If releasing `go.opentelemetry.io/otelc/pkg` alongside `otelc`, enable
+     **Also release go.opentelemetry.io/otelc/pkg** (`release_pkg: true`) and
+     specify **The pkg/ version to release** (`pkg_version`, e.g. `v0.1.0`).
+     Releasing `pkg/` is optional because `pkg/hook` changes infrequently (see
+     [Releasing the pkg Module](#releasing-the-pkg-module-goopentelemetryiootelcpkg)).
 4. The workflow creates a temporary `release/<version>` branch, generates
    release notes into `.github/release-notes.md`, and opens a **draft PR**. The
    branch is used only for this release PR and can be deleted after the release
@@ -79,12 +96,20 @@ create a pull request proposing yourself for that release.
 Merging the approved release PR automatically triggers the
 [Release workflow](../.github/workflows/release.yml), which:
 
-1. Cross-compiles `otelc` for all supported platforms (see
+1. Tests the `pkg` module (`go test -C pkg ./...`) and creates/pushes the
+   annotated git tag `pkg/<pkg_version>` if `pkg/` was included in the release PR
+2. Cross-compiles `otelc` for all supported platforms (see
    [Cross-Compilation Targets](#cross-compilation-targets))
-2. Generates SHA256 checksums for all binaries
-3. Tags the merge commit with the version
-4. Publishes the GitHub release with binaries, checksums, and the curated
-   release notes
+3. Generates SHA256 checksums for all binaries
+4. Tags the merge commit with the version
+5. Creates the GitHub release as a **draft** with binaries, checksums, and the
+   curated release notes. When `pkg/` is included, the release title combines
+   both versions separated by `/` (e.g. `v1.3.0/v0.1.0`).
+
+The draft release stays invisible on the Releases page until a maintainer
+publishes it manually. The git tag is pushed immediately, so the tag exists
+before the public release does. Publishing the draft is the final gate before
+the release notes and assets become public. See [Post-Release](#post-release).
 
 ## Pre-Releases
 
@@ -121,6 +146,48 @@ releases:
    `release/v1.2.x`, and delete the temporary branch once the release is
    published and verified.
 
+## Releasing the pkg Module (`go.opentelemetry.io/otelc/pkg`)
+
+The `go.opentelemetry.io/otelc/pkg` module contains `pkg/hook` and
+`pkg/hook/hooktest`. Because `pkg/hook` has a strict additive compatibility
+guarantee (see [`pkg/hook/README.md`](../pkg/hook/README.md)) and changes
+infrequently, it is not tied to every `otelc` binary release. Releasing `pkg/`
+is optional and requires explicitly providing a `pkg_version`.
+
+There are two ways to release `pkg/`:
+
+### 1. Alongside an `otelc` Binary Release
+
+When running the [Prepare Release workflow](../.github/workflows/release-prepare.yml):
+
+1. Set `release_pkg` to `true`.
+2. Provide `pkg_version` (e.g. `v0.1.0`).
+3. The workflow validates the version format, includes the `pkg/` release in the
+   release PR title (e.g. `release: v1.3.0/v0.1.0`), and records the pkg version.
+4. When the release PR is merged, the Release workflow runs `go test -C pkg ./...`,
+   creates and pushes the annotated git tag `pkg/<pkg_version>`, and sets the GitHub
+   release title to `<otelc_version>/<pkg_version>` (e.g. `v1.3.0/v0.1.0`).
+
+### 2. Standalone Release (Manual Tagging)
+
+Maintainers can also release `pkg/` independently at any time without cutting full
+`otelc` platform binaries by testing and tagging the commit directly:
+
+```sh
+# 1. Run unit tests for pkg
+go test -C pkg ./...
+
+# 2. Create and push the annotated tag
+git tag -a "pkg/v0.1.0" -m "Release pkg/v0.1.0"
+git push origin "pkg/v0.1.0"
+
+# 3. (Optional) Create a GitHub release for the tag
+gh release create "pkg/v0.1.0" --title "pkg/v0.1.0" --generate-notes
+```
+
+This manual tagging approach can also be used if a `pkg/` release was omitted during
+an earlier `otelc` binary release PR.
+
 ## Cross-Compilation Targets
 
 `make build-all` compiles `otelc` for the following platforms:
@@ -134,9 +201,27 @@ releases:
 | Windows | amd64        | `otelc-windows-amd64.exe`    |
 
 All binaries and a `checksums.txt` file are uploaded to the GitHub release as
-downloadable assets.
+downloadable assets, along with GitHub build provenance attestations generated
+by `actions/attest`.
+
+## Verifying Release Attestations
+
+Maintainers (before publishing a draft) and users can verify that a downloaded
+binary or `checksums.txt` was built by the official release workflow using the
+[GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify otelc-<os>-<arch> \
+  -R open-telemetry/opentelemetry-go-compile-instrumentation
+```
 
 ## Post-Release
+
+After the Release workflow succeeds, publish the draft release before the
+checks below. Open the
+[Releases page](https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/releases),
+open the draft release for the new version, review the notes and assets, and
+click **Publish release**. The git tag already exists at this point.
 
 After the release is published:
 
@@ -156,7 +241,7 @@ After the release is published:
    Confirm it prints the expected version, commit hash, and build date.
 
 3. **Sync website documentation.** If the release includes user-facing changes
-   (new features, changed behavior, new instrumentations), update the
+   (new features, changed CLI flags or behavior), update the
    [compile-time instrumentation docs](https://opentelemetry.io/docs/zero-code/go/compile-time/)
    by opening a PR against the
    [opentelemetry.io repository](https://github.com/open-telemetry/opentelemetry.io/tree/main/content/en/docs/zero-code/go/compile-time).

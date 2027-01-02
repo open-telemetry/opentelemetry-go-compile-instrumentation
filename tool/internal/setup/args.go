@@ -4,7 +4,10 @@
 package setup
 
 import (
+	"path/filepath"
 	"strings"
+
+	"go.opentelemetry.io/otelc/tool/internal/pkgload"
 )
 
 // ArgKind represents the semantic category of a command-line argument.
@@ -33,8 +36,17 @@ const (
 	// or unknown/custom test flags and their values/positionals).
 	ArgTestBinary
 
-	// ArgFlagTerminator represents "--" in go build / go install.
+	// ArgFlagTerminator represents "--" in go build / go install / go run.
 	ArgFlagTerminator
+
+	// ArgRunFlag represents a go run flag that go build does not accept (-exec).
+	ArgRunFlag
+
+	// ArgRunFlagValue represents the separated value argument for an ArgRunFlag.
+	ArgRunFlagValue
+
+	// ArgProgramArg represents an argument that go run passes to the program.
+	ArgProgramArg
 )
 
 // ClassifiedArg contains the classification metadata for a single command-line argument token.
@@ -49,23 +61,17 @@ type ClassifiedArg struct {
 
 // isBuildFlagWithValue reports whether name is a Go build flag that accepts a value.
 func isBuildFlagWithValue(name string) bool {
-	switch name {
-	case "-C", "-o", "-p", "-covermode", "-coverpkg",
-		"-asmflags", "-buildmode", "-buildvcs", "-compiler",
-		"-gccgoflags", flagGcflags, "-installsuffix", "-ldflags",
-		"-mod", "-modfile", "-overlay", "-pgo", "-pkgdir",
-		"-tags", "-toolexec":
-		return true
-	default:
-		return false
-	}
+	return pkgload.IsBuildFlagWithValue(name)
 }
 
-// isBuildBoolFlag reports whether name is a Go build boolean flag.
+// isBuildBoolFlag reports whether name is a Go build boolean flag. -buildvcs
+// also accepts "auto", but only in the joined -buildvcs=auto form: cmd/go
+// marks it as a boolean flag, so a separate next token is a package.
 func isBuildBoolFlag(name string) bool {
 	switch name {
 	case "-a", "-n", "-v", "-x", "-race", "-msan",
-		"-asan", "-cover", "-trimpath", "-work", "-linkshared", "-json":
+		"-asan", "-cover", "-trimpath", "-work", "-linkshared", "-json",
+		"-buildvcs", "-modcacherw":
 		return true
 	default:
 		return false
@@ -128,7 +134,7 @@ func isTestAliasBoolFlag(name string) bool {
 // isBuildContextFlagWithValue reports whether name affects the build context and takes a value.
 func isBuildContextFlagWithValue(name string) bool {
 	switch name {
-	case "-C", "-overlay", "-tags", "-mod", "-modfile", flagGcflags:
+	case "-C", flagOverlay, "-tags", flagMod, flagModfile, flagGcflags, flagCovermode, flagCoverpkg:
 		return true
 	default:
 		return false
@@ -143,6 +149,42 @@ func isBuildContextBoolFlag(name string) bool {
 	default:
 		return false
 	}
+}
+
+// forwardRulePathFlags returns a copy of flags suitable for packages.Load calls
+// whose Dir is overridden to a module root: -C/--C flags are stripped, and
+// relative -overlay/-modfile paths are resolved against the -C build directory
+// (or cwd when -C is unset).
+func forwardRulePathFlags(flags []string) ([]string, error) {
+	if len(flags) == 0 {
+		return nil, nil
+	}
+	baseDir, err := buildCommandDir(flags)
+	if err != nil {
+		return nil, err
+	}
+	resolveRel := func(val string) string {
+		if val != "" && !filepath.IsAbs(val) {
+			return filepath.Join(baseDir, val)
+		}
+		return val
+	}
+
+	out := make([]string, 0, len(flags))
+	for _, a := range classifyArgs(subcmdBuild, flags) {
+		switch {
+		case a.FlagName == "-C" && (a.Kind == ArgBuildFlag || a.Kind == ArgBuildFlagValue):
+			continue
+		case a.Kind == ArgBuildFlagValue && (a.FlagName == flagOverlay || a.FlagName == flagModfile):
+			out = append(out, resolveRel(a.Raw))
+		case a.Kind == ArgBuildFlag && a.HasValue && (a.FlagName == flagOverlay || a.FlagName == flagModfile):
+			name, _, _ := strings.Cut(a.Raw, "=")
+			out = append(out, name+"="+resolveRel(a.Value))
+		default:
+			out = append(out, a.Raw)
+		}
+	}
+	return out, nil
 }
 
 // flagName returns the flag name of arg in single-dash form, without a joined value.
@@ -435,11 +477,65 @@ func classifyTestArgs(args []string) []ClassifiedArg {
 	return classified
 }
 
+// classifyRunFlagToken classifies the flag at args[i] of a go run command line.
+// -exec is the only flag that go run adds to the build flags.
+func classifyRunFlagToken(args []string, i int) (int, []ClassifiedArg) {
+	if flagName(args[i]) != flagExec {
+		return classifyBuildFlagToken(args, i)
+	}
+	_, value, hasValue := strings.Cut(args[i], "=")
+	tok := flagToken{normName: flagExec, hasValue: hasValue, value: value}
+	consumed, items := classifyValueFlag(args, i, tok, false)
+	items[0].Kind = ArgRunFlag
+	if len(items) > 1 {
+		items[1].Kind = ArgRunFlagValue
+	}
+	return consumed, items
+}
+
+// classifyRunArgs follows `go run [build flags] [-exec xprog] package [arguments...]`.
+// The flags end at the first non-flag argument or after "--". The package is
+// that argument, or every .go file in a row from there. Everything after the
+// package belongs to the program, flags included.
+func classifyRunArgs(args []string) []ClassifiedArg {
+	classified := make([]ClassifiedArg, 0, len(args))
+	i := 0
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		if args[i] == delimiterDashDash {
+			classified = append(classified, ClassifiedArg{Index: i, Raw: args[i], Kind: ArgFlagTerminator})
+			i++
+			break
+		}
+		consumed, items := classifyRunFlagToken(args, i)
+		classified = append(classified, items...)
+		i += consumed
+	}
+
+	end := i
+	for end < len(args) && strings.HasSuffix(args[end], ".go") {
+		end++
+	}
+	if end == i && i < len(args) {
+		end++
+	}
+	for ; i < len(args); i++ {
+		kind := ArgProgramArg
+		if i < end {
+			kind = ArgTarget
+		}
+		classified = append(classified, ClassifiedArg{Index: i, Raw: args[i], Kind: kind})
+	}
+	return classified
+}
+
 // classifyArgs scans args and classifies each token according to Go command and subcommand semantics.
 // It is non-validating: it preserves tokens as-is and lets cmd/go produce canonical validation errors.
 func classifyArgs(subcommand string, args []string) []ClassifiedArg {
 	if subcommand == subcmdTest {
 		return classifyTestArgs(args)
+	}
+	if subcommand == subcmdRun {
+		return classifyRunArgs(args)
 	}
 	return classifyBuildArgs(args)
 }

@@ -5,7 +5,9 @@ package instrument
 
 import (
 	"context"
+	"go/token"
 	"slices"
+	"strings"
 
 	"github.com/dave/dst"
 
@@ -57,39 +59,90 @@ func (ip *instrumentPhase) applyDeclRule(ctx context.Context, r *rule.InstDeclRu
 	nameIdx := slices.IndexFunc(spec.Names, func(name *dst.Ident) bool { return name.Name == r.Identifier })
 	util.Assert(nameIdx >= 0, "matched spec must declare the targeted identifier")
 
-	_, aliasOverrides := ip.resolveImportOverrides(root, r.Imports)
+	if err := rejectIotaCascade(root, spec, r.Identifier); err != nil {
+		return err
+	}
 
 	// Validate and apply the rewrite before touching imports: a rule that
 	// fails here (unparsable wrap/replace expression, tuple-valued
 	// initializer) must not leave an import spec in root.Decls behind it.
+	var (
+		usedAliases map[string]bool
+		err         error
+	)
 	if r.Wrap != "" {
-		if err := wrapDeclValue(spec, r.Wrap, nameIdx, aliasOverrides); err != nil {
-			return err
-		}
+		usedAliases, err = wrapDeclValueWithImports(spec, r.Wrap, nameIdx, r.Imports, ip.cloneWithPositions)
 	} else {
-		if err := replaceDeclValue(spec, r.Replace, nameIdx, aliasOverrides); err != nil {
-			return err
-		}
+		usedAliases, err = replaceDeclValue(spec, r.Replace, nameIdx, r.Imports)
 	}
-
-	if err := ip.addRuleImports(ctx, root, usedRuleImports(root, r.Imports, aliasOverrides), r.Name); err != nil {
+	if err != nil {
 		return err
 	}
 
-	ip.Info("Apply decl rule", "rule", r)
+	if err = ip.addRuleImports(ctx, root, selectedRuleImports(r.Imports, usedAliases), r.Name); err != nil {
+		return err
+	}
+
+	ip.Debug("Apply decl rule", "rule", r)
+	return nil
+}
+
+// rejectIotaCascade returns an error when rewriting spec's value would change
+// what a later sibling ValueSpec in the same const block evaluates to. Within
+// a parenthesized const declaration, a ValueSpec with no expression list
+// textually substitutes the nearest preceding non-empty expression list (the
+// Go spec's "Iota" section), so rewriting spec's value also changes every
+// later spec that currently inherits it, with no indication in source that
+// those constants depend on spec at all. The check is unconditional on the
+// matched GenDecl's token, not on the rule's (optional) Kind field: a decl
+// rule that omits kind still resolves to a const declaration via
+// ast.FindNamedDecl's default branch, and the Go spec's implicit-repeat rule
+// only applies to const, so a var's GenDecl is skipped here.
+func rejectIotaCascade(root *dst.File, spec *dst.ValueSpec, identifier string) error {
+	for _, decl := range root.Decls {
+		genDecl, ok := decl.(*dst.GenDecl)
+		if !ok {
+			continue
+		}
+		specIdx := slices.Index(genDecl.Specs, dst.Spec(spec))
+		if specIdx < 0 {
+			continue
+		}
+		if genDecl.Tok != token.CONST {
+			return nil
+		}
+		var cascaded []string
+		for i := specIdx + 1; i < len(genDecl.Specs); i++ {
+			sibling, isValueSpec := genDecl.Specs[i].(*dst.ValueSpec)
+			if !isValueSpec || len(sibling.Values) > 0 {
+				break
+			}
+			for _, name := range sibling.Names {
+				cascaded = append(cascaded, name.Name)
+			}
+		}
+		if len(cascaded) > 0 {
+			return ex.Newf(
+				"rewriting %q would also change the value of %s, which has no initializer "+
+					"of its own and implicitly repeats %q's",
+				identifier, strings.Join(cascaded, ", "), identifier,
+			)
+		}
+		return nil
+	}
 	return nil
 }
 
 // replaceDeclValue assigns the parsed replacement expression to the initializer
-// of the name at nameIdx, leaving every sibling name in the spec untouched.
-// aliasOverrides maps each rule alias to the file's alias; see
-// resolveAliasOverrides.
-func replaceDeclValue(spec *dst.ValueSpec, replace string, nameIdx int, aliasOverrides map[string]string) error {
+// of the name at nameIdx, leaving every sibling name in the spec untouched, and
+// returns the rule import aliases referenced by the replacement expression.
+func replaceDeclValue(
+	spec *dst.ValueSpec, replace string, nameIdx int, ruleImports map[string]string,
+) (map[string]bool, error) {
 	expr, err := parseValueExpr(replace)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	replaceQualifierAliases(expr, aliasOverrides)
 
 	switch {
 	case len(spec.Values) == len(spec.Names):
@@ -98,40 +151,51 @@ func replaceDeclValue(spec *dst.ValueSpec, replace string, nameIdx int, aliasOve
 		// A single name with no initializer gains one: var X T -> var X T = expr.
 		spec.Values = []dst.Expr{util.AssertType[dst.Expr](dst.Clone(expr))}
 	default:
-		return declArityError(spec, nameIdx)
+		return nil, declArityError(spec, nameIdx)
 	}
 
-	return nil
+	return injectedRuleAliases(ruleImports, expr), nil
 }
 
 // wrapDeclValue wraps the initializer of the name at nameIdx using the given
-// template, leaving every sibling name in the spec untouched. Returns an error
-// if spec has no initializers, since wrap requires an existing value to
-// substitute into {{ . }}. aliasOverrides maps each rule alias to the file's
-// alias; see resolveAliasOverrides.
-func wrapDeclValue(spec *dst.ValueSpec, templateStr string, nameIdx int, aliasOverrides map[string]string) error {
+// template, leaving every sibling name in the spec untouched.
+func wrapDeclValue(spec *dst.ValueSpec, templateStr string, nameIdx int) error {
+	_, err := wrapDeclValueWithImports(spec, templateStr, nameIdx, nil, func(expr dst.Expr) dst.Expr {
+		return util.AssertType[dst.Expr](dst.Clone(expr))
+	})
+	return err
+}
+
+// wrapDeclValueWithImports is wrapDeclValue that also returns the rule import
+// aliases the wrapped expression uses. clone copies the wrapped expression:
+// pass ip.cloneWithPositions so the source nodes it holds, such as a function
+// literal, keep their positions for later rules.
+func wrapDeclValueWithImports(
+	spec *dst.ValueSpec, templateStr string, nameIdx int, ruleImports map[string]string,
+	clone func(dst.Expr) dst.Expr,
+) (map[string]bool, error) {
 	if len(spec.Values) == 0 {
-		return ex.Newf(
+		return nil, ex.Newf(
 			"wrap requires an existing initializer but the declaration has none",
 		)
 	}
 	if len(spec.Values) != len(spec.Names) {
-		return declArityError(spec, nameIdx)
+		return nil, declArityError(spec, nameIdx)
 	}
 
 	tmpl, err := newCallTemplate(templateStr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// Package-level var/const initializers have no enclosing function.
-	wrapped, err := tmpl.compileExpression(spec.Values[nameIdx], nil, nil, aliasOverrides)
+	wrapped, usedAliases, err := tmpl.compileExpression(spec.Values[nameIdx], callSite{}, nil, nil, ruleImports)
 	if err != nil {
-		return ex.Wrapf(err, "failed to wrap expression at index %d", nameIdx)
+		return nil, ex.Wrapf(err, "failed to wrap expression at index %d", nameIdx)
 	}
-	spec.Values[nameIdx] = util.AssertType[dst.Expr](dst.Clone(wrapped))
+	spec.Values[nameIdx] = clone(wrapped)
 
-	return nil
+	return usedAliases, nil
 }
 
 // declArityError reports a declaration whose initializers cannot be attributed

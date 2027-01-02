@@ -4,7 +4,6 @@
 package instrument
 
 import (
-	"context"
 	"go/token"
 	"log/slog"
 	"testing"
@@ -51,7 +50,7 @@ func TestWrapDeclValue_Success(t *testing.T) {
 		},
 	}
 
-	err := wrapDeclValue(spec, "wrapper({{ . }})", 0, nil)
+	err := wrapDeclValue(spec, "wrapper({{ . }})", 0)
 
 	require.NoError(t, err)
 	require.Len(t, spec.Values, 1)
@@ -77,7 +76,7 @@ func TestWrapDeclValue_MultipleValues(t *testing.T) {
 		},
 	}
 
-	err := wrapDeclValue(spec, "inc({{ . }})", 1, nil)
+	err := wrapDeclValue(spec, "inc({{ . }})", 1)
 
 	require.NoError(t, err)
 	require.Len(t, spec.Values, 2)
@@ -98,7 +97,7 @@ func TestWrapDeclValue_NoInitializer(t *testing.T) {
 		Values: nil,
 	}
 
-	err := wrapDeclValue(spec, "wrapper({{ . }})", 0, nil)
+	err := wrapDeclValue(spec, "wrapper({{ . }})", 0)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "wrap requires an existing initializer")
@@ -110,7 +109,7 @@ func TestWrapDeclValue_InvalidTemplate(t *testing.T) {
 		Values: []dst.Expr{&dst.Ident{Name: "x"}},
 	}
 
-	err := wrapDeclValue(spec, "func {{ . }}", 0, nil)
+	err := wrapDeclValue(spec, "func {{ . }}", 0)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to wrap expression")
@@ -122,7 +121,7 @@ func TestWrapDeclValue_MalformedTemplateSyntax(t *testing.T) {
 		Values: []dst.Expr{&dst.Ident{Name: "x"}},
 	}
 
-	err := wrapDeclValue(spec, "{{ unclosed", 0, nil)
+	err := wrapDeclValue(spec, "{{ unclosed", 0)
 
 	require.Error(t, err)
 }
@@ -162,7 +161,7 @@ func TestApplyDeclRule_WrapExpression_Success(t *testing.T) {
 		Wrap:         "double({{ . }})",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	spec := file.Decls[0].(*dst.GenDecl).Specs[0].(*dst.ValueSpec)
@@ -182,7 +181,7 @@ func TestApplyDeclRule_WrapExpression_DeclarationNotFound(t *testing.T) {
 		Wrap:         "double({{ . }})",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"X"`)
@@ -197,7 +196,7 @@ func TestApplyDeclRule_WrapExpression_NoInitializer(t *testing.T) {
 		Wrap:         "double({{ . }})",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "wrap requires an existing initializer")
@@ -217,7 +216,7 @@ func TestApplyDeclRule_WrapExpression_InvalidTemplateSkipsImports(t *testing.T) 
 		Wrap:       "func {{ . }}",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Zero(t, countImportSpecs(file))
@@ -237,7 +236,7 @@ func TestApplyDeclRule_ReplaceSuccess_AddsImports(t *testing.T) {
 		Replace:    `fmt.Sprint(99)`,
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, countImportSpecs(file), "a successful rewrite must still add the rule's imports")
@@ -263,7 +262,7 @@ func TestApplyDeclRule_EmptyKind_FunctionTarget(t *testing.T) {
 		Replace:    "CustomHandler",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "is not a var or const declaration")
@@ -288,7 +287,7 @@ func TestDeclRuleDoesNotClobberSiblingNames(t *testing.T) {
 		Replace:      "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.Contains(t, renderFile(t, file), "var alpha, beta = 99, 2")
@@ -303,7 +302,7 @@ func TestDeclRuleWrapDoesNotClobberSiblingNames(t *testing.T) {
 		Wrap:         "double({{ . }})",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.Contains(t, renderFile(t, file), "var alpha, beta = 1, double(2)")
@@ -323,7 +322,7 @@ func TestDeclRuleReplaceRejectsTupleValuedInitializer(t *testing.T) {
 		Replace:      "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "declares 2 names but has 1 initializer(s)")
@@ -339,7 +338,7 @@ func TestDeclRuleReplaceRejectsMultiNameNoInitializer(t *testing.T) {
 		Replace:      "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "declares 2 names but has 0 initializer(s)")
@@ -355,7 +354,7 @@ func TestDeclRuleWrapRejectsTupleValuedInitializer(t *testing.T) {
 		Wrap:         "double({{ . }})",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "declares 2 names but has 1 initializer(s)")
@@ -376,7 +375,7 @@ func TestDeclRuleReplaceRejectsTupleValuedInitializer_SkipsImports(t *testing.T)
 		Replace:    "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Zero(t, countImportSpecs(file))
@@ -391,21 +390,94 @@ func TestDeclRuleReplaceHandlesConstIotaImplicitRepeat(t *testing.T) {
 		Replace:      "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
 	assert.Contains(t, renderFile(t, file), "B = 99")
 }
 
-func TestApplyDeclRule_ReplaceAliasMismatchUsesFileExistingAlias(t *testing.T) {
+func TestDeclRuleReplaceRejectsIotaCascadeIntoLaterSibling(t *testing.T) {
+	// C has no initializer and currently implicitly repeats B's. Rewriting B
+	// would silently change C's value too, so this must be refused.
+	file := parseTestFile(t, "package main\n\nconst (\n\tA = iota\n\tB\n\tC\n)\n")
+	r := &rule.InstDeclRule{
+		InstBaseRule: rule.InstBaseRule{Name: "replace_b"},
+		Kind:         "const",
+		Identifier:   "B",
+		Replace:      "99",
+	}
+
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `rewriting "B" would also change the value of C`)
+	assert.Contains(t, renderFile(t, file), "const (\n\tA = iota\n\tB\n\tC\n)", "declaration must be left untouched")
+}
+
+func TestDeclRuleReplaceRejectsIotaCascadeWithEmptyKind(t *testing.T) {
+	// Kind is omitted: ast.FindNamedDecl's default branch still resolves B
+	// to this const spec, so the cascade check must not be skipped just
+	// because the rule never said "const" explicitly.
+	file := parseTestFile(t, "package main\n\nconst (\n\tA = iota\n\tB\n\tC\n)\n")
+	r := &rule.InstDeclRule{
+		InstBaseRule: rule.InstBaseRule{Name: "replace_b"},
+		Identifier:   "B",
+		Replace:      "99",
+	}
+
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `rewriting "B" would also change the value of C`)
+}
+
+func TestDeclRuleReplaceAllowsCascadeStoppedByExplicitSibling(t *testing.T) {
+	// D has its own initializer, so it breaks the implicit-repeat chain: only
+	// C (between B and D) inherits B's value, and D is unaffected. A
+	// preceding func decl and an unrelated var block also exercise the
+	// decl-skipping path for declarations that aren't this const block.
+	file := parseTestFile(t,
+		"package main\n\nfunc noop() {}\n\nvar unrelated = 1\n\nconst (\n\tA = iota\n\tB\n\tC\n\tD = 7\n)\n")
+	r := &rule.InstDeclRule{
+		InstBaseRule: rule.InstBaseRule{Name: "replace_b"},
+		Kind:         "const",
+		Identifier:   "B",
+		Replace:      "99",
+	}
+
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `rewriting "B" would also change the value of C`)
+	assert.NotContains(t, err.Error(), "D", "D has its own initializer and must not be reported as cascaded")
+}
+
+func TestDeclRuleWrapRejectsIotaCascadeIntoLaterSibling(t *testing.T) {
+	file := parseTestFile(t, "package main\n\nconst (\n\tA = iota\n\tB = 5\n\tC\n)\n")
+	r := &rule.InstDeclRule{
+		InstBaseRule: rule.InstBaseRule{Name: "wrap_b"},
+		Kind:         "const",
+		Identifier:   "B",
+		Wrap:         "{{ . }} * 2",
+	}
+
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `rewriting "B" would also change the value of C`)
+}
+
+func TestApplyDeclRule_ReplaceAliasMismatchImportsRuleAlias(t *testing.T) {
 	// The rule's replacement value is written against the alias "traced" for
 	// "fmt". The file already imports "fmt" under its own alias "f". The
-	// injected value must use "f", not fail the build.
+	// injected value keeps "traced", and "fmt" is imported again under it.
 	file := parseTestFile(t, `package main
 
 import f "fmt"
 
 var X = 1
+
+var Y = f.Sprint(0)
 `)
 	r := &rule.InstDeclRule{
 		InstBaseRule: rule.InstBaseRule{
@@ -417,14 +489,14 @@ var X = 1
 		Replace:    `traced.Sprint(99)`,
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
-	assert.Contains(t, renderFile(t, file), "var X = f.Sprint(99)")
-	assert.Equal(t, 1, countImportSpecs(file), "must not add a redundant import for an alias the rewrite eliminated")
+	assert.Contains(t, renderFile(t, file), "var X = traced.Sprint(99)")
+	assert.Equal(t, 2, countImportSpecs(file), "the rule's alias must be imported next to the file's import")
 }
 
-func TestApplyDeclRule_WrapAliasMismatchUsesFileExistingAlias(t *testing.T) {
+func TestApplyDeclRule_WrapAliasMismatchImportsRuleAlias(t *testing.T) {
 	// Same mismatch as above, exercised through wrap instead of replace,
 	// since the two are rewritten at different points.
 	file := parseTestFile(t, `package main
@@ -432,6 +504,8 @@ func TestApplyDeclRule_WrapAliasMismatchUsesFileExistingAlias(t *testing.T) {
 import f "fmt"
 
 var X = 1
+
+var Y = f.Sprint(0)
 `)
 	r := &rule.InstDeclRule{
 		InstBaseRule: rule.InstBaseRule{
@@ -443,23 +517,54 @@ var X = 1
 		Wrap:       `traced.Sprint({{ . }})`,
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
-	assert.Contains(t, renderFile(t, file), "var X = f.Sprint(1)")
-	assert.Equal(t, 1, countImportSpecs(file), "must not add a redundant import for an alias the rewrite eliminated")
+	assert.Contains(t, renderFile(t, file), "var X = traced.Sprint(1)")
+	assert.Equal(t, 2, countImportSpecs(file), "the rule's alias must be imported next to the file's import")
 }
 
-func TestApplyDeclRule_AliasOverrideUsesResolvedName(t *testing.T) {
-	// The target file imports a divergent-name dependency unaliased, so the
-	// override must use ip.importNames' resolved real name, not a guess
-	// derived from the import path.
+func TestApplyDeclRule_ReplaceLastUseRenamesFileImport(t *testing.T) {
+	// The replacement removes the only use of the file's alias "f" for
+	// "fmt". Adding "traced" next to "f" would leave "f" unused, so the
+	// file's import is renamed to the rule's alias instead.
+	file := parseTestFile(t, `package main
+
+import f "fmt"
+
+var X = f.Sprint(1)
+`)
+	r := &rule.InstDeclRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "replace_x",
+			Imports: map[string]string{"traced": "fmt"},
+		},
+		Kind:       "var",
+		Identifier: "X",
+		Replace:    `traced.Sprint(2)`,
+	}
+
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
+
+	require.NoError(t, err)
+	src := renderFile(t, file)
+	assert.Contains(t, src, "var X = traced.Sprint(2)")
+	assert.Contains(t, src, `import traced "fmt"`)
+	assert.Equal(t, 1, countImportSpecs(file), "the unused import must not stay in the file")
+}
+
+func TestApplyDeclRule_RuleAliasForUnaliasedImportedPath(t *testing.T) {
+	// The target file imports a divergent-name dependency unaliased. Its name
+	// comes from ip.importNames, not a live package lookup, and the rule's
+	// alias is imported next to it.
 	const importPath = "github.com/redis/go-redis/v9"
 	file := parseTestFile(t, `package main
 
 import "`+importPath+`"
 
 var X = 1
+
+var Y = redis.Nil
 `)
 	r := &rule.InstDeclRule{
 		InstBaseRule: rule.InstBaseRule{
@@ -474,11 +579,11 @@ var X = 1
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	err := ip.applyDeclRule(context.Background(), r, file)
+	err := ip.applyDeclRule(t.Context(), r, file)
 
 	require.NoError(t, err)
-	assert.Contains(t, renderFile(t, file), "var X = redis.NewClient()")
-	assert.Equal(t, 1, countImportSpecs(file), "must not add a redundant import for an alias the rewrite eliminated")
+	assert.Contains(t, renderFile(t, file), "var X = traced.NewClient()")
+	assert.Equal(t, 2, countImportSpecs(file), "the rule's alias must be imported next to the file's import")
 }
 
 func TestWrapDeclValue_DoesNotRewriteSubstitutedInitializer(t *testing.T) {
@@ -491,9 +596,7 @@ func TestWrapDeclValue_DoesNotRewriteSubstitutedInitializer(t *testing.T) {
 			},
 		},
 	}
-	aliasOverrides := map[string]string{"env": "system"}
-
-	err := wrapDeclValue(spec, "env.ExpandEnv({{ . }})", 0, aliasOverrides)
+	err := wrapDeclValue(spec, "env.ExpandEnv({{ . }})", 0)
 
 	require.NoError(t, err)
 	require.Len(t, spec.Values, 1)
@@ -501,7 +604,7 @@ func TestWrapDeclValue_DoesNotRewriteSubstitutedInitializer(t *testing.T) {
 	require.True(t, ok, "expected *dst.CallExpr, got %T", spec.Values[0])
 	outerSel, ok := outer.Fun.(*dst.SelectorExpr)
 	require.True(t, ok, "expected *dst.SelectorExpr, got %T", outer.Fun)
-	assert.Equal(t, "system", outerSel.X.(*dst.Ident).Name, "the rule's own qualifier must move to the file's alias")
+	assert.Equal(t, "env", outerSel.X.(*dst.Ident).Name, "the rule's own qualifier must be kept")
 	assert.Equal(t, "ExpandEnv", outerSel.Sel.Name)
 	require.Len(t, outer.Args, 1)
 	inner, ok := outer.Args[0].(*dst.CallExpr)
@@ -530,7 +633,7 @@ var X = 1
 		Replace:    "99",
 	}
 
-	err := newTestPhase().applyDeclRule(context.Background(), r, file)
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dot-import conflict")
@@ -553,4 +656,45 @@ func TestParseValueExpr(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "expected 1 value, got 2")
 	})
+}
+
+func TestApplyDeclRule_UnrelatedSelectorsDoNotSelectUnusedImport(t *testing.T) {
+	file := parseTestFile(t, `package main
+
+import traced "strings"
+
+var X = traced.TrimSpace("a")
+`)
+	r := &rule.InstDeclRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "wrap_x",
+			Imports: map[string]string{"traced": "fmt"},
+		},
+		Kind:       "var",
+		Identifier: "X",
+		Wrap:       "wrap({{ . }})",
+	}
+
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, countImportSpecs(file))
+}
+
+func TestApplyDeclRule_InvalidReplaceReturnsError(t *testing.T) {
+	file := parseTestFile(t, `package main
+
+var X = 1
+`)
+	r := &rule.InstDeclRule{
+		InstBaseRule: rule.InstBaseRule{Name: "bad_replace"},
+		Kind:         "var",
+		Identifier:   "X",
+		Replace:      "1, 2",
+	}
+
+	err := newTestPhase().applyDeclRule(t.Context(), r, file)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "expected 1 value")
 }

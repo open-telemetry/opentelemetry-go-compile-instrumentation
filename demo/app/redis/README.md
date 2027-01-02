@@ -71,6 +71,7 @@ cd client
 The demo client performs the following Redis operations in each iteration:
 
 ### String Commands
+
 - **SET** - Set a key with a value and TTL
 - **GET** - Retrieve the value of a key
 - **EXISTS** - Check if a key exists
@@ -79,18 +80,21 @@ The demo client performs the following Redis operations in each iteration:
 - **DEL** - Delete a key
 
 ### Hash Commands
+
 - **HSET** - Set multiple hash fields
 - **HGET** - Get a specific hash field
 - **HGETALL** - Get all fields and values
 - **HDEL** - Delete a hash field
 
 ### List Commands
+
 - **LPUSH** - Push values to the head of a list
 - **LLEN** - Get the length of a list
 - **RPOP** - Remove and return the last element
 - **LRANGE** - Get a range of elements
 
 ### Pipeline
+
 - Executes multiple SET and GET commands in a single pipeline for batched operations
 
 ## Structured Logging

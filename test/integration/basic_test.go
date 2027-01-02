@@ -21,9 +21,18 @@ func TestBasic(t *testing.T) {
 	t.Parallel()
 
 	appsDir := filepath.Join("..", "..", "demo", "app")
-	testutil.Build(t, appsDir, "basic", "go", "build", "-a")
+	testutil.Build(t, appsDir, "basic", "go", "build")
 	output := testutil.Run(t, appsDir, "basic", nil)
 	expect := []string{
+		"UnusedContext before: 41",
+		"UnusedContext after: 42",
+		"UnusedContext result: 42",
+		"failed to exec Before hook",
+		// UnusedContextBefore panics with a string; the recovered value and
+		// stack trace must both be printed.
+		"unused context recovery",
+		"runtime/debug.Stack()",
+		"UnusedContextBefore(",
 		"Every2",
 		"Every3",
 		"MyStruct.Example",
@@ -47,10 +56,12 @@ func TestBasic(t *testing.T) {
 		"returnValCount:0",
 		"isSkipCall:false",
 		"Ellipsis",
+		"retValCount:0 retVal0:<nil>",
 		"Hello from stdio",
 		"Underscore",
 		"AutoDetect: 00000000-0000-0000-0000-000000000000",
 		"UnnamedBefore 42 2.7",
+		"Nested call wrappers: [[x]]",
 	}
 	for _, e := range expect {
 		require.Contains(t, output, e)

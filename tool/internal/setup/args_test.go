@@ -56,6 +56,58 @@ func TestClassifyArgs_Build(t *testing.T) {
 		assert.Equal(t, expected, got)
 	})
 
+	t.Run("boolean flags leave the next token as a target", func(t *testing.T) {
+		args := []string{"-buildvcs", "./cmd", "-modcacherw", "./other"}
+		got := classifyArgs(subcmdBuild, args)
+
+		expected := []ClassifiedArg{
+			{Index: 0, Raw: "-buildvcs", Kind: ArgBuildFlag, FlagName: "-buildvcs", HasValue: false},
+			{Index: 1, Raw: "./cmd", Kind: ArgTarget},
+			{Index: 2, Raw: "-modcacherw", Kind: ArgBuildFlag, FlagName: "-modcacherw", HasValue: false},
+			{Index: 3, Raw: "./other", Kind: ArgTarget},
+		}
+		assert.Equal(t, expected, got)
+	})
+
+	t.Run("undocumented debug flags take a separated value", func(t *testing.T) {
+		args := []string{
+			"-debug-actiongraph", "ag.json", "-debug-runtime-trace", "rt.out",
+			"-debug-trace", "t.json", "./cmd",
+		}
+		got := classifyArgs(subcmdBuild, args)
+
+		expected := []ClassifiedArg{
+			{Index: 0, Raw: "-debug-actiongraph", Kind: ArgBuildFlag, FlagName: "-debug-actiongraph"},
+			{Index: 1, Raw: "ag.json", Kind: ArgBuildFlagValue, FlagName: "-debug-actiongraph", Value: "ag.json"},
+			{Index: 2, Raw: "-debug-runtime-trace", Kind: ArgBuildFlag, FlagName: "-debug-runtime-trace"},
+			{Index: 3, Raw: "rt.out", Kind: ArgBuildFlagValue, FlagName: "-debug-runtime-trace", Value: "rt.out"},
+			{Index: 4, Raw: "-debug-trace", Kind: ArgBuildFlag, FlagName: "-debug-trace"},
+			{Index: 5, Raw: "t.json", Kind: ArgBuildFlagValue, FlagName: "-debug-trace", Value: "t.json"},
+			{Index: 6, Raw: "./cmd", Kind: ArgTarget},
+		}
+		assert.Equal(t, expected, got)
+	})
+
+	t.Run("joined -buildvcs values", func(t *testing.T) {
+		args := []string{"-buildvcs=false", "./cmd", "-buildvcs=auto", "./other"}
+		got := classifyArgs(subcmdBuild, args)
+
+		expected := []ClassifiedArg{
+			{
+				Index:    0,
+				Raw:      "-buildvcs=false",
+				Kind:     ArgBuildFlag,
+				FlagName: "-buildvcs",
+				HasValue: true,
+				Value:    "false",
+			},
+			{Index: 1, Raw: "./cmd", Kind: ArgTarget},
+			{Index: 2, Raw: "-buildvcs=auto", Kind: ArgBuildFlag, FlagName: "-buildvcs", HasValue: true, Value: "auto"},
+			{Index: 3, Raw: "./other", Kind: ArgTarget},
+		}
+		assert.Equal(t, expected, got)
+	})
+
 	t.Run("install behaves like build", func(t *testing.T) {
 		args := []string{"-v", "./..."}
 		got := classifyArgs(subcmdInstall, args)
@@ -431,6 +483,10 @@ func TestProbe(t *testing.T) {
 		{"./a", "-v", "./b"},
 		{"./a", "-args", "./b", "-tags=unused"},
 		{"-run", "TestProbe"},
+		{"-modcacherw", "./a"},
+		{"-buildvcs", "./a", "./b"},
+		{"-buildvcs=false", "./a"},
+		{"-buildvcs=auto", "./a", "./b"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "go", append([]string{"test", "-json"}, args...)...)
@@ -478,4 +534,279 @@ func TestProbe(t *testing.T) {
 			assert.ElementsMatch(t, pkgs, tested)
 		})
 	}
+}
+
+func TestClassifyArgs_Run(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want []ClassifiedArg
+	}{
+		{
+			name: "flags before the package",
+			args: []string{"-tags", "foo", "-race", "./cmd", "arg"},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "-tags", Kind: ArgBuildFlag, FlagName: "-tags"},
+				{Index: 1, Raw: "foo", Kind: ArgBuildFlagValue, FlagName: "-tags", Value: "foo"},
+				{Index: 2, Raw: "-race", Kind: ArgBuildFlag, FlagName: "-race"},
+				{Index: 3, Raw: "./cmd", Kind: ArgTarget},
+				{Index: 4, Raw: "arg", Kind: ArgProgramArg},
+			},
+		},
+		{
+			name: "program arguments that look like flags",
+			args: []string{".", "-tags", "foo", "-C", "dir", "--", "-exec", "x.go"},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: ".", Kind: ArgTarget},
+				{Index: 1, Raw: "-tags", Kind: ArgProgramArg},
+				{Index: 2, Raw: "foo", Kind: ArgProgramArg},
+				{Index: 3, Raw: "-C", Kind: ArgProgramArg},
+				{Index: 4, Raw: "dir", Kind: ArgProgramArg},
+				{Index: 5, Raw: "--", Kind: ArgProgramArg},
+				{Index: 6, Raw: "-exec", Kind: ArgProgramArg},
+				{Index: 7, Raw: "x.go", Kind: ArgProgramArg},
+			},
+		},
+		{
+			name: "single .go file",
+			args: []string{"main.go", "-flag=value"},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "main.go", Kind: ArgTarget},
+				{Index: 1, Raw: "-flag=value", Kind: ArgProgramArg},
+			},
+		},
+		{
+			name: "consecutive .go files form the package",
+			args: []string{"main.go", "extra.go", "arg", "later.go"},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "main.go", Kind: ArgTarget},
+				{Index: 1, Raw: "extra.go", Kind: ArgTarget},
+				{Index: 2, Raw: "arg", Kind: ArgProgramArg},
+				{Index: 3, Raw: "later.go", Kind: ArgProgramArg},
+			},
+		},
+		{
+			name: "separated and joined -exec",
+			args: []string{"-exec", "xprog", "--exec=yprog", "."},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "-exec", Kind: ArgRunFlag, FlagName: flagExec},
+				{Index: 1, Raw: "xprog", Kind: ArgRunFlagValue, FlagName: flagExec, Value: "xprog"},
+				{Index: 2, Raw: "--exec=yprog", Kind: ArgRunFlag, FlagName: flagExec, HasValue: true, Value: "yprog"},
+				{Index: 3, Raw: ".", Kind: ArgTarget},
+			},
+		},
+		{
+			name: "-exec without a value",
+			args: []string{"-exec"},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "-exec", Kind: ArgRunFlag, FlagName: flagExec},
+			},
+		},
+		{
+			name: "terminator ends the flags",
+			args: []string{"-v", "--", "main.go", "-v"},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "-v", Kind: ArgBuildFlag, FlagName: "-v"},
+				{Index: 1, Raw: "--", Kind: ArgFlagTerminator},
+				{Index: 2, Raw: "main.go", Kind: ArgTarget},
+				{Index: 3, Raw: "-v", Kind: ArgProgramArg},
+			},
+		},
+		{
+			name: "no package",
+			args: []string{"-trimpath"},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "-trimpath", Kind: ArgBuildFlag, FlagName: "-trimpath"},
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, classifyArgs(subcmdRun, tt.args))
+		})
+	}
+}
+
+func TestClassifyArgs_GoRunParity(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module probe\ngo 1.26\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte(`package main
+import (
+ "encoding/json"
+ "fmt"
+ "os"
+)
+func main() {
+ args, err := json.Marshal(os.Args[1:])
+ if err != nil { panic(err) }
+ fmt.Printf("PROBE_ARGS=%s\n", args)
+}
+`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "extra.go"), []byte("package main\n"), 0o644))
+	for _, args := range [][]string{
+		{".", "-x", "value"},
+		{"-tags", "probe", ".", "-tags", "other"},
+		{"-C", ".", ".", "-C", "elsewhere"},
+		{"main.go", "-flag=value"},
+		{"main.go", "extra.go", "arg", "later.go"},
+		{"-trimpath", "--", "main.go", "--", "-args"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "go", append([]string{"run"}, args...)...)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", output)
+
+			programArgs := []string{}
+			for _, arg := range classifyArgs(subcmdRun, args) {
+				if arg.Kind == ArgProgramArg {
+					programArgs = append(programArgs, arg.Raw)
+				}
+			}
+			want, err := json.Marshal(programArgs)
+			require.NoError(t, err)
+			assert.Contains(t, string(output), "PROBE_ARGS="+string(want)+"\n")
+		})
+	}
+}
+
+func TestForwardRulePathFlags(t *testing.T) {
+	base := t.TempDir()
+	sub := filepath.Join(base, "app", "cmd")
+	t.Chdir(base)
+
+	tests := []struct {
+		name  string
+		flags []string
+		want  []string
+	}{
+		{name: "empty", flags: nil, want: nil},
+		{
+			name:  "separate -C stripped",
+			flags: []string{"-tags", "foo", "-C", "app", "-mod=vendor"},
+			want:  []string{"-tags", "foo", "-mod=vendor"},
+		},
+		{name: "separate --C stripped", flags: []string{"--C", "app", "-mod=vendor"}, want: []string{"-mod=vendor"}},
+		{name: "joined -C= stripped", flags: []string{"-C=app", "-trimpath"}, want: []string{"-trimpath"}},
+		{name: "joined --C= stripped", flags: []string{"--C=app", "-race"}, want: []string{"-race"}},
+		{name: "dangling -C stripped", flags: []string{"-race", "-C"}, want: []string{"-race"}},
+		{
+			name:  "relative -overlay and -modfile resolved against -C build dir",
+			flags: []string{"-C", filepath.Join("app", "cmd"), "-overlay", "overlay.json", "-modfile=alt.mod"},
+			want: []string{
+				"-overlay",
+				filepath.Join(sub, "overlay.json"),
+				"-modfile=" + filepath.Join(sub, "alt.mod"),
+			},
+		},
+		{
+			name: "double-dash joined --overlay and separated --modfile",
+			flags: []string{
+				"--C=" + filepath.Join("app", "cmd"),
+				"--overlay=overlay.json",
+				"--modfile",
+				"alt.mod",
+			},
+			want: []string{
+				"--overlay=" + filepath.Join(sub, "overlay.json"),
+				"--modfile",
+				filepath.Join(sub, "alt.mod"),
+			},
+		},
+		{
+			name:  "absolute and empty overlay preserved",
+			flags: []string{"-C", "app", "-overlay=" + filepath.Join(base, "abs.json"), "-modfile="},
+			want:  []string{"-overlay=" + filepath.Join(base, "abs.json"), "-modfile="},
+		},
+		{
+			name:  "value of -tags resembling -C or -overlay preserved",
+			flags: []string{"-tags", "-C", "-trimpath", "-tags", "-overlay"},
+			want:  []string{"-tags", "-C", "-trimpath", "-tags", "-overlay"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := forwardRulePathFlags(tt.flags)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestClassifyArgs_ChangeDir(t *testing.T) {
+	absDir := filepath.Join(t.TempDir(), "app")
+
+	tests := []struct {
+		name       string
+		subcommand string
+		args       []string
+		want       []ClassifiedArg
+	}{
+		{
+			name:       "build separate -C relative",
+			subcommand: subcmdBuild,
+			args:       []string{"-C", "./submod", "-o", "out", "."},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "-C", Kind: ArgBuildFlag, FlagName: "-C"},
+				{Index: 1, Raw: "./submod", Kind: ArgBuildFlagValue, FlagName: "-C", Value: "./submod"},
+				{Index: 2, Raw: "-o", Kind: ArgBuildFlag, FlagName: "-o"},
+				{Index: 3, Raw: "out", Kind: ArgBuildFlagValue, FlagName: "-o", Value: "out"},
+				{Index: 4, Raw: ".", Kind: ArgTarget},
+			},
+		},
+		{
+			name:       "build joined -C= relative",
+			subcommand: subcmdBuild,
+			args:       []string{"-C=../other", "./..."},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "-C=../other", Kind: ArgBuildFlag, FlagName: "-C", HasValue: true, Value: "../other"},
+				{Index: 1, Raw: "./...", Kind: ArgTarget},
+			},
+		},
+		{
+			name:       "install separate --C absolute",
+			subcommand: subcmdInstall,
+			args:       []string{"--C", absDir, "."},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "--C", Kind: ArgBuildFlag, FlagName: "-C"},
+				{Index: 1, Raw: absDir, Kind: ArgBuildFlagValue, FlagName: "-C", Value: absDir},
+				{Index: 2, Raw: ".", Kind: ArgTarget},
+			},
+		},
+		{
+			name:       "test joined --C= absolute",
+			subcommand: subcmdTest,
+			args:       []string{"--C=" + absDir, "-v", "./..."},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "--C=" + absDir, Kind: ArgBuildFlag, FlagName: "-C", HasValue: true, Value: absDir},
+				{Index: 1, Raw: "-v", Kind: ArgBuildFlag, FlagName: "-v"},
+				{Index: 2, Raw: "./...", Kind: ArgTarget},
+			},
+		},
+		{
+			name:       "run separate -C before package and program args",
+			subcommand: subcmdRun,
+			args:       []string{"-C", "sub", ".", "-C", "progarg"},
+			want: []ClassifiedArg{
+				{Index: 0, Raw: "-C", Kind: ArgBuildFlag, FlagName: "-C"},
+				{Index: 1, Raw: "sub", Kind: ArgBuildFlagValue, FlagName: "-C", Value: "sub"},
+				{Index: 2, Raw: ".", Kind: ArgTarget},
+				{Index: 3, Raw: "-C", Kind: ArgProgramArg},
+				{Index: 4, Raw: "progarg", Kind: ArgProgramArg},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, classifyArgs(tt.subcommand, tt.args))
+		})
+	}
+}
+
+func TestForwardRulePathFlags_MissingWorkingDir(t *testing.T) {
+	chdirRemovedDir(t)
+
+	_, err := forwardRulePathFlags([]string{"-overlay", "overlay.json"})
+	require.Error(t, err)
 }

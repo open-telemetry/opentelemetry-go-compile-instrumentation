@@ -89,7 +89,7 @@ func runTest(t *testing.T, testName string) {
 	// source_test.go (a test build — a file the Go toolchain only compiles
 	// under `go test`). The chosen name is preserved into the temp dir so the
 	// compiled unit is genuinely a _test.go file, which is what is_test gates
-	// on. This mirrors setup.isTestBuild: test-ness is a source-set property,
+	// on. This mirrors util.IsTestBuild: test-ness is a source-set property,
 	// not an import-path suffix.
 	srcName, compiledName := sourceFileName, mainGoFileName
 	if testSrc := filepath.Join(testdataDir, goldenDir, testName, sourceTestFileName); util.PathExists(testSrc) {
@@ -112,7 +112,7 @@ func runTest(t *testing.T, testName string) {
 		importPath:   importPath,
 		isTest:       isTest,
 	})
-	writeMatchedJSON(ruleSet)
+	writeMatchedJSON(ruleSet, testName)
 
 	testcaseDir := filepath.Join(testdataDir, goldenDir, testName)
 	helpers := buildTestcaseHelpers(ctx, t, testcaseDir)
@@ -120,7 +120,7 @@ func runTest(t *testing.T, testName string) {
 		helpers = append(helpers, *stub)
 	}
 
-	args := compileArgs(tempDir, helpers, importPath, packageFiles...)
+	args := compileArgs(ctx, tempDir, helpers, importPath, packageFiles...)
 	err := Toolexec(ctx, args, false)
 
 	if testName == invalidReceiver {
@@ -176,6 +176,7 @@ func loadRulesYAML(t *testing.T, p loadRulesParams) *rule.InstRuleSet {
 		// the default "main" fixtures but differ for a deep-path glob fixture.
 		PackageName:    sourceTree.Name.Name,
 		ModulePath:     p.importPath,
+		IsTest:         p.isTest,
 		FuncRules:      make(map[string][]*rule.InstFuncRule),
 		StructRules:    make(map[string][]*rule.InstStructRule),
 		RawRules:       make(map[string][]*rule.InstRawRule),
@@ -323,11 +324,18 @@ func fileFilterMatches(t *testing.T, def *rule.FilterDef, isTest bool, tree *dst
 	}
 }
 
-func writeMatchedJSON(ruleSet *rule.InstRuleSet) {
+func writeMatchedJSON(ruleSet *rule.InstRuleSet, testName string) {
 	// Before writing we want to ensure r.ResolvedPath is set
 	// otherwise ip.instrument() would not know where to look for files.
 	for _, r := range ruleSet.AllFuncRules() {
-		if r.Path != "" {
+		switch r.Path {
+		case "":
+		case testdataDir:
+			// A func rule with the shared testdata path keeps its hooks in the
+			// test case's own hook.go. Hooks are only looked up in the files of
+			// the resolved directory, so resolve to that directory.
+			r.ResolvedPath = filepath.Join(testdataDir, goldenDir, testName)
+		default:
 			r.ResolvedPath = r.Path
 		}
 	}
@@ -344,12 +352,14 @@ func writeMatchedJSON(ruleSet *rule.InstRuleSet) {
 	_ = os.WriteFile(matchedFile, matchedJSON, 0o644)
 }
 
-func compileArgs(tempDir string, helpers []helperPkg, importPath string, sourceFiles ...string) []string {
+func compileArgs(
+	ctx context.Context, tempDir string, helpers []helperPkg, importPath string, sourceFiles ...string,
+) []string {
 	output, _ := exec.Command("go", "env", "GOTOOLDIR").Output()
 
 	// Create importcfg file for the test
 	importCfgPath := filepath.Join(tempDir, "importcfg")
-	createImportCfg(importCfgPath, helpers)
+	createImportCfg(ctx, importCfgPath, helpers)
 
 	args := make([]string, 0, 11+len(sourceFiles))
 	args = append(
@@ -367,10 +377,9 @@ func compileArgs(tempDir string, helpers []helperPkg, importPath string, sourceF
 
 // createImportCfg creates an importcfg file with standard library packages
 // and any additional helper packages built for the testcase.
-func createImportCfg(path string, helpers []helperPkg) {
+func createImportCfg(ctx context.Context, path string, helpers []helperPkg) {
 	// Get standard library package locations
 	// We'll use go list to populate common packages
-	ctx := context.Background()
 
 	// Start with an empty config
 	cfg := struct {
@@ -709,6 +718,36 @@ func TestGroupRules(t *testing.T) {
 			},
 			expectedFiles: []string{"aaa.go", "mmm.go", "zzz.go"},
 		},
+		{
+			name: "rules are sorted by order, then by kind and match order",
+			ruleSet: &rule.InstRuleSet{
+				FuncRules: map[string][]*rule.InstFuncRule{
+					"file1.go": {{InstBaseRule: rule.InstBaseRule{Name: "hook"}}},
+				},
+				RawRules: map[string][]*rule.InstRawRule{
+					"file1.go": {
+						{InstBaseRule: rule.InstBaseRule{Name: "raw_100", Order: 100}},
+						{InstBaseRule: rule.InstBaseRule{Name: "raw_0_first"}},
+						{InstBaseRule: rule.InstBaseRule{Name: "raw_minus_1", Order: -1}},
+						{InstBaseRule: rule.InstBaseRule{Name: "raw_50", Order: 50}},
+						{InstBaseRule: rule.InstBaseRule{Name: "raw_0_second"}},
+					},
+				},
+				DirectiveRules: map[string][]*rule.InstDirectiveRule{
+					"file1.go": {{InstBaseRule: rule.InstBaseRule{Name: "directive"}}},
+				},
+			},
+			expectedFiles: []string{"file1.go"},
+			validate: func(t *testing.T, grouped map[string][]rule.InstRule) {
+				names := make([]string, 0, len(grouped["file1.go"]))
+				for _, r := range grouped["file1.go"] {
+					names = append(names, r.GetName())
+				}
+				assert.Equal(t, []string{
+					"raw_minus_1", "hook", "raw_0_first", "raw_0_second", "directive", "raw_50", "raw_100",
+				}, names)
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -796,7 +835,7 @@ func G() int { return 1 }
 	ip := newTestPhase()
 	ip.workDir = t.TempDir()
 	ip.compileArgs = []string{"compile", "-p", "example.com/p", matched, unmatched}
-	require.NoError(t, ip.instrument(context.Background(), rset))
+	require.NoError(t, ip.instrument(t.Context(), rset))
 
 	assert.Equal(t, filepath.Join(ip.workDir, "matched.go"), ip.compileArgs[3],
 		"the file with a matching call must be replaced by its instrumented copy")
@@ -847,7 +886,7 @@ func G(b *Buffer) { _, _ = b.Write(nil) }
 	ip := newTestPhase()
 	ip.workDir = t.TempDir()
 	ip.compileArgs = []string{"compile", "-p", "example.com/p", setup, call}
-	require.NoError(t, ip.instrument(context.Background(), rset))
+	require.NoError(t, ip.instrument(t.Context(), rset))
 
 	assert.True(t, ip.methodCallInfoLoaded)
 	assert.Equal(t, filepath.Join(ip.workDir, "a_setup.go"), ip.compileArgs[3],
@@ -858,4 +897,476 @@ func G(b *Buffer) { _, _ = b.Write(nil) }
 	written, err := os.ReadFile(filepath.Join(ip.workDir, "b_call.go"))
 	require.NoError(t, err)
 	assert.Contains(t, string(written), "(b.Write(nil))")
+}
+
+func TestInstrumentFileFastSkip(t *testing.T) {
+	writeSrc := func(t *testing.T, dir, name, content string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, []byte(content), 0o644))
+		return p
+	}
+
+	newIP := func(t *testing.T, workDir string) *instrumentPhase {
+		t.Helper()
+		return &instrumentPhase{
+			logger:      slog.Default(),
+			workDir:     workDir,
+			compileArgs: []string{"compile", "-p", "example.com/pkg", "-o", filepath.Join(workDir, "_pkg_.a")},
+		}
+	}
+
+	callRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "wrap-get"},
+		FunctionCall: "net/http.Get",
+		ImportPath:   "net/http",
+		FuncName:     "Get",
+		Replace:      "wrap({{ . }})",
+	}
+	litRule := &rule.InstLitRule{
+		InstBaseRule:  rule.InstBaseRule{Name: "mark-transport"},
+		StructLiteral: "net/http.Transport",
+		ImportPath:    "net/http",
+		TypeName:      "Transport",
+	}
+
+	t.Run("fast-skips non-matching call and literal rules", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "plain.go", "package pkg\n\nfunc Hello() int { return 1 }\n")
+		ip := newIP(t, workDir)
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{callRule, litRule})
+		require.NoError(t, err)
+		assert.False(t, needsGlobals)
+		assert.Nil(t, ip.target, "fast-skipped file must not be parsed")
+	})
+
+	t.Run("does not fast-skip when OTELC_DEBUG=1", func(t *testing.T) {
+		workDir := t.TempDir()
+		t.Setenv(util.EnvOtelcWorkDir, workDir)
+		t.Setenv(util.EnvOtelcDebug, "1")
+		require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+
+		src := writeSrc(t, workDir, "plain.go", "package pkg\n\nfunc Hello() int { return 1 }\n")
+		ip := newIP(t, workDir)
+
+		diffDir := ip.debugArtifactDir()
+		require.NoError(t, os.MkdirAll(diffDir, 0o755))
+		staleDiff := filepath.Join(diffDir, "plain.go.diff")
+		require.NoError(t, os.WriteFile(staleDiff, []byte("stale"), 0o644))
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{callRule, litRule})
+		require.NoError(t, err)
+		assert.False(t, needsGlobals)
+		assert.NotNil(t, ip.target, "debug mode must parse file to record no_joinpoint")
+		assert.NoFileExists(t, staleDiff)
+		decisions, err := os.ReadFile(filepath.Join(diffDir, "plain.go.matches.jsonl"))
+		require.NoError(t, err)
+		assert.Contains(t, string(decisions), `"no_joinpoint"`)
+	})
+
+	t.Run("does not skip when FuncName appears", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "has_get.go", "package pkg\n\nfunc Get() int { return 1 }\n")
+		ip := newIP(t, workDir)
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{callRule})
+		require.NoError(t, err)
+		assert.False(t, needsGlobals)
+		assert.NotNil(t, ip.target)
+	})
+
+	t.Run("does not skip when TypeName appears", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "has_type.go", "package pkg\n\ntype Transport struct{}\n")
+		ip := newIP(t, workDir)
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{litRule})
+		require.NoError(t, err)
+		assert.False(t, needsGlobals)
+		assert.NotNil(t, ip.target)
+	})
+
+	t.Run("does not skip when otelc directive appears", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "directive.go", "//otelc:ignore\npackage pkg\n\nfunc Hello() {}\n")
+		ip := newIP(t, workDir)
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{callRule})
+		require.NoError(t, err)
+		assert.False(t, needsGlobals)
+		assert.NotNil(t, ip.target)
+	})
+
+	t.Run("fast-skips method_call rule when method name is absent", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "method.go", "package pkg\n\nfunc Hello() {}\n")
+		ip := newIP(t, workDir)
+		methodRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "method-rule"},
+			MethodCall:   "database/sql.*DB.Query",
+			ImportPath:   "database/sql",
+			FuncName:     "Query",
+			RecvType:     "*DB",
+			Replace:      "wrap({{ . }})",
+		}
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{methodRule})
+		require.NoError(t, err)
+		assert.False(t, needsGlobals)
+		assert.Nil(t, ip.target, "method_call rule without FuncName in source must fast-skip")
+	})
+
+	t.Run("does not skip method_call rule when method name appears", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "method_present.go", "package pkg\n\nfunc Query() {}\n")
+		ip := newIP(t, workDir)
+		methodRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "method-rule"},
+			MethodCall:   "database/sql.*DB.Query",
+			ImportPath:   "database/sql",
+			FuncName:     "Query",
+			RecvType:     "*DB",
+			Replace:      "wrap({{ . }})",
+		}
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{methodRule})
+		require.NoError(t, err)
+		assert.False(t, needsGlobals)
+		assert.NotNil(t, ip.target)
+	})
+
+	t.Run("validates invalid method_call template even when method name is absent", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "method_bad.go", "package pkg\n\nfunc Hello() {}\n")
+		ip := newIP(t, workDir)
+		methodRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "bad-method-rule"},
+			MethodCall:   "database/sql.*DB.Query",
+			ImportPath:   "database/sql",
+			FuncName:     "Query",
+			RecvType:     "*DB",
+			Replace:      "wrap({{ . )",
+		}
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{methodRule})
+		require.ErrorContains(t, err, "applying rule bad-method-rule")
+		assert.False(t, needsGlobals)
+		assert.Nil(t, ip.target)
+	})
+
+	t.Run("does not skip dot-imported function_call when FuncName appears", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(
+			t, workDir, "dot_import.go",
+			"package pkg\n\nimport . \"net/http\"\n\nfunc F() { _, _ = Get(\"\") }\n",
+		)
+		ip := newIP(t, workDir)
+		ip.compileArgs = append(ip.compileArgs, src)
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{callRule})
+		require.NoError(t, err)
+		assert.False(t, needsGlobals)
+		assert.NotNil(t, ip.target)
+	})
+
+	t.Run("does not skip call or lit rule with empty symbol name", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "empty_name.go", "package pkg\n\nfunc Hello() {}\n")
+		for _, r := range []rule.InstRule{
+			&rule.InstCallRule{InstBaseRule: rule.InstBaseRule{Name: "empty-call"}, ImportPath: "net/http"},
+			&rule.InstLitRule{InstBaseRule: rule.InstBaseRule{Name: "empty-lit"}, ImportPath: "net/http"},
+		} {
+			ip := newIP(t, workDir)
+			needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{r})
+			require.NoError(t, err)
+			assert.False(t, needsGlobals)
+			assert.NotNil(t, ip.target)
+		}
+	})
+
+	t.Run("does not skip func rule", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "funcrule.go", "package pkg\n\nfunc Other() {}\n")
+		ip := newIP(t, workDir)
+		funcRule := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "func-rule"},
+			Func:         "Missing",
+		}
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{funcRule})
+		require.ErrorContains(t, err, "can not find function Missing")
+		assert.False(t, needsGlobals)
+		assert.NotNil(t, ip.target)
+	})
+
+	t.Run("does not skip struct, decl, raw, or directive rules", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "non_skippable.go", "package pkg\n\nfunc Other() {}\n")
+
+		for _, tc := range []struct {
+			name    string
+			r       rule.InstRule
+			wantErr string
+		}{
+			{
+				name:    "struct rule",
+				r:       &rule.InstStructRule{InstBaseRule: rule.InstBaseRule{Name: "s"}, Struct: rule.NewStructSelector("Missing")},
+				wantErr: `can not find struct "Missing"`,
+			},
+			{
+				name:    "decl rule",
+				r:       &rule.InstDeclRule{InstBaseRule: rule.InstBaseRule{Name: "d"}, Identifier: "Missing", Replace: "1"},
+				wantErr: `can not find declaration "Missing"`,
+			},
+			{
+				name:    "raw rule",
+				r:       &rule.InstRawRule{InstBaseRule: rule.InstBaseRule{Name: "r"}, Func: "Missing", Raw: "_ = 1"},
+				wantErr: "can not find function Missing",
+			},
+			{
+				name: "directive rule",
+				r:    &rule.InstDirectiveRule{InstBaseRule: rule.InstBaseRule{Name: "dir"}, Directive: "custom:tag", Template: "_ = 1"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ip := newIP(t, workDir)
+				ip.compileArgs = append(ip.compileArgs, src)
+				_, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{tc.r})
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+				assert.NotNil(t, ip.target)
+			})
+		}
+	})
+
+	t.Run("validates invalid append_args even when target symbol is absent", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "plain.go", "package pkg\n\nfunc Hello() int { return 1 }\n")
+		ip := newIP(t, workDir)
+		invalidAppendRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "bad-append"},
+			FunctionCall: "net/http.Get",
+			ImportPath:   "net/http",
+			FuncName:     "Get",
+			AppendArgs:   []string{"func("},
+		}
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{invalidAppendRule})
+		require.ErrorContains(t, err, "failed to parse append_args entry")
+		require.ErrorContains(t, err, "applying rule bad-append")
+		assert.Nil(t, ip.target, "fast-skipped file must not be parsed")
+		assert.False(t, needsGlobals)
+	})
+
+	t.Run("validates invalid replace template even when target symbol is absent", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "plain.go", "package pkg\n\nfunc Hello() int { return 1 }\n")
+		ip := newIP(t, workDir)
+		invalidReplaceRule := &rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "bad-replace"},
+			FunctionCall: "net/http.Get",
+			ImportPath:   "net/http",
+			FuncName:     "Get",
+			Replace:      "wrap({{ . )",
+		}
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{invalidReplaceRule})
+		require.Error(t, err)
+		assert.False(t, needsGlobals)
+	})
+
+	t.Run("validates invalid lit rule even when target symbol is absent", func(t *testing.T) {
+		workDir := t.TempDir()
+		src := writeSrc(t, workDir, "plain.go", "package pkg\n\nfunc Hello() int { return 1 }\n")
+		ip := newIP(t, workDir)
+		invalidLitRule := &rule.InstLitRule{
+			InstBaseRule:  rule.InstBaseRule{Name: "bad-lit"},
+			StructLiteral: "net/http.Transport",
+			ImportPath:    "net/http",
+			TypeName:      "Transport",
+			Field: []*rule.InstLitField{
+				{Name: "Timeout", Value: "func("},
+			},
+		}
+
+		needsGlobals, err := ip.instrumentFile(t.Context(), src, []rule.InstRule{invalidLitRule})
+		require.ErrorContains(t, err, "failed to parse value")
+		assert.False(t, needsGlobals)
+
+		invalidPtrLit := &rule.InstLitRule{
+			InstBaseRule:  rule.InstBaseRule{Name: "bad-lit-ptr"},
+			StructLiteral: "net/http.Transport",
+			ImportPath:    "net/http",
+			TypeName:      "Transport",
+			Pointer:       "wrap({{ . )",
+		}
+		_, err = ip.instrumentFile(t.Context(), src, []rule.InstRule{invalidPtrLit})
+		require.ErrorContains(t, err, "failed to compile pointer template")
+
+		invalidValLit := &rule.InstLitRule{
+			InstBaseRule:  rule.InstBaseRule{Name: "bad-lit-val"},
+			StructLiteral: "net/http.Transport",
+			ImportPath:    "net/http",
+			TypeName:      "Transport",
+			Value:         "wrap({{ . )",
+		}
+		_, err = ip.instrumentFile(t.Context(), src, []rule.InstRule{invalidValLit})
+		require.ErrorContains(t, err, "failed to compile value template")
+	})
+}
+
+func TestCanFastSkipCallLitMatchers(t *testing.T) {
+	callRule := &rule.InstCallRule{ImportPath: "net/http", FuncName: "Get"}
+	methodRule := &rule.InstCallRule{
+		MethodCall: "database/sql.*DB.Query",
+		ImportPath: "database/sql",
+		RecvType:   "*DB",
+		FuncName:   "Query",
+	}
+	litRule := &rule.InstLitRule{ImportPath: "net/http", TypeName: "Transport"}
+	for _, tt := range []struct {
+		name   string
+		source string
+	}{
+		{"qualified", `package p; import "net/http"; func f() { http.Head(""); _ = http.Client{} }`},
+		{"aliased", `package p; import h "net/http"; func f() { h.Head(""); _ = &h.Client{} }`},
+		{"dot import", `package p; import . "net/http"; func f() { Head(""); _ = Client{} }`},
+		{"generic", `package p; import h "net/http"; func f() { h.Other[int](); _ = h.Other[int]{} }`},
+		{"unqualified", `package p; func f() { Head(); _ = Client{} }`},
+		{"wrong package", `package p; import "other"; func f() { other.Head(); _ = other.Client{} }`},
+		{"chained", `package p; func f() { x.h.Head(); _ = x.h.Client{} }`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "source.go")
+			require.NoError(t, os.WriteFile(file, []byte(tt.source), 0o600))
+			skipped, _ := canFastSkipCallLit(file, []rule.InstRule{callRule, methodRule, litRule})
+			require.True(t, skipped)
+			root, err := ast.NewAstParser().Parse(file, 0)
+			require.NoError(t, err)
+			aliases := map[string]string{"http": "net/http", "h": "net/http", "other": "other"}
+			dotImports := ast.DotImportedPaths(root)
+			var calls, literals int
+			dst.Inspect(root, func(n dst.Node) bool {
+				switch node := n.(type) {
+				case *dst.CallExpr:
+					calls++
+					assert.False(t, MatchesCallRule(node, callRule, aliases, dotImports))
+					assert.False(t, (&instrumentPhase{}).matchesMethodCallRule(t.Context(), node, methodRule))
+				case *dst.CompositeLit:
+					literals++
+					assert.False(t, MatchesLitRule(node, litRule, aliases))
+				}
+				return true
+			})
+			assert.Positive(t, calls)
+			assert.Positive(t, literals)
+		})
+	}
+}
+
+func BenchmarkInstrumentFile_CallRuleNoMatch(b *testing.B) {
+	workDir := b.TempDir()
+	var sb strings.Builder
+	sb.WriteString("package pkg\n\n")
+	for range 100 {
+		sb.WriteString("func Helper() int { return 42 }\n")
+	}
+	src := filepath.Join(workDir, "no_match.go")
+	if err := os.WriteFile(src, []byte(sb.String()), 0o644); err != nil {
+		b.Fatal(err)
+	}
+
+	rules := []rule.InstRule{
+		&rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "wrap-get"},
+			FunctionCall: "net/http.Get",
+			ImportPath:   "net/http",
+			FuncName:     "Get",
+			Replace:      "wrap({{ . }})",
+		},
+		&rule.InstLitRule{
+			InstBaseRule:  rule.InstBaseRule{Name: "mark-transport"},
+			StructLiteral: "net/http.Transport",
+			ImportPath:    "net/http",
+			TypeName:      "Transport",
+		},
+	}
+
+	ip := &instrumentPhase{
+		logger:      slog.Default(),
+		workDir:     workDir,
+		compileArgs: []string{"compile", "-p", "example.com/pkg", "-o", filepath.Join(workDir, "_pkg_.a")},
+	}
+
+	for b.Loop() {
+		ip.target = nil
+		ip.parser = nil
+		if _, err := ip.instrumentFile(b.Context(), src, rules); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestCanFastSkipCallLit_DirectiveWithCarriageReturn(t *testing.T) {
+	callRule := &rule.InstCallRule{ImportPath: "net/http", FuncName: "Get"}
+	for _, tt := range []struct {
+		name     string
+		source   string
+		wantSkip bool
+	}{
+		{"no directive", "package p\n\nfunc f() {\n\tother()\n}\n", true},
+		{"directive without cr", "package p\n\nfunc f() {\n\t//otelc:ignore\n\tother()\n}\n", false},
+		{"directive with cr", "package p\n\nfunc f() {\n\t//otel\rc:ignore\n\tother()\n}\n", false},
+		{"crlf without directive", "package p\r\n\r\nfunc f() {\r\n\tother()\r\n}\r\n", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "source.go")
+			require.NoError(t, os.WriteFile(file, []byte(tt.source), 0o600))
+			skipped, _ := canFastSkipCallLit(file, []rule.InstRule{callRule})
+			require.Equal(t, tt.wantSkip, skipped)
+		})
+	}
+}
+
+func BenchmarkInstrumentFile_MethodCallRuleNoMatch(b *testing.B) {
+	workDir := b.TempDir()
+	var sb strings.Builder
+	sb.WriteString("package pkg\n\n")
+	for i := range 40 {
+		fmt.Fprintf(&sb, "func Helper%d(x int) int { return x + %d }\n", i, i)
+	}
+	src := filepath.Join(workDir, "no_match.go")
+	if err := os.WriteFile(src, []byte(sb.String()), 0o600); err != nil {
+		b.Fatal(err)
+	}
+
+	rules := []rule.InstRule{
+		&rule.InstCallRule{
+			InstBaseRule: rule.InstBaseRule{Name: "wrap-zap-debug"},
+			MethodCall:   "go.uber.org/zap.(*Logger).Debug",
+			ImportPath:   "go.uber.org/zap",
+			RecvType:     "*Logger",
+			FuncName:     "Debug",
+			Replace:      "wrap({{ .Call }})",
+		},
+	}
+
+	ip := &instrumentPhase{
+		logger:      slog.Default(),
+		workDir:     workDir,
+		compileArgs: []string{"compile", "-p", "example.com/pkg", "-o", filepath.Join(workDir, "_pkg_.a")},
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		ip.target = nil
+		ip.parser = nil
+		if _, err := ip.instrumentFile(b.Context(), src, rules); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

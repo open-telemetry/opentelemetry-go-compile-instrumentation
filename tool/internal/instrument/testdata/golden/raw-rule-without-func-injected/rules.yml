@@ -1,0 +1,24 @@
+# Injects a function literal that returns an error.
+add_check:
+  target: main
+  where:
+    func: main
+  do:
+    - inject_code:
+        raw: |-
+          check := func() error {
+            return nil
+          }
+          _ = check()
+
+# Applied after add_check. It changes the literal of the source, not the one
+# that add_check injected.
+wrap_errors:
+  target: main
+  where:
+    kind: func_literal
+    last_result: error
+  do:
+    - inject_code:
+        order: 10
+        raw: println("wrapped")

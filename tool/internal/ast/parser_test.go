@@ -63,6 +63,30 @@ func TestFindPosition(t *testing.T) {
 	})
 }
 
+func TestLparen(t *testing.T) {
+	p := NewAstParser()
+	file, err := p.ParseSource("package main\n\nfunc Foo() {\n\tf(1)(2)\n}\n")
+	require.NoError(t, err)
+	fn := FindFuncDeclWithoutRecv(file, "Foo")
+	require.NotNil(t, fn)
+	outer, ok := fn.Body.List[0].(*dst.ExprStmt).X.(*dst.CallExpr)
+	require.True(t, ok)
+	inner, ok := outer.Fun.(*dst.CallExpr)
+	require.True(t, ok)
+
+	t.Run("calls that start together have their own parenthesis", func(t *testing.T) {
+		assert.Equal(t, p.FindPosition(inner), p.FindPosition(outer))
+		assert.Equal(t, 3, p.Lparen(inner).Column)
+		assert.Equal(t, 6, p.Lparen(outer).Column)
+		assert.Equal(t, 4, p.Lparen(outer).Line)
+	})
+
+	t.Run("unknown call returns invalid position", func(t *testing.T) {
+		pos := p.Lparen(&dst.CallExpr{Fun: Ident("orphan")})
+		assert.Equal(t, token.Position{}, pos)
+	})
+}
+
 func TestOriginalPosition(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orig.go")
 	src := "package main\n\nfunc Foo() {\n\tbar(1)\n}\n"
@@ -432,4 +456,40 @@ func TestRenderFile(t *testing.T) {
 	buf, err := RenderFile(file)
 	require.NoError(t, err)
 	assert.Contains(t, string(buf), "func Bar()")
+}
+
+func TestParseBytesFast(t *testing.T) {
+	file, err := ParseBytesFast("sample.go", []byte("package sample\n\n// doc\nfunc Hello() {}\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "sample", file.Name.Name)
+
+	_, err = ParseBytesFast("broken.go", []byte("package broken\nfunc ("))
+	require.Error(t, err)
+}
+
+func TestParseBytesFastNoComments(t *testing.T) {
+	src := []byte("package sample\n\n//otelc:ignore\nfunc Hello() {}\n")
+	file, err := ParseBytesFastNoComments("sample.go", src)
+	require.NoError(t, err)
+	assert.Equal(t, "sample", file.Name.Name)
+	assert.False(t, FileHasDirective(file, "otelc:ignore"))
+
+	_, err = ParseBytesFastNoComments("broken.go", []byte("package broken\nfunc ("))
+	require.Error(t, err)
+}
+
+func TestParseBytes(t *testing.T) {
+	p := NewAstParser()
+	file, err := p.ParseBytes("/tmp/example.go", []byte("package main\n\nfunc Foo() {}\n"), parser.ParseComments)
+	require.NoError(t, err)
+	assert.True(t, p.Parsed(file))
+	fn := FindFuncDeclWithoutRecv(file, "Foo")
+	require.NotNil(t, fn)
+	pos, ok := p.OriginalPosition(fn)
+	require.True(t, ok)
+	assert.Equal(t, "example.go", pos.Filename)
+
+	_, err = p.ParseBytes("nonexistent.go", nil, parser.ParseComments)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to parse file nonexistent.go")
 }

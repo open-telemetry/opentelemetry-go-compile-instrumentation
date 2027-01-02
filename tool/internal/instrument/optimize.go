@@ -4,6 +4,8 @@
 package instrument
 
 import (
+	"slices"
+
 	"github.com/dave/dst"
 
 	"go.opentelemetry.io/otelc/tool/ex"
@@ -79,9 +81,12 @@ import (
 
 // tJump describes a trampoline-jump-if optimization candidate
 type tJump struct {
-	target *dst.FuncDecl      // Target function we are hooking on
-	ifStmt *dst.IfStmt        // Trampoline-jump-if statement
-	rule   *rule.InstFuncRule // Rule associated with the trampoline-jump-if
+	target        *dst.FuncDecl      // Target function we are hooking on
+	ifStmt        *dst.IfStmt        // Trampoline-jump-if statement
+	rule          *rule.InstFuncRule // Rule associated with the trampoline-jump-if
+	unusedContext bool               // Neither hook references its HookContext parameter
+	beforeRetVals bool               // The Before trampoline also receives the return values
+	typedContext  bool               // HookContextImpl keeps parameters and results in typed fields
 }
 
 func mustTJump(ifStmt *dst.IfStmt) {
@@ -122,6 +127,9 @@ func removeAfterTrampolineCall(tjump *tJump) error {
 func newHookContextImpl(tjump *tJump) dst.Expr {
 	targetFunc := tjump.target
 	structName := trampolineHookContextImplType + tjump.rule.Identity()
+	if tjump.typedContext {
+		return ast.StructLit(structName)
+	}
 
 	// Build params slice: []interface{}{&param1, &param2, ...}
 	// Use createHookArgs to handle underscore parameters correctly
@@ -153,7 +161,10 @@ func newHookContextImpl(tjump *tJump) dst.Expr {
 
 func removeBeforeTrampolineCall(targetFile *dst.File, tjump *tJump) error {
 	// Construct HookContext on the fly and pass to After trampoline defer call
-	hookContextExpr := newHookContextImpl(tjump)
+	var hookContextExpr dst.Expr = ast.Nil()
+	if !tjump.unusedContext {
+		hookContextExpr = newHookContextImpl(tjump)
+	}
 	// Find defer call to After and replace its call context with new one
 	found := false
 	block := util.AssertType[*dst.BlockStmt](tjump.ifStmt.Else)
@@ -198,29 +209,143 @@ func removeAfterTrampolineDecl(targetFile *dst.File, tjump *tJump) error {
 	return ex.Newf("can not remove After trampoline function")
 }
 
-// canFlattenTJump checks if the tjump can be safely flattened based on
-// the hook function's usage of HookContext. Returns true if:
-// 1. SetSkipCall is never called (so skip is always false)
-// 2. The HookContext parameter is only used as a receiver for method calls
-func canFlattenTJump(hookFunc *dst.FuncDecl) bool {
+// emptyUnusedHookContextMethods empties the bodies (not the declarations) of
+// the return-value methods on tjump's HookContextImpl when there is no After
+// hook to populate returnVals. These methods stay reachable through the
+// HookContext interface from a Before hook. Without this, a target function
+// with at least one return value crashes there today: GetReturnVal/
+// SetReturnVal's generated case clauses index into the nil returnVals slice
+// for any in-range idx, panicking with "index out of range" rather than
+// returning a sane value, since the After trampoline that would populate
+// returnVals never runs. This replaces those bodies with nil/no-op/0
+// (matching what an out-of-range idx already returned), fixing the crash
+// instead of papering over it, since a panic here would abort the Before
+// hook partway through under the trampoline's recover, or crash the app
+// outright if the context escaped it.
+//
+// Done in the optimize pass alongside the other no-After removals, so the
+// decision stays with the rule.After == "" branch: generation always
+// produces the full real method bodies first, since it has no per-rule
+// knowledge of After yet, and only this pass (which does, via tjump.rule)
+// empties the three that go unused.
+//
+// Generic targets keep their per-slot guards: rewriteHookContextMethods made
+// the type-parameter slots of GetReturnVal and SetReturnVal panic,
+// regardless of After, since they are unsupported for generics altogether
+// (see #1252/#1173). Those panic clauses are kept; only the concrete-slot
+// clauses are dropped, since they would index into the nil returnVals
+// slice and panic with "index out of range" for any in-range idx. A dropped
+// idx falls through the switch to the trailing return nil / empty body.
+// GetReturnValCount is emptied to return 0 for generic and non-generic
+// targets alike, since returnVals is never populated without an After
+// hook.
+func emptyUnusedHookContextMethods(targetFile *dst.File, tjump *tJump) error {
+	structName := trampolineHookContextImplType + tjump.rule.Identity()
+
+	var getReturnVal, setReturnVal, getReturnValCount *dst.FuncDecl
+	found := 0
+	for _, decl := range targetFile.Decls {
+		funcDecl, ok := decl.(*dst.FuncDecl)
+		if !ok || !ast.HasReceiver(funcDecl) {
+			continue
+		}
+		starExpr, ok := funcDecl.Recv.List[0].Type.(*dst.StarExpr)
+		if !ok {
+			continue
+		}
+		recvIdent, ok := starExpr.X.(*dst.Ident)
+		if !ok || recvIdent.Name != structName {
+			continue
+		}
+		switch funcDecl.Name.Name {
+		case trampolineGetReturnValName:
+			getReturnVal = funcDecl
+		case trampolineSetReturnValName:
+			setReturnVal = funcDecl
+		case trampolineGetReturnValCountName:
+			getReturnValCount = funcDecl
+		default:
+			continue
+		}
+		found++
+	}
+	const expectedReturnValMethods = 3
+	if found != expectedReturnValMethods {
+		return ex.Newf("can not find unused HookContext methods for %s (found %d, expected %d)",
+			structName, found, expectedReturnValMethods)
+	}
+
+	// returnVals is never populated without an After hook, so the count is
+	// always 0, even for generic targets.
+	getReturnValCount.Body = ast.Block(ast.ReturnStmt(ast.Exprs(ast.IntLit(0))))
+
+	if findTargetGenericType(targetFile, tjump.target) != nil {
+		// Generic target: keep the type-parameter panic clauses, drop the
+		// concrete-slot clauses that would index into the nil returnVals.
+		dropConcreteSlotClauses(getReturnVal)
+		dropConcreteSlotClauses(setReturnVal)
+		return nil
+	}
+
+	// Non-generic target: replace both bodies wholesale.
+	getReturnVal.Body = ast.Block(ast.ReturnStmt(ast.Exprs(ast.Nil())))
+	setReturnVal.Body = ast.BlockStmts()
+	return nil
+}
+
+// dropConcreteSlotClauses removes the case clauses of the type-aware switch
+// that starts method's body which do not panic, keeping only the ones
+// rewriteReturnValMethods emits for type-parameter slots.
+func dropConcreteSlotClauses(method *dst.FuncDecl) {
+	switchStmt := util.AssertType[*dst.SwitchStmt](method.Body.List[0])
+	kept := make([]dst.Stmt, 0, len(switchStmt.Body.List))
+	for _, stmt := range switchStmt.Body.List {
+		if isPanicClause(util.AssertType[*dst.CaseClause](stmt)) {
+			kept = append(kept, stmt)
+		}
+	}
+	switchStmt.Body.List = kept
+}
+
+// isPanicClause reports whether clause's body is exactly one panic call.
+func isPanicClause(clause *dst.CaseClause) bool {
+	if len(clause.Body) != 1 {
+		return false
+	}
+	exprStmt, ok := clause.Body[0].(*dst.ExprStmt)
+	if !ok {
+		return false
+	}
+	call, ok := exprStmt.X.(*dst.CallExpr)
+	if !ok {
+		return false
+	}
+	ident, ok := call.Fun.(*dst.Ident)
+	return ok && ident.Name == "panic"
+}
+
+// hookContextParam returns the name of the HookContext parameter of hookFunc,
+// which is always its first one, or "" when the hook cannot refer to it.
+func hookContextParam(hookFunc *dst.FuncDecl) string {
 	if hookFunc.Type == nil || hookFunc.Type.Params == nil || len(hookFunc.Type.Params.List) == 0 {
-		return true
+		return ""
 	}
-	firstParam := hookFunc.Type.Params.List[0]
-	if len(firstParam.Names) == 0 {
-		// If the parameter is unnamed, it cannot be referenced in the body
-		// Thus it doesn't escape and SetSkipCall cannot be called.
-		return true
+	names := hookFunc.Type.Params.List[0].Names
+	if len(names) == 0 || names[0].Name == ast.IdentIgnore {
+		return ""
 	}
+	return names[0].Name
+}
 
-	// The hook context parameter is always the first parameter of the hook function.
-	hookContextParam := firstParam.Names[0].Name
-
-	// Check if the hook function references SetSkipCall on the hook context.
-	// If found, the trampoline-jump-if cannot be flattened. Match the bare
-	// selector rather than requiring a CallExpr, so the method-value form
-	// (f := ctx.SetSkipCall) is caught too: the escape analysis below treats
-	// it as a valid receiver use and would otherwise allow flattening.
+// usesContextMethod reports whether hookFunc selects method on its HookContext
+// parameter. It matches the bare selector rather than requiring a CallExpr, so
+// the method-value form (f := ctx.SetSkipCall) is caught too: contextEscapes
+// treats it as a valid receiver use.
+func usesContextMethod(hookFunc *dst.FuncDecl, method string) bool {
+	param := hookContextParam(hookFunc)
+	if param == "" {
+		return false
+	}
 	found := false
 	dst.Inspect(hookFunc, func(node dst.Node) bool {
 		if found {
@@ -231,22 +356,23 @@ func canFlattenTJump(hookFunc *dst.FuncDecl) bool {
 			return true
 		}
 		id, isID := sel.X.(*dst.Ident)
-		if isID && id.Name == hookContextParam && sel.Sel.Name == trampolineSetSkipCallName {
+		if isID && id.Name == param && sel.Sel.Name == method {
 			found = true
 			return false
 		}
 		return true
 	})
-	if found {
+	return found
+}
+
+// contextEscapes reports whether hookFunc uses its HookContext parameter for
+// anything but selecting a method on it, such as passing it to a helper.
+func contextEscapes(hookFunc *dst.FuncDecl) bool {
+	param := hookContextParam(hookFunc)
+	if param == "" {
 		return false
 	}
-
-	// Check if the hook context parameter escapes (used for non-method calls)
 	escape := false
-	if hookContextParam == ast.IdentIgnore {
-		// If the parameter is ignored, it doesn't escape because it is not used
-		return true
-	}
 	dst.Inspect(hookFunc.Body, func(n dst.Node) bool {
 		if escape {
 			return false
@@ -254,7 +380,7 @@ func canFlattenTJump(hookFunc *dst.FuncDecl) bool {
 		switch n := n.(type) {
 		case *dst.SelectorExpr:
 			// Check if ictx is used as method receiver: ictx.Method()
-			if id, ok := n.X.(*dst.Ident); ok && id.Name == hookContextParam {
+			if id, ok := n.X.(*dst.Ident); ok && id.Name == param {
 				// Valid usage.
 				// Return false to stop visiting children, so we don't visit
 				// the Ident "ictx", which would be caught by the case below.
@@ -264,14 +390,31 @@ func canFlattenTJump(hookFunc *dst.FuncDecl) bool {
 			// If we encounter ictx here, it means it wasn't part of a method
 			// call receiver (because we returned false above). So it is an
 			// invalid usage.
-			if n.Name == hookContextParam {
+			if n.Name == param {
 				escape = true
 				return false
 			}
 		}
 		return true
 	})
-	return !escape
+	return escape
+}
+
+// canFlattenTJump checks if the tjump can be safely flattened based on
+// the hook function's usage of HookContext. Returns true if:
+// 1. SetSkipCall is never called (so skip is always false)
+// 2. The HookContext parameter is only used as a receiver for method calls
+func canFlattenTJump(hookFunc *dst.FuncDecl) bool {
+	return !usesContextMethod(hookFunc, trampolineSetSkipCallName) && !contextEscapes(hookFunc)
+}
+
+// mayReplaceCall checks if a Before hook may skip the target call and set the
+// values it returns instead. A hook that passes its HookContext on can do both
+// in a helper, so it counts as well.
+func mayReplaceCall(hookFunc *dst.FuncDecl) bool {
+	return contextEscapes(hookFunc) ||
+		usesContextMethod(hookFunc, trampolineSetSkipCallName) &&
+			usesContextMethod(hookFunc, trampolineSetReturnValName)
 }
 
 // flattenTJump transforms the trampoline-jump-if AST to a flattened form.
@@ -353,11 +496,71 @@ func stripTJumpLabel(tjump *tJump) {
 	ifStmt.Decs.If = nil
 }
 
+// omitUnusedContext marks tjump when no hook of its rule uses the hook
+// context, and removes building the context from the rule's trampolines.
+func (ip *instrumentPhase) omitUnusedContext(tjump *tJump) error {
+	usesContext, err := ip.ruleUsesContext(tjump.rule)
+	if err != nil {
+		return err
+	}
+	tjump.unusedContext = !usesContext
+	if !tjump.unusedContext {
+		return nil
+	}
+	for _, before := range []bool{true, false} {
+		name := makeName(tjump.rule, tjump.target, before)
+		for _, decl := range ip.target.Decls {
+			if fn, ok := decl.(*dst.FuncDecl); ok && fn.Name.Name == name {
+				omitTrampolineContext(fn, before)
+				if !before && tjump.typedContext && tjump.rule.After != "" {
+					omitTypedAfterParams(tjump, fn)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func omitTypedAfterParams(tjump *tJump, fn *dst.FuncDecl) {
+	paramCount := len(findTargetParamType(tjump.target).List)
+	fn.Type.Params.List = slices.Delete(fn.Type.Params.List, 1, 1+paramCount)
+	dst.Inspect(tjump.ifStmt, func(n dst.Node) bool {
+		call, ok := n.(*dst.CallExpr)
+		if !ok {
+			return true
+		}
+		if id, isIdent := call.Fun.(*dst.Ident); isIdent && id.Name == fn.Name.Name {
+			call.Args = slices.Delete(call.Args, 1, 1+paramCount)
+		}
+		return true
+	})
+}
+
+// removeAfterTrampoline removes the After trampoline of a rule that has no
+// After hook: its deferred call, its declaration, and the HookContext methods
+// that only it would have used, unless the Before hook uses them.
+func (ip *instrumentPhase) removeAfterTrampoline(tjump *tJump) error {
+	if err := removeAfterTrampolineCall(tjump); err != nil {
+		return err
+	}
+	if err := removeAfterTrampolineDecl(ip.target, tjump); err != nil {
+		return err
+	}
+	if tjump.beforeRetVals {
+		return nil
+	}
+	return emptyUnusedHookContextMethods(ip.target, tjump)
+}
+
 func (ip *instrumentPhase) optimizeTJumps() error {
 	for _, tjump := range ip.tjumps {
 		mustTJump(tjump.ifStmt)
 		// Strip the trampoline-jump-if anchor label as no longer needed
 		stripTJumpLabel(tjump)
+
+		if err := ip.omitUnusedContext(tjump); err != nil {
+			return err
+		}
 
 		// No After hook present? Remove generated calls to After trampoline.
 		// Why we don't remove the whole else block of trampoline-jump-if? Well,
@@ -367,12 +570,7 @@ func (ip *instrumentPhase) optimizeTJumps() error {
 		removedOnExit := false
 		rule := tjump.rule
 		if rule.After == "" {
-			err := removeAfterTrampolineCall(tjump)
-			if err != nil {
-				return err
-			}
-			err = removeAfterTrampolineDecl(ip.target, tjump)
-			if err != nil {
+			if err := ip.removeAfterTrampoline(tjump); err != nil {
 				return err
 			}
 			removedOnExit = true

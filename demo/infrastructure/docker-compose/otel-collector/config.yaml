@@ -108,3 +108,12 @@ service:
   telemetry:
     logs:
       level: info
+    # Expose the collector's own metrics on 0.0.0.0:8888 so Prometheus can scrape
+    # the "otel-collector" job (defaults to localhost-only in recent releases)
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888

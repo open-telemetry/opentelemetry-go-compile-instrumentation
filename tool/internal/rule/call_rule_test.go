@@ -5,11 +5,26 @@ package rule
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCallRuleUnicodeSelectors(t *testing.T) {
+	for _, selector := range []string{
+		"function_call: example.com/lib.Écrire",
+		"method_call: example.com/lib.*Émetteur.写",
+	} {
+		r, err := NewInstCallRule([]byte(selector+"\nreplace: 'wrap({{ . }})'\n"), "unicode")
+		require.NoError(t, err)
+		assert.Equal(t, "example.com/lib", r.ImportPath)
+		assert.NotEmpty(t, r.FuncName)
+	}
+	_, err := NewInstCallRule([]byte("function_call: example.com/lib.Name²\nreplace: 'wrap({{ . }})'\n"), "invalid")
+	require.Error(t, err)
+}
 
 func TestNewInstCallRule(t *testing.T) {
 	tests := []struct {
@@ -69,6 +84,73 @@ function_call: fmt.Println
 replace: "fmt.Print({{ range $i := .CallArgumentCount }}{{ if $i }}, {{ end }}{{ $.CallArgument $i }}{{ end }})"
 `,
 			ruleName: "wrap_println",
+		},
+		{
+			name: "replace with only CallReceiver and CallArguments",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "{{ .CallReceiver }}.With(fields()...).Info({{ .CallArguments }})"
+`,
+			ruleName: "wrap_zap_info",
+			check: func(t *testing.T, r *InstCallRule) {
+				assert.Equal(t, "{{ .CallReceiver }}.With(fields()...).Info({{ .CallArguments }})", r.Replace)
+			},
+		},
+		{
+			name: "replace with only CallReceiver",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Sync
+replace: "flush({{.CallReceiver}})"
+`,
+			ruleName: "wrap_zap_sync",
+		},
+		{
+			name: "replace with only CallArguments trim markers",
+			yaml: `
+function_call: fmt.Println
+replace: "tracedPrintln({{- .CallArguments -}})"
+`,
+			ruleName: "wrap_println",
+		},
+		{
+			name: "replace with CallArguments in a pipeline",
+			yaml: `
+function_call: fmt.Println
+replace: "tracedPrintln({{ .CallArguments | print }})"
+`,
+			ruleName: "wrap_println",
+		},
+		{
+			name: "replace with CallReceiver in range",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "{{ range $i := .CallArgumentCount }}{{ end }}{{ $.CallReceiver }}.Info({{ $.CallArguments }})"
+`,
+			ruleName: "wrap_zap_info",
+		},
+		{
+			name: "replace with CallReceiver, CallMethodName, and CallArguments",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "{{ .CallReceiver }}.With(fields()...).{{ .CallMethodName }}({{ .CallArguments }})"
+`,
+			ruleName: "wrap_zap_logs",
+		},
+		{
+			name: "replace with CallFuncName and CallArguments",
+			yaml: `
+function_call: net/http.Get
+replace: "tracedhttp.{{ .CallFuncName }}({{ .CallArguments }})"
+`,
+			ruleName: "wrap_http_calls",
+		},
+		{
+			name: "method_call replace with FuncName stays allowed alongside CallMethodName",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: 'trace("{{ .FuncName }}", {{ . }})'
+`,
+			ruleName: "wrap_zap_with_enclosing",
 		},
 		{
 			name: "append_args only",
@@ -149,7 +231,7 @@ replace: "noPlaceholder()"
 `,
 			ruleName:    "bad",
 			wantErr:     true,
-			errContains: "replace must contain {{ . }} or {{ .CallArgument N }} placeholder",
+			errContains: "replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} or {{ .CallReceiver }} placeholder",
 		},
 		{
 			name: "replace with only CallArgumentCount",
@@ -159,7 +241,7 @@ replace: "count({{ .CallArgumentCount }})"
 `,
 			ruleName:    "bad",
 			wantErr:     true,
-			errContains: "replace must contain {{ . }} or {{ .CallArgument N }} placeholder",
+			errContains: "replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} or {{ .CallReceiver }} placeholder",
 		},
 		{
 			name: "replace with CallArgument missing index",
@@ -169,7 +251,87 @@ replace: "wrapper({{ .CallArgument }})"
 `,
 			ruleName:    "bad",
 			wantErr:     true,
-			errContains: "replace must contain {{ . }} or {{ .CallArgument N }} placeholder",
+			errContains: "replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} or {{ .CallReceiver }} placeholder",
+		},
+		{
+			name: "replace with CallReceiver as a prefix of another name",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "wrapper({{ .CallReceiverName }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} or {{ .CallReceiver }} placeholder",
+		},
+		{
+			name: "function_call with CallReceiver",
+			yaml: `
+function_call: fmt.Println
+replace: "{{ .CallReceiver }}.Println({{ .CallArguments }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace uses {{ .CallReceiver }}, which requires method_call, but the rule uses function_call",
+		},
+		{
+			name: "function_call with CallMethodName",
+			yaml: `
+function_call: fmt.Println
+replace: "traced.{{ .CallMethodName }}({{ .CallArguments }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace uses {{ .CallMethodName }}, which requires method_call, but the rule uses function_call",
+		},
+		{
+			name: "method_call with CallFuncName",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "{{ .CallReceiver }}.With(fields()...).{{ .CallFuncName }}({{ .CallArguments }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace uses {{ .CallFuncName }}, which requires function_call, but the rule uses method_call",
+		},
+		{
+			name: "replace with CallMethodName as a prefix of another name",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "wrapper({{ .CallMethodNameExtra }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} or {{ .CallReceiver }} placeholder",
+		},
+		{
+			name: "replace with only CallMethodName",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "record({{ .CallMethodName }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} or {{ .CallReceiver }} placeholder",
+		},
+		{
+			name: "replace with only CallFuncName",
+			yaml: `
+function_call: net/http.Get
+replace: "record({{ .CallFuncName }})"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} or {{ .CallReceiver }} placeholder",
+		},
+		{
+			name: "replace with only Receiver",
+			yaml: `
+method_call: go.uber.org/zap.*Logger.Info
+replace: "{{ .Receiver }}.Info()"
+`,
+			ruleName:    "bad",
+			wantErr:     true,
+			errContains: "replace must contain a {{ . }}, {{ .CallArgument N }}, {{ .CallArguments }} or {{ .CallReceiver }} placeholder",
 		},
 		{
 			name: "empty append_args entry",
@@ -417,6 +579,84 @@ func TestParseMethodCall(t *testing.T) {
 			assert.Equal(t, tt.wantImportPath, importPath)
 			assert.Equal(t, tt.wantRecvType, recvType)
 			assert.Equal(t, tt.wantFuncName, funcName)
+		})
+	}
+}
+
+func TestCallRulesByFileJSON(t *testing.T) {
+	dir := t.TempDir()
+	fileA := filepath.Join(dir, "a.go")
+	fileB := filepath.Join(dir, "b.go")
+	methodRule, err := NewInstCallRule([]byte(`
+target: "**"
+method_call: net/http.*Client.Do
+replace: "{{ . }}"
+`), "wrap_do")
+	require.NoError(t, err)
+	funcRule, err := NewInstCallRule([]byte(`
+target: "**"
+function_call: net/http.Get
+replace: "{{ . }}"
+`), "wrap_get")
+	require.NoError(t, err)
+	copyOfMethodRule := *methodRule
+
+	rules := CallRulesByFile{
+		fileA: {methodRule, funcRule},
+		// A copy with the same content is stored once too.
+		fileB: {&copyOfMethodRule},
+	}
+	data, err := json.Marshal(rules)
+	require.NoError(t, err)
+
+	var form struct {
+		Rules []json.RawMessage `json:"rules"`
+		Files map[string][]int  `json:"files"`
+	}
+	require.NoError(t, json.Unmarshal(data, &form))
+	assert.Len(t, form.Rules, 2, "each rule must be stored once")
+	assert.Equal(t, map[string][]int{fileA: {0, 1}, fileB: {0}}, form.Files)
+
+	again, err := json.Marshal(rules)
+	require.NoError(t, err)
+	assert.Equal(t, string(data), string(again), "the encoding must not change between runs")
+
+	var decoded CallRulesByFile
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	require.Len(t, decoded[fileA], 2)
+	require.Len(t, decoded[fileB], 1)
+	assert.Equal(t, *methodRule, *decoded[fileA][0])
+	assert.Equal(t, *funcRule, *decoded[fileA][1])
+	assert.Same(t, decoded[fileA][0], decoded[fileB][0], "files that refer to one rule share it")
+	assert.Equal(t, "Do", decoded[fileB][0].FuncName)
+}
+
+func TestCallRulesByFileJSONEmpty(t *testing.T) {
+	data, err := json.Marshal(CallRulesByFile{})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{}`, string(data))
+	var decoded CallRulesByFile
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.NotNil(t, decoded)
+	assert.Empty(t, decoded)
+
+	data, err = json.Marshal(CallRulesByFile(nil))
+	require.NoError(t, err)
+	assert.Equal(t, "null", string(data))
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.Nil(t, decoded)
+}
+
+func TestCallRulesByFileJSONErrors(t *testing.T) {
+	for name, data := range map[string]string{
+		"index out of range":  `{"rules":[],"files":{"/a.go":[0]}}`,
+		"negative index":      `{"rules":[{"function_call":"net/http.Get","replace":"{{ . }}"}],"files":{"/a.go":[-1]}}`,
+		"null rule":           `{"rules":[null],"files":{"/a.go":[0]}}`,
+		"rules keyed by file": `{"/a.go":[{"function_call":"net/http.Get","replace":"{{ . }}"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var decoded CallRulesByFile
+			require.Error(t, json.Unmarshal([]byte(data), &decoded))
 		})
 	}
 }

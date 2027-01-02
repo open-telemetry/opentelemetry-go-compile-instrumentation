@@ -86,7 +86,10 @@
       "id": 1,
       "options": {
         "legend": {
-          "calcs": ["mean", "max"],
+          "calcs": [
+            "mean",
+            "max"
+          ],
           "displayMode": "table",
           "placement": "right",
           "showLegend": true
@@ -102,7 +105,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (service_name) (rate(http_server_request_duration_count{job=\"otel-metrics\"}[1m]))",
+          "expr": "sum by (service_name) (rate(traces_span_metrics_calls_total{span_kind=\"SPAN_KIND_SERVER\"}[1m]))",
           "refId": "A",
           "legendFormat": "{{service_name}}"
         }
@@ -183,7 +186,10 @@
       "id": 2,
       "options": {
         "legend": {
-          "calcs": ["mean", "p95"],
+          "calcs": [
+            "mean",
+            "p95"
+          ],
           "displayMode": "table",
           "placement": "right",
           "showLegend": true
@@ -199,7 +205,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (service_name, le) (rate(http_server_request_duration_bucket{job=\"otel-metrics\"}[1m])))",
+          "expr": "histogram_quantile(0.95, sum by (service_name, le) (rate(traces_span_metrics_duration_milliseconds_bucket{span_kind=\"SPAN_KIND_SERVER\"}[1m]))) / 1000",
           "refId": "A",
           "legendFormat": "{{service_name}} - p95"
         },
@@ -208,7 +214,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (service_name, le) (rate(http_server_request_duration_bucket{job=\"otel-metrics\"}[1m])))",
+          "expr": "histogram_quantile(0.99, sum by (service_name, le) (rate(traces_span_metrics_duration_milliseconds_bucket{span_kind=\"SPAN_KIND_SERVER\"}[1m]))) / 1000",
           "refId": "B",
           "legendFormat": "{{service_name}} - p99"
         }
@@ -343,27 +349,18 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (service_name, http_status_code) (rate(http_server_request_duration_count{job=\"otel-metrics\",http_status_code=~\"2..\"}[1m])) / sum by (service_name) (rate(http_server_request_duration_count{job=\"otel-metrics\"}[1m]))",
+          "expr": "sum by (service_name) (rate(traces_span_metrics_calls_total{span_kind=\"SPAN_KIND_SERVER\",status_code!=\"STATUS_CODE_ERROR\"}[1m])) / sum by (service_name) (rate(traces_span_metrics_calls_total{span_kind=\"SPAN_KIND_SERVER\"}[1m]))",
           "refId": "A",
-          "legendFormat": "{{service_name}} - 2xx"
+          "legendFormat": "{{service_name}} - ok"
         },
         {
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (service_name, http_status_code) (rate(http_server_request_duration_count{job=\"otel-metrics\",http_status_code=~\"4..\"}[1m])) / sum by (service_name) (rate(http_server_request_duration_count{job=\"otel-metrics\"}[1m]))",
+          "expr": "sum by (service_name) (rate(traces_span_metrics_calls_total{span_kind=\"SPAN_KIND_SERVER\",status_code=\"STATUS_CODE_ERROR\"}[1m])) / sum by (service_name) (rate(traces_span_metrics_calls_total{span_kind=\"SPAN_KIND_SERVER\"}[1m]))",
           "refId": "B",
-          "legendFormat": "{{service_name}} - 4xx"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum by (service_name, http_status_code) (rate(http_server_request_duration_count{job=\"otel-metrics\",http_status_code=~\"5..\"}[1m])) / sum by (service_name) (rate(http_server_request_duration_count{job=\"otel-metrics\"}[1m]))",
-          "refId": "C",
-          "legendFormat": "{{service_name}} - 5xx"
+          "legendFormat": "{{service_name}} - error"
         }
       ],
       "title": "HTTP Status Codes",
@@ -471,7 +468,10 @@
       "id": 5,
       "options": {
         "legend": {
-          "calcs": ["mean", "max"],
+          "calcs": [
+            "mean",
+            "max"
+          ],
           "displayMode": "table",
           "placement": "right",
           "showLegend": true
@@ -487,9 +487,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (service_name, http_method, http_target) (rate(http_server_request_duration_count{job=\"otel-metrics\"}[1m]))",
+          "expr": "sum by (service_name, http_method, http_route) (rate(traces_span_metrics_calls_total{span_kind=\"SPAN_KIND_SERVER\"}[1m]))",
           "refId": "A",
-          "legendFormat": "{{service_name}} - {{http_method}} {{http_target}}"
+          "legendFormat": "{{service_name}} - {{http_method}} {{http_route}}"
         }
       ],
       "title": "HTTP Requests by Endpoint",
@@ -498,7 +498,11 @@
   ],
   "refresh": "5s",
   "schemaVersion": 39,
-  "tags": ["services", "http", "traces"],
+  "tags": [
+    "services",
+    "http",
+    "traces"
+  ],
   "templating": {
     "list": []
   },

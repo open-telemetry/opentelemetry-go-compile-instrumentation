@@ -4,9 +4,11 @@
 package util
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -890,6 +892,36 @@ func TestStripToolexecFromGoflags(t *testing.T) {
 			goflags:  "  -mod=mod   -toolexec=otelc  ",
 			expected: "-mod=mod",
 		},
+		{
+			name:     "bare toolexec boolean flag",
+			goflags:  "-toolexec",
+			expected: "",
+		},
+		{
+			name:     "bare double-dash toolexec flag",
+			goflags:  "--toolexec=otelc",
+			expected: "",
+		},
+		{
+			name:     "bare double-dash toolexec boolean flag",
+			goflags:  "--toolexec",
+			expected: "",
+		},
+		{
+			name:     "single-quoted double-dash toolexec flag with space",
+			goflags:  "'--toolexec=otelc toolexec'",
+			expected: "",
+		},
+		{
+			name:     "double-quoted double-dash toolexec flag with space",
+			goflags:  `"--toolexec=otelc toolexec"`,
+			expected: "",
+		},
+		{
+			name:     "double-dash toolexec flag between other flags",
+			goflags:  "-mod=mod '--toolexec=otelc toolexec' -race",
+			expected: "-mod=mod -race",
+		},
 	}
 
 	for _, tt := range tests {
@@ -897,6 +929,184 @@ func TestStripToolexecFromGoflags(t *testing.T) {
 			if got := StripToolexecFromGoflags(tt.goflags); got != tt.expected {
 				t.Errorf("StripToolexecFromGoflags(%q) = %q, want %q", tt.goflags, got, tt.expected)
 			}
+		})
+	}
+}
+
+func TestStripJSONFromGoflags(t *testing.T) {
+	tests := []struct {
+		name       string
+		goflags    string
+		expected   string
+		jsonOutput bool
+	}{
+		{name: "empty", goflags: "", expected: ""},
+		{name: "no json flag", goflags: "-mod=mod -race", expected: "-mod=mod -race"},
+		{name: "bare json flag", goflags: "-mod=mod -json -race", expected: "-mod=mod -race", jsonOutput: true},
+		{name: "double-dash json flag", goflags: "--json", expected: "", jsonOutput: true},
+		{name: "json flag set to true", goflags: "-json=true", expected: "", jsonOutput: true},
+		{name: "json flag set to false", goflags: "-mod=mod -json=false", expected: "-mod=mod"},
+		{name: "quoted json flag", goflags: "'-json' '-tags=a b'", expected: "'-tags=a b'", jsonOutput: true},
+		{name: "last json flag wins", goflags: "-json -json=false", expected: ""},
+		{name: "invalid json value is kept", goflags: "-json=maybe", expected: "-json=maybe"},
+		{name: "other flags with a json prefix are kept", goflags: "-jsonfoo", expected: "-jsonfoo"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, jsonOutput := StripJSONFromGoflags(tt.goflags)
+			assert.Equal(t, tt.expected, got)
+			assert.Equal(t, tt.jsonOutput, jsonOutput)
+		})
+	}
+}
+
+func TestStripModfileFromGoflags(t *testing.T) {
+	tests := []struct {
+		name     string
+		goflags  string
+		expected string
+		modfile  string
+	}{
+		{name: "empty"},
+		{name: "no modfile flag", goflags: "-mod=mod -race", expected: "-mod=mod -race"},
+		{name: "modfile flag", goflags: "-modfile=alt.mod -race", expected: "-race", modfile: "alt.mod"},
+		{name: "double-dash modfile flag", goflags: "--modfile=alt.mod", modfile: "alt.mod"},
+		{name: "quoted modfile flag", goflags: "'-modfile=a b.mod' -race", expected: "-race", modfile: "a b.mod"},
+		{name: "last modfile flag wins", goflags: "-modfile=a.mod -modfile=b.mod", modfile: "b.mod"},
+		{name: "empty modfile flag resets", goflags: "-modfile=a.mod -modfile="},
+		{name: "flag without a value is kept", goflags: "-modfile", expected: "-modfile"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, modfile := StripModfileFromGoflags(tt.goflags)
+			assert.Equal(t, tt.expected, got)
+			assert.Equal(t, tt.modfile, modfile)
+		})
+	}
+}
+
+func TestUserBuildTags(t *testing.T) {
+	tests := []struct {
+		name       string
+		goflags    []string
+		buildFlags []string
+		expected   []string
+	}{
+		{name: "empty flags", expected: nil},
+		{name: "tags in goflags with equals", goflags: []string{"-tags=a,b"}, expected: []string{"a", "b"}},
+		{name: "tags in goflags with space", goflags: []string{"-tags", "a,b"}, expected: []string{"a", "b"}},
+		{name: "tags in goflags with double dash", goflags: []string{"--tags=a,b"}, expected: []string{"a", "b"}},
+		{name: "space-separated tags", goflags: []string{"-tags=a b"}, expected: []string{"a", "b"}},
+		{name: "fully quoted goflags token", goflags: []string{`'-tags=a b'`}, expected: []string{"a", "b"}},
+		{name: "double quoted goflags token", goflags: []string{`"-tags=a,b"`}, expected: []string{"a", "b"}},
+		{name: "quoted tags value", goflags: []string{`-tags="a,b"`}, expected: []string{"a", "b"}},
+		{
+			name:       "buildFlags overrides goflags",
+			goflags:    []string{"-tags=a"},
+			buildFlags: []string{"-tags=b,c"},
+			expected:   []string{"b", "c"},
+		},
+		{name: "last value wins", goflags: []string{"-tags=a", "-tags=b"}, expected: []string{"b"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, UserBuildTags(tt.goflags, tt.buildFlags))
+		})
+	}
+}
+
+func TestActiveBuildTags(t *testing.T) {
+	t.Setenv("GOFLAGS", "-tags=integration,test")
+	tags := ActiveBuildTags()
+	assert.Equal(t, []string{"integration", "test"}, tags)
+}
+
+func TestGoEnvGoflags(t *testing.T) {
+	tests := []struct {
+		name     string
+		goenv    string
+		expected string
+	}{
+		{name: "not set", goenv: "", expected: ""},
+		{name: "set", goenv: "GOFLAGS=-tags=foo -race\n", expected: "-tags=foo -race"},
+		{name: "json entry", goenv: "GOFLAGS=-json -tags=foo\n", expected: "-json -tags=foo"},
+		{name: "quoted entry", goenv: "GOFLAGS='-tags=a b' -race\n", expected: "'-tags=a b' -race"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			goenv := filepath.Join(t.TempDir(), "env")
+			require.NoError(t, os.WriteFile(goenv, []byte(tt.goenv), 0o600))
+			t.Setenv("GOENV", goenv)
+			t.Setenv("GOFLAGS", "")
+
+			assert.Equal(t, tt.expected, GoEnvGoflags(t.Context()))
+		})
+	}
+}
+
+func TestGoEnvGoflagsGoFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	assert.Empty(t, GoEnvGoflags(ctx))
+}
+
+func TestGoEnvGoflagsInvalidOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the go command")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho not-json\n"
+	goBin := filepath.Join(dir, "go")
+	require.NoError(t, os.WriteFile(goBin, []byte(script), 0o700))
+	t.Setenv("PATH", dir)
+
+	assert.Empty(t, GoEnvGoflags(t.Context()))
+}
+
+func TestIsTestBuild(t *testing.T) {
+	tests := []struct {
+		name     string
+		sources  []string
+		expected bool
+	}{
+		{
+			name:     "normal package",
+			sources:  []string{"/src/lib/lib.go", "/src/lib/util.go"},
+			expected: false,
+		},
+		{
+			name:     "package with in-package tests",
+			sources:  []string{"/src/lib/lib.go", "/src/lib/lib_test.go"},
+			expected: true,
+		},
+		{
+			name:     "external test package",
+			sources:  []string{"/src/lib/export_test.go"},
+			expected: true,
+		},
+		{
+			name:     "generated test main",
+			sources:  []string{"/tmp/b001/_testmain.go"},
+			expected: true,
+		},
+		{
+			name:     "test suffix only in the directory name",
+			sources:  []string{"/src/lib_test/lib.go"},
+			expected: false,
+		},
+		{
+			name:     "no sources",
+			sources:  nil,
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, IsTestBuild(tt.sources))
 		})
 	}
 }

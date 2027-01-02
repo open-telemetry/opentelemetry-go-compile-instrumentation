@@ -78,45 +78,139 @@ func (ip *instrumentPhase) applyRulesCapturingDiffsWithRenderer(
 		changes []ruleChange
 	)
 	for _, r := range rules {
-		var funcDecl *dst.FuncDecl
-		var found bool
-		if fr, ok := r.(*rule.InstFuncRule); ok {
-			var err error
-			funcDecl, found, err = ast.FindFuncDecl(root, fr, ip.importNames)
-			if err != nil {
-				return result, changes, ex.Wrapf(err, "finding function %s", fr.Func)
-			}
-		}
-		if fileIgnored && ip.skipRuleForFileIgnore(r, funcDecl, found) {
-			continue
-		}
-		res, err1 := ip.applyOneRule(ctx, r, root, funcDecl, found)
-		if err1 != nil {
-			return result, changes, ex.Wrapf(err1, "applying rule %s", r.GetName())
-		}
-		result.modified = result.modified || res.modified
-		if res.needsGlobals {
-			result.needsGlobals = true
-			if debug {
-				ip.globalsContributors = append(ip.globalsContributors, r.GetName())
-			}
-		}
-		if !capturing {
-			continue
-		}
-
-		after, err := render(root)
+		targets, err := ip.findFuncRuleTargets(r, root, debug)
 		if err != nil {
-			ip.Warn("failed to snapshot AST for instrumentation diff", "rule", r.GetName(), "error", err)
-			capturing = false
-			continue
+			return result, changes, err
 		}
-		if !bytes.Equal(prev, after) {
-			changes = append(changes, ruleChange{name: r.GetName(), before: prev, after: after})
+		for _, target := range targets {
+			res, applied, applyErr := ip.applyRuleToTarget(ctx, r, root, target, fileIgnored)
+			if applyErr != nil {
+				return result, changes, applyErr
+			}
+			if !applied {
+				continue
+			}
+			ip.recordRuleResult(&result, r, res, debug)
+			if !capturing {
+				continue
+			}
+
+			after, renderErr := render(root)
+			if renderErr != nil {
+				ip.Warn("failed to snapshot AST for instrumentation diff", "rule", r.GetName(), "error", renderErr)
+				capturing = false
+				continue
+			}
+			if !bytes.Equal(prev, after) {
+				changes = append(changes, ruleChange{name: r.GetName(), before: prev, after: after})
+			}
+			prev = after
 		}
-		prev = after
 	}
 	return result, changes, nil
+}
+
+// applyRuleToTarget applies r to one function it targets. It reports false
+// when the rule was skipped for that function.
+func (ip *instrumentPhase) applyRuleToTarget(ctx context.Context, r rule.InstRule, root *dst.File,
+	target funcRuleTarget, fileIgnored bool,
+) (ruleResult, bool, error) {
+	debug := DiffDebugEnabled()
+	if target.skip {
+		return ruleResult{}, false, nil
+	}
+	if fileIgnored && ip.skipRuleForFileIgnore(r, target.decl, target.found) {
+		if debug {
+			ip.reportDecision(r, "ignored")
+		}
+		return ruleResult{}, false, nil
+	}
+	ignoredBefore := ip.ignoredMatches
+	res, err := ip.applyOneRule(ctx, r, root, target.decl, target.found)
+	if err != nil {
+		return res, false, ex.Wrapf(err, "applying rule %s", r.GetName())
+	}
+	if debug {
+		ip.reportApplied(r, res, ip.ignoredMatches > ignoredBefore)
+	}
+	return res, true, nil
+}
+
+// recordRuleResult folds the result of applying r to one function into result.
+func (ip *instrumentPhase) recordRuleResult(result *ruleResult, r rule.InstRule, res ruleResult, debug bool) {
+	result.modified = result.modified || res.modified
+	if res.needsGlobals {
+		result.needsGlobals = true
+		if debug {
+			ip.globalsContributors = append(ip.globalsContributors, r.GetName())
+		}
+	}
+}
+
+// funcRuleTarget is the function a func rule targets in a file.
+type funcRuleTarget struct {
+	decl  *dst.FuncDecl
+	found bool
+	// skip reports that the function does not satisfy the rule's
+	// *_implements sub-filters.
+	skip bool
+}
+
+// findFuncRuleTargets finds every function r targets in root when r is a func
+// rule, which is more than one only for init. It returns a single zero value
+// for other rules. Under debug, a failed lookup or *_implements filter is
+// reported as r's decision.
+func (ip *instrumentPhase) findFuncRuleTargets(r rule.InstRule, root *dst.File, debug bool) ([]funcRuleTarget, error) {
+	fr, ok := r.(*rule.InstFuncRule)
+	if !ok {
+		return []funcRuleTarget{{}}, nil
+	}
+	reason := ""
+	var rejection *string
+	if debug {
+		rejection = &reason
+	}
+	decls, err := ast.FindFuncDeclsReporting(root, fr, ip.importNames, rejection)
+	if err != nil {
+		return nil, ex.Wrapf(err, "finding function %s", fr.Func)
+	}
+	if len(decls) == 0 {
+		if debug && reason != "" {
+			ip.reportDecision(r, reason)
+		}
+		return []funcRuleTarget{{}}, nil
+	}
+	targets := make([]funcRuleTarget, 0, len(decls))
+	for _, decl := range decls {
+		skip, skipErr := ip.skipFuncRuleForImplements(fr, decl, true, root)
+		if skipErr != nil {
+			return nil, ex.Wrapf(skipErr, "matching function %s", fr.Func)
+		}
+		if skip && debug {
+			ip.reportDecision(r, "signature_mismatch")
+		}
+		targets = append(targets, funcRuleTarget{decl: decl, found: true, skip: skip})
+	}
+	return targets, nil
+}
+
+// reportApplied reports the decision for a rule that was applied. A function
+// rule is reported only when it changed the file: findFuncRuleTargets already
+// reported a failed lookup. ignored reports that the rule skipped a match
+// for //otelc:ignore.
+func (ip *instrumentPhase) reportApplied(r rule.InstRule, res ruleResult, ignored bool) {
+	if _, isFunc := r.(*rule.InstFuncRule); isFunc && !res.modified {
+		return
+	}
+	reason := ""
+	switch {
+	case res.modified && !res.noJoinpoint:
+	case ignored:
+		reason = "ignored"
+	default:
+		reason = "no_joinpoint"
+	}
+	ip.reportStructDecision(r, reason, res.matchedStructs)
 }
 
 // removeStaleDiff removes a stale diff file at dest if it exists.
@@ -149,9 +243,9 @@ func (ip *instrumentPhase) writeDiffForDebug(oldFile, newFile string, changes []
 	dest := filepath.Join(ip.debugArtifactDir(), filepath.Base(oldFile)+".diff")
 
 	originalFile := oldFile
-	if oldFile == newFile && strings.HasSuffix(oldFile, ".cgo1.go") {
-		// CGO rewrites its source in place; vet keeps the original.
-		originalFile = cgoVetSourcePath(oldFile)
+	if oldFile == newFile && isGeneratedSource(oldFile) {
+		// Generated source is rewritten in place; vet keeps the original.
+		originalFile = generatedVetSourcePath(oldFile)
 	}
 	oldContent, err := os.ReadFile(originalFile)
 	if err != nil {

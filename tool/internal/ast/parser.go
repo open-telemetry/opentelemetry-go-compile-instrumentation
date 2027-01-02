@@ -38,17 +38,30 @@ func NewAstParser() *AstParser {
 	}
 }
 
-// ParseFile parses the AST from a file.
+// Parse parses the AST from a file.
 func (ap *AstParser) Parse(filePath string, mode parser.Mode) (*dst.File, error) {
 	util.Assert(ap.fset != nil, "fset is not initialized")
 
-	name := filepath.Base(filePath)
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, ex.Wrapf(err, "failed to open file %s", filePath)
 	}
 	defer file.Close()
-	astFile, err := parser.ParseFile(ap.fset, name, file, mode)
+	return ap.parse(filePath, file, mode)
+}
+
+// ParseBytes parses the AST from in-memory source bytes.
+func (ap *AstParser) ParseBytes(filePath string, src []byte, mode parser.Mode) (*dst.File, error) {
+	util.Assert(ap.fset != nil, "fset is not initialized")
+	if src == nil {
+		src = []byte{}
+	}
+	return ap.parse(filePath, src, mode)
+}
+
+func (ap *AstParser) parse(filePath string, src any, mode parser.Mode) (*dst.File, error) {
+	name := filepath.Base(filePath)
+	astFile, err := parser.ParseFile(ap.fset, name, src, mode)
 	if err != nil {
 		return nil, ex.Wrapf(err, "failed to parse file %s", filePath)
 	}
@@ -99,6 +112,18 @@ func (ap *AstParser) FindPosition(node dst.Node) token.Position {
 		return token.Position{}
 	}
 	return ap.fset.Position(astNode.Pos())
+}
+
+// Lparen finds the source position of the opening parenthesis of call, like
+// FindPosition finds the start of a node. Calls such as f(x) and f(x)(y)
+// start at the same position, but each has its own opening parenthesis. It
+// returns a zero-value token.Position{} when call is unmapped.
+func (ap *AstParser) Lparen(call *dst.CallExpr) token.Position {
+	astCall, ok := ap.dec.Ast.Nodes[call].(*goast.CallExpr)
+	if !ok {
+		return token.Position{}
+	}
+	return ap.fset.Position(astCall.Lparen)
 }
 
 // OriginalPosition returns the position that node has in the source file that
@@ -226,11 +251,18 @@ func RenderFile(root *dst.File) ([]byte, error) {
 // ParsePackageName parses only the package name from a file, skipping
 // DST decoration for efficiency.
 func ParsePackageName(filePath string) (string, error) {
-	f, err := NewAstParser().Parse(filePath, parser.PackageClauseOnly)
+	file, err := os.Open(filePath)
 	if err != nil {
-		return "", err
+		return "", ex.Wrapf(err, "failed to open file %s", filePath)
 	}
-	return f.Name.Name, nil
+	defer file.Close()
+
+	fset := token.NewFileSet()
+	astFile, err := parser.ParseFile(fset, filepath.Base(filePath), file, parser.PackageClauseOnly)
+	if err != nil {
+		return "", ex.Wrapf(err, "failed to parse file %s", filePath)
+	}
+	return astFile.Name.Name, nil
 }
 
 // ParseFileFast parses the AST from a file, including comments as node
@@ -238,6 +270,33 @@ func ParsePackageName(filePath string) (string, error) {
 // the AST without writing it back to a file.
 func ParseFileFast(filePath string) (*dst.File, error) {
 	return NewAstParser().Parse(filePath, parser.SkipObjectResolution|parser.ParseComments)
+}
+
+// ParseBytesFast parses Go source bytes into a dst.File with comments as node
+// decorations, avoiding re-reading the file from disk when the caller already
+// has its bytes.
+func ParseBytesFast(filePath string, src []byte) (*dst.File, error) {
+	return parseBytesFastMode(filePath, src, parser.SkipObjectResolution|parser.ParseComments)
+}
+
+// ParseBytesFastNoComments parses Go source bytes into a dst.File without
+// comment decorations. Use only when the caller does not inspect directive
+// comments on the resulting tree.
+func ParseBytesFastNoComments(filePath string, src []byte) (*dst.File, error) {
+	return parseBytesFastMode(filePath, src, parser.SkipObjectResolution)
+}
+
+func parseBytesFastMode(filePath string, src []byte, mode parser.Mode) (*dst.File, error) {
+	ap := NewAstParser()
+	astFile, err := parser.ParseFile(ap.fset, filepath.Base(filePath), src, mode)
+	if err != nil {
+		return nil, ex.Wrapf(err, "failed to parse file %s", filePath)
+	}
+	dstFile, err := ap.dec.DecorateFile(astFile)
+	if err != nil {
+		return nil, ex.Wrapf(err, "failed to decorate file %s", filePath)
+	}
+	return dstFile, nil
 }
 
 // ParseFile parses the AST from a file. Use this standard version if you need to

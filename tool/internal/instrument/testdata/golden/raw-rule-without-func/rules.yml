@@ -1,0 +1,12 @@
+wrap_errors:
+  target: main
+  where:
+    last_result: error
+  do:
+    - inject_code:
+        raw: |-
+          defer func() {
+            if {{ .FuncReturnThatImplements "error" }} != nil {
+              println("{{ .FuncName }} failed")
+            }
+          }()

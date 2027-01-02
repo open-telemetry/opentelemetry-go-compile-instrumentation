@@ -22,12 +22,9 @@ func main() {}
 
 //line /<generated>:1
 type HookContextImpl3499725793 struct {
-	params      []interface{}
-	returnVals  []interface{}
-	skipCall    bool
-	data        interface{}
-	funcName    string
-	packageName string
+	p0       string
+	skipCall bool
+	data     interface{}
 }
 
 func (c *HookContextImpl3499725793) SetSkipCall(skip bool)    { c.skipCall = skip }
@@ -61,7 +58,7 @@ func (c *HookContextImpl3499725793) HasKeyData(key string) bool {
 func (c *HookContextImpl3499725793) GetParam(idx int) interface{} {
 	switch idx {
 	case 0:
-		return *(c.params[0].(*string))
+		return c.p0
 	}
 	return nil
 }
@@ -70,9 +67,9 @@ func (c *HookContextImpl3499725793) SetParam(idx int, val interface{}) {
 	switch idx {
 	case 0:
 		if val == nil {
-			*(c.params[0].(*string)) = *new(string)
+			c.p0 = *new(string)
 		} else {
-			*(c.params[0].(*string)) = val.(string)
+			c.p0 = val.(string)
 		}
 	}
 }
@@ -87,18 +84,23 @@ func (c *HookContextImpl3499725793) SetReturnVal(idx int, val interface{}) {
 	switch idx {
 	}
 }
-func (c *HookContextImpl3499725793) GetParamCount() int     { return len(c.params) }
-func (c *HookContextImpl3499725793) GetReturnValCount() int { return len(c.returnVals) }
-func (c *HookContextImpl3499725793) GetFuncName() string    { return c.funcName }
-func (c *HookContextImpl3499725793) GetPackageName() string { return c.packageName }
+func (c *HookContextImpl3499725793) GetParamCount() int     { return 1 }
+func (c *HookContextImpl3499725793) GetReturnValCount() int { return 0 }
+func (c *HookContextImpl3499725793) GetFuncName() string    { return "ForcedFunc" }
+func (c *HookContextImpl3499725793) GetPackageName() string { return "main" }
 
 // Trampoline Template
 func OtelBeforeTrampoline_ForcedFunc3499725793(param0 *string) (hookContext *HookContextImpl3499725793, skipCall bool) {
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec Before hook", "HBefore")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -106,22 +108,23 @@ func OtelBeforeTrampoline_ForcedFunc3499725793(param0 *string) (hookContext *Hoo
 			}
 		}
 	}()
-	hookContext = &HookContextImpl3499725793{}
-	hookContext.params = []interface{}{param0}
-	hookContext.funcName = "ForcedFunc"
-	hookContext.packageName = "main"
-	if HBefore != nil {
-		HBefore(hookContext, *param0)
+	if otelc_hook_3379395441_HBefore != nil {
+		otelc_hook_3379395441_HBefore(nil, *param0)
 	}
-	return hookContext, hookContext.skipCall
+	return nil, false
 }
 
-func OtelAfterTrampoline_ForcedFunc3499725793(hookContext HookContext) {
+func OtelAfterTrampoline_ForcedFunc3499725793(hookContext OtelHookContext) {
 	defer func() {
 		if err := recover(); err != nil {
 			println("failed to exec After hook", "HAfter")
-			if e, ok := err.(error); ok {
+			switch e := err.(type) {
+			case error:
 				println(e.Error())
+			case interface{ String() string }:
+				println(e.String())
+			case string:
+				println(e)
 			}
 			fetchStack, printStack := OtelGetStackImpl, OtelPrintStackImpl
 			if fetchStack != nil && printStack != nil {
@@ -129,14 +132,13 @@ func OtelAfterTrampoline_ForcedFunc3499725793(hookContext HookContext) {
 			}
 		}
 	}()
-	hookContext.(*HookContextImpl3499725793).returnVals = []interface{}{}
-	if HAfter != nil {
-		HAfter(hookContext)
+	if otelc_hook_3379395441_HAfter != nil {
+		otelc_hook_3379395441_HAfter(nil)
 	}
 }
 
-//go:linkname HBefore testdata/golden/ignore-file-directive-no-blank-line.HBefore
-func HBefore(hookContext HookContext, param0 string)
+//go:linkname otelc_hook_3379395441_HBefore testdata/golden/ignore-file-directive-no-blank-line.HBefore
+func otelc_hook_3379395441_HBefore(hookContext OtelHookContext, param0 string)
 
-//go:linkname HAfter testdata/golden/ignore-file-directive-no-blank-line.HAfter
-func HAfter(hookContext HookContext)
+//go:linkname otelc_hook_3379395441_HAfter testdata/golden/ignore-file-directive-no-blank-line.HAfter
+func otelc_hook_3379395441_HAfter(hookContext OtelHookContext)

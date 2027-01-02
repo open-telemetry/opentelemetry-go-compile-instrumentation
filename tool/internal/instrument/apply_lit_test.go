@@ -4,8 +4,9 @@
 package instrument
 
 import (
-	"context"
+	"fmt"
 	"go/token"
+	"strings"
 	"testing"
 
 	"github.com/dave/dst"
@@ -169,7 +170,7 @@ func B() {
 	assert.Equal(t, 1, visited, "must stop visiting literals in the same and later decls once fn returns false")
 }
 
-// --- matchesLitRule tests ---
+// --- MatchesLitRule tests ---
 
 func TestMatchesLitRule(t *testing.T) {
 	r := transportRule(&rule.InstLitField{Name: "Internal", Value: "true"})
@@ -248,7 +249,7 @@ func TestMatchesLitRule(t *testing.T) {
 			if aliases == nil {
 				aliases = map[string]string{}
 			}
-			assert.Equal(t, tt.want, matchesLitRule(tt.lit, r, aliases))
+			assert.Equal(t, tt.want, MatchesLitRule(tt.lit, r, aliases))
 		})
 	}
 }
@@ -261,7 +262,7 @@ func TestApplyLitRule_SetsFieldOnEmptyLiteral(t *testing.T) {
 	r := transportRule(&rule.InstLitField{Name: "Internal", Value: "true"})
 
 	ip := newTestPhase()
-	requireModified(t)(ip.applyLitRule(context.Background(), r, file))
+	requireModified(t)(ip.applyLitRule(t.Context(), r, file))
 
 	assert.Equal(t, [][2]string{{"Internal", "true"}}, litKeys(t, lit))
 }
@@ -272,7 +273,7 @@ func TestApplyLitRule_PreservesExistingElements(t *testing.T) {
 	r := transportRule(&rule.InstLitField{Name: "Internal", Value: "true"})
 
 	ip := newTestPhase()
-	requireModified(t)(ip.applyLitRule(context.Background(), r, file))
+	requireModified(t)(ip.applyLitRule(t.Context(), r, file))
 
 	// The new field is prepended; the literal's own element is untouched.
 	assert.Equal(t, [][2]string{{"Internal", "true"}, {"MaxIdleConns", "100"}}, litKeys(t, lit))
@@ -284,7 +285,7 @@ func TestApplyLitRule_OverridesExistingFieldInPlace(t *testing.T) {
 	r := transportRule(&rule.InstLitField{Name: "Internal", Value: "true"})
 
 	ip := newTestPhase()
-	requireModified(t)(ip.applyLitRule(context.Background(), r, file))
+	requireModified(t)(ip.applyLitRule(t.Context(), r, file))
 
 	// Overriding keeps the field where it was rather than moving it to the front.
 	assert.Equal(t, [][2]string{{"MaxIdleConns", "100"}, {"Internal", "true"}}, litKeys(t, lit))
@@ -299,7 +300,7 @@ func TestApplyLitRule_SetsMultipleFields(t *testing.T) {
 	)
 
 	ip := newTestPhase()
-	requireModified(t)(ip.applyLitRule(context.Background(), r, file))
+	requireModified(t)(ip.applyLitRule(t.Context(), r, file))
 
 	assert.Equal(t, [][2]string{{"Internal", "true"}, {"MaxIdleConns", "50"}}, litKeys(t, lit))
 }
@@ -312,7 +313,7 @@ func TestApplyLitRule_SkipsPositionalLiteral(t *testing.T) {
 	r := transportRule(&rule.InstLitField{Name: "Internal", Value: "true"})
 
 	ip := newTestPhase()
-	requireUnmodified(t)(ip.applyLitRule(context.Background(), r, file))
+	requireUnmodified(t)(ip.applyLitRule(t.Context(), r, file))
 
 	require.Len(t, lit.Elts, 1)
 	assert.IsType(t, &dst.BasicLit{}, lit.Elts[0])
@@ -329,7 +330,7 @@ func TestApplyLitRule_NoMatchIsNoOp(t *testing.T) {
 	r := transportRule(&rule.InstLitField{Name: "Internal", Value: "true"})
 
 	ip := newTestPhase()
-	requireUnmodified(t)(ip.applyLitRule(context.Background(), r, file))
+	requireUnmodified(t)(ip.applyLitRule(t.Context(), r, file))
 
 	assert.Empty(t, lit.Elts)
 }
@@ -354,7 +355,7 @@ func TestApplyLitRule_WrapsExistingFieldValue(t *testing.T) {
 	r := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "wrapProxy({{ . }})"})
 
 	ip := newTestPhase()
-	requireModified(t)(ip.applyLitRule(context.Background(), r, file))
+	requireModified(t)(ip.applyLitRule(t.Context(), r, file))
 
 	require.Len(t, lit.Elts, 1)
 	kv, ok := lit.Elts[0].(*dst.KeyValueExpr)
@@ -370,7 +371,7 @@ func TestApplyLitRule_WrapOnlySkipsAbsentField(t *testing.T) {
 	r := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "wrapProxy({{ . }})"})
 
 	ip := newTestPhase()
-	requireUnmodified(t)(ip.applyLitRule(context.Background(), r, file))
+	requireUnmodified(t)(ip.applyLitRule(t.Context(), r, file))
 
 	assert.Empty(t, lit.Elts)
 }
@@ -385,7 +386,7 @@ func TestApplyLitRule_ValueFillsAbsentFieldAlongsideWrap(t *testing.T) {
 	})
 
 	ip := newTestPhase()
-	requireModified(t)(ip.applyLitRule(context.Background(), r, file))
+	requireModified(t)(ip.applyLitRule(t.Context(), r, file))
 
 	assert.Equal(t, [][2]string{{"Proxy", "defaultProxy"}}, litKeys(t, lit))
 }
@@ -400,7 +401,7 @@ func TestApplyLitRule_WrapTakesPrecedenceOverValueWhenPresent(t *testing.T) {
 	})
 
 	ip := newTestPhase()
-	requireModified(t)(ip.applyLitRule(context.Background(), r, file))
+	requireModified(t)(ip.applyLitRule(t.Context(), r, file))
 
 	require.Len(t, lit.Elts, 1)
 	kv, ok := lit.Elts[0].(*dst.KeyValueExpr)
@@ -424,7 +425,7 @@ func TestApplyLitRule_WrapInstrumentsNestedMatchedLiteral(t *testing.T) {
 	)
 
 	ip := newTestPhase()
-	requireModified(t)(ip.applyLitRule(context.Background(), r, file))
+	requireModified(t)(ip.applyLitRule(t.Context(), r, file))
 
 	// Read the literals back out of the file, not through the nodes handed in,
 	// so a nested literal detached from the tree cannot pass this test.
@@ -472,7 +473,7 @@ func TestApplyLitRule_InvalidWrapTemplate(t *testing.T) {
 	r := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "wrapProxy({{ . }}"})
 
 	ip := newTestPhase()
-	modified, err := ip.applyLitRule(context.Background(), r, file)
+	modified, err := ip.applyLitRule(t.Context(), r, file)
 	require.Error(t, err)
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
 }
@@ -482,15 +483,15 @@ func TestApplyLitRule_InvalidValueExpression(t *testing.T) {
 	r := transportRule(&rule.InstLitField{Name: "Internal", Value: "func("})
 
 	ip := newTestPhase()
-	modified, err := ip.applyLitRule(context.Background(), r, file)
+	modified, err := ip.applyLitRule(t.Context(), r, file)
 	require.Error(t, err)
 	require.False(t, modified, "a rule that matched nothing or failed must not report a change")
 	assert.Contains(t, err.Error(), "failed to parse value")
 }
 
-// --- import alias override tests ---
+// --- rule import alias tests ---
 
-func TestApplyLitRule_ValueAliasMismatchUsesFileExistingAlias(t *testing.T) {
+func TestApplyLitRule_ValueAliasMismatchImportsRuleAlias(t *testing.T) {
 	// The rule's field value is written against the alias "traced" for
 	// "fmt". The file already imports "fmt" under its own alias "f". The
 	// injected value must use "f", not fail the build.
@@ -508,7 +509,7 @@ func f2() *http.Transport {
 	r := transportRule(&rule.InstLitField{Name: "Internal", Value: `traced.Sprintf("x")`})
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyLitRule(context.Background(), r, root)
+	_, err := newTestPhase().applyLitRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	lit := litFromReturn(t, root, "f2")
@@ -521,11 +522,11 @@ func f2() *http.Transport {
 	require.True(t, ok, "expected *dst.SelectorExpr, got %T", call.Fun)
 	ident, ok := sel.X.(*dst.Ident)
 	require.True(t, ok)
-	assert.Equal(t, "f", ident.Name, "injected value must use the file's existing alias, not the rule's")
+	assert.Equal(t, "traced", ident.Name, "injected value must keep the rule's alias")
 	assert.Equal(t, "Sprintf", sel.Sel.Name)
 }
 
-func TestApplyLitRule_WrapAliasMismatchUsesFileExistingAlias(t *testing.T) {
+func TestApplyLitRule_WrapAliasMismatchImportsRuleAlias(t *testing.T) {
 	// Same mismatch as above, but exercised through the wrap path instead
 	// of value, since the two are rewritten at different points.
 	root := parseFile(t, `package main
@@ -542,7 +543,7 @@ func f2() *http.Transport {
 	r := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "traced.Sprint({{ . }})"})
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyLitRule(context.Background(), r, root)
+	_, err := newTestPhase().applyLitRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	lit := litFromReturn(t, root, "f2")
@@ -554,16 +555,16 @@ func f2() *http.Transport {
 	require.True(t, ok, "expected *dst.SelectorExpr, got %T", call.Fun)
 	ident, ok := sel.X.(*dst.Ident)
 	require.True(t, ok)
-	assert.Equal(t, "f", ident.Name, "wrapped value must use the file's existing alias, not the rule's")
+	assert.Equal(t, "traced", ident.Name, "wrapped value must keep the rule's alias")
 	assert.Equal(t, "Sprint", sel.Sel.Name)
 	require.Len(t, call.Args, 1)
 	assert.Equal(t, "myProxy", call.Args[0].(*dst.Ident).Name)
 }
 
-func TestApplyLitRule_AliasOverrideUsesResolvedName(t *testing.T) {
-	// The target file imports a divergent-name dependency unaliased, so the
-	// override must use ip.importNames' resolved real name, not a guess
-	// derived from the import path.
+func TestApplyLitRule_RuleAliasForUnaliasedImportedPath(t *testing.T) {
+	// The target file imports a divergent-name dependency unaliased. Its name
+	// comes from ip.importNames, not a live package lookup, and the rule's
+	// alias is imported next to it.
 	const importPath = "github.com/redis/go-redis/v9"
 	root := parseFile(t, `package main
 
@@ -571,6 +572,8 @@ import (
 	"net/http"
 	"`+importPath+`"
 )
+
+var _ = redis.Nil
 
 func f2() *http.Transport {
 	return &http.Transport{}
@@ -582,7 +585,7 @@ func f2() *http.Transport {
 	ip := newTestPhase()
 	ip.importNames = map[string]string{importPath: "redis"}
 
-	_, err := ip.applyLitRule(context.Background(), r, root)
+	_, err := ip.applyLitRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	lit := litFromReturn(t, root, "f2")
@@ -592,9 +595,9 @@ func f2() *http.Transport {
 	require.True(t, ok, "expected *dst.SelectorExpr, got %T", call.Fun)
 	ident, ok := sel.X.(*dst.Ident)
 	require.True(t, ok)
-	assert.Equal(t, "redis", ident.Name, "override must use the resolved real name, not the path-derived guess")
+	assert.Equal(t, "traced", ident.Name, "injected code must keep the rule's alias")
 	assert.Equal(t, "NewClient", sel.Sel.Name)
-	assert.Equal(t, 2, countImportSpecs(root), "must not add a redundant import for an alias the rewrite eliminated")
+	assert.Equal(t, 3, countImportSpecs(root), "the rule's alias must be imported next to the file's imports")
 }
 
 func TestApplyLitRule_DotImportConflictSurfacesAsAnError(t *testing.T) {
@@ -612,17 +615,16 @@ func f2() *http.Transport {
 	r := transportRule(&rule.InstLitField{Name: "Internal", Value: "true"})
 	r.Imports = map[string]string{".": "runtime"}
 
-	_, err := newTestPhase().applyLitRule(context.Background(), r, root)
+	_, err := newTestPhase().applyLitRule(t.Context(), r, root)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dot-import conflict")
 }
 
-func TestApplyLitRule_OverrideShadowedByParameterReportsConflict(t *testing.T) {
-	// The rule writes its injected code against alias "traced" for "fmt",
-	// which the rewrite moves to the file's alias "f". The enclosing
-	// function's parameter is also named "f", so the rewritten code would
-	// resolve to the parameter while still compiling.
+func TestApplyLitRule_RuleAliasShadowedByParameterReportsConflict(t *testing.T) {
+	// The rule writes its injected code against alias "traced" for "fmt".
+	// The enclosing function's parameter is also named "traced", so the
+	// injected code would resolve to the parameter instead of the import.
 	root := parseFile(t, `package main
 
 import (
@@ -630,23 +632,23 @@ import (
 	"net/http"
 )
 
-func run(f sink) *http.Transport {
+func run(traced sink) *http.Transport {
 	return &http.Transport{Proxy: myProxy}
 }
 `)
 	r := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "traced.Sprint({{ . }})"})
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyLitRule(context.Background(), r, root)
+	_, err := newTestPhase().applyLitRule(t.Context(), r, root)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "alias override conflict")
+	assert.Contains(t, err.Error(), "rule import alias conflict")
 	assert.Contains(t, err.Error(), "run", "the error names the offending function")
 }
 
-func TestApplyLitRule_OverrideShadowedByNestedLocalReportsConflict(t *testing.T) {
-	// The matched composite literal sits inside a nested block that rebinds
-	// the file's alias, so the wrapped field value would resolve to that local
+func TestApplyLitRule_RuleAliasShadowedByNestedLocalReportsConflict(t *testing.T) {
+	// The matched composite literal sits inside a nested block that binds the
+	// rule's alias, so the wrapped field value would resolve to that local
 	// instead of the import.
 	root := parseFile(t, `package main
 
@@ -657,8 +659,8 @@ import (
 
 func run() *http.Transport {
 	if myCond {
-		f := sink{}
-		_ = f
+		traced := sink{}
+		_ = traced
 		return &http.Transport{Proxy: myProxy}
 	}
 	return nil
@@ -667,17 +669,64 @@ func run() *http.Transport {
 	r := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "traced.Sprint({{ . }})"})
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyLitRule(context.Background(), r, root)
+	_, err := newTestPhase().applyLitRule(t.Context(), r, root)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "alias override conflict")
+	assert.Contains(t, err.Error(), "rule import alias conflict")
 	assert.Contains(t, err.Error(), "run", "the error names the offending function")
 }
 
-func TestApplyLitRule_OverrideNonShadowingSignatureAppliesRule(t *testing.T) {
+func TestApplyLitRule_WrapLiteralShadowCheckOnlyForWrappedForm(t *testing.T) {
+	// The parameter "traced" shadows the rule's alias for "fmt". Only a
+	// literal whose form has a template receives the rule's code, so only that
+	// one is a conflict.
+	const src = `package main
+
+import (
+	f "fmt"
+	"net/http"
+)
+
+func run(traced sink) any {
+	return %s
+}
+`
+	tests := []struct {
+		name         string
+		lit          string
+		pointer      string
+		value        string
+		wantConflict bool
+	}{
+		{"pointer-only skips value form", "http.Transport{}", "traced.Sprint({{ . }})", "", false},
+		{"pointer-only checks pointer form", "&http.Transport{}", "traced.Sprint({{ . }})", "", true},
+		{"value-only skips pointer form", "&http.Transport{}", "", "traced.Sprint({{ . }})", false},
+		{"value-only checks value form", "http.Transport{}", "", "traced.Sprint({{ . }})", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := parseFile(t, fmt.Sprintf(src, tt.lit))
+			r := transportRule()
+			r.Pointer, r.Value = tt.pointer, tt.value
+			r.Imports = map[string]string{"traced": "fmt"}
+
+			modified, err := newTestPhase().applyLitRule(t.Context(), r, root)
+
+			if tt.wantConflict {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "rule import alias conflict")
+				return
+			}
+			require.NoError(t, err)
+			assert.False(t, modified, "a form without a template is left alone")
+		})
+	}
+}
+
+func TestApplyLitRule_RuleAliasNonShadowingSignatureAppliesRule(t *testing.T) {
 	// Same rule and file aliases as the shadowing test above, but the
-	// enclosing function's signature does not name "f", so the rule applies
-	// and the wrapped value uses the file's alias.
+	// enclosing function's signature does not name "traced", so the rule
+	// applies and the wrapped value keeps the rule's alias.
 	root := parseFile(t, `package main
 
 import (
@@ -692,7 +741,7 @@ func run(s sink) *http.Transport {
 	r := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "traced.Sprint({{ . }})"})
 	r.Imports = map[string]string{"traced": "fmt"}
 
-	_, err := newTestPhase().applyLitRule(context.Background(), r, root)
+	_, err := newTestPhase().applyLitRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	lit := litFromReturn(t, root, "run")
@@ -704,7 +753,7 @@ func run(s sink) *http.Transport {
 	require.True(t, ok, "expected *dst.SelectorExpr, got %T", call.Fun)
 	ident, ok := sel.X.(*dst.Ident)
 	require.True(t, ok)
-	assert.Equal(t, "f", ident.Name, "wrapped value must use the file's existing alias, not the rule's")
+	assert.Equal(t, "traced", ident.Name, "wrapped value must keep the rule's alias")
 	assert.Equal(t, "Sprint", sel.Sel.Name)
 	require.Len(t, call.Args, 1)
 	assert.Equal(t, "myProxy", call.Args[0].(*dst.Ident).Name)
@@ -723,7 +772,7 @@ func run(name string) *http.Transport {
 `)
 	r := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "wrapProxy({{ .FuncArgument 0 }}, {{ . }})"})
 
-	_, err := newTestPhase().applyLitRule(context.Background(), r, root)
+	_, err := newTestPhase().applyLitRule(t.Context(), r, root)
 
 	require.NoError(t, err)
 	lit := litFromReturn(t, root, "run")
@@ -736,6 +785,86 @@ func run(name string) *http.Transport {
 	assert.Equal(t, "name", call.Args[0].(*dst.Ident).Name,
 		"{{ .FuncArgument 0 }} must resolve to the enclosing function's parameter")
 	assert.Equal(t, "myProxy", call.Args[1].(*dst.Ident).Name)
+}
+
+func TestApplyLitRule_UnrelatedSelectorsAndTargetNamesExcluded(t *testing.T) {
+	root := parseFile(t, `package main
+
+import "net/http"
+
+func helper() string {
+	return traced.TrimSpace("x")
+}
+
+func run(traced sink) *http.Transport {
+	return &http.Transport{Proxy: myProxy}
+}
+`)
+	r := transportRule(&rule.InstLitField{Name: "Proxy", Wrap: "{{ .FuncArgument 0 }}.Wrap({{ . }})"})
+	r.Pointer = "wraplog.Transport({{ . }})"
+	r.Imports = map[string]string{
+		"traced":  "strings",
+		"wraplog": "log",
+	}
+
+	modified, err := newTestPhase().applyLitRule(t.Context(), r, root)
+
+	require.NoError(t, err)
+	assert.True(t, modified)
+	var paths []string
+	for _, decl := range root.Decls {
+		genDecl, ok := decl.(*dst.GenDecl)
+		if !ok || genDecl.Tok != token.IMPORT {
+			continue
+		}
+		for _, spec := range genDecl.Specs {
+			if imp, isImp := spec.(*dst.ImportSpec); isImp {
+				paths = append(paths, imp.Path.Value)
+			}
+		}
+	}
+	assert.Equal(t, []string{`"net/http"`, `"log"`}, paths)
+}
+
+func TestApplyLitRule_WhereOneOfStructLiteral(t *testing.T) {
+	root := parseFile(t, `package main
+
+import "io"
+
+func wrapAny[T any](v T) T { return v }
+
+func build() (*io.LimitedReader, io.SectionReader) {
+	return &io.LimitedReader{N: 10}, io.SectionReader{}
+}
+`)
+	doc, err := rule.ParseFile([]byte(`wrap_readers:
+  target: main
+  where:
+    one-of:
+      - struct_literal: io.LimitedReader
+      - struct_literal: io.SectionReader
+  do:
+    - wrap_literal:
+        pointer: "wrapAny({{ . }})"
+        value: "wrapAny({{ . }})"
+`))
+	require.NoError(t, err)
+	rules, err := doc.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+
+	ip := newTestPhase()
+	for _, r := range rules {
+		litRule, ok := r.(*rule.InstLitRule)
+		require.True(t, ok)
+		_, applyErr := ip.applyLitRule(t.Context(), litRule, root)
+		require.NoError(t, applyErr)
+	}
+
+	out := renderFile(t, root)
+	assert.Contains(t, out, `wrapAny(&io.LimitedReader{N: 10})`)
+	assert.Contains(t, out, `wrapAny(io.SectionReader{})`)
+	requireTypeChecks(t, out)
 }
 
 // litFromReturn returns the composite literal returned by the named
@@ -751,4 +880,77 @@ func litFromReturn(t *testing.T, root *dst.File, funcName string) *dst.Composite
 	lit, ok := unary.X.(*dst.CompositeLit)
 	require.True(t, ok, "expected *dst.CompositeLit, got %T", unary.X)
 	return lit
+}
+
+const literalsInIgnoredFuncSource = `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() []*http.Transport {
+	direct := &http.Transport{}
+	inner := func() *http.Transport {
+		return &http.Transport{}
+	}
+	return []*http.Transport{direct, inner()}
+}
+
+func kept() *http.Transport {
+	return &http.Transport{}
+}
+`
+
+func TestApplyLitRule_SkipsLiteralsInIgnoredFunction(t *testing.T) {
+	setFields := transportRule(&rule.InstLitField{Name: "MaxIdleConns", Value: "50"})
+	wrap := transportRule()
+	wrap.Pointer = "wrapTransport({{ . }})"
+	tests := []struct {
+		name string
+		r    *rule.InstLitRule
+		kept string
+	}{
+		{"set_fields", setFields, "return &http.Transport{MaxIdleConns: 50}"},
+		{"wrap_literal", wrap, "return wrapTransport(&http.Transport{})"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := parseFile(t, literalsInIgnoredFuncSource)
+
+			ip := newTestPhase()
+			modified, err := ip.applyLitRule(t.Context(), tt.r, root)
+
+			require.NoError(t, err)
+			assert.True(t, modified)
+			ignored, kept, found := strings.Cut(renderFile(t, root), "func kept()")
+			require.True(t, found)
+			assert.Equal(t, 2, strings.Count(ignored, "&http.Transport{}"),
+				"the literals in the ignored function and in its literal stay unchanged")
+			assert.NotContains(t, ignored, "MaxIdleConns")
+			assert.NotContains(t, ignored, "wrapTransport")
+			assert.Contains(t, kept, tt.kept)
+			assert.Equal(t, 2, ip.ignoredMatches)
+		})
+	}
+}
+
+func TestApplyLitRule_AllLiteralsInIgnoredFunctionAddsNoImport(t *testing.T) {
+	const source = `package main
+
+import "net/http"
+
+//otelc:ignore
+func ignored() *http.Transport {
+	return &http.Transport{}
+}
+`
+	root := parseFile(t, source)
+	r := transportRule(&rule.InstLitField{Name: "Proxy", Value: "fmt.Sprint"})
+	r.Imports = map[string]string{"fmt": "fmt"}
+
+	modified, err := newTestPhase().applyLitRule(t.Context(), r, root)
+
+	require.NoError(t, err)
+	assert.False(t, modified)
+	assert.Equal(t, 1, countImportSpecs(root), "the rule's import must not be added")
+	assert.Equal(t, renderFile(t, parseFile(t, source)), renderFile(t, root))
 }

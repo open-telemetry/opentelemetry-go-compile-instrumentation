@@ -15,14 +15,14 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli/v3 v3.14.0
 	github.com/valyala/fasttemplate v1.2.2
-	golang.org/x/mod v0.42.0
-	golang.org/x/sync v0.24.0
-	golang.org/x/sys v0.49.0
-	golang.org/x/tools v0.52.0
+	golang.org/x/mod v0.44.0
+	golang.org/x/sync v0.25.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/tools v0.54.0
 	gotest.tools/v3 v3.5.2
 )
 
-require github.com/pmezard/go-difflib v1.0.0
+require github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
 
 require (
 	github.com/valyala/bytebufferpool v1.0.0 // indirect

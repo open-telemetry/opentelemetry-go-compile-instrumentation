@@ -44,12 +44,6 @@ exporters:
   jaeger_storage_exporter:
     trace_storage: memory
 
-  # Export traces to OTel Collector for spanmetrics generation
-  otlp:
-    endpoint: otel-collector:4317
-    tls:
-      insecure: true
-
 service:
   extensions: [jaeger_storage, jaeger_query, healthcheckv2]
 
@@ -57,5 +51,4 @@ service:
     traces:
       receivers: [otlp]
       processors: [batch]
-      # Export to both local storage AND OTel Collector for spanmetrics
-      exporters: [jaeger_storage_exporter, otlp]
+      exporters: [jaeger_storage_exporter]

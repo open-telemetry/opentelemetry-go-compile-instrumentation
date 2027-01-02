@@ -4,7 +4,7 @@
 package main
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 func TestParseTypes(t *testing.T) {
@@ -97,6 +98,9 @@ func TestParseTypes(t *testing.T) {
 						err.Error(),
 						tt.wantErr,
 					)
+				}
+				if _, ok := errors.AsType[*util.UsageError](err); !ok {
+					t.Fatalf("parseProfileTypes(%q) error = %v, want a *util.UsageError", tt.input, err)
 				}
 				return
 			}
@@ -231,7 +235,7 @@ func TestMerge(t *testing.T) {
 	pidFile := filepath.Join(dir, fmt.Sprintf("otelc-heap-%d.pprof", os.Getpid()))
 	assertFileExists(t, pidFile)
 
-	if mergeErr := mergeProfiles(context.Background(), dir, []profileType{profileTypeHeap}); mergeErr != nil {
+	if mergeErr := mergeProfiles(t.Context(), dir, []profileType{profileTypeHeap}); mergeErr != nil {
 		t.Fatalf("mergeProfiles() error: %v", mergeErr)
 	}
 
@@ -247,7 +251,7 @@ func TestMergeTraceSkipped(t *testing.T) {
 
 	// profileTypeTrace profiles cannot be merged, so mergeProfiles is a no-op for them and must not
 	// create a merged trace file.
-	if err := mergeProfiles(context.Background(), dir, []profileType{profileTypeTrace}); err != nil {
+	if err := mergeProfiles(t.Context(), dir, []profileType{profileTypeTrace}); err != nil {
 		t.Fatalf("mergeProfiles() error: %v", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(dir, "otelc-trace.pprof")); !os.IsNotExist(statErr) {
@@ -258,7 +262,7 @@ func TestMergeTraceSkipped(t *testing.T) {
 func TestMergeNoFiles(t *testing.T) {
 	// With no matching profile files present, mergeProfiles succeeds without writing anything.
 	if err := mergeProfiles(
-		context.Background(),
+		t.Context(),
 		t.TempDir(),
 		[]profileType{profileTypeHeap, profileTypeCPU},
 	); err != nil {
@@ -378,7 +382,7 @@ func TestMergeDirWithGlobCharacters(t *testing.T) {
 			pidFile := filepath.Join(dir, fmt.Sprintf("otelc-heap-%d.pprof", os.Getpid()))
 			assertFileExists(t, pidFile)
 
-			require.NoError(t, mergeProfiles(context.Background(), dir, []profileType{profileTypeHeap}))
+			require.NoError(t, mergeProfiles(t.Context(), dir, []profileType{profileTypeHeap}))
 
 			assertFileExists(t, filepath.Join(dir, "otelc-heap.pprof"))
 			_, statErr := os.Stat(pidFile)
@@ -389,20 +393,20 @@ func TestMergeDirWithGlobCharacters(t *testing.T) {
 
 func TestMergeTypeReadDirError(t *testing.T) {
 	// A NUL byte makes the directory scan fail with something other than "does not exist".
-	err := mergeProfileType(context.Background(), "bad\x00dir", profileTypeCPU)
+	err := mergeProfileType(t.Context(), "bad\x00dir", profileTypeCPU)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "read profile directory")
 }
 
 func TestMergeReturnsMergeError(t *testing.T) {
-	err := mergeProfiles(context.Background(), "bad\x00dir", []profileType{profileTypeCPU})
+	err := mergeProfiles(t.Context(), "bad\x00dir", []profileType{profileTypeCPU})
 	require.Error(t, err)
 }
 
 func TestMergeMissingDir(t *testing.T) {
 	// Nothing was written, so there is nothing to merge and no error.
 	dir := filepath.Join(t.TempDir(), "never-created")
-	require.NoError(t, mergeProfiles(context.Background(), dir, []profileType{profileTypeCPU}))
+	require.NoError(t, mergeProfiles(t.Context(), dir, []profileType{profileTypeCPU}))
 }
 
 func TestMergeIgnoresUnrelatedFiles(t *testing.T) {
@@ -414,7 +418,7 @@ func TestMergeIgnoresUnrelatedFiles(t *testing.T) {
 	}
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "otelc-cpu-2.pprof"), 0o755))
 
-	require.NoError(t, mergeProfileType(context.Background(), dir, profileTypeCPU))
+	require.NoError(t, mergeProfileType(t.Context(), dir, profileTypeCPU))
 	_, statErr := os.Stat(filepath.Join(dir, "otelc-cpu.pprof"))
 	require.True(t, os.IsNotExist(statErr), "no merged file expected")
 }
@@ -425,7 +429,7 @@ func TestMergeTypeCreateOutputError(t *testing.T) {
 	// The merged output path is blocked by a directory.
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "otelc-cpu.pprof"), 0o755))
 
-	err := mergeProfileType(context.Background(), dir, profileTypeCPU)
+	err := mergeProfileType(t.Context(), dir, profileTypeCPU)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "create merged")
 }
@@ -444,7 +448,7 @@ func TestMergeTypeGoToolFailsWithStderr(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	err := mergeProfileType(context.Background(), dir, profileTypeCPU)
+	err := mergeProfileType(t.Context(), dir, profileTypeCPU)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "merge failed")
 }
@@ -463,7 +467,7 @@ func TestMergeTypeGoToolFailsWithoutStderr(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	err := mergeProfileType(context.Background(), dir, profileTypeCPU)
+	err := mergeProfileType(t.Context(), dir, profileTypeCPU)
 	require.Error(t, err)
 }
 
@@ -486,7 +490,7 @@ func TestMergeTypeGoToolNotFound(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "otelc-cpu-1.pprof"), []byte("data"), 0o644))
 	t.Setenv("PATH", "")
 
-	err := mergeProfileType(context.Background(), dir, profileTypeCPU)
+	err := mergeProfileType(t.Context(), dir, profileTypeCPU)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "merge cpu profiles")
 }

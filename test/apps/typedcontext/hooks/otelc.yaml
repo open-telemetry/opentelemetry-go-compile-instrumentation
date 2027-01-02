@@ -1,0 +1,139 @@
+hook_panicaftersetparam:
+  target: main
+  where:
+    func: PanicAfterSetParam
+  do:
+    - inject_hooks:
+        before: PanicAfterSetParamBefore
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_reassignparam:
+  target: main
+  where:
+    func: ReassignParam
+  do:
+    - inject_hooks:
+        after: ReassignParamAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_setresult:
+  target: main
+  where:
+    func: SetResult
+  do:
+    - inject_hooks:
+        after: SetResultAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_skipsetresult:
+  target: main
+  where:
+    func: SkipSetResult
+  do:
+    - inject_hooks:
+        before: SkipSetResultBefore
+        after: SkipSetResultAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_recurse:
+  target: main
+  where:
+    func: Recurse
+  do:
+    - inject_hooks:
+        before: RecurseBefore
+        after: RecurseAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_helperinlined:
+  target: main
+  where:
+    func: HelperInlined
+  do:
+    - inject_hooks:
+        before: HelperInlinedBefore
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_helpernoinline:
+  target: main
+  where:
+    func: HelperNoinline
+  do:
+    - inject_hooks:
+        before: HelperNoinlineBefore
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_panictarget:
+  target: main
+  where:
+    func: PanicTarget
+  do:
+    - inject_hooks:
+        after: PanicTargetAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_afteronlyname:
+  target: main
+  where:
+    func: AfterOnlyName
+  do:
+    - inject_hooks:
+        after: AfterOnlyNameAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_concurrent:
+  target: main
+  where:
+    func: Concurrent
+  do:
+    - inject_hooks:
+        before: ConcurrentBefore
+        after: ConcurrentAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_retsready:
+  target: main
+  where:
+    func: RetsReady
+  do:
+    - inject_hooks:
+        before: RetsReadyBefore
+        after: RetsReadyAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_panicaftersetresult:
+  target: main
+  where:
+    func: PanicAfterSetResult
+  do:
+    - inject_hooks:
+        after: PanicAfterSetResultAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_clearerror:
+  target: main
+  where:
+    func: ClearError
+  do:
+    - inject_hooks:
+        after: ClearErrorAfter
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_variadicsum:
+  target: main
+  where:
+    func: VariadicSum
+  do:
+    - inject_hooks:
+        before: VariadicSumBefore
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks
+
+hook_methodrecv:
+  target: main
+  where:
+    func: Add
+    recv: Counter
+  do:
+    - inject_hooks:
+        before: MethodRecvBefore
+        path: go.opentelemetry.io/otelc/test/apps/typedcontext/hooks

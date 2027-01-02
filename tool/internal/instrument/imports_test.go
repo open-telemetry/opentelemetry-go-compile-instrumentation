@@ -5,23 +5,32 @@ package instrument
 
 import (
 	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dave/dst"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/rule"
 )
 
-func TestHandleRuleImports_AliasMismatch(t *testing.T) {
+func TestAddRuleImports(t *testing.T) {
 	tests := []struct {
 		name        string
 		root        *dst.File
 		imports     map[string]string
 		expectError bool
 		errorMsg    string
+		// wantImport is an import, as "alias path", that the file must have
+		// after the call. The alias is empty for an unaliased import.
+		wantImport string
 	}{
 		{
-			name: "alias mismatch - file uses ctx but rule expects context",
+			name: "rule alias added next to the file's alias - file uses ctx, rule expects context",
 			root: &dst.File{
 				Decls: []dst.Decl{
 					&dst.GenDecl{
@@ -35,12 +44,11 @@ func TestHandleRuleImports_AliasMismatch(t *testing.T) {
 					},
 				},
 			},
-			imports:     map[string]string{"context": "context"},
-			expectError: true,
-			errorMsg:    "import alias mismatch",
+			imports:    map[string]string{"context": "context"},
+			wantImport: `context context`,
 		},
 		{
-			name: "implicit alias mismatch - file uses context but rule expects ctx",
+			name: "rule alias added next to the implicit alias - file uses context, rule expects ctx",
 			root: &dst.File{
 				Decls: []dst.Decl{
 					&dst.GenDecl{
@@ -53,9 +61,8 @@ func TestHandleRuleImports_AliasMismatch(t *testing.T) {
 					},
 				},
 			},
-			imports:     map[string]string{"ctx": "context"},
-			expectError: true,
-			errorMsg:    "import alias mismatch",
+			imports:    map[string]string{"ctx": "context"},
+			wantImport: `ctx context`,
 		},
 		{
 			name: "versioned path - no mismatch for implicit alias",
@@ -217,13 +224,153 @@ func TestHandleRuleImports_AliasMismatch(t *testing.T) {
 			if tt.expectError {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.errorMsg)
-			} else if err != nil {
-				// Note: This may still fail at updateImportConfig step since we don't have
-				// a real importcfg setup. We're only testing the alias mismatch detection.
-				// If there's an error, it shouldn't be about alias mismatch.
-				assert.NotContains(t, err.Error(), "import alias mismatch")
+				return
+			}
+			// The call can still fail at the updateImportConfig step, since there is
+			// no real importcfg. The imports are already in the file by then.
+			if tt.wantImport != "" {
+				assert.Contains(t, fileImports(tt.root), tt.wantImport)
 			}
 		})
+	}
+}
+
+// TestInstrumentBlanksImportsTheRulesNoLongerUse checks that an import whose
+// last use a rule removed is blanked, and that every other import is kept as
+// it is.
+func TestInstrumentBlanksImportsTheRulesNoLongerUse(t *testing.T) {
+	src := t.TempDir()
+	files := map[string]string{
+		// The Clone call is the only use of strings.
+		"only_use.go": `package p
+
+import "strings"
+
+func A(s string) string { return strings.Clone(s) }
+`,
+		// strings is still used after the Clone call is replaced.
+		"other_use.go": `package p
+
+import "strings"
+
+var _ = strings.ToUpper
+
+func B(s string) string { return strings.Clone(s) }
+`,
+		// The code of the getenv rule uses strings in place of the Clone call.
+		"rule_use.go": `package p
+
+import (
+	"os"
+	"strings"
+)
+
+func C(s string) string { return strings.Clone(s) + os.Getenv("HOME") }
+`,
+		// os is not used before the rules run, so the compiler must still
+		// report it.
+		"own_unused.go": `package p
+
+import (
+	"os"
+	"strings"
+)
+
+func D(s string) string { return strings.Clone(s) }
+`,
+		// The case list of the type switch still uses strings, although the
+		// guard variable has the same name.
+		"type_switch.go": `package p
+
+import "strings"
+
+func E(s string) string { return strings.Clone(s) }
+
+func keep(v any) {
+	switch strings := v.(type) {
+	case *strings.Builder:
+		_ = strings
+	}
+}
+`,
+		// Only parameters named strings use the name besides the Clone call,
+		// so the import is unused once the call is replaced.
+		"shadowed_param.go": `package p
+
+import "strings"
+
+func F(s string) string { return strings.Clone(s) }
+
+func g(strings interface{ String() string }) string { return strings.String() }
+`,
+		// A local and a type switch guard shadow strings, so the import is
+		// unused once the call is replaced.
+		"shadowed_local.go": `package p
+
+import "strings"
+
+func H(s string) string { return strings.Clone(s) }
+
+func local() string {
+	strings := interface{ String() string }(nil)
+	return strings.String()
+}
+
+func guard(v any) string {
+	switch strings := v.(type) {
+	case interface{ String() string }:
+		return strings.String()
+	}
+	return ""
+}
+`,
+	}
+	cloneRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "replace_clone", Imports: map[string]string{"fmt": "fmt"}},
+		FunctionCall: "strings.Clone",
+		ImportPath:   "strings",
+		FuncName:     "Clone",
+		Replace:      "fmt.Sprint({{ .CallArguments }})",
+	}
+	getenvRule := &rule.InstCallRule{
+		InstBaseRule: rule.InstBaseRule{Name: "trim_getenv", Imports: map[string]string{"strings": "strings"}},
+		FunctionCall: "os.Getenv",
+		ImportPath:   "os",
+		FuncName:     "Getenv",
+		Replace:      "strings.TrimSpace({{ . }})",
+	}
+	rset := rule.NewInstRuleSet("example.com/p")
+	rset.PackageName = "p"
+	ip := newTestPhase()
+	ip.workDir = t.TempDir()
+	ip.importNames = map[string]string{"fmt": "fmt", "os": "os", "strings": "strings"}
+	ip.compileArgs = []string{"compile", "-p", "example.com/p"}
+	for name, content := range files {
+		path := filepath.Join(src, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		rset.AddCallRule(path, cloneRule)
+		rset.AddCallRule(path, getenvRule)
+		ip.compileArgs = append(ip.compileArgs, path)
+	}
+
+	require.NoError(t, ip.instrument(t.Context(), rset))
+
+	imports := func(name string) []string {
+		root, err := ast.ParseFile(filepath.Join(ip.workDir, name))
+		require.NoError(t, err)
+		return fileImports(root)
+	}
+	assert.ElementsMatch(t, []string{"_ strings", " fmt"}, imports("only_use.go"))
+	assert.ElementsMatch(t, []string{" strings", " fmt"}, imports("other_use.go"))
+	assert.ElementsMatch(t, []string{" os", " strings", " fmt"}, imports("rule_use.go"))
+	assert.ElementsMatch(t, []string{" os", "_ strings", " fmt"}, imports("own_unused.go"))
+	assert.ElementsMatch(t, []string{" strings", " fmt"}, imports("type_switch.go"))
+	assert.ElementsMatch(t, []string{"_ strings", " fmt"}, imports("shadowed_param.go"))
+	assert.ElementsMatch(t, []string{"_ strings", " fmt"}, imports("shadowed_local.go"))
+	for _, name := range []string{"only_use.go", "other_use.go", "type_switch.go", "shadowed_param.go", "shadowed_local.go"} {
+		out, err := os.ReadFile(filepath.Join(ip.workDir, name))
+		require.NoError(t, err)
+		requireTypeChecks(t, string(out))
 	}
 }
 
@@ -260,22 +407,9 @@ func TestUpdateImportConfigForFile(t *testing.T) {
 	})
 }
 
-// --- resolveImportOverrides tests ---
+// --- importAliasMap tests ---
 
-func TestResolveImportOverrides_NoRuleImportsProducesNoOverrides(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {}
-`)
-
-	ip := newTestPhase()
-	importAliases, overrides := ip.resolveImportOverrides(root, nil)
-
-	assert.Empty(t, importAliases)
-	assert.Empty(t, overrides)
-}
-
-func TestResolveImportOverrides_ReturnsBothFileAliasesAndOverrides(t *testing.T) {
+func TestImportAliasMap_ReturnsFileAliases(t *testing.T) {
 	root := parseFile(t, `package main
 
 import f "fmt"
@@ -284,96 +418,22 @@ func run() {}
 `)
 
 	ip := newTestPhase()
-	importAliases, overrides := ip.resolveImportOverrides(root, map[string]string{"traced": "fmt"})
 
-	require.Equal(t, "fmt", importAliases["f"])
-	assert.Equal(t, map[string]string{"traced": "f"}, overrides)
+	assert.Equal(t, "fmt", ip.importAliasMap(root)["f"])
 }
 
-func TestResolveImportOverrides_DuplicatePathPicksStableAlias(t *testing.T) {
-	root := parseFile(t, `package main
-
-import (
-	a "fmt"
-	b "fmt"
-)
-
-func run() {}
-`)
-	ip := newTestPhase()
-
-	for range 20 {
-		_, overrides := ip.resolveImportOverrides(root, map[string]string{"traced": "fmt"})
-		assert.Equal(t, map[string]string{"traced": "a"}, overrides,
-			"the override must pick the same alias on every call")
-	}
-}
-
-func TestResolveImportOverrides_UnresolvedUnaliasedImportProducesNoOverride(t *testing.T) {
-	const importPath = "github.com/redis/go-redis/v9"
-	root := parseFile(t, `package main
-
-import "`+importPath+`"
-
-func run() {}
-`)
-
-	ip := newTestPhase()
-	_, overrides := ip.resolveImportOverrides(root, map[string]string{"redis": importPath})
-
-	assert.Empty(t, overrides)
-}
-
-func TestResolveImportOverrides_NoAliasOverrideWhenRuleAliasIsAFileAlias(t *testing.T) {
-	// A file may import one path under several aliases. When the rule alias
-	// already names the path in the file, the generated code compiles as
-	// written and must not be rewritten to a different file alias.
-	root := parseFile(t, `package main
-
-import (
-	a "fmt"
-	b "fmt"
-)
-
-func run() {}
-`)
-
-	ip := newTestPhase()
-	for _, ruleAlias := range []string{"a", "b"} {
-		_, overrides := ip.resolveImportOverrides(root, map[string]string{ruleAlias: "fmt"})
-		assert.Empty(t, overrides, "rule alias %q is one of the file's aliases for fmt", ruleAlias)
-	}
-}
-
-func TestResolveImportOverrides_OverrideWhenRuleAliasIsNotAFileAlias(t *testing.T) {
-	// When no file alias matches the rule alias, the override picks the
-	// lexicographically smallest file alias.
-	root := parseFile(t, `package main
-
-import (
-	a "fmt"
-	b "fmt"
-)
-
-func run() {}
-`)
-
-	ip := newTestPhase()
-	_, overrides := ip.resolveImportOverrides(root, map[string]string{"c": "fmt"})
-
-	assert.Equal(t, map[string]string{"c": "a"}, overrides)
-}
-
-func TestAddRuleImports_MultiAliasFileAcceptsEveryExistingAlias(t *testing.T) {
+func TestAddRuleImports_MultiAliasFile(t *testing.T) {
 	// A file may import one path under several aliases. A rule alias that
-	// names one of them must pass validation; a rule alias that names none
-	// of them must fail it.
+	// names one of them needs no new import. A rule alias that names none of
+	// them is imported next to them.
 	root := parseFile(t, `package main
 
 import (
     a "fmt"
     b "fmt"
 )
+
+var _, _ = a.Sprint, b.Sprint
 
 func run() {}
 `)
@@ -384,193 +444,84 @@ func run() {}
 		require.NoError(t, err,
 			"rule alias %q is one of the file's aliases for fmt", ruleAlias)
 	}
+	assert.Equal(t, []string{"a fmt", "b fmt"}, fileImports(root))
 
-	err := ip.addRuleImports(t.Context(), root, map[string]string{"c": "fmt"}, "test-rule")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "import alias mismatch")
+	// The call fails at the updateImportConfig step, since there is no real
+	// importcfg. The import is already in the file by then.
+	_ = ip.addRuleImports(t.Context(), root, map[string]string{"c": "fmt"}, "test-rule")
+	assert.Equal(t, []string{"a fmt", "b fmt", "c fmt"}, fileImports(root))
 }
 
-// --- resolveAliasOverrides tests ---
+// --- injectedRuleAliases tests ---
 
-func TestResolveAliasOverrides_MismatchProducesOverride(t *testing.T) {
-	ruleImports := map[string]string{"traced": "fmt"}
-	existingAliasSets := map[string][]string{"fmt": {"f"}}
-
-	overrides := resolveAliasOverrides(ruleImports, existingAliasSets)
-
-	assert.Equal(t, map[string]string{"traced": "f"}, overrides)
-}
-
-func TestResolveAliasOverrides_MatchingAliasProducesNoOverride(t *testing.T) {
-	ruleImports := map[string]string{"redis": "github.com/redis/go-redis/v9"}
-	existingAliasSets := map[string][]string{"github.com/redis/go-redis/v9": {"redis"}}
-
-	overrides := resolveAliasOverrides(ruleImports, existingAliasSets)
-
-	assert.Empty(t, overrides)
-}
-
-func TestResolveAliasOverrides_PathNotYetImportedProducesNoOverride(t *testing.T) {
-	ruleImports := map[string]string{"redis": "github.com/redis/go-redis/v9"}
-	existingAliasSets := map[string][]string{} // path not present in the file yet
-
-	overrides := resolveAliasOverrides(ruleImports, existingAliasSets)
-
-	assert.Empty(t, overrides)
-}
-
-func TestResolveAliasOverrides_DotAndBlankAliasesAreExempt(t *testing.T) {
-	ruleImports := map[string]string{".": "fmt", "_": "net/http"}
-	existingAliasSets := map[string][]string{"fmt": {"f"}, "net/http": {"h"}}
-
-	overrides := resolveAliasOverrides(ruleImports, existingAliasSets)
-
-	assert.Empty(t, overrides, "'.' and '_' aliases must never be substituted")
-}
-
-// --- replaceQualifierAliases tests ---
-
-func TestReplaceQualifierAliases_RewritesMatchingQualifiers(t *testing.T) {
+func TestInjectedRuleAliases_QualifiersOnly(t *testing.T) {
 	expr := &dst.CallExpr{
-		Fun: &dst.SelectorExpr{
-			X:   &dst.Ident{Name: "traced"},
-			Sel: &dst.Ident{Name: "Call"},
-		},
+		Fun: &dst.SelectorExpr{X: &dst.Ident{Name: "traced"}, Sel: &dst.Ident{Name: "Call"}},
 		Args: []dst.Expr{
-			&dst.SelectorExpr{X: &dst.Ident{Name: "traced"}, Sel: &dst.Ident{Name: "Option"}},
-			&dst.Ident{Name: "unrelated"},
+			&dst.SelectorExpr{
+				X:   &dst.SelectorExpr{X: &dst.Ident{Name: "other"}, Sel: &dst.Ident{Name: "Sub"}},
+				Sel: &dst.Ident{Name: "Field"},
+			},
+			&dst.Ident{Name: "plain"},
 		},
 	}
+	ruleImports := map[string]string{"traced": "fmt", "other": "os", "plain": "strings", "unused": "io"}
 
-	replaceQualifierAliases(expr, map[string]string{"traced": "f"})
+	aliases := injectedRuleAliases(ruleImports, expr)
 
-	sel := expr.Fun.(*dst.SelectorExpr)
-	assert.Equal(t, "f", sel.X.(*dst.Ident).Name)
-	argSel := expr.Args[0].(*dst.SelectorExpr)
-	assert.Equal(t, "f", argSel.X.(*dst.Ident).Name)
-	assert.Equal(t, "unrelated", expr.Args[1].(*dst.Ident).Name)
+	assert.Equal(t, map[string]bool{"traced": true, "other": true}, aliases,
+		"only a rule alias used as a qualifier is returned")
 }
 
-func TestReplaceQualifierAliases_NoOverridesLeavesExprUntouched(t *testing.T) {
+func TestInjectedRuleAliases_DotAndBlankNeverReturned(t *testing.T) {
+	expr := &dst.SelectorExpr{X: &dst.Ident{Name: "_"}, Sel: &dst.Ident{Name: "X"}}
+
+	aliases := injectedRuleAliases(map[string]string{"_": "net/http/pprof", ".": "fmt"}, expr)
+
+	assert.Empty(t, aliases)
+}
+
+func TestInjectedRuleAliases_NoRuleImports(t *testing.T) {
 	expr := &dst.SelectorExpr{X: &dst.Ident{Name: "traced"}, Sel: &dst.Ident{Name: "Call"}}
 
-	replaceQualifierAliases(expr, nil)
-
-	assert.Equal(t, "traced", expr.X.(*dst.Ident).Name)
+	assert.Empty(t, injectedRuleAliases(nil, expr))
 }
 
-func TestReplaceQualifierAliases_NonIdentQualifier(t *testing.T) {
-	expr := &dst.SelectorExpr{
-		X: &dst.SelectorExpr{
-			X:   &dst.Ident{Name: "traced"},
-			Sel: &dst.Ident{Name: "Sub"},
-		},
-		Sel: &dst.Ident{Name: "Call"},
-	}
+// --- selectedRuleImports tests ---
 
-	replaceQualifierAliases(expr, map[string]string{"traced": "f"})
-
-	inner := expr.X.(*dst.SelectorExpr)
-	assert.Equal(t, "f", inner.X.(*dst.Ident).Name, "the nested identifier must still be rewritten")
-	assert.Equal(t, "Sub", inner.Sel.Name)
-	assert.Equal(t, "Call", expr.Sel.Name)
-}
-
-// --- usedRuleImports tests ---
-
-func TestUsedRuleImports_BlankAndDotAliasesAlwaysKept(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {}
-`)
+func TestSelectedRuleImports_BlankAndDotAliasesAlwaysKept(t *testing.T) {
 	ruleImports := map[string]string{
 		"_": "example.com/sideeffect",
 		".": "example.com/dotimport",
 	}
 
-	used := usedRuleImports(root, ruleImports, nil)
+	selected := selectedRuleImports(ruleImports, nil)
 
-	assert.Equal(t, ruleImports, used)
+	assert.Equal(t, ruleImports, selected)
 }
 
-func TestUsedRuleImports_OnlyReferencedAliasesKept(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {
-	traced.Call()
-}
-`)
+func TestSelectedRuleImports_OnlyUsedAliasesKept(t *testing.T) {
 	ruleImports := map[string]string{
 		"traced":    "fmt",
 		"unrelated": "example.com/unrelated",
 	}
 
-	used := usedRuleImports(root, ruleImports, nil)
+	selected := selectedRuleImports(ruleImports, map[string]bool{"traced": true})
 
-	assert.Equal(t, map[string]string{"traced": "fmt"}, used)
+	assert.Equal(t, map[string]string{"traced": "fmt"}, selected)
 }
 
-func TestUsedRuleImports_EmptyRuleImports(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {}
-`)
-
-	used := usedRuleImports(root, nil, nil)
-
-	assert.Nil(t, used)
+func TestSelectedRuleImports_EmptyRuleImports(t *testing.T) {
+	assert.Nil(t, selectedRuleImports(nil, map[string]bool{"traced": true}))
 }
 
-func TestUsedRuleImports_PlainIdentifierWithoutSelector(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {
-	use(traced)
-}
-`)
+func TestSelectedRuleImports_UnusedAliasExcluded(t *testing.T) {
 	ruleImports := map[string]string{"traced": "fmt"}
 
-	used := usedRuleImports(root, ruleImports, nil)
-
-	assert.Empty(t, used)
+	assert.Nil(t, selectedRuleImports(ruleImports, nil))
 }
 
-func TestUsedRuleImports_ChainedSelector(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {
-	pkg.traced.Call()
-}
-`)
-	ruleImports := map[string]string{"traced": "fmt"}
-
-	used := usedRuleImports(root, ruleImports, nil)
-
-	assert.Empty(t, used)
-}
-
-func TestUsedRuleImports_MultipleReferencesCountedOnce(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {
-	traced.Call()
-	traced.Call()
-}
-`)
-	ruleImports := map[string]string{"traced": "fmt"}
-
-	used := usedRuleImports(root, ruleImports, nil)
-
-	assert.Equal(t, map[string]string{"traced": "fmt"}, used)
-}
-
-func TestUsedRuleImports_MixedAliasKinds(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {
-	traced.Call()
-}
-`)
+func TestSelectedRuleImports_MixedAliasKinds(t *testing.T) {
 	ruleImports := map[string]string{
 		"traced": "fmt",
 		"unused": "example.com/unused",
@@ -578,31 +529,16 @@ func f() {
 		".":      "example.com/dotimport",
 	}
 
-	used := usedRuleImports(root, ruleImports, nil)
+	selected := selectedRuleImports(ruleImports, map[string]bool{"traced": true})
 
 	assert.Equal(t, map[string]string{
 		"traced": "fmt",
 		"_":      "example.com/sideeffect",
 		".":      "example.com/dotimport",
-	}, used)
+	}, selected)
 }
 
-func TestUsedRuleImports_OverriddenAliasExcludedEvenWhenReferencedElsewhere(t *testing.T) {
-	root := parseFile(t, `package main
-
-func f() {
-	traced.Value()
-}
-`)
-	ruleImports := map[string]string{"traced": "fmt"}
-	aliasOverrides := map[string]string{"traced": "f"}
-
-	used := usedRuleImports(root, ruleImports, aliasOverrides)
-
-	assert.Empty(t, used, "an overridden alias must never reach addRuleImports")
-}
-
-func TestCheckAliasOverrideShadowing_BodyLevelDeclReportsConflict(t *testing.T) {
+func TestCheckRuleAliasShadowing_BodyLevelDeclReportsConflict(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
@@ -629,16 +565,16 @@ func TestCheckAliasOverrideShadowing_BodyLevelDeclReportsConflict(t *testing.T) 
 			root := parseFile(t, "package main\n\nfunc Run() {\n\t"+tt.body+"\n}\n")
 			fn := findFuncDeclInFile(t, root, "Run")
 
-			err := checkAliasOverrideShadowing(map[string]string{"traced": "f"}, fn)
+			err := checkRuleAliasShadowing(map[string]bool{"f": true}, fn)
 
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "alias override conflict")
+			assert.Contains(t, err.Error(), "rule import alias conflict")
 			assert.Contains(t, err.Error(), "body-level variable")
 		})
 	}
 }
 
-func TestCheckAliasOverrideShadowing_NestedLocalDoesNotReportConflict(t *testing.T) {
+func TestCheckRuleAliasShadowing_NestedLocalDoesNotReportConflict(t *testing.T) {
 	// Locals bound inside nested statements and closures are scoped there;
 	// they do not shadow code injected at the function's top level.
 	root := parseFile(t, `package main
@@ -660,12 +596,12 @@ func Run() {
 `)
 	fn := findFuncDeclInFile(t, root, "Run")
 
-	err := checkAliasOverrideShadowing(map[string]string{"traced": "f"}, fn)
+	err := checkRuleAliasShadowing(map[string]bool{"f": true}, fn)
 
 	assert.NoError(t, err)
 }
 
-func TestCheckAliasOverrideShadowing_NonDefineAssignDoesNotReportConflict(t *testing.T) {
+func TestCheckRuleAliasShadowing_NonDefineAssignDoesNotReportConflict(t *testing.T) {
 	// A plain assignment to a selector must not be collected as a binding.
 	root := parseFile(t, `package main
 
@@ -676,33 +612,33 @@ func Run() {
 `)
 	fn := findFuncDeclInFile(t, root, "Run")
 
-	err := checkAliasOverrideShadowing(map[string]string{"traced": "f"}, fn)
+	err := checkRuleAliasShadowing(map[string]bool{"f": true}, fn)
 
 	assert.NoError(t, err)
 }
 
-func TestCheckAliasOverrideShadowing_NilBodySignatureNameReportsConflict(t *testing.T) {
+func TestCheckRuleAliasShadowing_NilBodySignatureNameReportsConflict(t *testing.T) {
 	// External (e.g. assembly) functions have no body; signature names must
 	// still be checked.
 	root := parseFile(t, "package main\n\nfunc Run(f sink)\n")
 	fn := findFuncDeclInFile(t, root, "Run")
 	require.Nil(t, fn.Body)
 
-	err := checkAliasOverrideShadowing(map[string]string{"traced": "f"}, fn)
+	err := checkRuleAliasShadowing(map[string]bool{"f": true}, fn)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "alias override conflict")
+	assert.Contains(t, err.Error(), "rule import alias conflict")
 }
 
-func TestCheckAliasOverrideShadowing_NoOverridesOrNilEnclosingReportsNoError(t *testing.T) {
+func TestCheckRuleAliasShadowing_NoAliasesOrNilEnclosingReportsNoError(t *testing.T) {
 	root := parseFile(t, "package main\n\nfunc Run(f sink) {\n\tg := 1\n\t_ = g\n}\n")
 	fn := findFuncDeclInFile(t, root, "Run")
 
-	assert.NoError(t, checkAliasOverrideShadowing(nil, fn))
-	assert.NoError(t, checkAliasOverrideShadowing(map[string]string{"traced": "f"}, nil))
+	assert.NoError(t, checkRuleAliasShadowing(nil, fn))
+	assert.NoError(t, checkRuleAliasShadowing(map[string]bool{"f": true}, nil))
 }
 
-func TestCheckAliasOverrideShadowingAt_ScopeOnInjectionPathReportsConflict(t *testing.T) {
+func TestCheckRuleAliasShadowingAt_ScopeOnInjectionPathReportsConflict(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
@@ -750,16 +686,16 @@ func TestCheckAliasOverrideShadowingAt_ScopeOnInjectionPathReportsConflict(t *te
 			fn := findFuncDeclInFile(t, root, "Run")
 			call := findCallInFunc(t, fn)
 
-			err := checkAliasOverrideShadowingAt(map[string]string{"traced": "f"}, fn, call)
+			err := checkRuleAliasShadowingAt(map[string]bool{"f": true}, fn, call)
 
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "alias override conflict")
+			assert.Contains(t, err.Error(), "rule import alias conflict")
 			assert.Contains(t, err.Error(), "injection point")
 		})
 	}
 }
 
-func TestCheckAliasOverrideShadowingAt_ScopeOutsideInjectionPathReportsNoError(t *testing.T) {
+func TestCheckRuleAliasShadowingAt_ScopeOutsideInjectionPathReportsNoError(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
@@ -791,14 +727,14 @@ func TestCheckAliasOverrideShadowingAt_ScopeOutsideInjectionPathReportsNoError(t
 			fn := findFuncDeclInFile(t, root, "Run")
 			call := findCallInFunc(t, fn)
 
-			err := checkAliasOverrideShadowingAt(map[string]string{"traced": "f"}, fn, call)
+			err := checkRuleAliasShadowingAt(map[string]bool{"f": true}, fn, call)
 
 			assert.NoError(t, err)
 		})
 	}
 }
 
-func TestCheckAliasOverrideShadowingAt_NoOverridesOrNilEnclosingReportsNoError(t *testing.T) {
+func TestCheckRuleAliasShadowingAt_NoAliasesOrNilEnclosingReportsNoError(t *testing.T) {
 	root := parseFile(t, `package main
 
 func Run() {
@@ -812,8 +748,8 @@ func Run() {
 	fn := findFuncDeclInFile(t, root, "Run")
 	call := findCallInFunc(t, fn)
 
-	assert.NoError(t, checkAliasOverrideShadowingAt(nil, fn, call))
-	assert.NoError(t, checkAliasOverrideShadowingAt(map[string]string{"traced": "f"}, nil, call))
+	assert.NoError(t, checkRuleAliasShadowingAt(nil, fn, call))
+	assert.NoError(t, checkRuleAliasShadowingAt(map[string]bool{"f": true}, nil, call))
 }
 
 func TestScopeNamesBetween_TargetOutsideEnclosingPanics(t *testing.T) {
@@ -832,6 +768,13 @@ func Other() {
 	assert.Panics(t, func() {
 		scopeNamesBetween(run, call)
 	})
+}
+
+func TestTargetPlaceholderIdent_AvoidsAliasCollision(t *testing.T) {
+	assert.Equal(t, "__otelcTargetIdent", targetPlaceholderIdent(nil))
+	assert.Equal(t, "__otelcTargetIdent0", targetPlaceholderIdent(map[string]string{
+		"__otelcTargetIdent": "example.com/pkg",
+	}))
 }
 
 // findCallInFunc returns the first Get selector call in fn.
@@ -855,4 +798,107 @@ func findCallInFunc(t *testing.T, fn *dst.FuncDecl) *dst.CallExpr {
 	})
 	require.NotNil(t, found, "no Get call in %s", fn.Name.Name)
 	return found
+}
+
+// fileImports returns root's imports, each as "alias path" with an empty
+// alias for an unaliased import.
+func fileImports(root *dst.File) []string {
+	var specs []string
+	for _, decl := range root.Decls {
+		gen, ok := decl.(*dst.GenDecl)
+		if !ok || gen.Tok != token.IMPORT {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			imp := spec.(*dst.ImportSpec)
+			alias := ""
+			if imp.Name != nil {
+				alias = imp.Name.Name
+			}
+			specs = append(specs, alias+" "+strings.Trim(imp.Path.Value, `"`))
+		}
+	}
+	return specs
+}
+
+func TestAddRuleImports_UnresolvableImportNamesTheRule(t *testing.T) {
+	const missing = "go.opentelemetry.io/otelc/tool/internal/instrument/doesnotexist"
+	root := parseFile(t, `package main
+
+import "fmt"
+
+func run() { fmt.Println() }
+`)
+	before := countImportSpecs(root)
+
+	ip := newTestPhase()
+	err := ip.addRuleImports(t.Context(), root, map[string]string{"ghost": missing}, "needs_ghost")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "needs_ghost")
+	assert.Contains(t, err.Error(), missing)
+	assert.Equal(t, before, countImportSpecs(root), "nothing is imported")
+}
+
+func TestAddRuleImports_UnresolvableFileImportNamesTheRule(t *testing.T) {
+	const missing = "go.opentelemetry.io/otelc/tool/internal/instrument/doesnotexist"
+	root := parseFile(t, `package main
+
+import "`+missing+`"
+
+func run() {}
+`)
+
+	ip := newTestPhase()
+	err := ip.addRuleImports(t.Context(), root, map[string]string{"f": "fmt"}, "needs_fmt")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "needs_fmt")
+	assert.Contains(t, err.Error(), missing)
+}
+
+// TestScopeNamesAtMatchesScopeNamesBetween checks that one walk records, for
+// every target, the same names that scopeNamesBetween finds for it alone.
+func TestScopeNamesAtMatchesScopeNamesBetween(t *testing.T) {
+	root := parseFile(t, `package main
+
+func Run(a int) (err error) {
+	b := 1
+	f := func(c int) error {
+		if d := c; d > 0 {
+			g := func() error { e := d; _ = e; return nil }
+			return g()
+		}
+		for i, v := range []int{b} {
+			_ = func(w int) error { return nil }(i + v)
+		}
+		return nil
+	}
+	_ = f
+	return nil
+}
+
+var handler = func(x int) func() error {
+	y := x
+	return func() error { _ = y; return nil }
+}
+`)
+	for _, decl := range root.Decls {
+		var literals []dst.Node
+		dst.Inspect(decl, func(n dst.Node) bool {
+			if lit, ok := n.(*dst.FuncLit); ok {
+				literals = append(literals, lit)
+			}
+			return true
+		})
+		targets := make(map[dst.Node]bool, len(literals))
+		for _, lit := range literals {
+			targets[lit] = true
+		}
+		got := scopeNamesAt(decl, targets)
+		require.Len(t, got, len(literals))
+		for _, lit := range literals {
+			assert.Equal(t, scopeNamesBetween(decl, lit), got[lit])
+		}
+	}
 }

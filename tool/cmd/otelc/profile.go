@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/otelc/tool/ex"
+	"go.opentelemetry.io/otelc/tool/util"
 )
 
 const (
@@ -66,7 +67,7 @@ func parseProfileTypes(s string) ([]profileType, error) {
 		case profileTypeCPU, profileTypeHeap, profileTypeTrace:
 			types = append(types, profileType(p))
 		default:
-			return nil, ex.Newf("unrecognized profile type %q (valid: cpu, heap, trace)", p)
+			return nil, util.UsageErrorf("unrecognized profile type %q (valid: cpu, heap, trace)", p)
 		}
 	}
 	return types, nil

@@ -4,7 +4,6 @@
 package instrument
 
 import (
-	"context"
 	"fmt"
 	goast "go/ast"
 	"go/importer"
@@ -47,7 +46,7 @@ func Target(value string) error { return nil }
 	require.NoError(t, err)
 	require.False(t, found)
 
-	_, err = newTestPhase().applyFuncRule(context.Background(), funcRule, root, funcDecl, found)
+	_, err = newTestPhase().applyFuncRule(t.Context(), funcRule, root, funcDecl, found)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "can not find function Target")
 }
@@ -72,12 +71,12 @@ func Target(value string) error { return nil }
 	}
 
 	ip := newTestPhase()
-	ip.appliedFuncIdentities = map[string]struct{}{r.Identity(): {}}
 
 	funcDecl, found, err := ast.FindFuncDecl(root, r, ip.importNames)
 	require.NoError(t, err)
+	ip.appliedFuncIdentities = map[string][]*dst.FuncDecl{r.Identity(): {funcDecl}}
 
-	_, err = ip.applyFuncRule(context.Background(), r, root, funcDecl, found)
+	_, err = ip.applyFuncRule(t.Context(), r, root, funcDecl, found)
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, countImportSpecs(root),
@@ -100,12 +99,12 @@ func Target(value string) error { return nil }
 	}
 
 	ip := newTestPhase()
-	ip.appliedFuncIdentities = map[string]struct{}{r.Identity(): {}}
 
 	funcDecl, found, err := ast.FindFuncDecl(root, r, ip.importNames)
 	require.NoError(t, err)
+	ip.appliedFuncIdentities = map[string][]*dst.FuncDecl{r.Identity(): {funcDecl}}
 
-	_, err = ip.applyFuncRule(context.Background(), r, root, funcDecl, found)
+	_, err = ip.applyFuncRule(t.Context(), r, root, funcDecl, found)
 
 	require.NoError(t, err)
 	assert.True(t, fileImportsPath(root, "net/http/pprof"),
@@ -133,10 +132,41 @@ func Target(value string) error { return nil }
 	funcDecl, found, err := ast.FindFuncDecl(root, r, ip.importNames)
 	require.NoError(t, err)
 
-	_, err = ip.applyFuncRule(context.Background(), r, root, funcDecl, found)
+	_, err = ip.applyFuncRule(t.Context(), r, root, funcDecl, found)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dot-import conflict")
+}
+
+func TestApplyFuncRule_UnusedImportWithFileSelectorDoesNotError(t *testing.T) {
+	root := parseFile(t, `package main
+
+import traced "strings"
+
+func Target(value string) error {
+	_ = traced.TrimSpace(value)
+	return nil
+}
+`)
+	r := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{
+			Name:    "unused_alias",
+			Imports: map[string]string{"traced": "fmt"},
+		},
+		Func:   "Target",
+		Before: "BeforeTarget",
+		Path:   "example.com/hook",
+	}
+
+	ip := newTestPhase()
+	funcDecl, found, err := ast.FindFuncDecl(root, r, ip.importNames)
+	require.NoError(t, err)
+	ip.appliedFuncIdentities = map[string][]*dst.FuncDecl{r.Identity(): {funcDecl}}
+
+	_, err = ip.applyFuncRule(t.Context(), r, root, funcDecl, found)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, countImportSpecs(root))
 }
 
 // testHash stands in for InstFuncRule.Identity() in these unit tests, since
@@ -523,7 +553,7 @@ func TestInstrumentParseFileError(t *testing.T) {
 		},
 	}
 
-	err := ip.instrument(context.Background(), rset)
+	err := ip.instrument(t.Context(), rset)
 	require.Error(t, err)
 }
 
@@ -548,7 +578,7 @@ func TestInstrument_WriteInstrumentedError(t *testing.T) {
 		},
 	}
 
-	err := ip.instrument(context.Background(), rset)
+	err := ip.instrument(t.Context(), rset)
 	require.Error(t, err)
 }
 
@@ -591,6 +621,45 @@ func (g *GenStruct[T]) Reset() error { return nil }
 	afterIndex, ok := afterCall.Fun.(*dst.IndexExpr)
 	require.True(t, ok, "afterCall should be an IndexExpr with type argument")
 	assert.Equal(t, "T", afterIndex.Index.(*dst.Ident).Name)
+}
+
+func TestCollectArgumentsNamesBlankReceiverTypeParams(t *testing.T) {
+	typeParam := func(idx int) string { return fmt.Sprintf("%s_%s_%d", ignoredTypeParam, testHash, idx) }
+	tests := []struct {
+		name     string
+		src      string
+		recvType string
+		args     []string
+	}{
+		{
+			name:     "pointer receiver with one blank type parameter",
+			src:      "package main\ntype S[T any] struct{}\nfunc (s *S[_]) F() {}",
+			recvType: "*S[" + typeParam(0) + "]",
+			args:     []string{"s"},
+		},
+		{
+			name:     "unnamed receiver with a blank type parameter",
+			src:      "package main\ntype S[T any] struct{}\nfunc (S[_]) F() {}",
+			recvType: "S[" + typeParam(0) + "]",
+			args:     []string{syntheticParam(1)},
+		},
+		{
+			name:     "named and blank type parameters",
+			src:      "package main\ntype M[K comparable, V any] struct{}\nfunc (m M[K, _]) F() {}",
+			recvType: "M[K, " + typeParam(0) + "]",
+			args:     []string{"m"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			funcDecl := parseFunc(t, tt.src)
+			args := collectArguments(funcDecl, testHash)
+			assert.Equal(t, tt.args, args)
+			recvType, err := ast.RenderExpr(funcDecl.Recv.List[0].Type)
+			require.NoError(t, err)
+			assert.Equal(t, tt.recvType, recvType)
+		})
+	}
 }
 
 func TestCreateTJumpIfMultipleGenericReceiverTypeArgs(t *testing.T) {
@@ -654,7 +723,7 @@ func HookedFunc(p1 string) {}
 		ip.target = root
 		ip.parser = ast.NewAstParser()
 
-		_, err := ip.applyFuncRule(context.Background(), funcRule, root, funcDecl, true)
+		_, err := ip.applyFuncRule(t.Context(), funcRule, root, funcDecl, true)
 		require.NoError(t, err)
 
 		src := renderFile(t, root)
@@ -674,12 +743,39 @@ func HookedFunc(p1 string) {}
 		ip.parser = ast.NewAstParser()
 		ip.buildUsesIgnoreDirective = true
 
-		_, err := ip.applyFuncRule(context.Background(), funcRule, root, funcDecl, true)
+		_, err := ip.applyFuncRule(t.Context(), funcRule, root, funcDecl, true)
 		require.NoError(t, err)
 
 		src := renderFile(t, root)
-		assert.Contains(t, src, `"runtime"`)
-		assert.Contains(t, src, "runtime.HooksSuppressed()")
+		assert.NotContains(t, src, `"runtime"`)
+		assert.Contains(t, src, `_ "unsafe"`)
+		assert.Contains(t, src, "//go:linkname otelc_HooksSuppressed runtime.HooksSuppressed")
+		assert.Contains(t, src, "otelc_HooksSuppressed()")
+	})
+
+	t.Run("file already uses the name runtime for another package", func(t *testing.T) {
+		root := parseFile(t, `package main
+
+import runtime "example.com/app/runtime"
+
+var _ = runtime.Start
+
+func HookedFunc(p1 string) {}
+`)
+		ip := newTestPhase()
+		ip.target = root
+		ip.parser = ast.NewAstParser()
+		ip.buildUsesIgnoreDirective = true
+
+		funcDecl := findFuncDeclInFile(t, root, "HookedFunc")
+		_, err := ip.applyFuncRule(t.Context(), funcRule, root, funcDecl, true)
+		require.NoError(t, err)
+
+		src := renderFile(t, root)
+		assert.NotContains(t, src, "otelcRuntime")
+		assert.Contains(t, src, "otelc_HooksSuppressed()")
+		assert.Contains(t, src, "//go:linkname otelc_HooksSuppressed runtime.HooksSuppressed")
+		assert.Contains(t, src, `runtime "example.com/app/runtime"`)
 	})
 }
 
@@ -690,11 +786,11 @@ func TestInstrumentFile_FindFuncDeclErrorIsWrapped(t *testing.T) {
 	funcRule := &rule.InstFuncRule{
 		InstBaseRule: rule.InstBaseRule{Name: "bad-filter"},
 		Func:         "Target",
-		Param:        "[]invalid",
+		Param:        "[]",
 	}
 
 	ip := newTestPhase()
-	_, err := ip.instrumentFile(context.Background(), path, []rule.InstRule{funcRule})
+	_, err := ip.instrumentFile(t.Context(), path, []rule.InstRule{funcRule})
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "finding function Target")
@@ -706,7 +802,7 @@ func TestInstrumentFile_ApplyIgnoredCallSitesErrorIsWrapped(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(src), 0o600))
 
 	ip := newTestPhase()
-	_, err := ip.instrumentFile(context.Background(), path, nil)
+	_, err := ip.instrumentFile(t.Context(), path, nil)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "applying //otelc:ignore call sites")
@@ -732,4 +828,416 @@ func TestWriteInstrumentedDebugCopiesSourceWithDiff(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(content), "-var X = 1")
 	assert.Contains(t, string(content), "+var X = 2")
+}
+
+// TestWriteGlobalsPrefixesHookContextToPreventUserPackageClash verifies that the
+// HookContext interface injected into package scope is renamed to OtelHookContext
+// so it does not collide with a user-defined HookContext type in the same package (issue #1820).
+func TestWriteGlobalsPrefixesHookContextToPreventUserPackageClash(t *testing.T) {
+	workDir := t.TempDir()
+	ip := newTestPhase()
+	ip.workDir = workDir
+
+	require.NoError(t, ip.writeGlobals("mypkg"))
+
+	globalsPath := filepath.Join(workDir, otelcGlobalsFile)
+	data, err := os.ReadFile(globalsPath)
+	require.NoError(t, err)
+
+	content := string(data)
+	assert.Contains(t, content, "type OtelHookContext interface")
+	assert.NotContains(t, content, "type HookContext interface")
+
+	// Parse both the generated globals and a user source file that defines a HookContext type.
+	fset := token.NewFileSet()
+	userSrc := "package mypkg\n\ntype HookContext struct { ID string }\n"
+	userFile, err := parser.ParseFile(fset, "user.go", userSrc, 0)
+	require.NoError(t, err)
+
+	globalsFile, err := parser.ParseFile(fset, "otelc.globals.go", content, 0)
+	require.NoError(t, err)
+
+	// Typecheck the package containing both files. Before the fix, this failed with:
+	// "HookContext redeclared in this block".
+	conf := types.Config{
+		Importer: importer.Default(),
+	}
+	info := &types.Info{}
+	pkg, err := conf.Check("mypkg", fset, []*goast.File{userFile, globalsFile}, info)
+	require.NoError(t, err, "user HookContext should not collide with injected OtelHookContext")
+	assert.NotNil(t, pkg)
+}
+
+func TestWriteGlobalsSkipsStackHelpersWhenDeclaredInRuntimeFile(t *testing.T) {
+	t.Run("declares_linkname_vars_without_runtime_file", func(t *testing.T) {
+		workDir := t.TempDir()
+		ip := newTestPhase()
+		ip.workDir = workDir
+		ip.target = &dst.File{}
+		require.NoError(t, ip.materializeTemplate())
+
+		require.NoError(t, ip.writeGlobals("mypkg"))
+
+		data, err := os.ReadFile(filepath.Join(workDir, otelcGlobalsFile))
+		require.NoError(t, err)
+		content := string(data)
+		assert.Contains(t, content, `import _ "unsafe"`)
+		assert.Contains(t, content, "//go:linkname OtelGetStackImpl "+util.StackHelperGetSymbol)
+		assert.Contains(t, content, "//go:linkname OtelPrintStackImpl "+util.StackHelperPrintSymbol)
+	})
+
+	t.Run("declares_linkname_vars_when_runtime_file_only_has_imports", func(t *testing.T) {
+		workDir := t.TempDir()
+		runtimePath := filepath.Join(workDir, util.OtelcRuntimeFile)
+		fileOnlySrc := []byte("package mypkg\n\nimport _ \"example.com/filehook\"\n")
+		require.NoError(t, os.WriteFile(runtimePath, fileOnlySrc, 0o600))
+
+		ip := newTestPhase()
+		ip.workDir = workDir
+		ip.target = &dst.File{}
+		ip.compileArgs = []string{"compile", runtimePath}
+		require.NoError(t, ip.materializeTemplate())
+
+		require.NoError(t, ip.writeGlobals("mypkg"))
+
+		data, err := os.ReadFile(filepath.Join(workDir, otelcGlobalsFile))
+		require.NoError(t, err)
+		content := string(data)
+		assert.Contains(t, content, `import _ "unsafe"`)
+		assert.Contains(t, content, "//go:linkname OtelGetStackImpl "+util.StackHelperGetSymbol)
+		assert.Contains(t, content, "//go:linkname OtelPrintStackImpl "+util.StackHelperPrintSymbol)
+	})
+
+	t.Run("omits_duplicate_vars_when_runtime_file_declares_them", func(t *testing.T) {
+		workDir := t.TempDir()
+		runtimeSrc := "package mypkg\n\nimport _ \"unsafe\"\n\n" +
+			"//go:linkname OtelGetStackImpl " + util.StackHelperGetSymbol + "\n" +
+			"var OtelGetStackImpl func() []byte\n\n" +
+			"//go:linkname OtelPrintStackImpl " + util.StackHelperPrintSymbol + "\n" +
+			"var OtelPrintStackImpl func([]byte)\n"
+		runtimePath := filepath.Join(workDir, util.OtelcRuntimeFile)
+		require.NoError(t, os.WriteFile(runtimePath, []byte(runtimeSrc), 0o600))
+
+		ip := newTestPhase()
+		ip.workDir = workDir
+		ip.target = &dst.File{}
+		ip.compileArgs = []string{"compile", runtimePath}
+		require.NoError(t, ip.materializeTemplate())
+
+		require.NoError(t, ip.writeGlobals("mypkg"))
+
+		data, err := os.ReadFile(filepath.Join(workDir, otelcGlobalsFile))
+		require.NoError(t, err)
+		content := string(data)
+		assert.NotContains(t, content, `import _ "unsafe"`)
+		assert.NotContains(t, content, "OtelGetStackImpl")
+		assert.NotContains(t, content, "OtelPrintStackImpl")
+		assert.Contains(t, content, "type OtelHookContext interface")
+
+		fset := token.NewFileSet()
+		runtimeAST, err := parser.ParseFile(fset, util.OtelcRuntimeFile, runtimeSrc, 0)
+		require.NoError(t, err)
+		globalsAST, err := parser.ParseFile(fset, otelcGlobalsFile, content, 0)
+		require.NoError(t, err)
+
+		conf := types.Config{Importer: importer.Default()}
+		_, err = conf.Check("mypkg", fset, []*goast.File{runtimeAST, globalsAST}, &types.Info{})
+		require.NoError(t, err)
+	})
+}
+
+func TestRenameHookContextDecl(t *testing.T) {
+	p := ast.NewAstParser()
+	f, err := p.ParseSource(`package test
+
+func F() {}
+
+var V int
+
+type Other struct{}
+
+type HookContext interface{}
+`)
+	require.NoError(t, err)
+	renameHookContextDecl(f.Decls)
+
+	typeOther := f.Decls[2].(*dst.GenDecl).Specs[0].(*dst.TypeSpec)
+	assert.Equal(t, "Other", typeOther.Name.Name)
+
+	typeHookContext := f.Decls[3].(*dst.GenDecl).Specs[0].(*dst.TypeSpec)
+	assert.Equal(t, "OtelHookContext", typeHookContext.Name.Name)
+}
+
+// bodylessSource declares Asm the way a package does for a routine written in
+// assembly: a signature and no body.
+const bodylessSource = `package main
+
+//otelc:span
+func Asm(x int) int
+
+func Plain() {}
+`
+
+func TestApplyFuncRule_BodylessFunctionIsAnError(t *testing.T) {
+	root, err := ast.NewAstParser().ParseSource(bodylessSource)
+	require.NoError(t, err)
+
+	r := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "hook_asm"},
+		Func:         "Asm",
+		Before:       "BeforeAsm",
+		After:        "AfterAsm",
+		Path:         "example.com/hooks",
+	}
+	funcDecl, found, err := ast.FindFuncDecl(root, r, map[string]string{})
+	require.NoError(t, err)
+	require.True(t, found)
+
+	modified, err := newTestPhase().applyFuncRule(t.Context(), r, root, funcDecl, found)
+
+	require.Error(t, err)
+	assert.False(t, modified)
+	assert.Contains(t, err.Error(), `rule "hook_asm" cannot instrument function Asm`)
+	assert.Contains(t, err.Error(), "without a body")
+}
+
+func TestApplyFuncRule_BodylessFunctionWithIgnoreDirectiveIsSkipped(t *testing.T) {
+	root, err := ast.NewAstParser().ParseSource(`package main
+
+//otelc:ignore
+func Asm(x int) int
+`)
+	require.NoError(t, err)
+
+	r := &rule.InstFuncRule{
+		InstBaseRule: rule.InstBaseRule{Name: "hook_asm"},
+		Func:         "Asm",
+		Before:       "BeforeAsm",
+		Path:         "example.com/hooks",
+	}
+	funcDecl, found, err := ast.FindFuncDecl(root, r, map[string]string{})
+	require.NoError(t, err)
+	require.True(t, found)
+
+	modified, err := newTestPhase().applyFuncRule(t.Context(), r, root, funcDecl, found)
+
+	require.NoError(t, err)
+	assert.False(t, modified)
+}
+
+func TestApplyFuncRule_NosplitSafety(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "direct directive",
+			src: `package main
+
+//go:nosplit
+func Fast(x int) int { return x }
+`,
+		},
+		{
+			name: "directive with doc comment",
+			src: `package main
+
+// Fast does work without splitting the stack.
+//go:nosplit
+func Fast(x int) int { return x }
+`,
+		},
+		{
+			name: "blank-line-separated directive",
+			src: `package main
+
+//go:nosplit
+
+func Fast(x int) int { return x }
+`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, err := ast.NewAstParser().ParseSource(tt.src)
+			require.NoError(t, err)
+
+			r := &rule.InstFuncRule{
+				InstBaseRule: rule.InstBaseRule{
+					Name:    "hook_fast",
+					Imports: map[string]string{"_": "example.com/sideeffect"},
+				},
+				Func:   "Fast",
+				Before: "BeforeFast",
+				Path:   "example.com/hooks",
+			}
+			funcDecl, found, err := ast.FindFuncDecl(root, r, map[string]string{})
+			require.NoError(t, err)
+			require.True(t, found)
+
+			ip := newTestPhase()
+			modified, err := ip.applyFuncRule(t.Context(), r, root, funcDecl, found)
+
+			require.Error(t, err)
+			assert.False(t, modified)
+			assert.Contains(
+				t,
+				err.Error(),
+				`inject_hooks rule "hook_fast" cannot instrument //go:nosplit function Fast`,
+			)
+			assert.Empty(t, root.Imports)
+			assert.Empty(t, ip.appliedFuncIdentities)
+		})
+	}
+
+	t.Run("skips nosplit function with //otelc:ignore", func(t *testing.T) {
+		root, err := ast.NewAstParser().ParseSource(`package main
+
+//go:nosplit
+//otelc:ignore
+func Fast(x int) int { return x }
+`)
+		require.NoError(t, err)
+
+		r := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_fast"},
+			Func:         "Fast",
+			Before:       "BeforeFast",
+			Path:         "example.com/hooks",
+		}
+		funcDecl, found, err := ast.FindFuncDecl(root, r, map[string]string{})
+		require.NoError(t, err)
+		require.True(t, found)
+
+		modified, err := newTestPhase().applyFuncRule(t.Context(), r, root, funcDecl, found)
+
+		require.NoError(t, err)
+		assert.False(t, modified)
+	})
+
+	t.Run("allows function without //go:nosplit", func(t *testing.T) {
+		root, err := ast.NewAstParser().ParseSource(`package main
+
+func Plain(x int) int { return x }
+`)
+		require.NoError(t, err)
+
+		r := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_plain"},
+			Func:         "Plain",
+			Before:       "BeforePlain",
+			Path:         "example.com/hooks",
+		}
+		funcDecl, found, err := ast.FindFuncDecl(root, r, map[string]string{})
+		require.NoError(t, err)
+		require.True(t, found)
+
+		require.NoError(t, checkFuncNosplitSafety(r, funcDecl))
+	})
+
+	t.Run("includes receiver for nosplit method target", func(t *testing.T) {
+		root, err := ast.NewAstParser().ParseSource(`package main
+
+type S struct{}
+
+//go:nosplit
+func (s *S) Fast(x int) int { return x }
+`)
+		require.NoError(t, err)
+
+		r := &rule.InstFuncRule{
+			InstBaseRule: rule.InstBaseRule{Name: "hook_method"},
+			Recv:         "*S",
+			Func:         "Fast",
+			Before:       "BeforeFast",
+			Path:         "example.com/hooks",
+		}
+		funcDecl, found, err := ast.FindFuncDecl(root, r, map[string]string{})
+		require.NoError(t, err)
+		require.True(t, found)
+
+		modified, err := newTestPhase().applyFuncRule(t.Context(), r, root, funcDecl, found)
+
+		require.Error(t, err)
+		assert.False(t, modified)
+		assert.Contains(
+			t,
+			err.Error(),
+			`inject_hooks rule "hook_method" cannot instrument //go:nosplit function (*S).Fast`,
+		)
+	})
+}
+
+func TestApplyRawRule_BodylessFunctionIsAnError(t *testing.T) {
+	root, err := ast.NewAstParser().ParseSource(bodylessSource)
+	require.NoError(t, err)
+
+	r := &rule.InstRawRule{
+		InstBaseRule: rule.InstBaseRule{Name: "raw_asm"},
+		Func:         "Asm",
+		Raw:          `println("enter")`,
+	}
+
+	_, err = newTestPhase().applyRawRule(t.Context(), r, root)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `rule "raw_asm" cannot instrument function Asm`)
+}
+
+func TestApplyDirectiveRule_BodylessFunctionIsAnError(t *testing.T) {
+	root, err := ast.NewAstParser().ParseSource(bodylessSource)
+	require.NoError(t, err)
+
+	r := &rule.InstDirectiveRule{
+		InstBaseRule: rule.InstBaseRule{Name: "span_directive"},
+		Directive:    "otelc:span",
+		Template:     `println("span start: {{.FuncName}}")`,
+	}
+
+	modified, err := newTestPhase().applyDirectiveRule(t.Context(), r, root)
+
+	require.Error(t, err)
+	assert.False(t, modified)
+	assert.Contains(t, err.Error(), `rule "span_directive" cannot instrument function Asm`)
+}
+
+func TestWriteGlobalsSkipsStackHelpersWhenDeclaredInRuntimeCoverFile(t *testing.T) {
+	runtimeSrc := "//line /src/lib/otelc.runtime.go:1:1\npackage mypkg\n\nimport _ \"unsafe\"\n\n" +
+		"//go:linkname OtelGetStackImpl " + util.StackHelperGetSymbol + "\n" +
+		"var OtelGetStackImpl func() []byte\n\n" +
+		"//go:linkname OtelPrintStackImpl " + util.StackHelperPrintSymbol + "\n" +
+		"var OtelPrintStackImpl func([]byte)\n"
+	tests := []struct {
+		name         string
+		file         string
+		wantHelpers  bool
+		wantDeclared bool
+	}{
+		{name: "cover output of runtime file", file: otelcRuntimeCoverFile, wantDeclared: true},
+		{name: "other cover output", file: "lib.cover.go", wantHelpers: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			workDir := t.TempDir()
+			runtimePath := filepath.Join(workDir, tt.file)
+			require.NoError(t, os.WriteFile(runtimePath, []byte(runtimeSrc), 0o600))
+
+			ip := newTestPhase()
+			ip.workDir = workDir
+			ip.target = &dst.File{}
+			ip.compileArgs = []string{"compile", runtimePath}
+			require.NoError(t, ip.materializeTemplate())
+			assert.Equal(t, tt.wantDeclared, ip.runtimeFileDeclaresStackHelpers())
+
+			require.NoError(t, ip.writeGlobals("mypkg"))
+
+			data, err := os.ReadFile(filepath.Join(workDir, otelcGlobalsFile))
+			require.NoError(t, err)
+			content := string(data)
+			assert.Equal(t, tt.wantHelpers, strings.Contains(content, "OtelGetStackImpl"))
+			assert.Equal(t, tt.wantHelpers, strings.Contains(content, "OtelPrintStackImpl"))
+			assert.Contains(t, content, "type OtelHookContext interface")
+		})
+	}
 }

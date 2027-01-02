@@ -4,9 +4,14 @@
 package instrument
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"go/token"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +20,7 @@ import (
 
 	"go.opentelemetry.io/otelc/tool/ex"
 	"go.opentelemetry.io/otelc/tool/internal/ast"
+	"go.opentelemetry.io/otelc/tool/internal/imports"
 	"go.opentelemetry.io/otelc/tool/internal/rule"
 	"go.opentelemetry.io/otelc/tool/util"
 )
@@ -32,10 +38,11 @@ import (
 // its name suggests, it jumps to the trampoline function from raw function.
 
 const (
+	hookContextPublicType           = "HookContext"
 	trampolineBeforeName            = "OtelBeforeTrampoline"
 	trampolineAfterName             = "OtelAfterTrampoline"
 	trampolineHookContextName       = "hookContext"
-	trampolineHookContextType       = "HookContext"
+	trampolineHookContextType       = "OtelHookContext"
 	trampolineAnyName               = "any"
 	trampolineInterfaceType         = "interface{}"
 	trampolineEmptyStructType       = "struct{}"
@@ -44,7 +51,10 @@ const (
 	trampolineGetParamName          = "GetParam"
 	trampolineSetReturnValName      = "SetReturnVal"
 	trampolineGetReturnValName      = "GetReturnVal"
+	trampolineGetReturnValCountName = "GetReturnValCount"
 	trampolineSetSkipCallName       = "SetSkipCall"
+	trampolineAnyItemsIdentifier    = "_otel_anyItems"
+	trampolineAnyIndexIdentifier    = "_otel_anyIndex"
 	trampolineValIdentifier         = "val"
 	trampolineCtxIdentifier         = "c"
 	trampolineParamsIdentifier      = "params"
@@ -61,6 +71,9 @@ const (
 	suppressHooksFuncName           = "SuppressHooks"
 	unsuppressHooksFuncName         = "UnsuppressHooks"
 	hooksSuppressedFuncName         = "HooksSuppressed"
+	suppressHooksLinkName           = "otelc_SuppressHooks"
+	unsuppressHooksLinkName         = "otelc_UnsuppressHooks"
+	hooksSuppressedLinkName         = "otelc_HooksSuppressed"
 )
 
 // @@ Modification on this trampoline template should be cautious, as it imposes
@@ -81,10 +94,17 @@ func (ip *instrumentPhase) addDecl(decl dst.Decl) {
 	ip.target.Decls = append(ip.target.Decls, decl)
 }
 
-// ensureUnsafeImport ensures that the unsafe package is imported in the target file.
+// ensureUnsafeImport ensures that the unsafe package is imported in ip.target.
 // This is required when using //go:linkname directives.
 func (ip *instrumentPhase) ensureUnsafeImport() {
-	for _, decl := range ip.target.Decls {
+	ensureUnsafeImportIn(ip.target)
+}
+
+func ensureUnsafeImportIn(root *dst.File) {
+	if root == nil {
+		return
+	}
+	for _, decl := range root.Decls {
 		genDecl, ok := decl.(*dst.GenDecl)
 		if !ok || genDecl.Tok != token.IMPORT {
 			continue
@@ -97,7 +117,7 @@ func (ip *instrumentPhase) ensureUnsafeImport() {
 		}
 	}
 	unsafeImport := ast.ImportDecl(ast.IdentIgnore, unsafePackageName)
-	ip.target.Decls = append([]dst.Decl{unsafeImport}, ip.target.Decls...)
+	root.Decls = append([]dst.Decl{unsafeImport}, root.Decls...)
 }
 
 // parsedTemplateImpl parses the static impl.tmpl source once per process;
@@ -182,20 +202,12 @@ func getHookFuncName(t *rule.InstFuncRule, before bool) string {
 	return t.After
 }
 
-func isHookDefined(root *dst.File, rule *rule.InstFuncRule) bool {
-	if rule.Before != "" {
-		decl := ast.FindFuncDeclWithoutRecv(root, rule.Before)
-		if decl == nil {
-			return false
-		}
-	}
-	if rule.After != "" {
-		decl := ast.FindFuncDeclWithoutRecv(root, rule.After)
-		if decl == nil {
-			return false
-		}
-	}
-	return true
+// hookLinkName is the local //go:linkname stub for a hook. The path hash
+// keeps two hooks with the same short name from different packages distinct,
+// and keeps the stub from colliding with a function of that name in the
+// target file.
+func hookLinkName(path, fnName string) string {
+	return "otelc_hook_" + util.CRC32(path) + "_" + fnName
 }
 
 // parseHookFileCached parses file once per process and reuses the result
@@ -217,41 +229,52 @@ func (ip *instrumentPhase) parseHookFileCached(file string) (*dst.File, error) {
 	return root, nil
 }
 
-// findHookFile locates the file in rule.ResolvedPath defining rule's hooks
-// and returns it already parsed, since the caller needs both.
-func (ip *instrumentPhase) findHookFile(rule *rule.InstFuncRule) (string, *dst.File, error) {
-	files, err0 := util.ListFiles(rule.ResolvedPath)
+// hookPackageFiles returns the files in rule.ResolvedPath that the go command
+// can compile into the hook package. It does not apply build constraints.
+func hookPackageFiles(rule *rule.InstFuncRule) ([]string, error) {
+	entries, err := os.ReadDir(rule.ResolvedPath)
+	if err != nil {
+		return nil, ex.Wrapf(err, "reading hook directory %s", rule.ResolvedPath)
+	}
+	files := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if !util.IsHookSourceFile(name, entry.IsDir()) {
+			continue
+		}
+		files = append(files, filepath.Join(rule.ResolvedPath, name))
+	}
+	return files, nil
+}
+
+// findHookFile locates the file in rule.ResolvedPath that declares the hook
+// function hookName and returns it with the declaration. The hooks are linked
+// by the import path of rule.Path, so only the files the go command compiles
+// into that package are searched: a subdirectory is another package, testdata
+// is no package at all, and test files and files starting with "." or "_" are
+// never built into it. Any of those files can declare the hook, so the before
+// and after hooks of one rule may live in different files.
+func (ip *instrumentPhase) findHookFile(rule *rule.InstFuncRule, hookName string) (string, *dst.FuncDecl, error) {
+	files, err0 := hookPackageFiles(rule)
 	if err0 != nil {
 		return "", nil, err0
 	}
 	for _, file := range files {
-		if !util.IsGoFile(file) {
-			continue
-		}
 		root, err := ip.parseHookFileCached(file)
 		if err != nil {
 			return "", nil, err
 		}
-		if isHookDefined(root, rule) {
-			return file, root, nil
+		if decl := ast.FindFuncDeclWithoutRecv(root, hookName); decl != nil {
+			return file, decl, nil
 		}
 	}
-	return "", nil, ex.Newf("no hook {%s,%s} found for %s from %v",
-		rule.Before, rule.After, rule.Func, files)
+	return "", nil, ex.Newf("no hook %s found for %s from %v", hookName, rule.Func, files)
 }
 
 // getHookFunc resolves the Before/After hook function declaration for t.
 func (ip *instrumentPhase) getHookFunc(t *rule.InstFuncRule, before bool) (*dst.FuncDecl, error) {
-	file, root, err := ip.findHookFile(t)
-	if err != nil {
-		return nil, err
-	}
-	target := ast.FindFuncDeclWithoutRecv(root, getHookFuncName(t, before))
-	if target == nil {
-		return nil, ex.Newf("hook %s or %s not found from %s",
-			t.Before, t.After, file)
-	}
-	return target, nil
+	_, hookFunc, err := ip.findHookFile(t, getHookFuncName(t, before))
+	return hookFunc, err
 }
 
 func arrayTypeName(t *dst.ArrayType) string {
@@ -352,9 +375,11 @@ func interfaceTypeName(t *dst.InterfaceType) string {
 }
 
 // baseTypeName normalizes a type expression for signature matching by stripping
-// package qualifiers and the outermost pointer while preserving composite type
-// constructors, so trampoline and hook parameter types can be compared directly.
-// Examples: *pkg.Type → Type, []int → []int, ...string → ...string
+// package qualifiers while preserving pointers and composite type constructors,
+// so hook parameter types can be compared with the target's. Pointers are kept
+// because the hook is linked to a declaration typed after the target (see
+// addHookDecl): a hook that drops or adds a pointer would be handed a value of
+// the wrong layout. Examples: *pkg.Type is *Type, []*int is []*int.
 func baseTypeName(expr dst.Expr) string {
 	switch t := expr.(type) {
 	case *dst.Ident:
@@ -363,7 +388,7 @@ func baseTypeName(expr dst.Expr) string {
 		}
 		return t.Name
 	case *dst.StarExpr:
-		return baseTypeName(t.X)
+		return "*" + baseTypeName(t.X)
 	case *dst.SelectorExpr:
 		return t.Sel.Name
 	case *dst.ArrayType:
@@ -387,6 +412,17 @@ func baseTypeName(expr dst.Expr) string {
 	default:
 		return ""
 	}
+}
+
+// trampParamTypeName normalizes the type of a trampoline parameter for
+// comparison with a hook parameter. The trampoline takes each target parameter
+// by pointer (see buildTrampSignature), so that one pointer is not part of the
+// type the hook receives.
+func trampParamTypeName(expr dst.Expr) string {
+	if star, ok := expr.(*dst.StarExpr); ok {
+		return baseTypeName(star.X)
+	}
+	return baseTypeName(expr)
 }
 
 // indexListType builds a normalized name for a generic type instantiation
@@ -415,10 +451,17 @@ func sliceOrEllipsisElt(s string) (string, bool) {
 	return "", false
 }
 
+func isHookContextType(t string) bool {
+	return t == trampolineHookContextType || t == hookContextPublicType
+}
+
 // matchBaseType reports whether hookBase matches the expected trampBase type.
 func matchBaseType(trampBase, hookBase string) bool {
 	// The any-typed parameter can accept any trampoline parameter.
 	if isAnyOrInterface(hookBase) {
+		return true
+	}
+	if isHookContextType(trampBase) && isHookContextType(hookBase) {
 		return true
 	}
 	if trampBase != "" && trampBase == hookBase {
@@ -434,45 +477,89 @@ func matchBaseType(trampBase, hookBase string) bool {
 	return false
 }
 
+// needsAnySliceConversion reports whether a hook parameter must receive a
+// freshly built []any instead of the target's own variadic slice. This happens
+// when the target is variadic with a non-interface element type (typically an
+// unexported type the hook cannot name) and the hook declares ...any. Passing
+// the target slice directly would make the hook read elements at the wrong
+// stride and crash at runtime.
+func needsAnySliceConversion(targetType, hookType dst.Expr) bool {
+	targetElt, ok := targetType.(*dst.Ellipsis)
+	if !ok {
+		return false
+	}
+	hookElt, ok := hookType.(*dst.Ellipsis)
+	if !ok {
+		return false
+	}
+	return isAnyOrInterface(baseTypeName(hookElt.Elt)) && !isAnyOrInterface(baseTypeName(targetElt.Elt))
+}
+
+// hasAnyElement reports whether expr is a slice or variadic parameter whose
+// element type is any/interface{}.
+func hasAnyElement(expr dst.Expr) bool {
+	elt, ok := sliceOrEllipsisElt(baseTypeName(expr))
+	return ok && isAnyOrInterface(elt)
+}
+
+// validateVariadicHookParam rejects hook parameter forms that pass
+// matchBaseType but cannot be generated into valid code or would corrupt the
+// ABI across //go:linkname. An any-element slice and an any-element variadic
+// share the same representation, so []any and ...any are interchangeable when
+// the target element type is already any/interface{}. Otherwise a non-variadic
+// target slice ([]T) must use plain any rather than []any or ...any, and a
+// concrete variadic (...T) must use ...any. A plain any hook for a variadic of
+// a type parameter is allowed: the unknown element type cannot be spread, so
+// the hook receives the whole slice.
+func validateVariadicHookParam(idx int, targetType, hookType dst.Expr, genericTypes *dst.FieldList) error {
+	targetVariadic := ast.IsEllipsis(targetType)
+	hookVariadic := ast.IsEllipsis(hookType)
+	targetAnyElement := hasAnyElement(targetType)
+	if targetVariadic {
+		if ast.IsEmptyInterfaceType(hookType) {
+			if containsTypeParameter(targetType, genericTypes) {
+				return nil
+			}
+			return ex.Newf("hook func param %d: target parameter is variadic, use ...any instead of any", idx)
+		}
+		if !hookVariadic && !targetAnyElement && hasAnyElement(hookType) {
+			return ex.Newf("hook func param %d: target parameter is variadic, use ...any instead of []any", idx)
+		}
+		return nil
+	}
+	if !targetAnyElement && hasAnyElement(hookType) {
+		if hookVariadic {
+			return ex.Newf("hook func param %d: target is not variadic, use any instead of ...any", idx)
+		}
+		return ex.Newf("hook func param %d: target slice element type is not any, use any instead of []any", idx)
+	}
+	return nil
+}
+
 // checkHookDecl checks if the hook function declaration is correct, i.e. if they
 // have correct signature (parameter count and types)
-func (ip *instrumentPhase) checkHookDecl(hookFunc *dst.FuncDecl, before bool) error {
+func (ip *instrumentPhase) checkHookDecl(hookFunc *dst.FuncDecl, targetParams *dst.FieldList, before bool) error {
+	return ip.checkHookDeclForRule(context.Background(), hookDeclContext{funcDecl: hookFunc}, targetParams, before)
+}
+
+func (ip *instrumentPhase) checkHookDeclForRule(
+	ctx context.Context,
+	hook hookDeclContext,
+	targetParams *dst.FieldList,
+	before bool,
+) error {
 	// TargetFunc:  func A(a int, b string) (ret string)
 	// BeforeTramp: func B(a *int, b *string) (ctx *HookContext, skip bool)
 	// BeforeHook:  func C(ctx *HookContext, a int, b string)
 	if before {
-		beforeTrampParams := ast.SplitMultiNameFields(ip.beforeTrampFunc.Type.Params)
-		beforeHookParams := ast.SplitMultiNameFields(hookFunc.Type.Params)
-
-		if len(beforeHookParams.List) != len(beforeTrampParams.List)+1 {
-			return ex.Newf("hook func signature mismatch, expected %d params, got %d",
-				len(beforeTrampParams.List)+1, len(beforeHookParams.List))
-		}
-
-		// First param must be HookContext
-		if baseTypeName(beforeHookParams.List[0].Type) != trampolineHookContextType {
-			return ex.Newf("hook func first param must be %s, got %s",
-				trampolineHookContextType, baseTypeName(beforeHookParams.List[0].Type))
-		}
-
-		// Remaining params must match dereferenced trampoline params
-		// (interface{} or any in hook accepts any type, used for generics)
-		for i, trampField := range beforeTrampParams.List {
-			trampBase := baseTypeName(trampField.Type)
-			hookBase := baseTypeName(beforeHookParams.List[i+1].Type)
-			if !matchBaseType(trampBase, hookBase) {
-				return ex.Newf("hook func param %d type mismatch, expected %s, got %s",
-					i+1, trampBase, hookBase)
-			}
-		}
-		return nil
+		return ip.checkBeforeHookDecl(ctx, hook, targetParams)
 	}
 
 	// TargetFunc:  func A(a int, b string) (ret string)
 	// AfterTramp:  func B(ctx *HookContext, ret *string)
 	// AfterHook:   func C(ctx *HookContext, ret string)
 	afterTrampParams := ast.SplitMultiNameFields(ip.afterTrampFunc.Type.Params)
-	afterHookParams := ast.SplitMultiNameFields(hookFunc.Type.Params)
+	afterHookParams := ast.SplitMultiNameFields(hook.funcDecl.Type.Params)
 
 	if len(afterHookParams.List) != len(afterTrampParams.List) {
 		return ex.Newf("hook func signature mismatch, expected %d params, got %d",
@@ -482,41 +569,177 @@ func (ip *instrumentPhase) checkHookDecl(hookFunc *dst.FuncDecl, before bool) er
 	// All params must match (first is HookContext, rest are dereferenced)
 	// (interface{} or any in hook accepts any type, used for generics)
 	for i, trampField := range afterTrampParams.List {
-		trampBase := baseTypeName(trampField.Type)
-		hookBase := baseTypeName(afterHookParams.List[i].Type)
+		hookType := afterHookParams.List[i].Type
+		trampBase := trampParamTypeName(trampField.Type)
+		hookBase := baseTypeName(hookType)
 		if !matchBaseType(trampBase, hookBase) {
+			expected := trampBase
+			if expected == trampolineHookContextType {
+				expected = hookContextPublicType
+			}
 			return ex.Newf("hook func param %d type mismatch, expected %s, got %s",
-				i, trampBase, hookBase)
+				i, expected, hookBase)
+		}
+		if i > 0 {
+			targetType := targetExprForCheck(trampField.Type, nil, i, false)
+			if err := validateVariadicHookParam(i, targetType, hookType, nil); err != nil {
+				return err
+			}
+			if err := ip.checkParamInterfaceMethodSets(ctx, interfaceCheckSlot{
+				hook:        hook,
+				hookIdx:     i,
+				targetIdx:   i,
+				before:      false,
+				errParamIdx: i,
+				trampBase:   trampBase,
+				hookBase:    hookBase,
+			}, trampField.Type, nil, hookType); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func (ip *instrumentPhase) callBeforeHook(t *rule.InstFuncRule) {
-	// Query whether the parameter is a variadic parameter in the target function
+func (ip *instrumentPhase) checkBeforeHookDecl(
+	ctx context.Context,
+	hook hookDeclContext,
+	targetParams *dst.FieldList,
+) error {
+	beforeTrampParams := ast.SplitMultiNameFields(ip.beforeTrampFunc.Type.Params)
+	beforeHookParams := ast.SplitMultiNameFields(hook.funcDecl.Type.Params)
+
+	if len(beforeHookParams.List) != len(beforeTrampParams.List)+1 {
+		return ex.Newf("hook func signature mismatch, expected %d params, got %d",
+			len(beforeTrampParams.List)+1, len(beforeHookParams.List))
+	}
+
+	// First param must be HookContext
+	if baseTypeName(beforeHookParams.List[0].Type) != hookContextPublicType {
+		return ex.Newf("hook func first param must be %s, got %s",
+			hookContextPublicType, baseTypeName(beforeHookParams.List[0].Type))
+	}
+
+	// Remaining params must match dereferenced trampoline params
+	// (interface{} or any in hook accepts any type, used for generics)
+	var genericTypes *dst.FieldList
+	if targetParams != nil && ip.targetFunc != nil {
+		genericTypes = ip.targetFunc.Type.TypeParams
+		if ip.target != nil {
+			genericTypes = ip.findTargetGenericType(ip.target, ip.targetFunc)
+		}
+	}
+	for i, trampField := range beforeTrampParams.List {
+		hookType := beforeHookParams.List[i+1].Type
+		trampBase := trampParamTypeName(trampField.Type)
+		hookBase := baseTypeName(hookType)
+		if !matchBaseType(trampBase, hookBase) {
+			return ex.Newf("hook func param %d type mismatch, expected %s, got %s",
+				i+1, trampBase, hookBase)
+		}
+		targetRaw := targetExprForCheck(trampField.Type, targetParams, i, true)
+		if targetParams != nil || (!ast.IsEllipsis(hookType) && hasAnyElement(hookType)) {
+			if err := validateVariadicHookParam(i+1, targetRaw, hookType, genericTypes); err != nil {
+				return err
+			}
+		}
+		if err := ip.checkParamInterfaceMethodSets(ctx, interfaceCheckSlot{
+			hook:        hook,
+			hookIdx:     i + 1,
+			targetIdx:   i,
+			before:      true,
+			errParamIdx: i + 1,
+			trampBase:   trampBase,
+			hookBase:    hookBase,
+		}, trampField.Type, targetParams, hookType); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (ip *instrumentPhase) callBeforeHook(t *rule.InstFuncRule) error {
+	// A ...any hook parameter cannot receive the target's own variadic slice
+	// when the element type is not an interface (e.g. an unexported type): the
+	// hook would read the elements at the wrong stride and crash. Copy the
+	// elements into a fresh []any and spread that instead.
+	hookFunc, err := ip.getHookFunc(t, true)
+	if err != nil {
+		return err
+	}
+	hookParams := ast.SplitMultiNameFields(hookFunc.Type.Params)
 	targetParams := findTargetParamType(ip.targetFunc)
-	genericTypes := findTargetGenericType(ip.target, ip.targetFunc)
+	genericTypes := ip.findTargetGenericType(ip.target, ip.targetFunc)
 	isEllipsis := func(i int) bool {
 		return ast.IsEllipsis(targetParams.List[i].Type) &&
 			!containsTypeParameter(targetParams.List[i].Type, genericTypes)
 	}
 
 	args := []dst.Expr{ast.Ident(trampolineHookContextName)}
+	spread := false
 	for i, field := range ip.beforeTrampFunc.Type.Params.List {
 		for _, name := range field.Names {
-			// If the parameter is a variadic parameter, pass "*param..." to the
-			// hook function, otherwise pass "*param"
-			if isEllipsis(i) {
+			switch {
+			case needsAnySliceConversion(targetParams.List[i].Type, hookParams.List[i+1].Type):
+				args = append(args, anySliceSpread(name.Name))
+				spread = true
+			case isEllipsis(i):
+				// If the parameter is a variadic parameter, pass "*param..." to
+				// the hook function, otherwise pass "*param"
 				args = append(args, ast.DereferenceOf(ast.Ident(name.Name+"...")))
-			} else {
+			default:
 				args = append(args, ast.DereferenceOf(ast.Ident(name.Name)))
 			}
 		}
 	}
-	fnName := getHookFuncName(t, trampolineBefore)
-	call := ast.ExprStmt(ast.CallTo(fnName, nil, args))
-	iff := &dst.IfStmt{Cond: ip.hookGuardCond(fnName), Body: ast.Block(call)}
+	fnName := hookLinkName(t.Path, getHookFuncName(t, trampolineBefore))
+	call := ast.CallTo(fnName, nil, args)
+	// The converted []any is the last argument, so spreading is expressed on
+	// the hook call itself.
+	call.Ellipsis = spread
+	iff := &dst.IfStmt{Cond: ip.hookGuardCond(fnName), Body: ast.Block(ast.ExprStmt(call))}
 	insertAt(ip.beforeTrampFunc, iff, len(ip.beforeTrampFunc.Body.List)-1)
+	return nil
+}
+
+// anySliceSpread builds an expression that copies the variadic slice paramName
+// into a new []interface{} and spreads it, so a ...any hook receives one
+// argument per element even when the target's element type is not an interface.
+func anySliceSpread(paramName string) dst.Expr {
+	src := func() dst.Expr { return ast.DereferenceOf(ast.Ident(paramName)) }
+	items := func() dst.Expr { return ast.Ident(trampolineAnyItemsIdentifier) }
+	index := func() dst.Expr { return ast.Ident(trampolineAnyIndexIdentifier) }
+	loop := &dst.RangeStmt{
+		Key: index(),
+		Tok: token.DEFINE,
+		X:   src(),
+		Body: ast.Block(&dst.AssignStmt{
+			Lhs: []dst.Expr{ast.IndexExpr(items(), index())},
+			Tok: token.ASSIGN,
+			Rhs: []dst.Expr{ast.IndexExpr(src(), index())},
+		}),
+	}
+	makeCall := ast.CallTo("make", nil, []dst.Expr{
+		ast.ArrayType(ast.InterfaceType()),
+		ast.CallTo("len", nil, []dst.Expr{src()}),
+	})
+	body := ast.BlockStmts(
+		&dst.AssignStmt{
+			Lhs: []dst.Expr{items()},
+			Tok: token.DEFINE,
+			Rhs: []dst.Expr{makeCall},
+		},
+		loop,
+		ast.ReturnStmt([]dst.Expr{items()}),
+	)
+	lit := &dst.FuncLit{
+		Type: &dst.FuncType{
+			Params:  &dst.FieldList{Opening: true, Closing: true},
+			Results: &dst.FieldList{List: []*dst.Field{{Type: ast.ArrayType(ast.InterfaceType())}}},
+		},
+		Body: body,
+	}
+	return &dst.CallExpr{Fun: lit}
 }
 
 func (ip *instrumentPhase) callAfterHook(t *rule.InstFuncRule) {
@@ -534,7 +757,7 @@ func (ip *instrumentPhase) callAfterHook(t *rule.InstFuncRule) {
 			args = append(args, ast.DereferenceOf(ast.Ident(name.Name)))
 		}
 	}
-	fnName := getHookFuncName(t, trampolineAfter)
+	fnName := hookLinkName(t.Path, getHookFuncName(t, trampolineAfter))
 	call := ast.ExprStmt(ast.CallTo(fnName, nil, args))
 	iff := &dst.IfStmt{Cond: ip.hookGuardCond(fnName), Body: ast.Block(call)}
 	insertAtEnd(ip.afterTrampFunc, iff)
@@ -547,9 +770,15 @@ func (ip *instrumentPhase) hookGuardCond(fnName string) dst.Expr {
 	if !ip.buildUsesIgnoreDirective {
 		return notNil
 	}
+	callName := hooksSuppressedLinkName
+	if ip.isSuppressHooksPackage() {
+		callName = hooksSuppressedFuncName
+	} else {
+		ip.ensureRuntimeLinknameDecl(ip.target, hooksSuppressedLinkName, hooksSuppressedFuncName, true)
+	}
 	notSuppressed := &dst.UnaryExpr{
 		Op: token.NOT,
-		X:  suppressHooksCall(hooksSuppressedFuncName, ip.isSuppressHooksPackage()),
+		X:  ast.CallTo(callName, nil, nil),
 	}
 	return &dst.BinaryExpr{X: notNil, Op: token.LAND, Y: notSuppressed}
 }
@@ -560,17 +789,59 @@ func (ip *instrumentPhase) isSuppressHooksPackage() bool {
 	return util.FindFlagValue(ip.compileArgs, "-p") == suppressHooksPackage
 }
 
-// suppressHooksCall builds a call to funcName in the runtime package,
-// unqualified when selfPackage is true.
-func suppressHooksCall(funcName string, selfPackage bool) *dst.CallExpr {
-	if selfPackage {
-		return ast.CallTo(funcName, nil, nil)
+// ensureRuntimeLinknameDecl emits a bodyless //go:linkname declaration linking
+// localName to runtime.<runtimeName> once per compiled package, along with a
+// blank import of unsafe on the file receiving the declaration.
+func (ip *instrumentPhase) ensureRuntimeLinknameDecl(
+	root *dst.File, localName, runtimeName string, returnsBool bool,
+) {
+	if root == nil || ip.isSuppressHooksPackage() {
+		return
 	}
-	return &dst.CallExpr{Fun: ast.SelectorExpr(ast.Ident(suppressHooksPackage), funcName)}
+	if ip.emittedHookDecls == nil {
+		ip.emittedHookDecls = make(map[string]struct{})
+	}
+	if _, seen := ip.emittedHookDecls[localName]; seen {
+		return
+	}
+	ip.emittedHookDecls[localName] = struct{}{}
+	if ast.FindFuncDeclWithoutRecv(root, localName) != nil {
+		return
+	}
+	ensureUnsafeImportIn(root)
+	var results *dst.FieldList
+	if returnsBool {
+		results = &dst.FieldList{List: []*dst.Field{{Type: ast.Ident("bool")}}}
+	}
+	funcDecl := &dst.FuncDecl{
+		Name: ast.Ident(localName),
+		Type: &dst.FuncType{
+			Func:    false,
+			Params:  &dst.FieldList{},
+			Results: results,
+		},
+		Decs: dst.FuncDeclDecorations{
+			NodeDecs: ast.LineComments(
+				fmt.Sprintf("//go:linkname %s %s.%s", localName, suppressHooksPackage, runtimeName),
+			),
+		},
+	}
+	root.Decls = append(root.Decls, funcDecl)
 }
 
 func (ip *instrumentPhase) addHookDecl(t *rule.InstFuncRule, paramTypes *dst.FieldList, before bool) error {
-	fnName := getHookFuncName(t, before)
+	origName := getHookFuncName(t, before)
+	fnName := hookLinkName(t.Path, origName)
+	if ip.emittedHookDecls == nil {
+		ip.emittedHookDecls = make(map[string]struct{})
+	}
+	if _, seen := ip.emittedHookDecls[fnName]; seen {
+		return nil
+	}
+	if ast.FindFuncDeclWithoutRecv(ip.target, fnName) != nil {
+		ip.emittedHookDecls[fnName] = struct{}{}
+		return nil
+	}
 	funcDecl := &dst.FuncDecl{
 		Name: ast.Ident(fnName),
 		Type: &dst.FuncType{
@@ -579,15 +850,12 @@ func (ip *instrumentPhase) addHookDecl(t *rule.InstFuncRule, paramTypes *dst.Fie
 		},
 		Decs: dst.FuncDeclDecorations{
 			NodeDecs: ast.LineComments(
-				fmt.Sprintf("//go:linkname %s %s.%s", fnName, t.Path, fnName),
+				fmt.Sprintf("//go:linkname %s %s.%s", fnName, util.LinknameSymbolPrefix(t.Path), origName),
 			),
 		},
 	}
-
-	exist := ast.FindFuncDeclWithoutRecv(ip.target, fnName)
-	if exist == nil {
-		ip.addDecl(funcDecl)
-	}
+	ip.addDecl(funcDecl)
+	ip.emittedHookDecls[fnName] = struct{}{}
 	return nil
 }
 
@@ -693,59 +961,113 @@ func findTargetResultType(targetFunc *dst.FuncDecl) *dst.FieldList {
 // ->
 // [K, V]
 func findTargetGenericType(file *dst.File, targetFunc *dst.FuncDecl) *dst.FieldList {
-	var trampolineTypeParams *dst.FieldList
-	if ast.HasReceiver(targetFunc) {
-		receiverTypeParams := extractReceiverTypeParams(file, targetFunc.Recv.List[0].Type)
-		if receiverTypeParams != nil {
-			trampolineTypeParams = receiverTypeParams
-		}
-	}
-	if targetFunc.Type.TypeParams != nil {
-		if trampolineTypeParams == nil {
-			trampolineTypeParams = targetFunc.Type.TypeParams
-		} else {
-			combined := &dst.FieldList{List: make([]*dst.Field, 0)}
-			combined.List = append(combined.List, trampolineTypeParams.List...)
-			combined.List = append(combined.List, targetFunc.Type.TypeParams.List...)
-			trampolineTypeParams = combined
-		}
-	}
+	return extractTargetGenericType(file, targetFunc)
+}
 
-	if trampolineTypeParams != nil {
-		clone := dst.Clone(trampolineTypeParams)
-		trampolineTypeParams = util.AssertType[*dst.FieldList](clone)
+func (ip *instrumentPhase) findTargetGenericType(file *dst.File, targetFunc *dst.FuncDecl) *dst.FieldList {
+	return mergeTypeParamLists(ip.extractReceiverParams(file, targetFunc), targetFunc.Type.TypeParams)
+}
+
+func (ip *instrumentPhase) extractReceiverParams(file *dst.File, targetFunc *dst.FuncDecl) *dst.FieldList {
+	if !ast.HasReceiver(targetFunc) {
+		return nil
 	}
-	return trampolineTypeParams
+	params, _ := extractReceiverTypeParamsWithLookup(
+		file,
+		targetFunc.Recv.List[0].Type,
+		ip.findSiblingGenericTypeDecl,
+	)
+	return params
+}
+
+func extractTargetGenericType(file *dst.File, targetFunc *dst.FuncDecl) *dst.FieldList {
+	var recvParams *dst.FieldList
+	if ast.HasReceiver(targetFunc) {
+		recvParams = extractReceiverTypeParams(file, targetFunc.Recv.List[0].Type)
+	}
+	return mergeTypeParamLists(recvParams, targetFunc.Type.TypeParams)
+}
+
+func mergeTypeParamLists(recvParams, funcParams *dst.FieldList) *dst.FieldList {
+	var combined *dst.FieldList
+	switch {
+	case recvParams != nil && funcParams != nil:
+		list := make([]*dst.Field, 0, len(recvParams.List)+len(funcParams.List))
+		list = append(list, recvParams.List...)
+		list = append(list, funcParams.List...)
+		combined = &dst.FieldList{List: list}
+	case recvParams != nil:
+		combined = recvParams
+	case funcParams != nil:
+		combined = funcParams
+	default:
+		return nil
+	}
+	return util.AssertType[*dst.FieldList](dst.Clone(combined))
+}
+
+// pointTo replaces the types of fields with pointers to them, so that the
+// trampoline function can modify the target function's parameters and results.
+func pointTo(fields *dst.FieldList) {
+	for _, field := range fields.List {
+		field.Type = ast.DereferenceOf(desugarType(field))
+	}
 }
 
 func (ip *instrumentPhase) buildTrampSignature(before bool) {
+	_ = ip.buildTrampSignatureWithContext(context.Background(), "", before)
+}
+
+func (ip *instrumentPhase) buildTrampSignatureWithContext(
+	ctx context.Context,
+	ruleName string,
+	before bool,
+) error {
+	var recvParams *dst.FieldList
+	if ast.HasReceiver(ip.targetFunc) {
+		var siblingImports map[string]string
+		recvParams, siblingImports = extractReceiverTypeParamsWithLookup(
+			ip.target,
+			ip.targetFunc.Recv.List[0].Type,
+			ip.findSiblingGenericTypeDecl,
+		)
+		if recvParams != nil {
+			recvParams = util.AssertType[*dst.FieldList](dst.Clone(recvParams))
+		}
+		if len(siblingImports) > 0 && recvParams != nil {
+			if err := ip.resolveSiblingConstraintImports(ctx, ruleName, recvParams, siblingImports); err != nil {
+				return err
+			}
+		}
+	}
+	typeParams := mergeTypeParamLists(recvParams, ip.targetFunc.Type.TypeParams)
+
 	var fields *dst.FieldList
 	if before {
 		beforeTramp := ip.beforeTrampFunc
 		beforeTramp.Type.Params = findTargetParamType(ip.targetFunc)
-		beforeTramp.Type.TypeParams = findTargetGenericType(ip.target, ip.targetFunc)
+		beforeTramp.Type.TypeParams = typeParams
 		fields = beforeTramp.Type.Params
 	} else {
 		afterTramp := ip.afterTrampFunc
 		afterTramp.Type.Params = findTargetResultType(ip.targetFunc)
-		afterTramp.Type.TypeParams = findTargetGenericType(ip.target, ip.targetFunc)
+		afterTramp.Type.TypeParams = typeParams
 		fields = afterTramp.Type.Params
 	}
-	// All types should be replaced with dereferenced types, so that the trampoline
-	// function can modify the target function's parameters.
-	for i := range len(fields.List) {
-		paramField := fields.List[i]
-		paramFieldType := desugarType(paramField)
-		paramField.Type = ast.DereferenceOf(paramFieldType)
-	}
+	pointTo(fields)
 
 	// If it's after trampoline, add hook context as the first parameter
 	if !before {
 		addHookContext(fields)
 	}
+	return nil
 }
 
-func (ip *instrumentPhase) buildHookSignature(t *rule.InstFuncRule, before bool) (*dst.FieldList, error) {
+func (ip *instrumentPhase) buildHookSignature(
+	ctx context.Context,
+	t *rule.InstFuncRule,
+	before bool,
+) (*dst.FieldList, error) {
 	// TargetFunc: func A(a int, b string) (ret string)
 	// BeforeHook: func B(ctx *HookContext, a int, b string)
 	// AfterHook:  func C(ctx *HookContext, ret string)
@@ -755,34 +1077,51 @@ func (ip *instrumentPhase) buildHookSignature(t *rule.InstFuncRule, before bool)
 	} else {
 		paramTypes = findTargetResultType(ip.targetFunc)
 	}
+	// Keep a pristine copy of the target parameters: it is the source of truth
+	// for whether a parameter is variadic, before HookContext is prepended and
+	// before type parameters are replaced with any.
+	var targetParams *dst.FieldList
+	if before {
+		targetParams = util.AssertType[*dst.FieldList](dst.Clone(paramTypes))
+	}
 	addHookContext(paramTypes)
 
 	// Replace type parameters with interface{}
-	genericTypes = findTargetGenericType(ip.target, ip.targetFunc)
+	genericTypes = ip.findTargetGenericType(ip.target, ip.targetFunc)
 	for _, field := range paramTypes.List {
 		field.Type = replaceTypeParamsWithAny(field.Type, genericTypes)
 	}
 	// Get the hook function declaration
-	hookFunc, err := ip.getHookFunc(t, before)
+	hookFile, hookFunc, err := ip.resolveHookDeclAndFile(t, before)
 	if err != nil {
 		return nil, err
 	}
+	hook := hookDeclContext{rule: t, file: hookFile, funcDecl: hookFunc}
 	// Check if the hook function declaration is correct
-	err = ip.checkHookDecl(hookFunc, before)
+	err = ip.checkHookDeclForRule(ctx, hook, targetParams, before)
 	if err != nil {
 		return nil, err
 	}
-	// If a hook function's signature includes a parameter of type interface{},
-	// we must treat it as the definitive type, overriding the preliminary type
-	// inferred from the trampoline function. This is because the trampoline
-	// inherits its type from the target function, which may contain unexported
-	// types. The hook function uses interface{} to accommodate these otherwise
-	// inaccessible types.
+	// If a hook function's signature includes an empty interface parameter
+	// (interface{}, any, or an anonymous interface embedding only empty
+	// interfaces), we must treat it as the definitive type, overriding the
+	// preliminary type inferred from the trampoline function. This is because
+	// the trampoline inherits its type from the target function, which may
+	// contain unexported types. Non-empty anonymous interfaces keep their method
+	// set so the linkname stub preserves the iface ABI instead of decaying to
+	// eface (interface{}).
 	hookParamTypes := ast.SplitMultiNameFields(hookFunc.Type.Params)
 	util.Assert(len(hookParamTypes.List) == len(paramTypes.List), "sanity check")
 	for i, field := range hookParamTypes.List {
-		if ast.IsInterfaceType(field.Type) {
+		switch {
+		case ip.isEmptyHookInterface(ctx, hook, i, field.Type):
 			paramTypes.List[i].Type = ast.InterfaceType()
+		case targetParams != nil && i > 0 &&
+			needsAnySliceConversion(targetParams.List[i-1].Type, field.Type):
+			// A ...any hook accepts the target variadic values one by one; the
+			// declaration must stay variadic even though the element type is
+			// not an interface.
+			paramTypes.List[i].Type = ast.Ellipsis(ast.InterfaceType())
 		}
 	}
 	return paramTypes, nil
@@ -897,16 +1236,9 @@ func (ip *instrumentPhase) implementHookContext(t *rule.InstFuncRule) {
 }
 
 func setValue(field string, idx int, t dst.Expr) *dst.CaseClause {
-	// interface{}/any is a passthrough slot with no pointer indirection.
+	// Slots are written through the stored pointer. A nil val can't be asserted
+	// to any type, so write the zero value instead.
 	se := ast.SelectorExpr(ast.Ident(trampolineCtxIdentifier), field)
-	if ast.IsInterfaceType(t) {
-		ie := ast.IndexExpr(se, ast.IntLit(idx))
-		assign := ast.AssignStmt(ie, ast.Ident(trampolineValIdentifier))
-		return ast.SwitchCase(ast.Exprs(ast.IntLit(idx)), ast.Stmts(assign))
-	}
-
-	// Non-interface slots are written through the stored pointer. A nil val
-	// can't be asserted to a non-nilable type, so write its zero value instead.
 	target := func() dst.Expr {
 		ie := ast.IndexExpr(se, ast.IntLit(idx))
 		te := ast.TypeAssertExpr(ie, ast.DereferenceOf(t))
@@ -926,16 +1258,12 @@ func setValue(field string, idx int, t dst.Expr) *dst.CaseClause {
 
 func getValue(field string, idx int, t dst.Expr) *dst.CaseClause {
 	// return *(c.Params[idx].(*int))
-	// return c.Params[idx] iff type is interface{}
 	se := ast.SelectorExpr(ast.Ident(trampolineCtxIdentifier), field)
 	ie := ast.IndexExpr(se, ast.IntLit(idx))
 	te := ast.TypeAssertExpr(ie, ast.DereferenceOf(t))
 	pe := ast.ParenExpr(te)
 	de := ast.DereferenceOf(pe)
 	ret := ast.ReturnStmt(ast.Exprs(de))
-	if ast.IsInterfaceType(t) {
-		ret = ast.ReturnStmt(ast.Exprs(ie))
-	}
 	caseClause := ast.SwitchCase(
 		ast.Exprs(ast.IntLit(idx)),
 		ast.Stmts(ret),
@@ -959,6 +1287,13 @@ func setReturnValClause(idx int, t dst.Expr) *dst.CaseClause {
 	return setValue(trampolineReturnValsIdentifier, idx, t)
 }
 
+type siblingGenericTypeDecl struct {
+	typeParams    *dst.FieldList
+	importAliases map[string]string
+}
+
+type genericTypeLookup func(typeName string) (*dst.FieldList, map[string]string)
+
 // extractReceiverTypeParams extracts type parameters from a receiver type expression
 // For example: *GenStruct[T] or GenStruct[T, U] -> FieldList with T and U as type parameters
 //
@@ -971,25 +1306,34 @@ func setReturnValClause(idx int, t dst.Expr) *dst.CaseClause {
 // Go; U is still constrained by comparable). If no matching declaration is found in
 // file, the constraint falls back to any, as before.
 func extractReceiverTypeParams(file *dst.File, recvType dst.Expr) *dst.FieldList {
+	params, _ := extractReceiverTypeParamsWithLookup(file, recvType, nil)
+	return params
+}
+
+func extractReceiverTypeParamsWithLookup(
+	file *dst.File,
+	recvType dst.Expr,
+	siblingLookup genericTypeLookup,
+) (*dst.FieldList, map[string]string) {
 	switch t := recvType.(type) {
 	case *dst.StarExpr:
 		// *GenStruct[T] - recurse into X
-		return extractReceiverTypeParams(file, t.X)
+		return extractReceiverTypeParamsWithLookup(file, t.X, siblingLookup)
 	case *dst.IndexExpr:
 		// GenStruct[T] - single type parameter
 		if ident, ok := t.Index.(*dst.Ident); ok {
-			original := findGenericTypeDecl(file, receiverBaseTypeName(t.X))
+			original, siblingImports := lookupGenericTypeDecl(file, receiverBaseTypeName(t.X), siblingLookup)
 			nameMap := receiverNameMap(original, []dst.Expr{t.Index})
 			return &dst.FieldList{
 				List: []*dst.Field{{
 					Names: []*dst.Ident{ident},
 					Type:  remapConstraintNames(receiverConstraintAt(original, 0), nameMap),
 				}},
-			}
+			}, siblingImports
 		}
 	case *dst.IndexListExpr:
 		// GenStruct[T, U, ...] - multiple type parameters
-		original := findGenericTypeDecl(file, receiverBaseTypeName(t.X))
+		original, siblingImports := lookupGenericTypeDecl(file, receiverBaseTypeName(t.X), siblingLookup)
 		nameMap := receiverNameMap(original, t.Indices)
 		fields := make([]*dst.Field, 0, len(t.Indices))
 		for i, idx := range t.Indices {
@@ -1001,10 +1345,24 @@ func extractReceiverTypeParams(file *dst.File, recvType dst.Expr) *dst.FieldList
 			}
 		}
 		if len(fields) > 0 {
-			return &dst.FieldList{List: fields}
+			return &dst.FieldList{List: fields}, siblingImports
 		}
 	}
-	return nil
+	return nil, nil
+}
+
+func lookupGenericTypeDecl(
+	file *dst.File,
+	typeName string,
+	siblingLookup genericTypeLookup,
+) (*dst.FieldList, map[string]string) {
+	if decl := findGenericTypeDecl(file, typeName); decl != nil {
+		return decl, nil
+	}
+	if siblingLookup != nil {
+		return siblingLookup(typeName)
+	}
+	return nil, nil
 }
 
 // receiverNameMap maps a generic type declaration's parameter names to the
@@ -1113,8 +1471,7 @@ func receiverBaseTypeName(x dst.Expr) string {
 // findGenericTypeDecl searches file's top-level declarations for a generic type
 // declaration named typeName and returns its type parameter list (with each
 // parameter's real constraint, not any), or nil if no such declaration is found in
-// file. The declaration may live in a different file of the same package; that case
-// is not resolved today, so it falls through to the caller's any fallback.
+// file.
 func findGenericTypeDecl(file *dst.File, typeName string) *dst.FieldList {
 	if file == nil || typeName == "" {
 		return nil
@@ -1132,6 +1489,205 @@ func findGenericTypeDecl(file *dst.File, typeName string) *dst.FieldList {
 		}
 	}
 	return nil
+}
+
+func (ip *instrumentPhase) findSiblingGenericTypeDecl(typeName string) (*dst.FieldList, map[string]string) {
+	if ip == nil || typeName == "" || len(ip.compileArgs) == 0 {
+		return nil, nil
+	}
+	ip.loadSiblingGenericTypeDecls()
+	if decl, ok := ip.genericTypeDecls[typeName]; ok {
+		return decl.typeParams, decl.importAliases
+	}
+	return nil, nil
+}
+
+func (ip *instrumentPhase) loadSiblingGenericTypeDecls() {
+	if ip.genericTypeDecls == nil {
+		ip.genericTypeDecls = make(map[string]*siblingGenericTypeDecl)
+	}
+	if ip.loadedGenericFiles == nil {
+		ip.loadedGenericFiles = make(map[string]bool)
+	}
+	for _, srcFile := range packageSourceFiles(ip.compileArgs) {
+		clean := filepath.Clean(srcFile)
+		if ip.loadedGenericFiles[clean] {
+			continue
+		}
+		if ip.currentSourceFile != "" && clean == ip.currentSourceFile {
+			continue
+		}
+		ip.loadedGenericFiles[clean] = true
+		parsed, err := ast.NewAstParser().Parse(clean, 0)
+		if err != nil {
+			ip.Debug("Skipping sibling file in generic type lookup", "file", clean, "error", err)
+			continue
+		}
+		importAliases := ast.ImportAliasMap(parsed, ip.importNames)
+		recordFileGenericTypeDecls(parsed, importAliases, ip.genericTypeDecls)
+	}
+}
+
+func recordFileGenericTypeDecls(
+	file *dst.File,
+	importAliases map[string]string,
+	out map[string]*siblingGenericTypeDecl,
+) {
+	for _, decl := range file.Decls {
+		genDecl, ok := decl.(*dst.GenDecl)
+		if !ok || genDecl.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range genDecl.Specs {
+			typeSpec, isTypeSpec := spec.(*dst.TypeSpec)
+			if !isTypeSpec || typeSpec.TypeParams == nil || len(typeSpec.TypeParams.List) == 0 {
+				continue
+			}
+			out[typeSpec.Name.Name] = &siblingGenericTypeDecl{
+				typeParams:    typeSpec.TypeParams,
+				importAliases: importAliases,
+			}
+		}
+	}
+}
+
+func (ip *instrumentPhase) resolveSiblingConstraintImports(
+	ctx context.Context,
+	ruleName string,
+	typeParams *dst.FieldList,
+	siblingImports map[string]string,
+) error {
+	var selectors []*dst.SelectorExpr
+	for _, field := range typeParams.List {
+		if field.Type == nil {
+			continue
+		}
+		dst.Inspect(field.Type, func(node dst.Node) bool {
+			if sel, ok := node.(*dst.SelectorExpr); ok {
+				selectors = append(selectors, sel)
+			}
+			return true
+		})
+	}
+	if len(selectors) == 0 {
+		return nil
+	}
+
+	existingAliases, err := imports.Existing(ctx, ip.target, ip.importNames)
+	if err != nil {
+		return ex.Wrapf(err, "inspecting target imports for %s", ruleName)
+	}
+	takenNames := collectTargetConstraintTakenNames(ip.target, ip.targetFunc, typeParams, existingAliases)
+	shadowed := fieldListNames(typeParams)
+
+	pendingByPath := make(map[string]string)
+	pendingByAlias := make(map[string]string)
+	for _, sel := range selectors {
+		pkgIdent, ok := sel.X.(*dst.Ident)
+		if !ok {
+			continue
+		}
+		importPath, imported := siblingImports[pkgIdent.Name]
+		if !imported || pkgIdent.Name == "_" || pkgIdent.Name == "." {
+			continue
+		}
+		if existing := existingAliasForPath(existingAliases, importPath, shadowed); existing != "" {
+			pkgIdent.Name = existing
+			continue
+		}
+		if pending, exists := pendingByPath[importPath]; exists {
+			pkgIdent.Name = pending
+			continue
+		}
+		alias := freeConstraintImportAlias(pkgIdent.Name, takenNames)
+		takenNames[alias] = true
+		pendingByPath[importPath] = alias
+		pendingByAlias[alias] = importPath
+		pkgIdent.Name = alias
+	}
+	if len(pendingByAlias) == 0 {
+		return nil
+	}
+	return ip.addRuleImports(ctx, ip.target, pendingByAlias, ruleName)
+}
+
+func existingAliasForPath(
+	existingAliases map[string]string,
+	importPath string,
+	shadowed map[string]bool,
+) string {
+	for _, alias := range slices.Sorted(maps.Keys(existingAliases)) {
+		if alias != "_" && alias != "." && !shadowed[alias] && existingAliases[alias] == importPath {
+			return alias
+		}
+	}
+	return ""
+}
+
+func freeConstraintImportAlias(preferred string, taken map[string]bool) string {
+	if preferred != "" && preferred != "_" && preferred != "." && !taken[preferred] {
+		return preferred
+	}
+	base := "otelc_" + preferred
+	if preferred == "" || preferred == "_" || preferred == "." {
+		base = "otelc_pkg"
+	}
+	if !taken[base] {
+		return base
+	}
+	for i := 1; ; i++ {
+		candidate := base + strconv.Itoa(i)
+		if !taken[candidate] {
+			return candidate
+		}
+	}
+}
+
+func collectTargetConstraintTakenNames(
+	target *dst.File,
+	targetFunc *dst.FuncDecl,
+	typeParams *dst.FieldList,
+	existingAliases map[string]string,
+) map[string]bool {
+	taken := make(map[string]bool)
+	for alias := range existingAliases {
+		if alias != "_" && alias != "." {
+			taken[alias] = true
+		}
+	}
+	if target != nil {
+		for _, decl := range target.Decls {
+			recordTopLevelDeclNames(decl, taken)
+		}
+	}
+	if targetFunc != nil {
+		mergeNamesInto(taken, signatureNames(targetFunc))
+		if targetFunc.Type != nil {
+			mergeNamesInto(taken, fieldListNames(targetFunc.Type.TypeParams))
+		}
+	}
+	mergeNamesInto(taken, fieldListNames(typeParams))
+	return taken
+}
+
+func recordTopLevelDeclNames(decl dst.Decl, names map[string]bool) {
+	switch d := decl.(type) {
+	case *dst.FuncDecl:
+		if d.Recv == nil {
+			addLocalName(names, d.Name)
+		}
+	case *dst.GenDecl:
+		for _, spec := range d.Specs {
+			switch s := spec.(type) {
+			case *dst.ValueSpec:
+				for _, name := range s.Names {
+					addLocalName(names, name)
+				}
+			case *dst.TypeSpec:
+				addLocalName(names, s.Name)
+			}
+		}
+	}
 }
 
 // receiverConstraintAt returns a clone of the constraint type at position idx in
@@ -1238,7 +1794,7 @@ func (ip *instrumentPhase) rewriteHookContextMethods() {
 
 	// Type parameters aren't in scope in the non-generic HookContextImpl methods.
 	// Only slots that reference them must panic.
-	genericTypes := findTargetGenericType(ip.target, ip.targetFunc)
+	genericTypes := ip.findTargetGenericType(ip.target, ip.targetFunc)
 
 	// nil handling now lives inside each case, so the type switch is always the
 	// first statement of every Get/Set method.
@@ -1378,9 +1934,9 @@ func replaceTypeParamsWithAny(t dst.Expr, typeParams *dst.FieldList) dst.Expr {
 	return t
 }
 
-func (ip *instrumentPhase) callHookFunc(t *rule.InstFuncRule, before bool) error {
+func (ip *instrumentPhase) callHookFunc(ctx context.Context, t *rule.InstFuncRule, before bool) error {
 	// Build hook function signature and check if it is correct
-	paramTypes, err := ip.buildHookSignature(t, before)
+	paramTypes, err := ip.buildHookSignature(ctx, t, before)
 	if err != nil {
 		return err
 	}
@@ -1392,18 +1948,78 @@ func (ip *instrumentPhase) callHookFunc(t *rule.InstFuncRule, before bool) error
 	}
 	// Add the function call to the real hook code.
 	if before {
-		ip.callBeforeHook(t)
+		if err = ip.callBeforeHook(t); err != nil {
+			return err
+		}
 	} else {
 		ip.callAfterHook(t)
 	}
 	// Fulfill the hook context before calling the real hook code.
+	if typedHookContext(ip.target, ip.targetFunc) {
+		if before {
+			ip.populateTypedBeforeTrampoline()
+		} else {
+			ip.populateTypedAfterTrampoline()
+		}
+		return nil
+	}
 	if !ip.populateHookContext(before) {
 		return ex.New("failed to populate hook context")
 	}
 	return nil
 }
 
-func (ip *instrumentPhase) createTrampoline(t *rule.InstFuncRule) error {
+// passRetValsToBefore hands the target's return values to the Before trampoline
+// of a hook that may replace the call, so that SetReturnVal can set what the
+// skipped call returns:
+//
+//	if ctx, skip := otel_trampoline_before(&arg, &retval); skip {
+//
+// Other Before hooks don't get them: taking their address makes the return
+// values of every call escape to the heap.
+func (ip *instrumentPhase) passRetValsToBefore(tjump *tJump, retVals []string) error {
+	if tjump.rule.Before == "" || len(retVals) == 0 {
+		return nil
+	}
+	hookFunc, err := ip.getHookFunc(tjump.rule, trampolineBefore)
+	if err != nil {
+		return err
+	}
+	if !mayReplaceCall(hookFunc) {
+		return nil
+	}
+	tjump.beforeRetVals = true
+
+	results := findTargetResultType(tjump.target)
+	pointTo(results)
+	params := ip.beforeTrampFunc.Type.Params
+	params.List = append(params.List, results.List...)
+
+	retNames := getNames(results)
+	if tjump.typedContext {
+		ip.passTypedRetValsToBefore(retNames)
+	} else {
+		// hookContext.returnVals = []interface{}{arg0, arg1, ...}
+		vals := make([]dst.Expr, 0, len(retVals))
+		for _, name := range retNames {
+			vals = append(vals, ast.Ident(name))
+		}
+		assign := ast.AssignStmt(
+			ast.SelectorExpr(ast.Ident(trampolineHookContextName), trampolineReturnValsIdentifier),
+			ast.CompositeLit(ast.ArrayType(ast.InterfaceType()), vals),
+		)
+		// The template starts with the panic guard and the creation of hookContext.
+		const afterContextCreation = 2
+		insertAt(ip.beforeTrampFunc, assign, afterContextCreation)
+	}
+
+	init := util.AssertType[*dst.AssignStmt](tjump.ifStmt.Init)
+	call := util.AssertType[*dst.CallExpr](init.Rhs[0])
+	call.Args = append(call.Args, createTrampArgs(retVals)...)
+	return nil
+}
+
+func (ip *instrumentPhase) createTrampoline(ctx context.Context, t *rule.InstFuncRule) error {
 	// Ensure unsafe package is imported since we use //go:linkname directives
 	ip.ensureUnsafeImport()
 	// Materialize various declarations from template file, no one wants to see
@@ -1416,7 +2032,13 @@ func (ip *instrumentPhase) createTrampoline(t *rule.InstFuncRule) error {
 	ip.implementHookContext(t)
 	// Make all HookContext methods type-aware according to the target function
 	// signature.
-	ip.rewriteHookContextMethods()
+	if typedHookContext(ip.target, ip.targetFunc) {
+		if err = ip.rewriteTypedHookContextForRule(t); err != nil {
+			return err
+		}
+	} else {
+		ip.rewriteHookContextMethods()
+	}
 	// Rename template function to trampoline function
 	ip.renameTrampFunc(t)
 	// Build types of trampoline functions. The parameters of the Before trampoline
@@ -1424,15 +2046,19 @@ func (ip *instrumentPhase) createTrampoline(t *rule.InstFuncRule) error {
 	// trampoline function are the same as the target function.
 	// Generate calls to real hook functions
 	if t.Before != "" {
-		ip.buildTrampSignature(trampolineBefore)
-		err = ip.callHookFunc(t, trampolineBefore)
+		if err = ip.buildTrampSignatureWithContext(ctx, t.Name, trampolineBefore); err != nil {
+			return err
+		}
+		err = ip.callHookFunc(ctx, t, trampolineBefore)
 		if err != nil {
 			return err
 		}
 	}
 	if t.After != "" {
-		ip.buildTrampSignature(trampolineAfter)
-		err = ip.callHookFunc(t, trampolineAfter)
+		if err = ip.buildTrampSignatureWithContext(ctx, t.Name, trampolineAfter); err != nil {
+			return err
+		}
+		err = ip.callHookFunc(ctx, t, trampolineAfter)
 		if err != nil {
 			return err
 		}

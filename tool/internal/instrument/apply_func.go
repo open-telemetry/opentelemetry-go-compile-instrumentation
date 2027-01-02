@@ -8,8 +8,9 @@ import (
 	_ "embed"
 	"fmt"
 	"go/parser"
+	"go/token"
 	"path/filepath"
-	"strings"
+	"slices"
 
 	"github.com/dave/dst"
 
@@ -116,6 +117,7 @@ func collectArguments(funcDecl *dst.FuncDecl, hash string) []string {
 	args := make([]string, 0)
 	next := syntheticNamer(funcDecl, hash)
 	if ast.HasReceiver(funcDecl) {
+		nameBlankReceiverTypeParams(funcDecl.Recv.List[0].Type, next)
 		if recv := funcDecl.Recv.List[0]; recv.Names != nil {
 			// Named receiver, e.g. func (r R) F() {} or func (_ R) F() {}
 			receiver := recv.Names[0].Name
@@ -156,6 +158,28 @@ func collectArguments(funcDecl *dst.FuncDecl, hash string) []string {
 	return args
 }
 
+// nameBlankReceiverTypeParams gives each blank type parameter of a generic
+// receiver, such as the _ in func (s *Set[_]) Len() int, a generated name.
+// The trampolines declare the receiver's type parameters again and the jump
+// passes them as type arguments, but _ cannot be used as a type.
+func nameBlankReceiverTypeParams(recvType dst.Expr, next func(prefix string) string) {
+	if star, ok := recvType.(*dst.StarExpr); ok {
+		recvType = star.X
+	}
+	var indices []dst.Expr
+	switch t := recvType.(type) {
+	case *dst.IndexExpr:
+		indices = []dst.Expr{t.Index}
+	case *dst.IndexListExpr:
+		indices = t.Indices
+	}
+	for _, index := range indices {
+		if ident, ok := index.(*dst.Ident); ok && ident.Name == ast.IdentIgnore {
+			ident.Name = next(ignoredTypeParam)
+		}
+	}
+}
+
 func createTrampArgs(names []string) []dst.Expr {
 	exprs := make([]dst.Expr, 0, len(names))
 	for _, name := range names {
@@ -171,6 +195,9 @@ func createTJumpIf(file *dst.File, t *rule.InstFuncRule, funcDecl *dst.FuncDecl,
 	funcSuffix := t.Identity()
 	argsToBefore := createTrampArgs(args)
 	argsToAfter := createTrampArgs(retVals)
+	if typedHookContext(file, funcDecl) {
+		argsToAfter = append(createTrampArgs(args), argsToAfter...)
+	}
 	argHookContext := ast.Ident(trampolineHookContextName + funcSuffix)
 	argsToAfter = append([]dst.Expr{argHookContext}, argsToAfter...)
 	beforeCallName := makeName(t, funcDecl, true)
@@ -220,7 +247,7 @@ func insertToFunc(funcDecl *dst.FuncDecl, tjump *dst.IfStmt) {
 	}
 }
 
-func (ip *instrumentPhase) insertTJump(t *rule.InstFuncRule, funcDecl *dst.FuncDecl) error {
+func (ip *instrumentPhase) insertTJump(ctx context.Context, t *rule.InstFuncRule, funcDecl *dst.FuncDecl) error {
 	util.Assert(funcDecl.Name.Name == t.Func, "sanity check")
 
 	// Record the target function for the whole trampoline creation process
@@ -247,15 +274,19 @@ func (ip *instrumentPhase) insertTJump(t *rule.InstFuncRule, funcDecl *dst.FuncD
 	// the context, handles exceptions, etc, and ultimately jumps to the real
 	// hook code. By inserting trampoline-jump-if at the target function entry,
 	// we can intercept the original function and execute before/after hooks.
-	tjump := createTJumpIf(ip.target, t, funcDecl, args, retVals)
+	ifStmt := createTJumpIf(ip.target, t, funcDecl, args, retVals)
 
 	// Record the trampoline-jump-if as they can be optimized later, they are
 	// performance-critical
-	ip.tjumps = append(ip.tjumps, &tJump{target: funcDecl, ifStmt: tjump, rule: t})
+	tjump := &tJump{
+		target: funcDecl, ifStmt: ifStmt, rule: t,
+		typedContext: typedHookContext(ip.target, funcDecl),
+	}
+	ip.tjumps = append(ip.tjumps, tjump)
 
 	// Find if there is already a trampoline-jump-if, insert new tjump if so,
 	// otherwise prepend to block body.
-	insertToFunc(funcDecl, tjump)
+	insertToFunc(funcDecl, ifStmt)
 
 	// Trampoline-jump-if ultimately jumps to the trampoline function, which
 	// typically has the following form
@@ -274,7 +305,10 @@ func (ip *instrumentPhase) insertTJump(t *rule.InstFuncRule, funcDecl *dst.FuncD
 	// hook context for the real hook code. Once all preparations are done, it
 	// jumps to the real hook code. Note that each trampoline has its own hook
 	// context implementation, which is generated dynamically.
-	return ip.createTrampoline(t)
+	if err := ip.createTrampoline(ctx, t); err != nil {
+		return err
+	}
+	return ip.passRetValsToBefore(tjump, retVals)
 }
 
 func (ip *instrumentPhase) addCompileArg(newArg string) {
@@ -291,14 +325,20 @@ func (ip *instrumentPhase) writeGlobals(pkgName string) error {
 	if err != nil {
 		return ex.Wrapf(err, "parsing globals header for package %s", pkgName)
 	}
-	// Declare common variable declarations
-	trampoline.Decls = append(trampoline.Decls, ip.varDecls...)
+	// Declare common variable declarations unless the package's generated
+	// otelc.runtime.go already declares them in this compile unit (redeclaring
+	// the same linkname symbol in one package fails compilation).
+	if len(ip.varDecls) > 0 && !ip.runtimeFileDeclaresStackHelpers() {
+		trampoline.Decls = append(trampoline.Decls, ast.ImportDecl(ast.IdentIgnore, unsafePackageName))
+		trampoline.Decls = append(trampoline.Decls, ip.varDecls...)
+	}
 
 	// Declare the hook context interface
 	api, err := p.ParseSource(templateAPI)
 	if err != nil {
 		return ex.Wrapf(err, "parsing api template")
 	}
+	renameHookContextDecl(api.Decls)
 	trampoline.Decls = append(trampoline.Decls, api.Decls...)
 
 	// Write trampoline code to file
@@ -313,15 +353,73 @@ func (ip *instrumentPhase) writeGlobals(pkgName string) error {
 	return nil
 }
 
+// runtimeFileDeclaresStackHelpers reports whether this compile invocation
+// includes a generated otelc.runtime.go, or its cover output, that already
+// declares the stack helper variables OtelGetStackImpl and OtelPrintStackImpl.
+func (ip *instrumentPhase) runtimeFileDeclaresStackHelpers() bool {
+	for _, arg := range ip.compileArgs {
+		if !slices.Contains([]string{util.OtelcRuntimeFile, otelcRuntimeCoverFile}, filepath.Base(arg)) {
+			continue
+		}
+		root, err := ast.ParseFileFast(arg)
+		if err != nil {
+			continue
+		}
+		var hasGet, hasPrint bool
+		for _, decl := range root.Decls {
+			genDecl, ok := decl.(*dst.GenDecl)
+			if !ok || genDecl.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range genDecl.Specs {
+				valSpec, isVal := spec.(*dst.ValueSpec)
+				if !isVal {
+					continue
+				}
+				for _, name := range valSpec.Names {
+					switch name.Name {
+					case "OtelGetStackImpl":
+						hasGet = true
+					case "OtelPrintStackImpl":
+						hasPrint = true
+					}
+				}
+			}
+		}
+		if hasGet && hasPrint {
+			return true
+		}
+	}
+	return false
+}
+
+// renameHookContextDecl renames the HookContext interface declaration to
+// trampolineHookContextType so the symbol injected into the target package does
+// not clash with a user-defined HookContext in the same package scope (#1820).
+func renameHookContextDecl(decls []dst.Decl) {
+	for _, decl := range decls {
+		genDecl, ok := decl.(*dst.GenDecl)
+		if !ok || genDecl.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range genDecl.Specs {
+			if typeSpec, isType := spec.(*dst.TypeSpec); isType && typeSpec.Name.Name == hookContextPublicType {
+				typeSpec.Name.Name = trampolineHookContextType
+			}
+		}
+	}
+}
+
 func (ip *instrumentPhase) writeInstrumented(root *dst.File, oldFile string, changes []ruleChange) error {
 	// Write the instrumented AST to the new file in the working directory
 	newFile := filepath.Join(ip.workDir, filepath.Base(oldFile))
-	if strings.HasSuffix(oldFile, ".cgo1.go") {
-		// The vet configuration refers to cgo's generated source. Preserve that
-		// source because vet must not analyze otelc's injected declarations.
-		vetFile := cgoVetSourcePath(oldFile)
+	if oldFile == newFile && isGeneratedSource(oldFile) {
+		// The vet configuration refers to cgo's or cover's generated source.
+		// Preserve that source because vet must not analyze otelc's injected
+		// declarations.
+		vetFile := generatedVetSourcePath(oldFile)
 		if err := util.CopyFile(oldFile, vetFile); err != nil {
-			return ex.Wrapf(err, "preserving cgo source for vet %s", oldFile)
+			return ex.Wrapf(err, "preserving generated source for vet %s", oldFile)
 		}
 	}
 	err := ast.WriteFile(newFile, root)
@@ -350,13 +448,23 @@ func (ip *instrumentPhase) writeInstrumented(root *dst.File, oldFile string, cha
 		return ex.Newf("cannot replace %s with %s during %v",
 			oldFile, newFile, ip.compileArgs)
 	}
-	ip.Info("Write instrumented AST", "old", oldFile, "new", newFile)
+	ip.Debug("Write instrumented AST", "old", oldFile, "new", newFile)
 	return nil
 }
 
 func (ip *instrumentPhase) parseFile(file string) (*dst.File, error) {
 	ip.parser = ast.NewAstParser()
 	root, err := ip.parser.Parse(file, parser.ParseComments)
+	return ip.finishParseFile(file, root, err)
+}
+
+func (ip *instrumentPhase) parseFileBytes(filePath string, src []byte) (*dst.File, error) {
+	ip.parser = ast.NewAstParser()
+	root, err := ip.parser.ParseBytes(filePath, src, parser.ParseComments)
+	return ip.finishParseFile(filePath, root, err)
+}
+
+func (ip *instrumentPhase) finishParseFile(file string, root *dst.File, err error) (*dst.File, error) {
 	if err != nil {
 		return nil, ex.Wrapf(err, "parsing source file %s", file)
 	}
@@ -365,6 +473,18 @@ func (ip *instrumentPhase) parseFile(file string) (*dst.File, error) {
 	// because they are associated with one certain file
 	ip.tjumps = make([]*tJump, 0)
 	return root, nil
+}
+
+// requireFuncBody returns an error when funcDecl has no body. A function
+// declared without one, such as an assembly routine or a stub that is bound
+// with //go:linkname, has no statements to put a trampoline jump or injected
+// code into.
+func requireFuncBody(ruleName string, funcDecl *dst.FuncDecl) error {
+	if funcDecl.Body != nil {
+		return nil
+	}
+	return ex.Newf("rule %q cannot instrument function %s: it is declared without a body",
+		ruleName, funcDecl.Name.Name)
 }
 
 // applyFuncRule instruments the function targeted by rule and reports whether a
@@ -381,32 +501,34 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 	// A function-level //otelc:ignore opts this function out even when a rule
 	// matches it. The func rule then contributes no instrumented function, so it
 	// must not force a globals file to be written for the package.
-	if ast.FuncLeadHasDirective(funcDecl, util.DirectiveIgnore) {
+	if funcIgnored(funcDecl) {
+		if DiffDebugEnabled() {
+			ip.reportDecision(rule, "ignored")
+		}
 		ip.Debug("Skip func rule due to //otelc:ignore", "func", rule.Func, "rule", rule.Name)
 		return false, nil
 	}
-
-	// Apply imports for every matching rule, including ones de-duplicated below:
-	// two rules with the same content identity may still declare different
-	// imports, and skipping them could drop an import the hook code needs.
-	if err = ip.addRuleImports(ctx, root, usedRuleImports(root, rule.Imports, nil), rule.Name); err != nil {
+	if err = requireFuncBody(rule.Name, funcDecl); err != nil {
+		return false, err
+	}
+	if err = checkFuncNosplitSafety(rule, funcDecl); err != nil {
 		return false, err
 	}
 
-	// Skip package runtime itself to avoid a self-import.
-	if ip.buildUsesIgnoreDirective && !ip.isSuppressHooksPackage() {
-		suppressImport := map[string]string{suppressHooksPackage: suppressHooksPackage}
-		if err = ip.addRuleImports(ctx, root, suppressImport, rule.Name); err != nil {
-			return false, err
-		}
+	// Apply imports for every matching rule, including ones de-duplicated below:
+	// hook rules inject only trampoline calls, so only blank ("_") and dot (".")
+	// imports can apply to the target file.
+	if err = ip.addRuleImports(ctx, root, selectedRuleImports(rule.Imports, nil), rule.Name); err != nil {
+		return false, err
 	}
 
 	// De-duplicate trampoline/HookContext emission for rules that resolve to the
-	// same content identity: emitting again would redeclare byte-identical
-	// declarations. Distinct do-sequence modifiers differ by content or by
-	// application index, so this only collapses genuinely duplicate rules.
+	// same content identity on the same function: emitting again would
+	// redeclare byte-identical declarations. A package can declare several
+	// init functions, so each further one gets its own instance of the rule.
 	id := rule.Identity()
-	if _, seen := ip.appliedFuncIdentities[id]; seen {
+	applied := ip.appliedFuncIdentities[id]
+	if slices.Contains(applied, funcDecl) {
 		ip.Debug("Skipping duplicate func rule trampoline (imports already applied)",
 			"rule", rule.Name, "func", rule.Func)
 		// The identical rule already inserted a trampoline for this function, so
@@ -414,13 +536,18 @@ func (ip *instrumentPhase) applyFuncRule(ctx context.Context, rule *rule.InstFun
 		return true, nil
 	}
 
-	if err = ip.insertTJump(rule, funcDecl); err != nil {
+	if len(applied) > 0 {
+		instance := *rule
+		instance.Instance = len(applied)
+		rule = &instance
+	}
+	if err = ip.insertTJump(ctx, rule, funcDecl); err != nil {
 		return false, err
 	}
 	if ip.appliedFuncIdentities == nil {
-		ip.appliedFuncIdentities = make(map[string]struct{})
+		ip.appliedFuncIdentities = make(map[string][]*dst.FuncDecl)
 	}
-	ip.appliedFuncIdentities[id] = struct{}{}
-	ip.Info("Apply func rule", "rule", rule)
+	ip.appliedFuncIdentities[id] = append(applied, funcDecl)
+	ip.Debug("Apply func rule", "rule", rule)
 	return true, nil
 }

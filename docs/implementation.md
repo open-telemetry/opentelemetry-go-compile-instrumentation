@@ -133,9 +133,10 @@ func MyHookBefore(ctx Context) {
 	ctx.GetFuncName()
 	ctx.GetParam(1)
 	ctx.SetParam(1, "new value")
-	ctx.GetReturnValue(1)
-	ctx.SetReturnValue(1, "new value")
 	ctx.SetData("msg", "hello world")
+	// Skip the original call and return this value instead
+	ctx.SetSkipCall(true)
+	ctx.SetReturnVal(1, "new value")
 }
 func MyHookAfter(ctx Context) {
 	msg := ctx.GetData("msg")
@@ -185,3 +186,29 @@ Key Features:
   they are returned to the caller.
 - State Management: Facilitates communication between the OnEnter and OnExit
   phases of the hook.
+
+## 3. Parameter and Return Value Copies
+
+For a target function that is not generic, the context keeps a copy of each
+parameter and return value in a typed field. The context does not keep the
+address of a parameter or return value, so the target function keeps them on
+the stack. When a hook uses the context, the context is typically the only
+allocation of an instrumented call (unused-context calls allocate nothing,
+while `...any` hooks over `...T` targets still allocate a slice).
+
+- The Before trampoline copies the parameters into the context before the
+  Before hook runs. When the Before hook returns or panics, the trampoline
+  copies the parameters back into the target function. If the Before hook
+  may replace the call, it copies the return values in and back out too.
+- The After trampoline copies the parameters and the return values into the
+  context before the After hook runs. Thus `GetParam` in an After hook gives
+  the value that the target function body assigned. When the After hook
+  returns or panics, the trampoline copies the return values back.
+- `SetParam` and `SetReturnVal` change the copy. The change goes to the target
+  function when the trampoline returns. If a hook keeps the context and uses it
+  after the hook returns, the context is a snapshot: a later `SetParam` or
+  `SetReturnVal` does not change the target function, and a later `GetParam`
+  does not show a later change.
+
+A generic target function keeps the earlier design: the context keeps the
+address of each parameter and return value in an `[]interface{}` slot.

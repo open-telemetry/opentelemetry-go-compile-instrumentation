@@ -18,9 +18,10 @@ const flagPGO = "-pgo"
 // pgoProfile returns the PGO profile a build with the -pgo value applies to
 // every package of pkgs, for the nested builds toolexec runs: an explicit -pgo
 // file as given, or with -pgo=auto the default.pgo of the main packages. The
-// bool reports that main packages have different default.pgo files; cmd/go then
-// compiles shared packages once per profile, and a nested build can follow only
-// one.
+// bool reports that main packages do not share a single PGO configuration
+// (different default.pgo files, or some with a default.pgo and others without);
+// cmd/go then compiles shared packages once per profile, and a nested build can
+// follow only one.
 func pgoProfile(value string, pkgs []*packages.Package) (string, bool) {
 	switch value {
 	case "off":
@@ -31,6 +32,7 @@ func pgoProfile(value string, pkgs []*packages.Package) (string, bool) {
 	}
 
 	profile := ""
+	hasUnprofiled := false
 	for _, pkg := range pkgs {
 		if pkg.Name != "main" {
 			continue
@@ -41,12 +43,16 @@ func pgoProfile(value string, pkgs []*packages.Package) (string, bool) {
 		}
 		path := filepath.Join(dir, "default.pgo")
 		if _, err := os.Stat(path); err != nil {
+			hasUnprofiled = true
 			continue
 		}
 		if profile != "" && profile != path {
 			return "", true
 		}
 		profile = path
+	}
+	if profile != "" && hasUnprofiled {
+		return "", true
 	}
 	return profile, false
 }

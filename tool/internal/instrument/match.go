@@ -36,17 +36,6 @@ func (ip *instrumentPhase) load() ([]*rule.InstRuleSet, error) {
 	return rset, nil
 }
 
-// anyRuleSetHasIgnoredCallFiles reports whether any package in this build has
-// a //otelc:ignore comment above a call, found during setup.
-func anyRuleSetHasIgnoredCallFiles(allSet []*rule.InstRuleSet) bool {
-	for _, rset := range allSet {
-		if len(rset.IgnoredCallFiles) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // loadImportNames loads the import name table. A missing file is not
 // an error, since the table only improves a fallback guess.
 func loadImportNames() (map[string]string, error) {
@@ -65,13 +54,17 @@ func loadImportNames() (map[string]string, error) {
 	return names, nil
 }
 
-// match matches the rules with the compile command.
+// match matches the rules with the compile command. Setup writes one rule
+// set for each package compile, so match returns the first set that matches.
 func (ip *instrumentPhase) match(allSet []*rule.InstRuleSet, args []string) *rule.InstRuleSet {
 	// Several packages can share an import path, such as every main package
 	// of a build, so a rule set only matches a compile that holds the files
-	// its rules were matched in.
+	// its rules were matched in. A go test run can also compile one package
+	// twice, with and without its _test.go files, so the rule set must come
+	// from the same kind of compile as this one.
 	importPath := util.FindFlagValue(args, "-p")
 	util.Assert(importPath != "", "sanity check")
+	isTest := util.IsTestBuild(args)
 	compiled := make(map[string]bool, len(args))
 	for _, arg := range args {
 		if !util.IsGoFile(arg) {
@@ -82,7 +75,7 @@ func (ip *instrumentPhase) match(allSet []*rule.InstRuleSet, args []string) *rul
 		}
 	}
 	for _, rset := range allSet {
-		if rset.ModulePath == importPath && ip.compilesRuleFiles(rset, compiled) {
+		if rset.ModulePath == importPath && rset.IsTest == isTest && ip.compilesRuleFiles(rset, compiled) {
 			ip.Debug("Match rule set", "set", rset)
 			return rset
 		}
