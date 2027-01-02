@@ -11,7 +11,7 @@ import (
 )
 
 // BufferedLogWriter preserves startup records until the build holds its lock.
-// After Flush or Close, records no longer wait in memory.
+// After a successful Flush, records no longer wait in memory.
 type BufferedLogWriter struct {
 	mu      sync.Mutex
 	file    *os.File
@@ -78,8 +78,10 @@ func (w *BufferedLogWriter) flush() error {
 		}
 		w.file = file
 	}
-	w.direct = true
 	_, err := w.pending.WriteTo(w.file)
+	if err == nil {
+		w.direct = true
+	}
 	return err
 }
 
