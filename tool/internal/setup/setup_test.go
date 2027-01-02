@@ -169,17 +169,32 @@ func TestCheckUserToolexec_Goflags(t *testing.T) {
 				return cmd.Run(ctx, command.args)
 			}
 
-			err := run(ContextWithGoflagsToolexec(t.Context(), "/tmp/wrap.sh"))
+			err := run(ContextWithGoflagsToolexec(t.Context(), "/tmp/wrap.sh", false))
 			var usageErr *util.UsageError
 			require.ErrorAs(t, err, &usageErr)
 			require.EqualError(t, err, command.name+" cannot use -toolexec=/tmp/wrap.sh "+
 				"from GOFLAGS (the environment variable or go env -w), "+
 				"because otelc must be the only -toolexec of the build. Remove it from GOFLAGS")
 
-			require.NoError(t, run(ContextWithGoflagsToolexec(t.Context(), "otelc toolexec")))
-			require.NoError(t, run(ContextWithGoflagsToolexec(t.Context(), "")))
+			require.NoError(t, run(ContextWithGoflagsToolexec(t.Context(), "otelc toolexec", false)))
+			require.NoError(t, run(ContextWithGoflagsToolexec(t.Context(), "", false)))
+
+			for _, value := range []string{"", "otelc toolexec", "/tmp/wrap.sh"} {
+				err = run(ContextWithGoflagsToolexec(t.Context(), value, true))
+				require.ErrorAs(t, err, &usageErr)
+				require.EqualError(t, err, command.name+" cannot use -toolexec without a value "+
+					"from GOFLAGS (the environment variable or go env -w). Remove it from GOFLAGS")
+			}
 		})
 	}
+}
+
+func TestCheckUserToolexec_CommandLineBeforeGoflags(t *testing.T) {
+	ctx := ContextWithGoflagsToolexec(t.Context(), "", true)
+	cmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: checkUserToolexec}
+	err := cmd.Run(ctx, []string{"go", "build", "-toolexec=X", "."})
+	require.EqualError(t, err, "otelc go build cannot use -toolexec=X from the command line, "+
+		"because otelc must be the only -toolexec of the build. Remove it from the command line")
 }
 
 func TestUserToolexecIsRejectedBeforeBuildLock(t *testing.T) {
@@ -216,7 +231,7 @@ func TestUserToolexecIsRejectedBeforeBuildLock(t *testing.T) {
 
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
-				ctx = ContextWithGoflagsToolexec(ctx, tt.goflags)
+				ctx = ContextWithGoflagsToolexec(ctx, tt.goflags, false)
 				cmd := &cli.Command{Name: command.args[0], SkipFlagParsing: true, Action: command.action}
 				err = cmd.Run(ctx, slices.Concat(command.args, tt.args))
 				var usageErr *util.UsageError
@@ -248,7 +263,7 @@ func TestOwnGoflagsToolexecIsNotRejected(t *testing.T) {
 			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
 			readStderr := captureStderr(t)
 
-			ctx := ContextWithGoflagsToolexec(t.Context(), "otelc toolexec")
+			ctx := ContextWithGoflagsToolexec(t.Context(), "otelc toolexec", false)
 			cmd := &cli.Command{Name: command.args[0], SkipFlagParsing: true, Action: command.action}
 			err = cmd.Run(ctx, command.args)
 			require.Error(t, err)

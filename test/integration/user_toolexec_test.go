@@ -56,6 +56,17 @@ func TestUserToolexec(t *testing.T) {
 			want: []string{"otelc go build", wrapperFlag, "GOFLAGS"},
 		},
 		{
+			name:    "go build GOFLAGS without a value",
+			goflags: wrapperGoflags + " -toolexec",
+			args: func(binary string) []string {
+				return []string{"go", "build", "-o", binary, "."}
+			},
+			want: []string{
+				"otelc go build cannot use -toolexec without a value from GOFLAGS " +
+					"(the environment variable or go env -w). Remove it from GOFLAGS",
+			},
+		},
+		{
 			name: "setup command line",
 			args: func(string) []string {
 				return []string{"setup", wrapperFlag, "."}

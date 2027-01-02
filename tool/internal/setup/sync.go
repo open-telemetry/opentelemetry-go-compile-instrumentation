@@ -42,13 +42,18 @@ func WithGoflagsModfile(ctx context.Context, args []string) []string {
 
 type goflagsToolexecKey struct{}
 
-func ContextWithGoflagsToolexec(ctx context.Context, value string) context.Context {
-	return context.WithValue(ctx, goflagsToolexecKey{}, value)
+type goflagsToolexec struct {
+	value        string
+	missingValue bool
 }
 
-func GoflagsToolexecFromContext(ctx context.Context) string {
-	value, _ := ctx.Value(goflagsToolexecKey{}).(string)
-	return value
+func ContextWithGoflagsToolexec(ctx context.Context, value string, missingValue bool) context.Context {
+	return context.WithValue(ctx, goflagsToolexecKey{}, goflagsToolexec{value: value, missingValue: missingValue})
+}
+
+func GoflagsToolexecFromContext(ctx context.Context) (string, bool) {
+	toolexec, _ := ctx.Value(goflagsToolexecKey{}).(goflagsToolexec)
+	return toolexec.value, toolexec.missingValue
 }
 
 type modfileKey struct{}

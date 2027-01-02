@@ -550,7 +550,14 @@ func checkUserToolexec(ctx context.Context, cmd *cli.Command) error {
 		)
 	}
 
-	value = GoflagsToolexecFromContext(ctx)
+	value, missingValue := GoflagsToolexecFromContext(ctx)
+	if missingValue {
+		return util.UsageErrorf(
+			"%s cannot use %s without a value from GOFLAGS (the environment variable or go env -w). "+
+				"Remove it from GOFLAGS",
+			command, flagToolexec,
+		)
+	}
 	if value != "" && !isOtelcToolexec(value) {
 		return util.UsageErrorf(
 			"%s cannot use %s=%s from GOFLAGS (the environment variable or go env -w), "+

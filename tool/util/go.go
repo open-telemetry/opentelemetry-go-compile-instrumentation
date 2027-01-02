@@ -164,15 +164,16 @@ func StripToolexecFromGoflags(goflags string) string {
 	})
 }
 
-func LastToolexecFromGoflags(goflags string) string {
-	toolexec := ""
+func LastToolexecFromGoflags(goflags string) (string, bool) {
+	toolexec, missingValue := "", false
 	for _, token := range SplitGoflags(goflags) {
-		name, value, _ := strings.Cut(UnquoteGoflagsToken(token), "=")
+		name, value, hasValue := strings.Cut(UnquoteGoflagsToken(token), "=")
 		if name == "-toolexec" || name == "--toolexec" {
 			toolexec = value
+			missingValue = missingValue || !hasValue
 		}
 	}
-	return toolexec
+	return toolexec, missingValue
 }
 
 // StripJSONFromGoflags returns goflags without any -json entry, and whether the

@@ -935,9 +935,10 @@ func TestStripToolexecFromGoflags(t *testing.T) {
 
 func TestLastToolexecFromGoflags(t *testing.T) {
 	tests := []struct {
-		name     string
-		goflags  string
-		expected string
+		name         string
+		goflags      string
+		expected     string
+		missingValue bool
 	}{
 		{name: "empty"},
 		{name: "no toolexec flag", goflags: "-mod=mod -race"},
@@ -949,13 +950,27 @@ func TestLastToolexecFromGoflags(t *testing.T) {
 		{name: "last entry wins", goflags: "'-toolexec=otelc toolexec' --toolexec=/tmp/wrap", expected: "/tmp/wrap"},
 		{name: "empty last entry resets", goflags: "-toolexec=/tmp/wrap -toolexec="},
 		{name: "mixed with other flags", goflags: "-mod=mod -toolexec=/tmp/wrap -race", expected: "/tmp/wrap"},
-		{name: "flag without a value", goflags: "-toolexec"},
+		{name: "empty value", goflags: "-toolexec="},
+		{name: "flag without a value", goflags: "-toolexec", missingValue: true},
+		{name: "double-dash flag without a value", goflags: "--toolexec", missingValue: true},
+		{name: "quoted flag without a value", goflags: "'-toolexec'", missingValue: true},
+		{name: "last entry without a value", goflags: "-toolexec=/tmp/wrap -toolexec", missingValue: true},
+		{name: "separate value", goflags: "-toolexec /tmp/wrap", missingValue: true},
+		{
+			name:         "earlier entry without a value",
+			goflags:      "-toolexec '-toolexec=otelc toolexec'",
+			expected:     "otelc toolexec",
+			missingValue: true,
+		},
 		{name: "similar flag name", goflags: "-toolexecutor=/tmp/wrap"},
+		{name: "similar flag name without a value", goflags: "-toolexecutor"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, LastToolexecFromGoflags(tt.goflags))
+			value, missingValue := LastToolexecFromGoflags(tt.goflags)
+			assert.Equal(t, tt.expected, value)
+			assert.Equal(t, tt.missingValue, missingValue)
 		})
 	}
 }
