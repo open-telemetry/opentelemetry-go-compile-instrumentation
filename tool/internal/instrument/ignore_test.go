@@ -45,6 +45,25 @@ func ignored() {
 	assert.Contains(t, err.Error(), "otelc_SuppressHooks")
 }
 
+// TestApplyIgnoredFuncs_UnsuppressLinknameCollisionPropagatesError covers the
+// otelc_UnsuppressHooks collision branch specifically: it is only checked
+// once the otelc_SuppressHooks declaration above it has already succeeded.
+func TestApplyIgnoredFuncs_UnsuppressLinknameCollisionPropagatesError(t *testing.T) {
+	root := parseFile(t, `package main
+
+func otelc_UnsuppressHooks() {}
+
+//otelc:ignore
+func ignored() {
+	println("direct")
+}
+`)
+
+	_, err := newTestPhase().applyIgnoredFuncs(root)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelc_UnsuppressHooks")
+}
+
 func TestApplyIgnoredFuncs_SuppressesHooksInFunctionBody(t *testing.T) {
 	root := parseFile(t, `package main
 

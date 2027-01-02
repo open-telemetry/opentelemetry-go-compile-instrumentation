@@ -2174,6 +2174,29 @@ func hooked() {}
 	assert.Contains(t, err.Error(), "otelc_SuppressHooks")
 }
 
+// TestApplyIgnoredCallSites_UnsuppressLinknameCollisionPropagatesError covers
+// the otelc_UnsuppressHooks collision branch specifically: it is only
+// checked once the otelc_SuppressHooks declaration above it has already
+// succeeded.
+func TestApplyIgnoredCallSites_UnsuppressLinknameCollisionPropagatesError(t *testing.T) {
+	root := parseFile(t, `package app
+
+func otelc_UnsuppressHooks() {}
+
+func Run() {
+	//otelc:ignore
+	hooked()
+}
+
+func hooked() {}
+`)
+
+	ip := newTestPhase()
+	_, err := ip.applyIgnoredCallSites(root)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "otelc_UnsuppressHooks")
+}
+
 func TestApplyIgnoredCallSites_DeduplicatesLinknameDeclsAcrossFiles(t *testing.T) {
 	ip := newTestPhase()
 	ip.compileArgs = []string{"-p", "example.com/app"}
