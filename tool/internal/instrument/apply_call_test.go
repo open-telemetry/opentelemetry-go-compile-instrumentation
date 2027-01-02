@@ -4463,3 +4463,44 @@ func main() {
 	assert.Contains(t, out, `wrappedHead("https://example.com/b")`)
 	assert.Contains(t, out, `http.Post("https://example.com/c", "text/plain", nil)`)
 }
+
+func TestApplyCallRule_WrapCallBlanksDotImportWithStructKeyedLit(t *testing.T) {
+	root := parseFile(t, `package main
+
+import . "strings"
+
+type Config struct {
+	Message string
+}
+
+func main() {
+	cfg := Config{Message: "hello"}
+	println(Clone(cfg.Message))
+}
+`)
+	doc, err := rule.ParseFile([]byte(`replace_clone:
+  target: main
+  where:
+    function_call: strings.Clone
+  do:
+    - wrap_call:
+        replace: 'string({{ .CallArgument 0 }})'
+`))
+	require.NoError(t, err)
+	rules, err := doc.Rules()
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+
+	callRule, ok := rules[0].(*rule.InstCallRule)
+	require.True(t, ok)
+
+	ip := newTestPhase()
+	modified, applyErr := ip.applyCallRule(t.Context(), callRule, root)
+	require.NoError(t, applyErr)
+	require.True(t, modified)
+
+	out := renderFile(t, root)
+	assert.Contains(t, out, `_ "strings"`)
+	assert.NotContains(t, out, `. "strings"`)
+	assert.Contains(t, out, `println(string(cfg.Message))`)
+}
