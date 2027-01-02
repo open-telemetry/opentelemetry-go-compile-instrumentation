@@ -240,12 +240,15 @@ func TestInitLoggerToolexecWorkDir(t *testing.T) {
 
 func TestInitGoflags(t *testing.T) {
 	tests := []struct {
-		name       string
-		goflags    string
-		goenvFile  string
-		expected   string
-		jsonOutput bool
-		modfile    string
+		name                 string
+		goflags              string
+		goenvFile            string
+		expected             string
+		jsonOutput           bool
+		modfile              string
+		toolexec             string
+		toolexecMissingValue bool
+		args                 []string
 	}{
 		{name: "unset", goflags: "", expected: ""},
 		{name: "set with go env -w", goenvFile: "GOFLAGS=-tags=foo\n", expected: "-tags=foo"},
@@ -285,6 +288,44 @@ func TestInitGoflags(t *testing.T) {
 			expected:   "-race",
 			jsonOutput: true,
 		},
+		{
+			name:     "last toolexec is recorded from the environment",
+			goflags:  "'-toolexec=otelc toolexec' -race --toolexec=/tmp/wrap",
+			expected: "-race",
+			toolexec: "/tmp/wrap",
+		},
+		{
+			name:      "last toolexec is recorded from go env -w",
+			goenvFile: "GOFLAGS=-toolexec=/tmp/wrap -race '-toolexec=otelc toolexec'\n",
+			expected:  "-race",
+			toolexec:  "otelc toolexec",
+		},
+		{
+			name:     "toolexec command does not record toolexec",
+			goflags:  "-race -toolexec=/tmp/wrap",
+			expected: "-race",
+			args:     []string{"toolexec", "compile"},
+		},
+		{
+			name:                 "toolexec without a value is recorded from the environment",
+			goflags:              "-toolexec -race '-toolexec=otelc toolexec'",
+			expected:             "-race",
+			toolexec:             "otelc toolexec",
+			toolexecMissingValue: true,
+		},
+		{
+			name:                 "toolexec without a value is recorded from go env -w",
+			goenvFile:            "GOFLAGS=-toolexec -race '-toolexec=otelc toolexec'\n",
+			expected:             "-race",
+			toolexec:             "otelc toolexec",
+			toolexecMissingValue: true,
+		},
+		{
+			name:     "toolexec command does not record toolexec without a value",
+			goflags:  "-race -toolexec",
+			expected: "-race",
+			args:     []string{"toolexec", "compile"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -294,7 +335,18 @@ func TestInitGoflags(t *testing.T) {
 			t.Setenv("GOENV", goenv)
 			t.Setenv("GOFLAGS", tt.goflags)
 
-			ctx, err := initGoflags(t.Context(), nil)
+			var cmd *cli.Command
+			if tt.args != nil {
+				cmd = &cli.Command{
+					Name:            "otelc",
+					SkipFlagParsing: true,
+					Action:          func(context.Context, *cli.Command) error { return nil },
+				}
+				require.NoError(t, cmd.Run(t.Context(), append([]string{"otelc"}, tt.args...)))
+				require.Equal(t, tt.args, cmd.Args().Slice())
+			}
+
+			ctx, err := initGoflags(t.Context(), cmd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -309,6 +361,11 @@ func TestInitGoflags(t *testing.T) {
 				wantArgs = []string{"-modfile=" + tt.modfile}
 			}
 			assert.Equal(t, wantArgs, setup.WithGoflagsModfile(ctx, nil))
+			toolexec, missingValue := setup.GoflagsToolexecFromContext(ctx)
+			if tt.toolexec != "" || tt.args != nil {
+				assert.Equal(t, tt.toolexec, toolexec)
+			}
+			assert.Equal(t, tt.toolexecMissingValue, missingValue)
 			// A child go command must see the stripped flags, not fall back
 			// to the go env file.
 			out, err := exec.CommandContext(t.Context(), "go", "env", "GOFLAGS").Output()

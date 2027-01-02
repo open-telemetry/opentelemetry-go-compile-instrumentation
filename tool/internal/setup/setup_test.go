@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,6 +48,228 @@ func TestGoBuild_RejectsUnsupportedSubcommand(t *testing.T) {
 			// without a stack trace.
 			var usageErr *util.UsageError
 			require.ErrorAs(t, err, &usageErr)
+		})
+	}
+}
+
+func TestIsOtelcToolexec(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "documented entry", value: "otelc toolexec", want: true},
+		{name: "absolute path", value: "/usr/local/bin/otelc toolexec", want: true},
+		{name: "quoted path with spaces", value: `"/opt/my tools/otelc" toolexec`, want: true},
+		{name: "global flag", value: "otelc --debug toolexec", want: true},
+		{name: "Windows path", value: `C:\otelc\otelc.exe toolexec`, want: true},
+		{name: "quoted Windows path", value: `'C:\Program Files\otelc\otelc.exe' toolexec`, want: true},
+		{name: "renamed binary", value: "custom-otelc toolexec", want: true},
+		{name: "other tool", value: "/tmp/wrap.sh"},
+		{name: "other tool with an argument", value: "/tmp/wrap.sh -v"},
+		{name: "toolexec before the last word", value: "otelc toolexec -v"},
+		{name: "otelc alone", value: "otelc"},
+		{name: "toolexec alone", value: "toolexec"},
+		{name: "quoted as one word", value: "'otelc toolexec'"},
+		{name: "empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isOtelcToolexec(tt.value))
+		})
+	}
+
+	t.Run("flag built by otelc", func(t *testing.T) {
+		flag, err := util.BuildToolexecFlag("/opt/my tools/otelc")
+		require.NoError(t, err)
+		assert.True(t, isOtelcToolexec(strings.TrimPrefix(flag, "-toolexec=")))
+	})
+}
+
+func TestCheckUserToolexec_CommandLine(t *testing.T) {
+	forms := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "joined", args: []string{"-toolexec=X", "."}, want: "-toolexec=X "},
+		{name: "separate", args: []string{"-toolexec", "X", "."}, want: "-toolexec=X "},
+		{name: "double dash", args: []string{"--toolexec=X", "."}, want: "-toolexec=X "},
+		{name: "empty value", args: []string{"-toolexec=", "."}, want: "-toolexec= "},
+		{name: "missing value", args: []string{"-toolexec"}, want: "-toolexec= "},
+		{name: "after separate -C", args: []string{"-C", "sub", "-toolexec=X", "."}, want: "-toolexec=X "},
+		{name: "after joined -C", args: []string{"-C=sub", "-toolexec", "X", "."}, want: "-toolexec=X "},
+		{name: "last value", args: []string{"-toolexec=Y", "-toolexec=X", "."}, want: "-toolexec=X "},
+		{name: "otelc entry", args: []string{"-toolexec=otelc toolexec", "."}, want: "-toolexec=otelc toolexec "},
+	}
+	commands := []struct {
+		name string
+		args []string
+	}{
+		{name: "otelc go build", args: []string{"go", "build"}},
+		{name: "otelc go install", args: []string{"go", "install"}},
+		{name: "otelc go run", args: []string{"go", "run"}},
+		{name: "otelc go test", args: []string{"go", "test"}},
+		{name: "otelc setup", args: []string{"setup"}},
+	}
+	for _, command := range commands {
+		for _, form := range forms {
+			t.Run(command.name+" "+form.name, func(t *testing.T) {
+				cmd := &cli.Command{Name: command.args[0], SkipFlagParsing: true, Action: checkUserToolexec}
+				err := cmd.Run(t.Context(), slices.Concat(command.args, form.args))
+				var usageErr *util.UsageError
+				require.ErrorAs(t, err, &usageErr)
+				assert.EqualError(t, err, command.name+" cannot use "+form.want+
+					"from the command line, because otelc must be the only -toolexec of the build. "+
+					"Remove it from the command line")
+			})
+		}
+	}
+}
+
+func TestCheckUserToolexec_Accepts(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "build without toolexec", args: []string{"go", "build", "-race", "."}},
+		{name: "install without toolexec", args: []string{"go", "install", "."}},
+		{name: "run without toolexec", args: []string{"go", "run", "."}},
+		{name: "test without toolexec", args: []string{"go", "test", "./..."}},
+		{name: "setup without toolexec", args: []string{"setup", "."}},
+		{name: "value of another flag", args: []string{"go", "build", "-tags", "-toolexec=X", "."}},
+		{name: "run program argument", args: []string{"go", "run", ".", "-toolexec=X"}},
+		{name: "run separate program argument", args: []string{"go", "run", "main.go", "-toolexec", "X"}},
+		{name: "test binary argument", args: []string{"go", "test", ".", "-args", "-toolexec=X"}},
+		{name: "separate test binary argument", args: []string{"go", "test", ".", "-args", "-toolexec", "X"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &cli.Command{Name: tt.args[0], SkipFlagParsing: true, Action: checkUserToolexec}
+			assert.NoError(t, cmd.Run(t.Context(), tt.args))
+		})
+	}
+}
+
+func TestCheckUserToolexec_Goflags(t *testing.T) {
+	commands := []struct {
+		name string
+		args []string
+	}{
+		{name: "otelc go build", args: []string{"go", "build", "."}},
+		{name: "otelc go install", args: []string{"go", "install", "."}},
+		{name: "otelc go run", args: []string{"go", "run", "."}},
+		{name: "otelc go test", args: []string{"go", "test", "."}},
+		{name: "otelc setup", args: []string{"setup", "."}},
+	}
+	for _, command := range commands {
+		t.Run(command.name, func(t *testing.T) {
+			run := func(ctx context.Context) error {
+				cmd := &cli.Command{Name: command.args[0], SkipFlagParsing: true, Action: checkUserToolexec}
+				return cmd.Run(ctx, command.args)
+			}
+
+			err := run(ContextWithGoflagsToolexec(t.Context(), "/tmp/wrap.sh", false))
+			var usageErr *util.UsageError
+			require.ErrorAs(t, err, &usageErr)
+			require.EqualError(t, err, command.name+" cannot use -toolexec=/tmp/wrap.sh "+
+				"from GOFLAGS (the environment variable or go env -w), "+
+				"because otelc must be the only -toolexec of the build. Remove it from GOFLAGS")
+
+			require.NoError(t, run(ContextWithGoflagsToolexec(t.Context(), "otelc toolexec", false)))
+			require.NoError(t, run(ContextWithGoflagsToolexec(t.Context(), "", false)))
+
+			for _, value := range []string{"", "otelc toolexec", "/tmp/wrap.sh"} {
+				err = run(ContextWithGoflagsToolexec(t.Context(), value, true))
+				require.ErrorAs(t, err, &usageErr)
+				require.EqualError(t, err, command.name+" cannot use -toolexec without a value "+
+					"from GOFLAGS (the environment variable or go env -w). Remove it from GOFLAGS")
+			}
+		})
+	}
+}
+
+func TestCheckUserToolexec_CommandLineBeforeGoflags(t *testing.T) {
+	ctx := ContextWithGoflagsToolexec(t.Context(), "", true)
+	cmd := &cli.Command{Name: "go", SkipFlagParsing: true, Action: checkUserToolexec}
+	err := cmd.Run(ctx, []string{"go", "build", "-toolexec=X", "."})
+	require.EqualError(t, err, "otelc go build cannot use -toolexec=X from the command line, "+
+		"because otelc must be the only -toolexec of the build. Remove it from the command line")
+}
+
+func TestUserToolexecIsRejectedBeforeBuildLock(t *testing.T) {
+	commands := []struct {
+		name   string
+		action cli.ActionFunc
+		args   []string
+	}{
+		{name: "GoBuild", action: GoBuild, args: []string{"go", "build"}},
+		{name: "Setup", action: Setup, args: []string{"setup"}},
+	}
+	tests := []struct {
+		name    string
+		goflags string
+		args    []string
+		want    string
+	}{
+		{name: "command line", args: []string{"-toolexec=X", "."}, want: "command line"},
+		{name: "GOFLAGS", goflags: "X", args: []string{"."}, want: "GOFLAGS"},
+	}
+	for _, command := range commands {
+		for _, tt := range tests {
+			t.Run(command.name+" "+tt.name, func(t *testing.T) {
+				dir := t.TempDir()
+				t.Chdir(dir)
+				t.Setenv(util.EnvOtelcWorkDir, dir)
+				mustWriteFile(t, "go.mod", "module example.com/app\n\ngo 1.25.0\n")
+
+				require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+				release, held, err := acquireBuildLocks(t.Context(), buildLockPaths(t.Context(), ""))
+				require.NoError(t, err)
+				require.NotEmpty(t, held)
+				defer release()
+
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				ctx = ContextWithGoflagsToolexec(ctx, tt.goflags, false)
+				cmd := &cli.Command{Name: command.args[0], SkipFlagParsing: true, Action: command.action}
+				err = cmd.Run(ctx, slices.Concat(command.args, tt.args))
+				var usageErr *util.UsageError
+				require.ErrorAs(t, err, &usageErr)
+				assert.Contains(t, err.Error(), "-toolexec=X ")
+				assert.Contains(t, err.Error(), tt.want)
+			})
+		}
+	}
+}
+
+func TestOwnGoflagsToolexecIsNotRejected(t *testing.T) {
+	commands := []struct {
+		name   string
+		action cli.ActionFunc
+		args   []string
+	}{
+		{name: "GoBuild", action: GoBuild, args: []string{"go", "build", "./nonexistent"}},
+		{name: "Setup", action: Setup, args: []string{"setup", "./nonexistent"}},
+	}
+	for _, command := range commands {
+		t.Run(command.name, func(t *testing.T) {
+			setupTestModule(t, nil)
+			t.Setenv("GOWORK", "off")
+			t.Setenv("GOFLAGS", "")
+			dir, err := os.Getwd()
+			require.NoError(t, err)
+			t.Setenv(util.EnvOtelcWorkDir, dir)
+			require.NoError(t, os.MkdirAll(util.GetBuildTempDir(), 0o755))
+			readStderr := captureStderr(t)
+
+			ctx := ContextWithGoflagsToolexec(t.Context(), "otelc toolexec", false)
+			cmd := &cli.Command{Name: command.args[0], SkipFlagParsing: true, Action: command.action}
+			err = cmd.Run(ctx, command.args)
+			require.Error(t, err)
+			_, isUsageErr := errors.AsType[*util.UsageError](err)
+			assert.False(t, isUsageErr)
+			assert.Contains(t, readStderr()+err.Error(), "nonexistent")
 		})
 	}
 }

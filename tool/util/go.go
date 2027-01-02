@@ -164,6 +164,18 @@ func StripToolexecFromGoflags(goflags string) string {
 	})
 }
 
+func LastToolexecFromGoflags(goflags string) (string, bool) {
+	toolexec, missingValue := "", false
+	for _, token := range SplitGoflags(goflags) {
+		name, value, hasValue := strings.Cut(UnquoteGoflagsToken(token), "=")
+		if name == "-toolexec" || name == "--toolexec" {
+			toolexec = value
+			missingValue = missingValue || !hasValue
+		}
+	}
+	return toolexec, missingValue
+}
+
 // StripJSONFromGoflags returns goflags without any -json entry, and whether the
 // last one turned JSON output on. otelc reads the text output of the go
 // commands it runs for itself, such as go list -f, go env and the build plan of

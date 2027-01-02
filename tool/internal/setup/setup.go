@@ -164,6 +164,7 @@ const (
 	flagMod       = "-mod"
 	flagModfile   = "-modfile"
 	flagOverlay   = "-overlay"
+	flagToolexec  = "-toolexec"
 )
 
 // FlagInstrumentationConfig selects the application behavior configuration
@@ -522,10 +523,58 @@ func resolveImportPath(ctx context.Context, buildFlags []string, pkgDir string) 
 	return pkgs[0].PkgPath, nil
 }
 
+func isOtelcToolexec(value string) bool {
+	const minWords = 2
+	words := util.SplitGoflags(value)
+	return len(words) >= minWords && util.UnquoteGoflagsToken(words[len(words)-1]) == "toolexec"
+}
+
+func checkUserToolexec(ctx context.Context, cmd *cli.Command) error {
+	command, subcommand, args := "otelc "+cmd.Name, subcmdBuild, cmd.Args().Slice()
+	if cmd.Name == "go" {
+		subcommand, args = cmd.Args().First(), cmd.Args().Tail()
+		command += " " + subcommand
+	}
+
+	found, value := false, ""
+	for _, a := range classifyArgs(subcommand, args) {
+		if a.FlagName == flagToolexec && (a.Kind == ArgBuildFlag || a.Kind == ArgBuildFlagValue) {
+			found, value = true, a.Value
+		}
+	}
+	if found {
+		return util.UsageErrorf(
+			"%s cannot use %s=%s from the command line, because otelc must be the only %s of the build. "+
+				"Remove it from the command line",
+			command, flagToolexec, value, flagToolexec,
+		)
+	}
+
+	value, missingValue := GoflagsToolexecFromContext(ctx)
+	if missingValue {
+		return util.UsageErrorf(
+			"%s cannot use %s without a value from GOFLAGS (the environment variable or go env -w). "+
+				"Remove it from GOFLAGS",
+			command, flagToolexec,
+		)
+	}
+	if value != "" && !isOtelcToolexec(value) {
+		return util.UsageErrorf(
+			"%s cannot use %s=%s from GOFLAGS (the environment variable or go env -w), "+
+				"because otelc must be the only %s of the build. Remove it from GOFLAGS",
+			command, flagToolexec, value, flagToolexec,
+		)
+	}
+	return nil
+}
+
 // Setup prepares the environment for further instrumentation. It runs
 // under the build lock; when invoked from GoBuild the surrounding lock is
 // reused via the context marker instead of re-acquired.
 func Setup(ctx context.Context, cmd *cli.Command) error {
+	if err := checkUserToolexec(ctx, cmd); err != nil {
+		return err
+	}
 	dir := commandBuildDir(cmd)
 	return withBuildLock(ctx, dir, func(ctx context.Context) error {
 		if err := checkGoToolchainVersion(ctx, dir, runtime.Version(), selectedGoVersion); err != nil {
@@ -1353,6 +1402,9 @@ func GoBuild(ctx context.Context, cmd *cli.Command) (err error) {
 			"unsupported command: %s. Only 'go build', 'go install', 'go run' and 'go test' are supported",
 			cmd.Args().First(),
 		)
+	}
+	if err = checkUserToolexec(ctx, cmd); err != nil {
+		return err
 	}
 
 	// Serialize with other otelc invocations in this module before touching

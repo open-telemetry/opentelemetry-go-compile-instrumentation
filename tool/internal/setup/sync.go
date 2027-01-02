@@ -40,6 +40,22 @@ func WithGoflagsModfile(ctx context.Context, args []string) []string {
 	return addBuildFlags(args, flagModfile+"="+path)
 }
 
+type goflagsToolexecKey struct{}
+
+type goflagsToolexec struct {
+	value        string
+	missingValue bool
+}
+
+func ContextWithGoflagsToolexec(ctx context.Context, value string, missingValue bool) context.Context {
+	return context.WithValue(ctx, goflagsToolexecKey{}, goflagsToolexec{value: value, missingValue: missingValue})
+}
+
+func GoflagsToolexecFromContext(ctx context.Context) (string, bool) {
+	toolexec, _ := ctx.Value(goflagsToolexecKey{}).(goflagsToolexec)
+	return toolexec.value, toolexec.missingValue
+}
+
 type modfileKey struct{}
 
 // contextWithModfile records the build's -modfile, resolved against its -C
