@@ -38,6 +38,18 @@ func TestCommandVersion(t *testing.T) {
 	assert.Contains(t, out, "go1.")
 }
 
+// TestCommandsHaveUsage guards the COMMANDS: section of `otelc --help`.
+// urfave/cli renders Usage there and Description only on a command's own help
+// page, so a command with Description alone is listed with no text at all.
+func TestCommandsHaveUsage(t *testing.T) {
+	for _, cmd := range appCommands() {
+		t.Run(cmd.Name, func(t *testing.T) {
+			assert.NotEmpty(t, cmd.Usage,
+				"Usage is what --help lists; without it the command appears blank")
+		})
+	}
+}
+
 func TestCommandsRejectArguments(t *testing.T) {
 	for _, c := range []*cli.Command{&commandCleanup, &commandVersion} {
 		t.Run(c.Name, func(t *testing.T) {

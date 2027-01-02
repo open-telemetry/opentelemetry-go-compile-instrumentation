@@ -28,6 +28,7 @@ const (
 //nolint:gochecknoglobals // Implementation of a CLI command
 var commandRules = cli.Command{
 	Name:        "rules",
+	Usage:       "Inspect and validate instrumentation rule files",
 	Description: "Inspect and validate instrumentation rule files",
 	Commands: []*cli.Command{
 		&commandRulesLint,
@@ -37,6 +38,7 @@ var commandRules = cli.Command{
 //nolint:gochecknoglobals // Implementation of a CLI command
 var commandRulesLint = cli.Command{
 	Name:        "lint",
+	Usage:       "Validate instrumentation rule YAML files against the rule schema",
 	Description: "Validate instrumentation rule YAML files against the rule schema",
 	ArgsUsage:   "[file|dir ...]",
 	Flags: []cli.Flag{

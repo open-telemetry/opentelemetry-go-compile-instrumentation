@@ -117,16 +117,8 @@ func main() {
 		Usage:       "OpenTelemetry Go Compile-Time Instrumentation Tool",
 		HideVersion: true,
 		Flags:       rootFlags(),
-		Commands: []*cli.Command{
-			&commandPin,
-			&commandSetup,
-			&commandGo,
-			&commandCleanup,
-			&commandRules,
-			&commandToolexec,
-			&commandVersion,
-		},
-		Before: initRoot,
+		Commands:    appCommands(),
+		Before:      initRoot,
 		After: func(ctx context.Context, cmd *cli.Command) error {
 			deadlineCause = deadlineCauseIfExceeded(ctx)
 			// Deferred: stopProfiling's --profile-summary merge step runs
