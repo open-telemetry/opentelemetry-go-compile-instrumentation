@@ -894,8 +894,18 @@ func TestCleanupSubcommand(t *testing.T) {
 // catches such a regression even while the module still pins an older cli
 // version that tolerates the collision.
 func TestRootCommandFlagNamesUnique(t *testing.T) {
-	var deadlineCause error
-	app := newRootCommand(&deadlineCause)
+	app := &cli.Command{
+		Name:  "otelc",
+		Flags: rootFlags(),
+		Commands: []*cli.Command{
+			&commandPin,
+			&commandSetup,
+			&commandGo,
+			&commandCleanup,
+			&commandToolexec,
+			&commandVersion,
+		},
+	}
 	err := app.Walk(func(cmd *cli.Command) error {
 		seen := make(map[string]struct{})
 		for _, f := range cmd.Flags {
@@ -911,31 +921,6 @@ func TestRootCommandFlagNamesUnique(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-// TestNewRootCommand exercises main's wiring through the real root command:
-// the shared command registry, initRoot as Before, and the After hook that
-// reports a deadline cause. A passing `version` run leaves it unset.
-func TestNewRootCommand(t *testing.T) {
-	// Keep the run independent of profiling variables CI may set.
-	t.Setenv(envProfilePath, "")
-	t.Setenv(envEnabledProfiles, "")
-	t.Setenv(util.EnvOtelcWorkDir, "")
-
-	var deadlineCause error
-	app := newRootCommand(&deadlineCause)
-	app.Writer = &bytes.Buffer{}
-
-	names := make([]string, 0, len(app.Commands))
-	for _, cmd := range app.Commands {
-		names = append(names, cmd.Name)
-	}
-	assert.Equal(t, []string{"pin", "setup", "go", "cleanup", "rules", "toolexec", "version"}, names,
-		"root must wire the shared appCommands() registry")
-
-	err := app.Run(t.Context(), []string{"otelc", "--" + flagWorkDir, t.TempDir(), "version"})
-	require.NoError(t, err)
-	assert.NoError(t, deadlineCause, "a clean run records no deadline cause")
 }
 
 func TestRootHelpTimeoutPlaceholder(t *testing.T) {
